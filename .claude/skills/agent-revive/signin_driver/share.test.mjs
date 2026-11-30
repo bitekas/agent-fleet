@@ -606,6 +606,11 @@ async function halfB(browsers) {
 
   // ── a SIGKILLed driver's share, torn down by the next start ──
   s = await run('shrt-b', rb, ['start', '--app-window']);
+  // A real driver answers the probe that decides whether a driver.sock is live
+  // (signin.mjs, sockState; liveness.test.mjs covers it against stand-ins).
+  r = await run('shrt-b', rb, ['start', '--app-window']);
+  ok(`a second start on a LIVE driver's run dir: exit 1, "already listening", nothing launched${r.status === 1 && /already listening/.test(r.stderr) ? '' : ` - start said: ${JSON.stringify(r.stderr.trim().slice(0, 400))}`}`,
+     r.status === 1 && /already listening/.test(r.stderr) && !r.json, true);
   await share('shrt-b', rb);
   st = stateOf(rb);
   const drv = driverNode(rb);

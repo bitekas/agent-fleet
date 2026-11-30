@@ -75,7 +75,8 @@
 # a LIVE Google flow in a real browser - automated by the reviving agent in SKILL.md
 # step 6, by a human in step 7 - and an account switch drives a LIVE session's
 # keystrokes. (The sign-in driver's own guards are different files with their own
-# controls: signin_driver/redaction.test.mjs, profiles.test.mjs and share.test.mjs -
+# controls: signin_driver/redaction.test.mjs, log.test.mjs, liveness.test.mjs,
+# profiles.test.mjs and share.test.mjs -
 # of which only the statement of the share's input restriction is pinned here, below,
 # because this file needs no browser and share.test.mjs does.)
 # A green run here means the SCRIPTED READ-ONLY parts behave; it is not evidence

@@ -199,15 +199,40 @@ const logSince = (log, offset) => { try { return readFileSync(log).subarray(offs
 // is a completed connect: the kernel completes a connect from the listening socket's
 // backlog with no help from the process, and a SIGKILLed driver's socket keeps doing
 // so until the kernel has closed the dead process's files, after its cmdline is
-// already gone. Counting the connect made `start` refuse ("already listening") on a
-// corpse. liveness.test.mjs measures each case.
+// already gone. liveness.test.mjs measures each case.
 // ⚠️ `wait` FOR 0 ms, NOT `pages`: `wait` is a timer inside the driver's own process,
 // it reads the page's URL and acts on nothing. `pages` asks every page for its title,
-// a round trip to that page's renderer, so a page slow to answer would make a LIVE
-// driver read as dead - and `start` then unlinks its socket and launches a second
-// driver into its run dir. A `wait` without `ms` waits 3 s, past this bound.
+// a round trip to that page's renderer, which a slow page holds up. A `wait` without
+// `ms` waits 3 s, past this bound.
 function sockAlive(sock) {
   return send(sock, { op: 'wait', ms: 0 }, 2000).then(r => typeof r?.ok === 'boolean' && r.raw === undefined, () => false);
+}
+
+// What holds `sock`, as one of THREE answers, never two: 'live' (a driver answered,
+// sockAlive), 'gone' (a connect is refused or finds no file: nothing holds it), or
+// 'silent' (connects still complete and nothing answers, for SILENT_MS more).
+// ⚠️ SILENT IS NOT GONE. No reply within 2 s is what a SIGKILLed driver gives before
+// the kernel closes its files - and also what a LIVE driver gives while its event loop
+// is blocked, as it is in its own exit cleanup after `quit` (a share's teardown runs
+// tailscale and waits on each kill: share.mjs, stopShare). Unlinking that driver's
+// socket and starting a second driver into its run dir, which the first is about to
+// wipe, strands both. So silence waits for the connect to be refused - a dead
+// process's files close within moments - and a socket still held after SILENT_MS is
+// left alone. A wrong `silent` costs a refusal and a retry; a wrong `gone` costs a
+// clobbered run dir.
+const SILENT_MS = 5000;
+async function sockState(sock) {
+  if (await sockAlive(sock)) return 'live';
+  const held = () => new Promise(res => {
+    const c = net.createConnection(sock);
+    const t = setTimeout(() => { c.destroy(); res(true); }, 1000);
+    c.on('connect', () => { clearTimeout(t); c.end(); res(true); });
+    c.on('error', e => { clearTimeout(t); res(e.code === 'EAGAIN'); });
+  });
+  for (const end = Date.now() + SILENT_MS; await held(); await new Promise(r => setTimeout(r, 250))) {
+    if (Date.now() >= end) return 'silent';
+  }
+  return 'gone';
 }
 
 // One JSON command to a driver, one parsed reply back (a line that is not JSON comes
@@ -254,13 +279,14 @@ if (op === 'start') {
   // `start` then refused ("already listening") while `quit` failed with
   // ECONNREFUSED, so neither command worked and the remedy was in neither message -
   // and this lands AFTER `/login` has been typed into a live agent's pane, where only
-  // a code finishes the revival. So probe it: if nothing answers, the file is a
-  // corpse and is removed.
+  // a code finishes the revival. So probe it (sockState): a file nothing holds is a
+  // corpse and is removed - by the driver's own cleanup, too, while this waited.
   if (existsSync(SOCK)) {
-    const alive = await sockAlive(SOCK);
-    if (alive) die(`a driver is already listening on ${SOCK} - 'quit' it first, or pass a different --run-dir`, 1);
-    console.error(`removing a stale socket at ${SOCK} (nothing answered it)`);
-    try { unlinkSync(SOCK); } catch (e) { die(`could not remove the stale socket ${SOCK}: ${e.message}`, 1); }
+    const state = await sockState(SOCK);
+    if (state === 'live') die(`a driver is already listening on ${SOCK} - 'quit' it first, or pass a different --run-dir`, 1);
+    if (state === 'silent') die(`something holds ${SOCK} and does not answer: a driver still shutting down (start again once it has exited) or a wedged one (stop it, then start again) - the socket was left in place`, 1);
+    console.error(`removing a stale socket at ${SOCK} (nothing holds it)`);
+    try { unlinkSync(SOCK); } catch (e) { if (e.code !== 'ENOENT') die(`could not remove the stale socket ${SOCK}: ${e.message}`, 1); }
   }
   const log = logPath;
   const profile = flag('profile');

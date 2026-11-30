@@ -161,10 +161,13 @@ node signin.mjs profiles-check [--profile <username>] [--config P] [--pool-file 
   after a SIGKILL the file remains, and treating it as alive would leave `start`
   refusing and `quit` unable to connect - a deadlock, arriving after /login has
   already blocked a live agent's pane. So `start` sends the socket `wait` for 0 ms -
-  a timer in the driver's own process, which reads a URL and acts on nothing - and
-  unlinks it as a corpse unless a reply comes back within 2 s. A completed connect is
-  not a reply: a SIGKILLed driver's socket still completes one until the kernel has
-  closed the dead process's files.
+  a timer in the driver's own process, which reads a URL and acts on nothing. A reply
+  within 2 s is a live driver, and `start` refuses. A socket nothing holds (a connect
+  is refused) is a corpse, and `start` unlinks it. A socket that still completes a
+  connect and does not answer is neither: a SIGKILLed driver's socket does that until
+  the kernel has closed the dead process's files, and so does a live driver busy in
+  its own exit cleanup after `quit`. `start` waits up to 5 s for it to become a
+  corpse, then refuses, "does not answer", and leaves it in place.
 
 ## What it resolves, and from where
 
@@ -240,13 +243,14 @@ node share.test.mjs
 ```
 
 `liveness.test.mjs` runs offline, with no browser and no `node_modules`. It pins what
-`start` does with a `driver.sock` it finds: a listener that replies is a live driver
-and `start` refuses; a stopped listener (its connect completes, no reply comes), one
-that hangs up, one that answers with something other than a reply, and a socket file
-nothing listens on are each a corpse, which `start` unlinks before it launches. It
-also pins the driver's `error` listener on every client connection, without which a
-client that leaves with its reply unread ends the driver. It exits **3 NO VERDICT**
-when a control misbehaves.
+`start` does with a `driver.sock` it finds: a listener that replies, even with an
+error, is a live driver and `start` refuses; a stopped listener killed while `start`
+waits, and a socket file nothing listens on, are corpses, which `start` unlinks before
+it launches - the first only once it has died; a listener that stays stopped, and one
+that answers with something other than a reply, are refused as "does not answer" and
+left in place. It also pins the driver's `error` listener on every client connection,
+without which a client that leaves with its reply unread ends the driver (~20 s). It
+exits **3 NO VERDICT** when a control misbehaves.
 
 `profiles.test.mjs` guards the stored profile and the throwaway mode beside it, on a
 fake pool, a fake config and a temp profiles dir, loading only `about:blank`,

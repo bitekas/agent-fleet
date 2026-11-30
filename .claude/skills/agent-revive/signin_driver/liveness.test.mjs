@@ -1,18 +1,25 @@
 #!/usr/bin/env node
-// liveness.test.mjs - WHETHER `start` TAKES THE driver.sock IT FINDS FOR A LIVE DRIVER.
+// liveness.test.mjs - WHAT `start` DOES WITH THE driver.sock IT FINDS.
 //
 //   node .claude/skills/agent-revive/signin_driver/liveness.test.mjs
 //
-// `start` that finds a driver.sock in its run dir decides between two readings
-// (signin.mjs, sockAlive): a live driver, and it refuses ("already listening") rather
-// than launch a second driver into the same run dir; or a corpse, and it unlinks the
-// file and starts. Only a REPLY reads as live. A completed connect is not a reply: the
-// kernel completes a connect from a listening socket's backlog with no help from the
-// process that owns it, and a SIGKILLed driver's socket keeps listening until the
-// kernel closes the dead process's files - which it does AFTER /proc/<pid>/cmdline has
-// gone empty (measured 2026-11-30 on Linux 7.0 with a SIGKILLed node listener: 30 of 30
-// connects made the moment its cmdline emptied completed, and 30 of 30 made once it was
-// reaped were refused).
+// `start` that finds a driver.sock in its run dir reads it as one of THREE things
+// (signin.mjs, sockState): a live driver, which answered a probe, and it refuses
+// ("already listening"); a corpse, which nothing holds any more, and it unlinks the
+// file and starts; or something that holds the socket and does not answer, and it
+// waits for that to become a corpse, then refuses and leaves the socket in place.
+// Two facts make the third reading necessary:
+//   - a completed connect is not an answer. The kernel completes a connect from a
+//     listening socket's backlog with no help from the process that owns it, and a
+//     SIGKILLed driver's socket keeps listening until the kernel closes the dead
+//     process's files - which it does AFTER /proc/<pid>/cmdline has gone empty
+//     (measured 2026-11-30 on Linux 7.0 with a SIGKILLed node listener: 30 of 30
+//     connects made the moment its cmdline emptied completed, and 30 of 30 made once
+//     it was reaped were refused). Counting the connect refused a corpse.
+//   - no answer is not death. A live driver whose event loop is blocked - in its own
+//     exit cleanup after `quit`, tearing a share down - answers nothing for as long
+//     as that takes. Unlinking its socket starts a second driver into the run dir
+//     the first is about to wipe.
 //
 // HOW: each case holds <run dir>/driver.sock with a listener of its own and runs the
 // real client, `start --config <a path that does not exist> --no-xvfb`. A start that
@@ -21,22 +28,25 @@
 // also uses), so no browser, no display and no network is involved, and the file runs
 // the same on Linux and macOS, with or without the driver's npm install. Every client
 // gets a HOME, a TMPDIR and a log of this run's own. The clients are spawned
-// ASYNCHRONOUSLY: three listeners live in this process, and a spawnSync would block
-// the event loop they answer on.
+// ASYNCHRONOUSLY: two listeners live in this process, and a spawnSync would block the
+// event loop they answer on. About 20 s, most of it the two silent cases' wait.
 //
 // ── THE CASES ────────────────────────────────────────────────────────────────
 //   live     answers the probe with a reply envelope, once `ok: true` and once an
-//            error (a driver whose page has closed still answers). start REFUSES. The
-//            command it was sent is recorded and must be exactly `wait` for 0 ms,
-//            which reads the page's URL and acts on nothing. (A `wait` with no `ms`
-//            waits 3 s, past the probe's 2 s bound, and would make every live driver
-//            read as dead.)
-//   frozen   a SIGSTOPped listener: the connect completes from the backlog and no
-//            reply ever comes - a SIGKILLed driver whose files are not yet closed.
-//            start REMOVES the socket. Red on a probe that counts the connect.
-//   hangup   accepts and closes without a word. start REMOVES. Red on a
-//            connect-only probe too.
-//   garbage  answers with a line that is not a reply envelope. start REMOVES.
+//            error (a driver whose page has closed still answers). start REFUSES,
+//            "already listening". The command it was sent is recorded and must be
+//            exactly `wait` for 0 ms, which reads the page's URL and acts on nothing.
+//            (A `wait` with no `ms` waits 3 s, past the probe's 2 s bound.)
+//   dying    a SIGSTOPped listener, SIGKILLed DYING_AT ms after start was launched -
+//            after the probe has given up, inside the wait. The connect completes and
+//            no reply comes, then the files close: the SIGKILLed driver of share.test.mjs.
+//            start REMOVES the socket, and not before the listener died. Red on a probe
+//            that counts the connect, and on one that unlinks at the first silence.
+//   silent   a SIGSTOPped listener for the whole start: the driver blocked in its exit
+//            cleanup. start REFUSES, "does not answer", and leaves the socket. Red on
+//            a probe that unlinks at the first silence.
+//   garbage  answers with a line that is not a reply envelope. start REFUSES, "does not
+//            answer" - not "already listening": what answered is not a driver.
 //   nobody   a socket file no process listens on (a SIGKILLed listener, reaped).
 //            start REMOVES - the case the probe was first written for, kept so a new
 //            probe is shown not to have lost it.
@@ -48,22 +58,23 @@
 //   browser to observe in driver.mjs itself, so the statement is pinned instead.
 //
 // ── WHY THE CONTROLS ARE LOAD-BEARING ────────────────────────────────────────
-//   - `live` is what makes the four REMOVES mean anything. A probe that can never read
-//     a reply - a wrong op, a parse slip, a bound too short - removes all four and
-//     passes them, while on a real host it unlinks a LIVE driver's socket and launches
-//     a second driver into that driver's run dir. It is an assertion, not a control,
-//     because that probe is a real defect; read every REMOVES below only beside it.
-//   - frozen, hangup and garbage are each shown to COMPLETE A CONNECT before start
-//     runs. Without that, "removed" is the plain ECONNREFUSED of `nobody` again and
-//     says nothing about whether a reply was required. `nobody` is shown to REFUSE a
-//     connect, so it is the case it claims to be; `frozen` is shown to be stopped.
+//   - `live` is what makes the REMOVES mean anything. A probe that can never read a
+//     reply - a wrong op, a parse slip, a bound too short - passes `dying` and `nobody`
+//     while on a real host it unlinks a LIVE driver's socket. It is an assertion, not
+//     a control, because that probe is a real defect; read every REMOVES beside it.
+//   - dying, silent and garbage are each shown to COMPLETE A CONNECT before start
+//     runs, and the two stopped listeners to be stopped. Without that, "removed" is
+//     the plain ECONNREFUSED of `nobody` again and says nothing about the probe.
+//     `nobody` is shown to REFUSE a connect, so it is the case it claims to be.
 //   - "removed" is read as the client's "removing a stale socket" line AND the
 //     launched driver's "cannot read config" reaching the caller with its exit 2:
 //     positive evidence that start got past the probe and launched, rather than dying
-//     some other way that also leaves exit non-zero.
-//   - the socket path must fit a unix socket address (103 bytes, macOS's limit; 107
-//     on Linux): libuv truncates a longer path without a word, the listeners would sit
-//     on a path the client never opens, and every case would read as `nobody`.
+//     some other way that also leaves exit non-zero. "refused" requires its own
+//     message, the socket still there, and no driver launched.
+//   - every case's socket path must fit a unix socket address (103 bytes, macOS's
+//     limit; 107 on Linux): libuv truncates a longer path without a word, the
+//     listeners would sit on a path the client never opens, and every case would read
+//     as `nobody`. A path that does not fit is NO VERDICT.
 //   - the structural pin first locates the connection handler by its `data` listener,
 //     so a pin that finds no `error` listener is reading the handler, not an empty
 //     slice of the file.
@@ -83,6 +94,14 @@ import net from 'node:net';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SIGNIN = join(HERE, 'signin.mjs');
+// The dying listener is killed after the probe's 2 s bound and inside the wait that
+// follows it, signin.mjs's SILENT_MS - read from signin.mjs, not restated, so a change
+// to the wait moves the kill with it. A client that names no SILENT_MS (one from
+// before the wait) is measured against 5 s, and the run says so, so that it still
+// FAILS for what it does rather than reporting no verdict for what it lacks.
+const SILENT_FOUND = Number((readFileSync(SIGNIN, 'utf8').match(/^const SILENT_MS = (\d+);$/m) || [])[1]);
+const SILENT_MS = SILENT_FOUND || 5000;
+const DYING_AT = 2000 + Math.floor(SILENT_MS * 0.3);
 
 let pass = 0, fail = 0;
 const inconclusive = [];
@@ -105,18 +124,26 @@ for (const d of ['home', 'tmp']) mkdirSync(join(T, d));
 const env = { ...process.env, HOME: join(T, 'home'), TMPDIR: join(T, 'tmp') };
 for (const k of ['DISPLAY', 'XDG_STATE_HOME']) delete env[k];
 
-// A run dir of its own per case, and the socket path the client derives from it.
-const runDir = name => { const rd = join(T, name); mkdirSync(rd, { mode: 0o700 }); return { rd, sock: join(rd, 'driver.sock') }; };
+// A run dir of its own per case, and the socket path the client derives from it -
+// which must fit a unix socket address, or the case would test a truncated path.
+const runDir = name => {
+  const rd = join(T, name);
+  mkdirSync(rd, { mode: 0o700 });
+  const sock = join(rd, 'driver.sock');
+  const fits = control(`${name}: the socket path fits a unix socket address (${Buffer.byteLength(sock)} of 103 bytes)`, Buffer.byteLength(sock) <= 103, true);
+  return { rd, sock, fits };
+};
 
-// The real client's `start` on run dir `rd`; resolves its exit status and output.
+// The real client's `start` on run dir `rd`; resolves its exit status, output and time.
 const start = rd => new Promise(res => {
+  const t0 = Date.now();
   const c = spawn(process.execPath, [SIGNIN, 'livetest', 'start', '--config', join(T, 'no-such-config.json'),
     '--run-dir', rd, '--no-xvfb', '--log', join(T, 'client.log')], { env });
   let stdout = '', stderr = '';
   c.stdout.on('data', d => { stdout += d; });
   c.stderr.on('data', d => { stderr += d; });
   const kill = setTimeout(() => c.kill('SIGKILL'), 60000);
-  c.on('close', status => { clearTimeout(kill); res({ status, stdout, stderr }); });
+  c.on('close', status => { clearTimeout(kill); res({ status, stdout, stderr, ms: Date.now() - t0 }); });
 });
 
 // What a connect to `sock` does: 'connect', an error code, or 'timeout'.
@@ -127,15 +154,14 @@ const connects = sock => new Promise(res => {
   s.on('error', e => { clearTimeout(t); res(e.code || e.message); });
 });
 
-// A listener in this process; `onLine(sock, line)` is called for each line it is sent.
-const listenHere = (sock, onConn, onLine) => new Promise(res => {
+// A listener in this process; `onLine(conn, line)` is called for each line it is sent.
+const listenHere = (sock, onLine) => new Promise(res => {
   const srv = net.createServer(c => {
     c.on('error', () => {});
-    if (onConn) onConn(c);
     let buf = '';
     c.on('data', d => {
       buf += d;
-      for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) onLine?.(c, buf.slice(0, nl));
+      for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) onLine(c, buf.slice(0, nl));
     });
   });
   srv.listen(sock, () => res(srv));
@@ -150,30 +176,41 @@ const listenChild = sock => new Promise((res, rej) => {
   c.once('exit', code => rej(new Error(`the listener exited ${code} before it was ready`)));
 });
 const exited = c => new Promise(res => { if (c.exitCode !== null || c.signalCode !== null) res(); else c.once('exit', () => res()); });
+// A stopped listener: SIGSTOPped, shown stopped, and shown to complete a connect.
+const stoppedChild = async (name, sock) => {
+  const c = await listenChild(sock);
+  c.kill('SIGSTOP');
+  const state = (spawnSync('ps', ['-o', 'stat=', '-p', String(c.pid)], { encoding: 'utf8' }).stdout || '').trim();
+  const stopped = control(`${name}: the listener is stopped (ps stat ${JSON.stringify(state)})`, state.startsWith('T'), true);
+  const reached = control(`${name}: a connect to it still completes`, await connects(sock), 'connect');
+  return { c, ready: stopped && reached };
+};
 
-const refused = (what, r, sock) => {
-  const yes = r.status === 1 && /already listening/.test(r.stderr);
-  ok(`${what}: start refuses, exit 1, "already listening"${yes ? '' : ` - start said: ${JSON.stringify(r.stderr.trim().slice(0, 300))}`}`, yes, true);
+const said = r => ` - start said: ${JSON.stringify(r.stderr.trim().slice(0, 300))}`;
+const refused = (what, r, sock, re) => {
+  const yes = r.status === 1 && re.test(r.stderr);
+  ok(`${what}: start refuses, exit 1, ${re}${yes ? '' : said(r)}`, yes, true);
   ok(`${what}: ...and leaves the socket and launches no driver`, existsSync(sock) && !/cannot read config/.test(r.stderr), true);
 };
 const removed = (what, r, sock) => {
   const yes = r.status === 2 && /removing a stale socket/.test(r.stderr) && /cannot read config/.test(r.stderr);
-  ok(`${what}: start removes the socket and launches (exit 2 with the driver's config refusal)${yes ? '' : ` - start said: ${JSON.stringify(r.stderr.trim().slice(0, 300))}`}`, yes, true);
+  ok(`${what}: start removes the socket and launches (exit 2 with the driver's config refusal)${yes ? '' : said(r)}`, yes, true);
   ok(`${what}: ...and the socket file is gone`, existsSync(sock), false);
 };
+const LIVE = /already listening/;
+const SILENT = /does not answer/;
 
 async function main() {
-  const probe = runDir('pathcheck').sock;
-  if (!control(`the socket path fits a unix socket address (${Buffer.byteLength(probe)} of 103 bytes)`, Buffer.byteLength(probe) <= 103, true)) return;
-
+  if (!SILENT_FOUND) console.log(`note: signin.mjs names no SILENT_MS; the dying listener is killed at ${DYING_AT} ms, inside a ${SILENT_MS} ms wait`);
+  else if (!control(`signin.mjs's SILENT_MS (${SILENT_MS} ms) leaves room to kill the dying listener inside that wait (at ${DYING_AT} ms)`, SILENT_MS >= 1000, true)) return;
   // ── live: a reply envelope, so start refuses - an ERROR reply included, which is
   // what a driver whose page has closed answers `wait` with (driver.mjs, pg) ──
-  for (const [name, reply] of [['live', '{"ok":true,"result":{"url":"about:blank"}}'], ['live, error reply', '{"ok":false,"error":"no open page at index 0"}']]) {
-    const { rd, sock } = runDir(name.replace(/\W+/g, '-'));
+  for (const [name, reply] of [['live', '{"ok":true,"result":{"url":"about:blank"}}'], ['live-error-reply', '{"ok":false,"error":"no open page at index 0"}']]) {
+    const { rd, sock, fits } = runDir(name);
+    if (!fits) continue;
     const lines = [];
-    const srv = await listenHere(sock, null, (c, line) => { lines.push(line); c.write(`${reply}\n`); });
-    const r = await start(rd);
-    refused(name, r, sock);
+    const srv = await listenHere(sock, (c, line) => { lines.push(line); c.write(`${reply}\n`); });
+    refused(name, await start(rd), sock, LIVE);
     let cmd = null;
     try { cmd = JSON.parse(lines[0]); } catch {}
     ok(`${name}: the probe it sent is exactly one \`wait\` for 0 ms (reads a URL, acts on nothing, answers inside the 2 s bound)`,
@@ -181,43 +218,48 @@ async function main() {
     srv.close();
   }
 
-  // ── frozen: the connect completes, no reply ever comes ──
+  // ── dying: silent, then gone - removed, and only once it is gone ──
   {
-    const { rd, sock } = runDir('frozen');
-    const c = await listenChild(sock);
-    c.kill('SIGSTOP');
-    const state = (spawnSync('ps', ['-o', 'stat=', '-p', String(c.pid)], { encoding: 'utf8' }).stdout || '').trim();
-    const stopped = control(`frozen: the listener is stopped (ps stat ${JSON.stringify(state)})`, state.startsWith('T'), true);
-    const reached = control('frozen: a connect to it still completes (so this is the case a connect-only probe gets wrong)', await connects(sock), 'connect');
-    if (stopped && reached) removed('frozen', await start(rd), sock);
-    c.kill('SIGKILL');
-    await exited(c);
+    const { rd, sock, fits } = runDir('dying');
+    const { c, ready } = fits ? await stoppedChild('dying', sock) : {};
+    if (ready) {
+      const dies = setTimeout(() => c.kill('SIGKILL'), DYING_AT);
+      const r = await start(rd);
+      clearTimeout(dies);
+      removed('dying', r, sock);
+      ok(`dying: ...and not before the listener died (${r.ms} ms after launch, the kill at ${DYING_AT} ms)`, r.ms >= DYING_AT, true);
+    }
+    if (c) { c.kill('SIGKILL'); await exited(c); }
   }
 
-  // ── hangup: accepts, closes without a word ──
+  // ── silent: held and silent throughout - refused, the socket left in place ──
   {
-    const { rd, sock } = runDir('hangup');
-    const srv = await listenHere(sock, c => c.end(), null);
-    if (control('hangup: a connect to it completes', await connects(sock), 'connect')) removed('hangup', await start(rd), sock);
-    srv.close();
+    const { rd, sock, fits } = runDir('silent');
+    const { c, ready } = fits ? await stoppedChild('silent', sock) : {};
+    if (ready) refused('silent', await start(rd), sock, SILENT);
+    if (c) { c.kill('SIGKILL'); await exited(c); }
   }
 
-  // ── garbage: a line that is not a reply envelope ──
+  // ── garbage: a line that is not a reply envelope - not a driver, and not gone ──
   {
-    const { rd, sock } = runDir('garbage');
-    const srv = await listenHere(sock, null, (c, _line) => c.write('this is not a driver\n'));
-    if (control('garbage: a connect to it completes', await connects(sock), 'connect')) removed('garbage', await start(rd), sock);
-    srv.close();
+    const { rd, sock, fits } = runDir('garbage');
+    if (fits) {
+      const srv = await listenHere(sock, c => c.write('this is not a driver\n'));
+      if (control('garbage: a connect to it completes', await connects(sock), 'connect')) refused('garbage', await start(rd), sock, SILENT);
+      srv.close();
+    }
   }
 
   // ── nobody: the socket file of a listener that was SIGKILLed and reaped ──
   {
-    const { rd, sock } = runDir('nobody');
-    const c = await listenChild(sock);
-    c.kill('SIGKILL');
-    await exited(c);
-    if (control('nobody: the socket file outlives its SIGKILLed listener, and a connect to it is refused',
-      existsSync(sock) && (await connects(sock)) === 'ECONNREFUSED', true)) removed('nobody', await start(rd), sock);
+    const { rd, sock, fits } = runDir('nobody');
+    if (fits) {
+      const c = await listenChild(sock);
+      c.kill('SIGKILL');
+      await exited(c);
+      if (control('nobody: the socket file outlives its SIGKILLed listener, and a connect to it is refused',
+        existsSync(sock) && (await connects(sock)) === 'ECONNREFUSED', true)) removed('nobody', await start(rd), sock);
+    }
   }
 
   // ── structural: the driver survives a client that goes away first ──
