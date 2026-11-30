@@ -249,11 +249,12 @@ node share.test.mjs
 error, is a live driver and `start` refuses; a stopped listener killed while `start`
 waits, and a socket file nothing listens on, are corpses, which `start` unlinks before
 it launches - the first only once it has died; a listener whose socket file is removed
-before it exits is waited on until it has exited; a listener that stays stopped, and one
+before it exits is waited on until it has exited, and refused when it outlives the wait;
+a listener that stays stopped, and one
 that answers with something other than a reply, are refused as "does not answer" and
 left in place. It also pins the driver's `error` listener on every client connection,
 without which a client that leaves with its reply unread ends the driver. It runs
-in about 15 s and exits **3 NO VERDICT** when a control misbehaves.
+in about 20 s and exits **3 NO VERDICT** when a control misbehaves.
 
 `profiles.test.mjs` guards the stored profile and the throwaway mode beside it, on a
 fake pool, a fake config and a temp profiles dir, loading only `about:blank`,

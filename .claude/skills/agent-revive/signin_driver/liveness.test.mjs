@@ -31,7 +31,8 @@
 // the same on Linux and macOS, with or without the driver's npm install. Every client
 // gets a HOME, a TMPDIR and a log of this run's own. The clients are spawned
 // ASYNCHRONOUSLY: two listeners live in this process, and a spawnSync would block the
-// event loop they answer on. About 15 s, most of it the waits of dying, exiting and silent.
+// event loop they answer on. About 20 s, most of it the waits of dying, exiting,
+// lingering and silent.
 //
 // ── THE CASES ────────────────────────────────────────────────────────────────
 //   live     answers the probe with a reply envelope, once `ok: true` and once an
@@ -44,11 +45,17 @@
 //            and the socket is still in place at the kill. Red on a probe that counts
 //            the connect, and - while the client boots in under 1.5 s - on one that
 //            unlinks after 2 s of silence.
-//   exiting  a running listener that accepts and never answers; its socket FILE is
-//            removed at REMOVED_AT (the driver's cleanup wiping its run dir) and the
-//            process exits at EXIT_AT. start REMOVES - and finishes only after the
-//            exit, never on the vanished file alone. Red on a probe that reads a
-//            missing file as the end of the wait.
+//   exiting  a running listener that accepts and never answers. Once it has accepted
+//            the probe's connection its socket FILE is removed (the driver's cleanup
+//            wiping its run dir), and EXIT_AFTER ms later the process exits. start
+//            REMOVES - and finishes only after the exit. This is the way through that
+//            a correct client must find; it is not the discriminator, because a client
+//            that reads the missing file as the end of the wait also finishes after
+//            the exit whenever its own wait outlasts it.
+//   lingering  the same, but the process outlives the whole wait. start REFUSES,
+//            "does not answer", and launches nothing. Red on a probe that reads the
+//            missing file as gone - after a poll or after a fixed wait - while the
+//            process that holds the socket is still running its cleanup.
 //   silent   a SIGSTOPped listener for the whole start: a driver blocked in its exit
 //            cleanup, or wedged. start REFUSES, "does not answer", and leaves the
 //            socket. Red on a probe that unlinks at the first silence.
@@ -69,7 +76,7 @@
 //     reply - a wrong op, a parse slip, a bound too short - passes `dying` and `nobody`
 //     while on a real host it unlinks a LIVE driver's socket. It is an assertion, not
 //     a control, because that probe is a real defect; read every REMOVES beside it.
-//   - dying, exiting, silent and garbage are each shown to COMPLETE A CONNECT before
+//   - dying, exiting, lingering, silent and garbage are each shown to COMPLETE A CONNECT before
 //     start runs, and the two stopped listeners to be stopped. Without that, "removed" is
 //     the plain ECONNREFUSED of `nobody` again and says nothing about the probe.
 //     `nobody` is shown to REFUSE a connect, so it is the case it claims to be.
@@ -77,7 +84,12 @@
 //     launched driver's "cannot read config" reaching the caller with its exit 2:
 //     positive evidence that start got past the probe and launched, rather than dying
 //     some other way that also leaves exit non-zero. "refused" requires its own
-//     message, the socket still there, and no driver launched.
+//     message, the socket still there (in `lingering`, whose file the test removed,
+//     only no file the client made), and no driver launched.
+//   - exiting and lingering time everything from the moment their listener ACCEPTS
+//     the probe's connection, which it reports, never from the client's launch: a
+//     slow client boot would otherwise start its probe after the file was gone and
+//     test nothing.
 //   - every case's socket path must fit a unix socket address (103 bytes, macOS's
 //     limit; 107 on Linux): libuv truncates a longer path without a word, the
 //     listeners would sit on a path the client never opens, and every case would read
@@ -102,15 +114,15 @@ import net from 'node:net';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SIGNIN = join(HERE, 'signin.mjs');
 // The dying listener is killed, and the exiting one exits, inside signin.mjs's
-// SILENT_MS wait - read from signin.mjs, not restated, so a change to the wait moves
-// them with it. A client that names no SILENT_MS (one from before the wait) is measured
+// SILENT_MS wait, and the lingering one outlives it - read from signin.mjs, not
+// restated, so a change to the wait moves them with it. A client that names no SILENT_MS (one from before the wait) is measured
 // against 5 s, and the run says so, so that it still FAILS for what it does rather than
 // reporting no verdict for what it lacks.
 const SILENT_FOUND = Number((readFileSync(SIGNIN, 'utf8').match(/^const SILENT_MS = (\d+);$/m) || [])[1]);
 const SILENT_MS = SILENT_FOUND || 5000;
 const DYING_AT = Math.round(SILENT_MS * 0.7);
-const REMOVED_AT = Math.round(SILENT_MS * 0.2);
-const EXIT_AT = Math.round(SILENT_MS * 0.8);
+// After the probe's connection is accepted: the file goes at once, the process later.
+const EXIT_AFTER = Math.round(SILENT_MS * 0.5);
 
 let pass = 0, fail = 0;
 const inconclusive = [];
@@ -176,12 +188,23 @@ const listenHere = (sock, onLine) => new Promise(res => {
   srv.listen(sock, () => res(srv));
 });
 
-// A listener in a child process, so that it can be stopped or killed.
+// A listener in a child process, so that it can be stopped or killed. It accepts and
+// never answers, and prints 'conn' for each connection it accepts; `c.accepted(n)`
+// resolves once it has accepted n.
 const listenChild = sock => new Promise((res, rej) => {
-  const c = spawn(process.execPath, ['-e', "require('node:net').createServer(() => {}).listen(process.argv[1], () => console.log('ready'))", sock],
+  const c = spawn(process.execPath, ['-e', "require('node:net').createServer(() => console.log('conn')).listen(process.argv[1], () => console.log('ready'))", sock],
     { stdio: ['ignore', 'pipe', 'inherit'] });
   kids.add(c);
-  c.stdout.once('data', () => res(c));
+  let out = '', count = 0;
+  const waiters = [];
+  const wake = () => { for (let i = waiters.length - 1; i >= 0; i--) if (count >= waiters[i].n) waiters.splice(i, 1)[0].r(); };
+  c.accepted = n => new Promise(r => { waiters.push({ n, r }); wake(); });
+  c.stdout.on('data', d => {
+    out += d;
+    if (out.includes('ready\n')) res(c);
+    count = (out.match(/^conn$/gm) || []).length;
+    wake();
+  });
   c.once('exit', code => rej(new Error(`the listener exited ${code} before it was ready`)));
 });
 const exited = c => new Promise(res => { if (c.exitCode !== null || c.signalCode !== null) res(); else c.once('exit', () => res()); });
@@ -210,8 +233,8 @@ const LIVE = /already listening/;
 const SILENT = /does not answer/;
 
 async function main() {
-  if (!SILENT_FOUND) console.log(`note: signin.mjs names no SILENT_MS; the dying and exiting listeners end at ${DYING_AT} and ${EXIT_AT} ms, inside a ${SILENT_MS} ms wait`);
-  else if (!control(`signin.mjs's SILENT_MS (${SILENT_MS} ms) is long enough to end the dying and exiting listeners inside it (at ${DYING_AT} and ${EXIT_AT} ms)`, SILENT_MS >= 3000, true)) return;
+  if (!SILENT_FOUND) console.log(`note: signin.mjs names no SILENT_MS; the dying listener dies at ${DYING_AT} ms and the exiting one ${EXIT_AFTER} ms after the probe, inside a ${SILENT_MS} ms wait`);
+  else if (!control(`signin.mjs's SILENT_MS (${SILENT_MS} ms) is long enough to end the dying and exiting listeners inside it (at ${DYING_AT} ms, and ${EXIT_AFTER} ms after the probe)`, SILENT_MS >= 3000, true)) return;
   // ── live: a reply envelope, so start refuses - an ERROR reply included, which is
   // what a driver whose page has closed answers `wait` with (driver.mjs, pg) ──
   for (const [name, reply] of [['live', '{"ok":true,"result":{"url":"about:blank"}}'], ['live-error-reply', '{"ok":false,"error":"no open page at index 0"}']]) {
@@ -242,17 +265,33 @@ async function main() {
     if (c) { c.kill('SIGKILL'); await exited(c); }
   }
 
-  // ── exiting: the socket file goes first, the process holding it after ──
-  {
-    const { rd, sock, fits } = runDir('exiting');
+  // ── exiting / lingering: the socket file goes first; the process holding it exits
+  // inside the wait, or outlives it ──
+  for (const [name, exitAfter] of [['exiting', EXIT_AFTER], ['lingering', null]]) {
+    const { rd, sock, fits } = runDir(name);
     const c = fits ? await listenChild(sock) : null;
-    if (c && control('exiting: a connect to it completes', await connects(sock), 'connect')) {
-      const gone = setTimeout(() => { try { rmSync(sock); } catch {} }, REMOVED_AT);
-      const ends = setTimeout(() => c.kill('SIGTERM'), EXIT_AT);
-      const r = await start(rd);
-      clearTimeout(gone); clearTimeout(ends);
-      removed('exiting', r, sock);
-      ok(`exiting: ...and only after the process holding it exited (${r.ms} ms; the file went at ${REMOVED_AT}, the process at ${EXIT_AT})`, r.ms >= EXIT_AT, true);
+    if (c && control(`${name}: a connect to it completes`, await connects(sock), 'connect')) {
+      await c.accepted(1);
+      let probedAt = null, exitedAt = null, ends;
+      const t0 = Date.now();
+      const run = start(rd);
+      // The probe is the client's first connection, the listener's second.
+      c.accepted(2).then(() => {
+        probedAt = Date.now() - t0;
+        try { rmSync(sock); } catch {}
+        if (exitAfter !== null) ends = setTimeout(() => { exitedAt = Date.now() - t0; c.kill('SIGTERM'); }, exitAfter);
+      });
+      const r = await run;
+      clearTimeout(ends);
+      control(`${name}: the listener accepted the probe's connection (at ${probedAt} ms), so the file went while start waited on it`, probedAt !== null, true);
+      if (exitAfter !== null) {
+        removed(name, r, sock);
+        ok(`${name}: ...and only after the process holding it exited (${r.ms} ms; the probe at ${probedAt}, the exit at ${exitedAt})`, exitedAt !== null && r.ms >= exitedAt, true);
+      } else {
+        const yes = r.status === 1 && SILENT.test(r.stderr);
+        ok(`${name}: start refuses, exit 1, ${SILENT}${yes ? '' : said(r)}`, yes, true);
+        ok(`${name}: ...and launches no driver, and makes no socket`, !/cannot read config/.test(r.stderr) && !existsSync(sock), true);
+      }
     }
     if (c) { c.kill('SIGKILL'); await exited(c); }
   }
