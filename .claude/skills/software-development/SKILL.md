@@ -30,6 +30,21 @@ section 1).
 - **Get the owner's explicit approval before changing stored data, a schema, a
   public interface or the development process.** A revert does not undo these;
   silence or a relayed "yes" is not approval.
+- **ML-related work is validated by the owner twice, and measured.** ML-related
+  means a model, an LLM prompt or response, an embedding or a computed score
+  (similarity, ranking, recommendation, taste, valuation) decides what a user
+  sees. Its failures are hard to observe from outside and expensive to retrofit
+  once computed over the whole user base.
+  - **Before any code:** the spec goes to the owner with every premise it rests
+    on verified against the source code and the tech spec, by file and line. A
+    design file's or a document's statement of how something works is not a
+    premise until the code confirms it; an unverified premise is labelled as one.
+  - **After the code:** an agent that did not build it reads the code and writes
+    a bullet-point summary of what it actually computes, as commented pseudocode
+    with file and line, and the owner validates that summary against the spec.
+  - **Automatically:** a quality benchmark with a named metric and threshold
+    runs on production-shaped data before and after the change, and its numbers
+    travel with the summary.
 - **Do the task you were given; when it grows, say so before acting.** Scope is
   chosen, not drifted into.
 - **Cut scope, never completeness.** A smaller change that is whole on every
