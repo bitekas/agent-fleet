@@ -30,15 +30,21 @@ section 1).
 - **Get the owner's explicit approval before changing stored data, a schema, a
   public interface or the development process.** A revert does not undo these;
   silence or a relayed "yes" is not approval.
+- **Every statement of how the code behaves is grounded in the code, by file and
+  line, or labelled unverified.** That covers a spec's premises, a brief, a review
+  finding, a report, a status line and an answer to a person. A design file, a doc
+  comment, a summary, a ticket, your own notes and memory say what someone
+  believed; only the code says what runs. Read the line before you state it; when
+  the read is too large to do now, say so and label the claim. A claim about what
+  a person sees is grounded in the screen code or a frame, never in a description
+  of it.
 - **ML-related work is validated by the owner twice, and measured.** ML-related
   means a model, an LLM prompt or response, an embedding or a computed score
   (similarity, ranking, recommendation, taste, valuation) decides what a user
   sees. Its failures are hard to observe from outside and expensive to retrofit
   once computed over the whole user base.
   - **Before any code:** the spec goes to the owner with every premise it rests
-    on verified against the source code and the tech spec, by file and line. A
-    design file's or a document's statement of how something works is not a
-    premise until the code confirms it; an unverified premise is labelled as one.
+    on grounded as above, against the source code and the tech spec.
   - **After the code:** an agent that did not build it reads the code and writes
     a bullet-point summary of what it actually computes, as commented pseudocode
     with file and line, and the owner validates that summary against the spec.
