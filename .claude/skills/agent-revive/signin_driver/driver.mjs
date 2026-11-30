@@ -462,7 +462,7 @@ async function handle(cmd) {
 if (existsSync(SOCK)) unlinkSync(SOCK);
 const server = net.createServer(sock => {
   // ⚠️ A CLIENT THAT GOES AWAY FIRST MUST NOT TAKE THE DRIVER WITH IT. One that closes
-  // with its reply still unread - a liveness probe that gave up at 2 s as the reply
+  // with its reply still unread - a liveness probe that gave up waiting as the reply
   // landed, an interrupted command - hands this socket ECONNRESET; unlistened, that is
   // an uncaught exception, and the handler above ends the driver, mid sign-in.
   // liveness.test.mjs pins this listener.

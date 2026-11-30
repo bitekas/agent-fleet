@@ -7,8 +7,9 @@
 // (signin.mjs, sockState): a live driver, which answered a probe, and it refuses
 // ("already listening"); a corpse, which nothing holds any more, and it unlinks the
 // file and starts; or something that holds the socket and does not answer, and it
-// waits for that to become a corpse, then refuses and leaves the socket in place.
-// Two facts make the third reading necessary:
+// keeps the probe's connection until the kernel drops it - the holder has exited -
+// and refuses ("does not answer"), leaving the socket in place, when that has not
+// happened within SILENT_MS. Two facts make the third reading necessary:
 //   - a completed connect is not an answer. The kernel completes a connect from a
 //     listening socket's backlog with no help from the process that owns it, and a
 //     SIGKILLed driver's socket keeps listening until the kernel closes the dead
@@ -18,8 +19,9 @@
 //     it was reaped were refused). Counting the connect refused a corpse.
 //   - no answer is not death. A live driver whose event loop is blocked - in its own
 //     exit cleanup after `quit`, tearing a share down - answers nothing for as long
-//     as that takes. Unlinking its socket starts a second driver into the run dir
-//     the first is about to wipe.
+//     as that takes. Unlinking its socket - or reading its socket file's removal by
+//     that cleanup as the end - starts a second driver into the run dir the first is
+//     still wiping.
 //
 // HOW: each case holds <run dir>/driver.sock with a listener of its own and runs the
 // real client, `start --config <a path that does not exist> --no-xvfb`. A start that
@@ -29,22 +31,27 @@
 // the same on Linux and macOS, with or without the driver's npm install. Every client
 // gets a HOME, a TMPDIR and a log of this run's own. The clients are spawned
 // ASYNCHRONOUSLY: two listeners live in this process, and a spawnSync would block the
-// event loop they answer on. About 20 s, most of it the two silent cases' wait.
+// event loop they answer on. About 15 s, most of it the waits of dying, exiting and silent.
 //
 // ── THE CASES ────────────────────────────────────────────────────────────────
 //   live     answers the probe with a reply envelope, once `ok: true` and once an
 //            error (a driver whose page has closed still answers). start REFUSES,
 //            "already listening". The command it was sent is recorded and must be
 //            exactly `wait` for 0 ms, which reads the page's URL and acts on nothing.
-//            (A `wait` with no `ms` waits 3 s, past the probe's 2 s bound.)
-//   dying    a SIGSTOPped listener, SIGKILLed DYING_AT ms after start was launched -
-//            after the probe has given up, inside the wait. The connect completes and
-//            no reply comes, then the files close: the SIGKILLed driver of share.test.mjs.
-//            start REMOVES the socket, and not before the listener died. Red on a probe
-//            that counts the connect, and on one that unlinks at the first silence.
-//   silent   a SIGSTOPped listener for the whole start: the driver blocked in its exit
-//            cleanup. start REFUSES, "does not answer", and leaves the socket. Red on
-//            a probe that unlinks at the first silence.
+//   dying    a SIGSTOPped listener, SIGKILLed DYING_AT ms after start was launched,
+//            inside its wait. The connect completes and no reply comes, then the files
+//            close: the SIGKILLed driver of share.test.mjs. start REMOVES the socket,
+//            and the socket is still in place at the kill. Red on a probe that counts
+//            the connect, and - while the client boots in under 1.5 s - on one that
+//            unlinks after 2 s of silence.
+//   exiting  a running listener that accepts and never answers; its socket FILE is
+//            removed at REMOVED_AT (the driver's cleanup wiping its run dir) and the
+//            process exits at EXIT_AT. start REMOVES - and finishes only after the
+//            exit, never on the vanished file alone. Red on a probe that reads a
+//            missing file as the end of the wait.
+//   silent   a SIGSTOPped listener for the whole start: a driver blocked in its exit
+//            cleanup, or wedged. start REFUSES, "does not answer", and leaves the
+//            socket. Red on a probe that unlinks at the first silence.
 //   garbage  answers with a line that is not a reply envelope. start REFUSES, "does not
 //            answer" - not "already listening": what answered is not a driver.
 //   nobody   a socket file no process listens on (a SIGKILLed listener, reaped).
@@ -62,8 +69,8 @@
 //     reply - a wrong op, a parse slip, a bound too short - passes `dying` and `nobody`
 //     while on a real host it unlinks a LIVE driver's socket. It is an assertion, not
 //     a control, because that probe is a real defect; read every REMOVES beside it.
-//   - dying, silent and garbage are each shown to COMPLETE A CONNECT before start
-//     runs, and the two stopped listeners to be stopped. Without that, "removed" is
+//   - dying, exiting, silent and garbage are each shown to COMPLETE A CONNECT before
+//     start runs, and the two stopped listeners to be stopped. Without that, "removed" is
 //     the plain ECONNREFUSED of `nobody` again and says nothing about the probe.
 //     `nobody` is shown to REFUSE a connect, so it is the case it claims to be.
 //   - "removed" is read as the client's "removing a stale socket" line AND the
@@ -94,14 +101,16 @@ import net from 'node:net';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SIGNIN = join(HERE, 'signin.mjs');
-// The dying listener is killed after the probe's 2 s bound and inside the wait that
-// follows it, signin.mjs's SILENT_MS - read from signin.mjs, not restated, so a change
-// to the wait moves the kill with it. A client that names no SILENT_MS (one from
-// before the wait) is measured against 5 s, and the run says so, so that it still
-// FAILS for what it does rather than reporting no verdict for what it lacks.
+// The dying listener is killed, and the exiting one exits, inside signin.mjs's
+// SILENT_MS wait - read from signin.mjs, not restated, so a change to the wait moves
+// them with it. A client that names no SILENT_MS (one from before the wait) is measured
+// against 5 s, and the run says so, so that it still FAILS for what it does rather than
+// reporting no verdict for what it lacks.
 const SILENT_FOUND = Number((readFileSync(SIGNIN, 'utf8').match(/^const SILENT_MS = (\d+);$/m) || [])[1]);
 const SILENT_MS = SILENT_FOUND || 5000;
-const DYING_AT = 2000 + Math.floor(SILENT_MS * 0.3);
+const DYING_AT = Math.round(SILENT_MS * 0.7);
+const REMOVED_AT = Math.round(SILENT_MS * 0.2);
+const EXIT_AT = Math.round(SILENT_MS * 0.8);
 
 let pass = 0, fail = 0;
 const inconclusive = [];
@@ -201,8 +210,8 @@ const LIVE = /already listening/;
 const SILENT = /does not answer/;
 
 async function main() {
-  if (!SILENT_FOUND) console.log(`note: signin.mjs names no SILENT_MS; the dying listener is killed at ${DYING_AT} ms, inside a ${SILENT_MS} ms wait`);
-  else if (!control(`signin.mjs's SILENT_MS (${SILENT_MS} ms) leaves room to kill the dying listener inside that wait (at ${DYING_AT} ms)`, SILENT_MS >= 1000, true)) return;
+  if (!SILENT_FOUND) console.log(`note: signin.mjs names no SILENT_MS; the dying and exiting listeners end at ${DYING_AT} and ${EXIT_AT} ms, inside a ${SILENT_MS} ms wait`);
+  else if (!control(`signin.mjs's SILENT_MS (${SILENT_MS} ms) is long enough to end the dying and exiting listeners inside it (at ${DYING_AT} and ${EXIT_AT} ms)`, SILENT_MS >= 3000, true)) return;
   // ── live: a reply envelope, so start refuses - an ERROR reply included, which is
   // what a driver whose page has closed answers `wait` with (driver.mjs, pg) ──
   for (const [name, reply] of [['live', '{"ok":true,"result":{"url":"about:blank"}}'], ['live-error-reply', '{"ok":false,"error":"no open page at index 0"}']]) {
@@ -213,7 +222,7 @@ async function main() {
     refused(name, await start(rd), sock, LIVE);
     let cmd = null;
     try { cmd = JSON.parse(lines[0]); } catch {}
-    ok(`${name}: the probe it sent is exactly one \`wait\` for 0 ms (reads a URL, acts on nothing, answers inside the 2 s bound)`,
+    ok(`${name}: the probe it sent is exactly one \`wait\` for 0 ms (reads a URL, acts on nothing, answers at once)`,
       lines.length === 1 && cmd?.op === 'wait' && cmd?.ms === 0 && Object.keys(cmd).sort().join(',') === 'ms,op', true);
     srv.close();
   }
@@ -223,11 +232,27 @@ async function main() {
     const { rd, sock, fits } = runDir('dying');
     const { c, ready } = fits ? await stoppedChild('dying', sock) : {};
     if (ready) {
-      const dies = setTimeout(() => c.kill('SIGKILL'), DYING_AT);
+      let atKill = null;
+      const dies = setTimeout(() => { atKill = existsSync(sock); c.kill('SIGKILL'); }, DYING_AT);
       const r = await start(rd);
       clearTimeout(dies);
       removed('dying', r, sock);
-      ok(`dying: ...and not before the listener died (${r.ms} ms after launch, the kill at ${DYING_AT} ms)`, r.ms >= DYING_AT, true);
+      ok(`dying: ...and the socket was still in place when its listener died at ${DYING_AT} ms (start unlinked nothing still held)${atKill === null ? ' - start had finished before the kill' : ''}`, atKill, true);
+    }
+    if (c) { c.kill('SIGKILL'); await exited(c); }
+  }
+
+  // ── exiting: the socket file goes first, the process holding it after ──
+  {
+    const { rd, sock, fits } = runDir('exiting');
+    const c = fits ? await listenChild(sock) : null;
+    if (c && control('exiting: a connect to it completes', await connects(sock), 'connect')) {
+      const gone = setTimeout(() => { try { rmSync(sock); } catch {} }, REMOVED_AT);
+      const ends = setTimeout(() => c.kill('SIGTERM'), EXIT_AT);
+      const r = await start(rd);
+      clearTimeout(gone); clearTimeout(ends);
+      removed('exiting', r, sock);
+      ok(`exiting: ...and only after the process holding it exited (${r.ms} ms; the file went at ${REMOVED_AT}, the process at ${EXIT_AT})`, r.ms >= EXIT_AT, true);
     }
     if (c) { c.kill('SIGKILL'); await exited(c); }
   }

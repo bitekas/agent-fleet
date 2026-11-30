@@ -193,76 +193,78 @@ function waitForSocket(sock, child, ms) {
 // The lines THIS launch wrote to the shared, append-only log.
 const logSince = (log, offset) => { try { return readFileSync(log).subarray(offset).toString('utf8').trim(); } catch { return ''; } };
 
-// Whether a driver ANSWERS on `sock`: it is sent `wait` for 0 ms and counts as alive
-// only when a reply envelope comes back within 2 s. An error reply counts - a driver
-// with no open page still answers. A socket FILE is not a living driver, and neither
-// is a completed connect: the kernel completes a connect from the listening socket's
-// backlog with no help from the process, and a SIGKILLed driver's socket keeps doing
-// so until the kernel has closed the dead process's files, after its cmdline is
-// already gone. liveness.test.mjs measures each case.
-// ⚠️ `wait` FOR 0 ms, NOT `pages`: `wait` is a timer inside the driver's own process,
-// it reads the page's URL and acts on nothing. `pages` asks every page for its title,
-// a round trip to that page's renderer, which a slow page holds up. A `wait` without
-// `ms` waits 3 s, past this bound.
-function sockAlive(sock) {
-  return send(sock, { op: 'wait', ms: 0 }, 2000).then(r => typeof r?.ok === 'boolean' && r.raw === undefined, () => false);
-}
+// The driver's reply line, parsed; a line that is not JSON comes back as { ok: false, raw }.
+const parseReply = line => { try { return JSON.parse(line); } catch { return { ok: false, error: 'unparseable reply', raw: line }; } };
+// A reply ENVELOPE, as the driver's replyLine writes it - ok true or false, never raw.
+const isReply = r => typeof r?.ok === 'boolean' && r.raw === undefined;
+// Calls f once, with the first whole line socket `s` receives.
+const onFirstLine = (s, f) => {
+  let buf = '', seen = false;
+  s.on('data', d => { if (seen) return; buf += d; const nl = buf.indexOf('\n'); if (nl >= 0) { seen = true; f(buf.slice(0, nl)); } });
+};
+// A connect that fails with one of these finds nothing holding the socket; any other
+// failure (a full backlog: EAGAIN on Linux; EMFILE, ENOBUFS) says nothing about it.
+const NOBODY = ['ECONNREFUSED', 'ENOENT'];
 
-// What holds `sock`, as one of THREE answers, never two: 'live' (a driver answered,
-// sockAlive), 'gone' (a connect is refused or finds no file: nothing holds it), or
-// 'silent' (connects still complete and nothing answers, for SILENT_MS more).
-// ⚠️ SILENT IS NOT GONE. No reply within 2 s is what a SIGKILLed driver gives before
-// the kernel closes its files - and also what a LIVE driver gives while its event loop
-// is blocked, as it is in its own exit cleanup after `quit` (a share's teardown runs
-// tailscale and waits on each kill: share.mjs, stopShare). Unlinking that driver's
-// socket and starting a second driver into its run dir, which the first is about to
-// wipe, strands both. So silence waits for the connect to be refused - a dead
-// process's files close within moments - and a socket still held after SILENT_MS is
-// left alone. A wrong `silent` costs a refusal and a retry; a wrong `gone` costs a
-// clobbered run dir.
+// What holds `sock`, as one of THREE answers, never two:
+//   'live'    a driver answered the probe - a reply envelope, an error reply included
+//             (a driver with no open page still answers);
+//   'gone'    nothing holds it: a connect is refused or finds no file;
+//   'silent'  something holds it and has not answered within SILENT_MS - or answered
+//             with something that is not a driver's reply.
+// The probe is `wait` for 0 ms. ⚠️ NOT `pages`: `wait` is a timer inside the driver's
+// own process, it reads the page's URL and acts on nothing; `pages` asks every page for
+// its title, a round trip to that page's renderer, which a slow page holds up.
+// ⚠️ A COMPLETED CONNECT IS NOT AN ANSWER, AND NO ANSWER IS NOT DEATH. The kernel
+// completes a connect from the listening socket's backlog with no help from the
+// process, and a SIGKILLed driver's socket keeps doing so until the kernel has closed
+// the dead process's files, after its cmdline is already gone. And a LIVE driver
+// answers nothing while its event loop is blocked, as it is in its own exit cleanup
+// after `quit` - a share's teardown runs tailscale and waits on each kill
+// (share.mjs, stopShare), and the run dir's removal can take seconds. Unlinking that
+// driver's socket starts a second driver into the run dir the first is still wiping.
+// So the probe's connection is KEPT and watched: the kernel drops it when the process
+// holding the socket exits (a queued connection is reset, an accepted one closed), and
+// only then does one more connect ask whether anything holds the socket. One
+// connection per call, not a poll: a held socket that never accepts keeps every
+// connection queued, and a full backlog on macOS answers ECONNREFUSED. A wrong `silent`
+// costs a refusal and a retry; a wrong `gone` costs a clobbered run dir.
+// liveness.test.mjs measures each case.
 const SILENT_MS = 5000;
-async function sockState(sock) {
-  if (await sockAlive(sock)) return 'live';
-  const held = () => new Promise(res => {
-    const c = net.createConnection(sock);
-    const t = setTimeout(() => { c.destroy(); res(true); }, 1000);
-    c.on('connect', () => { clearTimeout(t); c.end(); res(true); });
-    c.on('error', e => { clearTimeout(t); res(e.code === 'EAGAIN'); });
+function sockState(sock) {
+  return new Promise(res => {
+    const s = net.createConnection(sock);
+    let connected = false, done = false, dropped = false;
+    const finish = state => { if (done) return; done = true; clearTimeout(timer); if (!s.destroyed) s.end(); s.unref(); res(state); };
+    const timer = setTimeout(() => finish('silent'), SILENT_MS);
+    s.on('connect', () => { connected = true; s.write(JSON.stringify({ op: 'wait', ms: 0 }) + '\n'); });
+    onFirstLine(s, line => finish(isReply(parseReply(line)) ? 'live' : 'silent'));
+    const onDrop = e => {
+      if (done || dropped) return;
+      dropped = true;
+      if (!connected) return finish(e && !NOBODY.includes(e.code) ? 'silent' : 'gone');
+      const c = net.createConnection(sock);
+      c.on('connect', () => { c.end(); finish('silent'); });
+      c.on('error', e2 => finish(NOBODY.includes(e2.code) ? 'gone' : 'silent'));
+    };
+    s.on('error', onDrop);
+    s.on('close', () => onDrop(null));
   });
-  for (const end = Date.now() + SILENT_MS; await held(); await new Promise(r => setTimeout(r, 250))) {
-    if (Date.now() >= end) return 'silent';
-  }
-  return 'gone';
 }
 
-// One JSON command to a driver, one parsed reply back (a line that is not JSON comes
-// back as { ok: false, raw }). It REJECTS when the connection fails, when it closes
-// before a whole reply line has arrived (a driver that dies mid-command closes it with
-// no reply), and - given `ms` - when no reply has come within `ms`. With no `ms` it
-// waits as long as the command takes: a `goto` may take 45 s.
+// One JSON command to a driver, one parsed reply back. It REJECTS when the connection
+// fails, and when it closes before a whole reply line has arrived (a driver that dies
+// mid-command closes it with no reply); otherwise it waits as long as the command
+// takes - a `goto` may take 45 s.
 // ⚠️ IT HALF-CLOSES WITH end() AND KEEPS READING, NEVER destroy(): a client that
 // closes with a reply still unread in its socket hands the driver ECONNRESET.
-function send(sock, cmd, ms) {
+function send(sock, cmd) {
   return new Promise((res, rej) => {
     const s = net.createConnection(sock);
-    let buf = '', settled = false, timer;
-    const settle = (f, v) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (!s.destroyed) s.end();
-      f(v);
-    };
-    if (ms !== undefined) timer = setTimeout(() => { s.unref(); settle(rej, new Error(`no reply within ${ms} ms`)); }, ms);
+    let settled = false;
+    const settle = (f, v) => { if (settled) return; settled = true; if (!s.destroyed) s.end(); f(v); };
     s.on('connect', () => s.write(JSON.stringify(cmd) + '\n'));
-    s.on('data', d => {
-      buf += d;
-      if (settled || !buf.includes('\n')) return;
-      const line = buf.split('\n')[0];
-      let reply;
-      try { reply = JSON.parse(line); } catch { reply = { ok: false, error: 'unparseable reply', raw: line }; }
-      settle(res, reply);
-    });
+    onFirstLine(s, line => settle(res, parseReply(line)));
     s.on('error', e => settle(rej, e));
     s.on('close', () => settle(rej, new Error('the driver closed the connection without a reply')));
   });
@@ -280,7 +282,8 @@ if (op === 'start') {
   // ECONNREFUSED, so neither command worked and the remedy was in neither message -
   // and this lands AFTER `/login` has been typed into a live agent's pane, where only
   // a code finishes the revival. So probe it (sockState): a file nothing holds is a
-  // corpse and is removed - by the driver's own cleanup, too, while this waited.
+  // corpse and is removed - unless the driver's own cleanup removed it while this
+  // waited for that driver to exit.
   if (existsSync(SOCK)) {
     const state = await sockState(SOCK);
     if (state === 'live') die(`a driver is already listening on ${SOCK} - 'quit' it first, or pass a different --run-dir`, 1);
@@ -500,7 +503,7 @@ if (op === 'share' || op === 'unshare') {
   if (!(minutes > 0 && minutes <= 60)) die(`share: --minutes must be above 0 and at most 60, not ${flag('minutes') ?? sc.minutes}`, 2);
 
   // ── what is shared must be exactly this driver's one app window ──
-  if (!existsSync(SOCK) || !(await sockAlive(SOCK))) die(`share: no live driver on ${SOCK} - start one with --app-window first`, 1);
+  if (!existsSync(SOCK) || (await sockState(SOCK)) !== 'live') die(`share: no live driver on ${SOCK} - start one with --app-window first`, 1);
   const disp = readJson(join(runDir, DISPLAY_FILE));
   if (!disp?.app_window) die('share: refusing - this driver was not started with --app-window, so its window carries an address bar. quit it and start again with --app-window', 2);
   if (!disp.display || !disp.xauthority) die(`share: refusing - the driver recorded no DISPLAY and XAUTHORITY (${disp.display}, ${disp.xauthority})`, 2);
