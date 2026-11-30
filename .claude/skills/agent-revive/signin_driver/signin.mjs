@@ -193,30 +193,53 @@ function waitForSocket(sock, child, ms) {
 // The lines THIS launch wrote to the shared, append-only log.
 const logSince = (log, offset) => { try { return readFileSync(log).subarray(offset).toString('utf8').trim(); } catch { return ''; } };
 
-// Whether a driver answers on `sock` - a socket FILE is not a living driver.
+// Whether a driver ANSWERS on `sock`: it is sent `wait` for 0 ms and counts as alive
+// only when a reply envelope comes back within 2 s. An error reply counts - a driver
+// with no open page still answers. A socket FILE is not a living driver, and neither
+// is a completed connect: the kernel completes a connect from the listening socket's
+// backlog with no help from the process, and a SIGKILLed driver's socket keeps doing
+// so until the kernel has closed the dead process's files, after its cmdline is
+// already gone. Counting the connect made `start` refuse ("already listening") on a
+// corpse. liveness.test.mjs measures each case.
+// ⚠️ `wait` FOR 0 ms, NOT `pages`: `wait` is a timer inside the driver's own process,
+// it reads the page's URL and acts on nothing. `pages` asks every page for its title,
+// a round trip to that page's renderer, so a page slow to answer would make a LIVE
+// driver read as dead - and `start` then unlinks its socket and launches a second
+// driver into its run dir. A `wait` without `ms` waits 3 s, past this bound.
 function sockAlive(sock) {
-  return new Promise(res => {
-    const probe = net.createConnection(sock);
-    probe.on('connect', () => { probe.end(); res(true); });
-    probe.on('error', () => res(false));
-    setTimeout(() => { try { probe.destroy(); } catch {} res(false); }, 2000);
-  });
+  return send(sock, { op: 'wait', ms: 0 }, 2000).then(r => typeof r?.ok === 'boolean' && r.raw === undefined, () => false);
 }
 
-// One JSON command to a driver, one parsed reply back.
-function send(sock, cmd) {
+// One JSON command to a driver, one parsed reply back (a line that is not JSON comes
+// back as { ok: false, raw }). It REJECTS when the connection fails, when it closes
+// before a whole reply line has arrived (a driver that dies mid-command closes it with
+// no reply), and - given `ms` - when no reply has come within `ms`. With no `ms` it
+// waits as long as the command takes: a `goto` may take 45 s.
+// ⚠️ IT HALF-CLOSES WITH end() AND KEEPS READING, NEVER destroy(): a client that
+// closes with a reply still unread in its socket hands the driver ECONNRESET.
+function send(sock, cmd, ms) {
   return new Promise((res, rej) => {
     const s = net.createConnection(sock);
-    let buf = '';
+    let buf = '', settled = false, timer;
+    const settle = (f, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!s.destroyed) s.end();
+      f(v);
+    };
+    if (ms !== undefined) timer = setTimeout(() => { s.unref(); settle(rej, new Error(`no reply within ${ms} ms`)); }, ms);
     s.on('connect', () => s.write(JSON.stringify(cmd) + '\n'));
     s.on('data', d => {
       buf += d;
-      if (!buf.includes('\n')) return;
-      s.end();
+      if (settled || !buf.includes('\n')) return;
       const line = buf.split('\n')[0];
-      try { res(JSON.parse(line)); } catch { res({ ok: false, error: 'unparseable reply', raw: line }); }
+      let reply;
+      try { reply = JSON.parse(line); } catch { reply = { ok: false, error: 'unparseable reply', raw: line }; }
+      settle(res, reply);
     });
-    s.on('error', rej);
+    s.on('error', e => settle(rej, e));
+    s.on('close', () => settle(rej, new Error('the driver closed the connection without a reply')));
   });
 }
 

@@ -611,10 +611,14 @@ async function halfB(browsers) {
   const drv = driverNode(rb);
   control('the driver process is found', !!drv, true);
   try { process.kill(drv, 'SIGKILL'); } catch {}
-  await until(() => !alive(drv), 10000);
+  // REAPED, NOT AN EMPTY cmdline (`alive`): the kernel empties /proc/<pid>/cmdline as
+  // it tears down the dead process's memory, BEFORE it closes its files, so for a while
+  // after that its driver.sock still completes a connect. /proc/<pid> goes only once the
+  // process is reaped, every file closed (liveness.test.mjs).
+  control('the SIGKILLed driver is reaped', await until(() => !existsSync(`/proc/${drv}`), 10000), true);
   control('after a SIGKILL the share outlives its driver (so the next check means something)', alive(st?.pids?.websockify) && funnel()['10000'] !== undefined, true);
   s = await run('shrt-b', rb, ['start', '--app-window']);
-  ok('the next start on that run dir: exit 0', s.status, 0);
+  ok(`the next start on that run dir: exit 0${s.status === 0 ? '' : ` - start said: ${JSON.stringify(s.stderr.trim().slice(0, 400))}`}`, s.status, 0);
   await allGone('next start after a SIGKILL', st, rb);
   await run('shrt-b', rb, ['quit']);
   await until(() => !existsSync(rb), 20000);

@@ -157,6 +157,8 @@ keeps it from 0 whatever the record says.
 ```
 bash tmux_triage.test.sh
 node signin_driver/redaction.test.mjs
+node signin_driver/log.test.mjs
+node signin_driver/liveness.test.mjs
 node signin_driver/profiles.test.mjs        # needs the driver install from step 2b
 node signin_driver/share.test.mjs           # needs 2b and 2c; makes nothing public
 ```
