@@ -844,6 +844,15 @@ every time - an HTTP 200 carries `{"ok":false}` failures.
   every agent a plain reply reaches and is claimed by the same key.
 - A top-level post omits `thread_ts` entirely.
 
+**When a blocker is released, reply in the thread or threads where it was
+raised.** A blocker is released when the person answers, approves or delivers
+what the work waited on: the moment its blockers row leaves the table as
+resolved (`/agent` section 6). Even when the release arrived in a DM or another
+thread, the reply goes to the thread of the question and, when it is a
+different one, the thread of the request it held up, and says it is released
+and what happens next. A reader of the thread otherwise sees the open question
+and never its answer.
+
 **Message-targeting trap:** before
 ANY `chat.postMessage` carrying a `thread_ts`, verify the channel id is the one
 that thread actually lives in. **Slack does NOT reject a foreign or nonexistent

@@ -381,7 +381,8 @@ an address on the install's default transport.
 
 ### A row leaves the table three ways, and every one of them is a removal
 
-- **Resolved.** You have the answer. Remove the row.
+- **Resolved.** You have the answer. Remove the row, and say so in the thread
+  or threads it was raised in (`/slack-communication`, *Reply in thread*).
 - **Irrelevant.** The thing it would have unblocked is gone. Remove the row.
 - **Stale.** Remove the row **and tell the person**, in these words:
   `I will not ask you about <X> because it is not relevant anymore.` Saying so
