@@ -170,6 +170,13 @@ section 1).
   could not establish.** Name the tests you ran, never "tests pass"; state only
   numbers you produced; say the smaller true thing in place of the larger
   unproven one.
+- **A cost estimate gives two figures, today's first:**
+  `$100.00/mo current ($20,000.00/mo target)`. The current figure is priced
+  from the load measured now, with its source named; the target figure from
+  the load the install says it is built for. Either alone misleads: a
+  target-scale ceiling read as a bill sinks a cheap change, and today's bill
+  read alone hides what scale will cost. Where the install states no target
+  load, say so in place of the second figure.
 - **A correction reaches every copy of the wrong version, and the retraction
   stays visible.** A fix in prose loses to a stale table row, and a quietly
   deleted claim is re-opened by the next reader.
