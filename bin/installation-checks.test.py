@@ -39,7 +39,7 @@ they reach their library leg. UNREACHED lists the checks that cannot reach
 fleetlib hermetically, each with its reason; an entry for a check that does
 reach it is itself a failure, so the list cannot go stale silently.
 
-The positive control, the reason a PASS means anything. Before judging the real
+The negative control, the reason a PASS means anything. Before judging the real
 tree, the same discover/run/judge path runs over a temporary skills tree of
 planted checks: one per fault class (a Python traceback, a Node crash, a bash
 unbound variable, a swallowed fleetlib ImportError, an undocumented exit code,
@@ -224,7 +224,7 @@ def control():
 def main():
     why = control()
     if why:
-        print(f"NO VERDICT: the positive control did not fire as planted: {why}")
+        print(f"NO VERDICT: the negative control did not fire as planted: {why}")
         return 3
     print(f"control: {len(PLANTED) - 1} planted faulty checks each reported with exactly "
           f"their own rule; the decoy passed")

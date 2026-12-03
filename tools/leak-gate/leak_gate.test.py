@@ -12,11 +12,11 @@ variable, a fixture HOME, a fixture global git config, and a host config path
 that does not exist unless the case creates one. Nothing here reads this
 machine's real host config, install manifest or deny list.
 
-THE SHAPE OF EVERY POSITIVE CONTROL: the bad input is shown RED (the finding
-named, exit 1) AND the fixed input GREEN (exit 0) through the same scope, and
-every output is checked for the deny value. A control that only showed red
-could be a gate that refuses everything; one that only showed green could be a
-gate that checks nothing.
+THE SHAPE OF EVERY CONTROL: the bad input is shown RED (the negative control:
+the finding named, exit 1) AND the fixed input GREEN (exit 0) through the same
+scope, and every output is checked for the deny value. A control that only
+showed red could be a gate that refuses everything; one that only showed green
+could be a gate that checks nothing.
 
 WHAT EACH GROUP PROVES, and what breaks if it is deleted:
   * DenyScopes - a synthetic deny entry is caught through --staged, --range

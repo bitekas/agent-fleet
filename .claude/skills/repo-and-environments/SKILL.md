@@ -1233,7 +1233,7 @@ absent, and that `build` never resets; what a push actually fires, in both
 directions, including version-file-alone means **no build**; and the handoff
 above, with each workflow-file assertion re-run against a mutated copy so **a
 grep that stopped matching cannot pass as an all-clear**, plus a replay of whole
-release cycles whose **positive control** is that deleting the handoff
+release cycles whose **negative control** is that deleting the handoff
 reproduces the outage. `CONTEXT.md` section 0 names the files.
 
 **WARNING:** where they run in the install's scheduled gate rather than on push

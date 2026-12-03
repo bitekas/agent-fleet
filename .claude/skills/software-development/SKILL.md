@@ -138,7 +138,7 @@ section 1).
 - **Two checks with a shared blind region are one check.** Their agreement says
   nothing about what neither can see.
 - **When a check disagrees with the artifact, suspect the check first.** Settle
-  it with a positive control: the same instrument on a case known to be bad.
+  it with a negative control: the same instrument on a case known to be bad.
 - **A blocker is verified as hard as a pass.** A false blocker is the costlier
   mistake: a check that wrongly says "this does not match" or "this cannot be
   done" stops work that was fine, and looks responsible while doing it. Before

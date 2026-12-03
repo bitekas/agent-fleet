@@ -49,9 +49,11 @@ the broken copies below are matched against.
                every other local address the test can reach (127.0.0.2 and a
                non-loopback interface address).
 
-POSITIVE CONTROLS - DO NOT REMOVE. A check whose instrument cannot see the
+INSTRUMENT CONTROLS - DO NOT REMOVE. A check whose instrument cannot see the
 defect reports a clean result for the wrong reason, so each instrument is first
-shown to see something known to be there. If a control does not fire, the check
+shown to see something known to be there: a planted defect for the first three
+(negative controls, cases known to be bad) and a known-good answer for the last
+two (positive controls). If a control does not fire, the check
 reports `<tag>: NO VERDICT`, which fails the run and never counts as a pass:
   * the leak search finds the value in the file it was written to, and in its
     own form encoding, before its silence about stdout, stderr and other files

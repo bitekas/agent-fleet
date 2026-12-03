@@ -706,7 +706,7 @@ have not read the mechanism, say so in words that survive one relay.
     satisfied by a dead pipe, and the dead-pipe reading is indistinguishable from
     the healthy one. **The inverse retires live hypotheses on evidence that never
     existed**: a post-fix search that is **empty by construction** must not be
-    read as eliminating a cause. Where no positive control on the same instrument
+    read as eliminating a cause. Where no negative control on the same instrument
     is possible, look on a **different** instrument.
 
 ## Install

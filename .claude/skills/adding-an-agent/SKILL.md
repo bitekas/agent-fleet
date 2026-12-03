@@ -266,7 +266,7 @@ choice: A, unless the person needs Remote Control or bills by API key.
    command grep -nE '<[A-Za-z][A-Za-z0-9-]*>' .claude/agents/<agent-name>.md                                               # must print NOTHING
    ```
 
-   The first line is the positive control: the template is a file known to
+   The first line is the negative control: the template is a file known to
    contain placeholders, so a pattern that finds none there is blind, and its
    silence on the charter would mean nothing. **If the first line prints nothing,
    issue no verdict**: read the template's header for the placeholder form it
@@ -1114,7 +1114,7 @@ One message to the person (`/talking-to-humans`), covering:
 
 ## 8. Done means
 
-- the charter's placeholder check printed nothing, after its positive control
+- the charter's placeholder check printed nothing, after its negative control
   printed lines; the agent unit's check the same;
 - no secret was printed, and each secret file on the target is mode 600;
 - with Slack, `granted --tier <tier>` exits 0;

@@ -5,7 +5,7 @@
 # Usage: bash tests/gates/run.sh        (CI's gates job runs it)
 #
 # With no gate file present it prints "no gates defined" and exits 0: the gate
-# set is empty, so there is nothing to fail. Each gate carries its own positive
+# set is empty, so there is nothing to fail. Each gate carries its own negative
 # control, so a gate that cannot go red is that gate's defect, not this
 # runner's.
 set -uo pipefail

@@ -99,7 +99,7 @@ fixtures/ (fixtures are captured data, not prose).
 Every gate reads tracked files only (git ls-files), with their working-tree
 content. An untracked file is invisible: the gates judge committed trees.
 
-The positive control, the reason a PASS means anything. Before judging the real
+The negative control, the reason a PASS means anything. Before judging the real
 tree, each gate copies every tracked file into a fresh temporary repository,
 injects faults (and decoys that must NOT be reported), and runs the SAME check
 over the copy: the same git ls-files, the same file selection, the same
@@ -1575,13 +1575,13 @@ def run(name):
                if not any(f.startswith(p + ":") and why in f for f in got)]
     false_red = [f for f in got if any(d in f for d in decoys)]
     if missing or false_red:
-        print(f"NO VERDICT ({name}): the positive control did not discriminate, so a PASS here would mean nothing.")
+        print(f"NO VERDICT ({name}): the negative control did not discriminate, so a PASS here would mean nothing.")
         for p, why in missing:
             print(f"  planted fault not reported: {p} ({why})")
         for f in false_red:
             print(f"  decoy reported: {f}")
         return 3
-    print(f"{name}: positive control fired ({len(expected)} planted fault(s) reported by path and reason, "
+    print(f"{name}: negative control fired ({len(expected)} planted fault(s) reported by path and reason, "
           f"decoys passed)")
     findings = check(ROOT)
     for f in findings:
