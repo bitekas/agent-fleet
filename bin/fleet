@@ -25,8 +25,9 @@ refused, and then NOTHING CHANGED; 3 environment fault. A mutating subcommand
 prints one line per thing it changed, or `nothing changed`; a repeat is a
 success, so install, link, unlink, pin-daemons and upgrade are safe to run twice.
 `attach` exits 2 when it lists the live sessions instead (no agent, or one this
-host does not have) or has no terminal to attach, and 1 when the agent's
-session is not running; once it attaches it IS tmux, and the exit code is tmux's.
+host does not have) or refuses to attach (no terminal, or run from inside the
+agent's own tmux server), and 1 when the agent's session is not running; once it
+attaches it IS tmux, and the exit code is tmux's.
 
 A FLEET TREE is a directory holding both bin/fleet and lib/fleetlib/: the host
 checkout (host.json `fleet_checkout`), or any clone or worktree. A link is the
@@ -229,16 +230,18 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     TMUX_TMPDIR (measured on tmux 3.6: `tmux attach` with $TMUX kept and
     TMUX_TMPDIR set attached to the server $TMUX named); -S outranks both, so
     the query and the attach reach the agent's server from inside any other
-    tmux. $TMUX is kept, not dropped, because it is what tmux's own nesting
-    guard reads: from a pane of the agent's own server, the attach would show
-    the session inside itself, and tmux refuses that only while $TMUX is set
-    (measured on tmux 3.6: refused with it, nested without it).
+    tmux. From a pane of the agent's OWN server the attach would show the
+    session inside itself, so attach refuses (exit 2) when $TMUX names the
+    socket it would attach to, before printing a word; $TMUX is kept, not
+    dropped, because tmux's own nesting guard reads it, the backstop behind
+    that check (measured on tmux 3.6: refused with it, nested without it).
 
-  * ATTACH STARTS, STOPS AND RESTARTS NOTHING, AND NEEDS A TERMINAL. It reads
-    the service managers (`show`/`print`) and asks tmux which sessions it has.
-    Without a terminal on stdin and stdout it refuses (exit 2) before the
-    attach, rather than leave tmux's own `not a terminal` as an exit 1 that
-    reads like a stopped session. It then replaces itself with `tmux attach`
+  * ATTACH STARTS, STOPS AND RESTARTS NOTHING, AND NEEDS A TERMINAL ON STDIN.
+    It reads the service managers (`show`/`print`) and asks tmux which sessions
+    it has. Without a terminal on stdin, the one tmux attaches (stdout may be
+    redirected: measured on tmux 3.6), it refuses (exit 2) before the attach,
+    rather than leave tmux's own `not a terminal` as an exit 1 that reads like
+    a stopped session. It then replaces itself with `tmux attach`
     (exec), so no fleet process sits between the terminal and tmux, and the
     exit code is tmux's. --read-only is `attach -r`: the keys a person types are
     not sent to the agent's prompt. Like any tmux client, an attached terminal,
@@ -1737,10 +1740,14 @@ def cmd_attach(a):
     if live is None:
         print(f"fleet attach: {agent}'s session is not running: {not_running(agent, socks)}", file=sys.stderr)
         return DRIFT
-    if not (os.isatty(0) and os.isatty(1)):
-        refuse("attaching needs a terminal on stdin and stdout, and this has none; run it in one "
-               "(`fleet attach` with no agent lists the live sessions without one)")
     _, sock, _ = live
+    inside = os.environ.get("TMUX", "").split(",")[0]
+    if inside and os.path.realpath(inside) == os.path.realpath(sock):
+        refuse(f"this terminal is inside {agent}'s own tmux server ($TMUX names {sock}), so the attach "
+               f"would show {agent}'s session inside itself; run it from a terminal outside that server")
+    if not os.isatty(0):
+        refuse("attaching needs a terminal on stdin, and this has none; run it in one "
+               "(`fleet attach` with no agent lists the live sessions without one)")
     session = services.tmux_session(agent)
     detach = "detach with the tmux prefix then d (Ctrl-b d by default"
     detach += ("; you are inside tmux, so press it twice if both use the same prefix: Ctrl-b Ctrl-b d)"
@@ -2534,7 +2541,8 @@ def parser():
                                    "--read-only what you type goes into the agent's prompt; read-only or not, "
                                    "the agent's window takes your terminal's size, as with any tmux client. "
                                    "Exit 2 lists the agents with a live session (no agent, or one this host "
-                                   "does not have), or refuses without a terminal; exit 1 when the agent's "
+                                   "does not have), or refuses with no terminal or from inside the agent's own "
+                                   "tmux server; exit 1 when the agent's "
                                    "session is not running, naming its unit; once attached the exit code is "
                                    "tmux's. Never starts, stops or restarts anything.")
     p.add_argument("agent", nargs="?", help="the agent's name: its home under the agents root")

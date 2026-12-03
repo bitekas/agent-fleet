@@ -1919,14 +1919,15 @@ def attach_world():
     return w
 
 
-def on_tty(w, *args, argv=None, timeout=60, **extra):
+def on_tty(w, *args, argv=None, timeout=60, stdin_tty=True, stdout_tty=True, **extra):
     """Run `fleet <args>` (or `argv`) with stdin and stdout on a pseudo-terminal and
     stderr on a pipe, as a person's terminal runs it: attach refuses without one.
-    The slave end stays open until the end (see ask())."""
+    stdin_tty=False puts stdin on /dev/null, stdout_tty=False puts stdout on a pipe
+    (read after the exit). The slave end stays open until the end (see ask())."""
     master, slave = pty.openpty()
     cmd = argv or [PY, str(w.fleet / "bin" / "fleet"), *map(str, args)]
-    p = subprocess.Popen(cmd, cwd=w.root, env=w.env(**extra), stdin=slave, stdout=slave,
-                         stderr=subprocess.PIPE, close_fds=True)
+    p = subprocess.Popen(cmd, cwd=w.root, env=w.env(**extra), stdin=slave if stdin_tty else subprocess.DEVNULL,
+                         stdout=slave if stdout_tty else subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True)
     out, deadline = b"", time.monotonic() + timeout
     try:
         while True:
@@ -1939,10 +1940,14 @@ def on_tty(w, *args, argv=None, timeout=60, **extra):
             elif p.poll() is not None:
                 break
         err = p.stderr.read().decode()
+        if not stdout_tty:
+            out = p.stdout.read()
     finally:
         os.close(master)
         os.close(slave)
         p.stderr.close()
+        if p.stdout:
+            p.stdout.close()
     return subprocess.CompletedProcess(cmd, p.returncode, out.decode(errors="replace").replace("\r\n", "\n"), err)
 
 
@@ -1966,19 +1971,22 @@ def attach_execs_tmux_attach_on_the_units_own_socket_and_keeps_tmux_for_its_guar
     calls, att = w.calls("tmux"), attaches(w)
     assert [c["argv"] for c in att] == [["-S", socket_of(w.ada_dir), "attach", "-t", f"={w.session}"]], calls
     assert len(calls) > 1 and {c["socket"] for c in calls} == {socket_of(w.ada_dir)}, f"a call left ada's socket: {calls}"
+    assert att[0]["TMUX"] == f"{decoy},4242,0", "$TMUX is kept for tmux's own nesting guard"
     assert att[0]["ppid"] == os.getpid(), "fleet waited on tmux instead of becoming it (exec)"
     lines = r.stdout.splitlines()
     assert len(lines) == 1 and "detach with the tmux prefix then d" in lines[0] and "Ctrl-b Ctrl-b d" in lines[0] \
         and "goes into ada's prompt" in lines[0], r.stdout
     asked = [[a for a in c["argv"] if a != "--user"][:1] for c in w.calls("systemctl")]
     assert asked and all(a == ["show"] for a in asked), f"attach only reads the service managers: {asked}"
-    # $TMUX KEPT: from a pane of ada's OWN server the attach would show ada inside
-    # itself, and tmux refuses that only while $TMUX is set. The fake refuses as tmux
-    # does, so a subject that dropped $TMUX attaches here and exits 0.
+    # From a pane of ada's OWN server the attach would show ada inside itself: refused
+    # (exit 2, never tmux's exit 1, which reads as "not running") before any attach.
+    # The fake refuses such an attach as tmux does, so a subject without the check
+    # exits 1 here.
     n = len(w.calls("tmux"))
     r = on_tty(w, "attach", "ada", TMUX=f"{socket_of(w.ada_dir)},4242,0")
-    ok(r, 1)
-    assert "sessions should be nested with care" in r.stderr and len(attaches(w, n)) == 1, r.stderr
+    ok(r, 2)
+    assert f"inside ada's own tmux server" in r.stderr and not attaches(w, n) and "attaching" not in r.stdout, \
+        f"{r.stdout}{r.stderr}"
     # --read-only, and -r (tmux's own flag): the same session, and no key is sent.
     for flag in ("--read-only", "-r"):
         n = len(w.calls("tmux"))
@@ -1991,11 +1999,16 @@ def attach_execs_tmux_attach_on_the_units_own_socket_and_keeps_tmux_for_its_guar
     # Once attached, fleet IS tmux: tmux's exit code is the command's.
     r = on_tty(w, "attach", "ada", FAKE_TMUX_ATTACH_EXIT=5)
     assert r.returncode == 5, f"exit {r.returncode}\n{r.stdout}{r.stderr}"
-    # No terminal: refused before tmux is asked to attach, never tmux's own exit 1.
+    # No terminal on stdin, the one tmux attaches: refused before tmux is asked to
+    # attach, never tmux's own exit 1. Stdout is not tmux's to need: redirected, it
+    # still attaches. Each half is run alone, so a check of the other half reds.
     n = len(w.calls("tmux"))
-    r = w.fleet_cmd("attach", "ada")
+    r = on_tty(w, "attach", "ada", stdin_tty=False)
     ok(r, 2)
-    assert "needs a terminal" in r.stderr and not attaches(w, n) and "attaching" not in r.stdout, r.stderr
+    assert "needs a terminal on stdin" in r.stderr and not attaches(w, n) and "attaching" not in r.stdout, r.stderr
+    r = on_tty(w, "attach", "ada", stdout_tty=False)
+    ok(r)
+    assert len(attaches(w, n)) == 1 and "attaching to ada" in r.stdout, f"{attaches(w, n)} {r.stdout}{r.stderr}"
     # The unit's OWN directory, never the naming convention's: moved off it, followed.
     elsewhere = str(w.root / "sockets-ada")
     w.answers["system:" + AGENT_SHOW]["Environment"] = f"TMUX_TMPDIR={elsewhere}"
