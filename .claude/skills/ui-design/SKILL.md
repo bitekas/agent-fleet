@@ -85,8 +85,11 @@ the **code-change authorizer** on building it.
 - **A number is used once.** A deletion, a rename and a deprecation each spend
   it for good, and its row stays, marked retired with its old purpose. A reused
   number is two screens under one name, and nothing detects it.
-- **Only screens get numbers; a state or variant takes a suffix.** A suffix
-  spends nothing and is reversible. A reserved, unbuilt screen keeps its number.
+- **A state of a screen uses its screen's number; a state that looks quite
+  different to a person may take a new number, and numbers need not run in
+  order.** A number names what a person recognises as one screen, and it is
+  issued when it is needed, not where it would sort. A reserved, unbuilt
+  screen keeps its number.
 - **Numbers agree across the code, the registry and the design file, and when
   they disagree the order is: code, registry, implemented page, approved page.**
   A lower rank is the drift: never change the code side to match the design.
