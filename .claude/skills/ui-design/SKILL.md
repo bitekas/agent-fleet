@@ -172,8 +172,8 @@ the **code-change authorizer** on building it.
   done, at a fixed, named set of viewports, each captioned.** A closed set lets
   packs taken months apart be compared. Confirm the change is in the shot:
   settled, loaded, not cut off.
-- **Before a tester sees a build, someone who did not build it sweeps every
-  changed screen:** both platforms, the smallest and largest viewport, the base
+- **Before a tester sees a build, the agents sweep every changed screen, the
+  builder included:** both platforms, the smallest and largest viewport, the base
   language, the longest text, the longest unbreakable word, a non-Latin script.
   The tester's look should have nothing to report.
 
