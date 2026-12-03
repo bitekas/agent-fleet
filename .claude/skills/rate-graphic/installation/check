@@ -39,7 +39,7 @@ would make every other machine read as "installed and current".
     somewhere else (the main checkout when this is a worktree, the skill
     directory): rate.mjs looks in exactly one place, and a check that finds a
     key rate.mjs cannot find reports a working install that does not work - a
-    false green, which is the one outcome worse than no check.
+    false green, an outcome worse than no check.
 
 (2) THE SECRET-READ LEG IS OPT-IN, AND ITS DEFAULT IS "NOT MEASURED", NOT
     "PASSED". Read access to the secret is granted in a cloud console, has no

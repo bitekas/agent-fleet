@@ -40,8 +40,10 @@ exists for: that is NO VERDICT, never a pass. The parser must also find the
 rules numbered 1 to N in order (N >= 5) with rule 1 opening on "One question at
 a time"; a SKILL.md it cannot parse is NO VERDICT too (the subject was not
 reached), never "no findings". A finding on the real SKILL.md is a FAIL without
-the control: the mutants are cut from the very phrases a finding says are
-missing, and a false red is the visible kind.
+the control, because the mutants are cut from the very phrases a finding says
+are missing and cannot be built from a text that lacks them. So a red here is
+not yet verified as hard as a pass: before reporting it as a blocker, confirm
+the phrase is really absent from rule 1 by reading it.
 
 Outcomes: exit 0 PASS; 1 FAIL, every finding printed; 3 NO VERDICT (the parser
 did not reach the rules, or a control mutant came back clean). Nothing outside a

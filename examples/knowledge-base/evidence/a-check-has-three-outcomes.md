@@ -6,8 +6,8 @@ topic: evidence
 ---
 
 **PASS / FAIL / NO VERDICT.** A check that cannot reach its subject must report
-that it does not know, because the verdict it would otherwise manufacture is
-always the comfortable one. Pass-or-fail is the wrong shape for any check that
+that it does not know, because any verdict it manufactured instead, pass or
+fail, is one nobody measured. Pass-or-fail is the wrong shape for any check that
 can die before it reaches its subject: not a git repository, a commit missing
 from a shallow clone, a comparison ref that does not exist, a dependency the
 standard install does not cover.
