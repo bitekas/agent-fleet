@@ -29,7 +29,10 @@ section 1).
 
 - **Get the owner's explicit approval before changing stored data, a schema, a
   public interface or the development process.** A revert does not undo these;
-  silence or a relayed "yes" is not approval.
+  silence or a relayed "yes" is not approval. One exception: an orchestrating
+  agent may edit its own charter and its subagents' charters without prior
+  approval, and surfaces every such change to the owner afterwards, in the
+  same turn: the file, the exact change and the friction behind it.
 - **Every statement of how the code behaves is grounded in the code, by file and
   line, or labelled unverified.** That covers a spec's premises, a brief, a review
   finding, a report, a status line and an answer to a person. A design file, a doc
