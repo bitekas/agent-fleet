@@ -136,6 +136,7 @@ def fixture(name):
 PASS = fixture("pass.md")
 CL = "docs/checklists/example-feature.md"
 CHAT = "https://chat.example.com/feature-thread/m/"
+C1_EMPTY = "| Screen | Asked | Status | Evidence |\n|---|---|---|---|\n"
 
 
 def run(args, runner="Rex", cwd=None, script=SCRIPT, config=CONFIG, context_root=FIXTURE_INSTALL):
@@ -209,8 +210,7 @@ refused("an empty Evidence cell is refused",
 refused("an empty Plan item is refused",
         mutate("| T2 | DONE |", "|  | DONE |"), "empty Plan item", "[14 - item]")
 refused("an all-empty row is refused",
-        mutate("| 12 - sort sheet, empty state | Dana | NO DESIGN | %s1000000000000003 |" % CHAT,
-               "|  |  |  |  |"), "empty row in 1c", "|  |  |  |  |")
+        mutate(C1_EMPTY, C1_EMPTY + "|  |  |  |  |\n"), "empty row in 1c", "|  |  |  |  |")
 
 # === 4. Evidence must be a path or a URL, and a path must open.
 refused("evidence with no path or URL is refused",
@@ -249,6 +249,21 @@ refused("INCONCLUSIVE without a waiver is refused",
 refused("FAIL is refused",
         mutate("| PASS | `ABS_EVIDENCE` |", "| FAIL | `ABS_EVIDENCE` |"),
         "fix the screen and re-run", "| FAIL |")
+C1_ROW = "| 12 - sort sheet, empty state | Dana | NO DESIGN | %s1000000000000003 |\n" % CHAT
+V4_PASS = ("| 12 - sort sheet, empty state | [12 - sort sheet, empty](https://design.example.com/file/example?node=15) "
+           "| PASS | %s1000000000000003 |" % CHAT)
+V4_ROW = "| 12 - sort sheet, empty state | none | NO DESIGN | %s1000000000000003 |" % CHAT
+refused("NO DESIGN in 1c blocks until the frame is drawn, approved and frozen",
+        mutate(C1_EMPTY, C1_EMPTY + C1_ROW),
+        "Status `NO DESIGN`: a screen or state with no frame blocks the hand-off", "| Dana | NO DESIGN |")
+refused("NO DESIGN in 4 blocks until the frame is drawn, approved and measured",
+        mutate(V4_PASS, V4_ROW),
+        "Verdict `NO DESIGN`: a state with no frame blocks the hand-off", "| none | NO DESIGN |")
+rc, out = run_one(mutate(V4_PASS, V4_ROW, mutate(C1_EMPTY, C1_EMPTY + C1_ROW)))
+found = [l for l in out.splitlines() if l.startswith(_tmp) and ": " in l]
+check("a checklist that passed with NO DESIGN rows in 1c and 4 now fails with exactly those two findings",
+      rc == 1 and len(found) == 2 and all("NO DESIGN" in l and "blocks the hand-off" in l for l in found)
+      and "FINDINGS" in out and "PASS " not in out, out)
 refused("WAIVED by a name off the allow-list is refused",
         mutate("WAIVED by Olive", "WAIVED by Mallory"),
         "waived by `Mallory`, who is not on the waiver allow-list (Olive, Tess, Dana)",
@@ -567,7 +582,7 @@ check("--expect: every expected checklist present and passing exits 0", rc == 0,
 # === 12. Section 4b: the bug hunt by an agent that did not build it.
 RUN = "| Hugo | `COMMIT_SHA` | section 2 | 2026-10-24T09:00Z |"
 F1 = "| 1 | The sort sheet clips its longest label | FIXED in COMMIT_SHA |"
-F2 = "| 2 | An empty cart shows no sort hint | NOT A BUG: the design draws no hint for the empty state (1c) |"
+F2 = "| 2 | An empty cart shows no sort hint | NOT A BUG: the approved frame draws no hint for the empty state |"
 F3 = "| 3 | The sort lags on a 400-item cart | WAIVED by Dana |"
 URL12 = CHAT + "1000000000000012"
 FIND_ROWS = PASS[PASS.index(F1):PASS.index("## 5. Definition-of-done gates")].rstrip("\n") + "\n"
@@ -631,7 +646,7 @@ refused("a waiver by a name off the allow-list is refused (the shared waiver rul
         mutate(F3, F3.replace("WAIVED by Dana", "WAIVED by Mallory")),
         "waived by `Mallory`, who is not on the waiver allow-list", "WAIVED by Mallory")
 refused("NOT A BUG with no reason is refused",
-        mutate(F2, F2.replace("NOT A BUG: the design draws no hint for the empty state (1c)", "NOT A BUG:")),
+        mutate(F2, F2.replace("NOT A BUG: the approved frame draws no hint for the empty state", "NOT A BUG:")),
         "NOT A BUG needs one after the colon", "| NOT A BUG: |")
 refused("a disposition outside the vocabulary is refused",
         mutate(F1, F1.replace("FIXED in COMMIT_SHA", "fixed it")),

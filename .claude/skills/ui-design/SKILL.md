@@ -118,10 +118,15 @@ the **code-change authorizer** on building it.
 - **Follow the drawn design, never an improved alternative.** Add only what
   makes it buildable. Where a note and a drawing disagree, the note and the
   latest drawing stand.
-- **Close the design input before building on it.** Contradicting frames, a
-  missing state, an effect that cannot be reproduced: ask before that element is
-  built, and silence is not permission. Measure first: most contradictions are
+- **Close the design input before building on it.** Contradicting frames or an
+  effect that cannot be reproduced: ask before that element is built, and
+  silence is not permission. Measure first: most contradictions are
   measurements nobody took, and most "missing" controls are hidden layers.
+- **What the product must show and no frame draws is drawn before it is
+  built: an agent draws the frame or frame state in the design tool, a person
+  approves it, and an agent builds the code to match.** The drawing is a draft
+  like any other (section 1), so what is approved is the drawn frame; a state
+  built with no frame is a design nobody approved.
 - **Every new control gets real behaviour, and every removed one an answer for
   what it used to do.** Never ship a dead control.
 - **Every value and asset comes from the design source.** Never invent, redraw
@@ -167,7 +172,8 @@ the **code-change authorizer** on building it.
   element on one side only, or one that cannot be measured, is a finding.
 - **Never edit the reference to close a red, and never read green tests as
   parity.** The extracted values and images are what "correct" means; tests read
-  behaviour, not pixels; and an unclear or missing frame is a stop.
+  behaviour, not pixels; an unclear frame is a stop, and a missing one is
+  drawn and approved first (section 5).
 - **UI work is shown, not described: screenshots in the message that says
   done, at a fixed, named set of viewports, each captioned.** A closed set lets
   packs taken months apart be compared. Confirm the change is in the shot:

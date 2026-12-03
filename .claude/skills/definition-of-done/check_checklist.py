@@ -86,7 +86,9 @@ NO DESIGN FILE. With figma.file_key null the project has no design file, so
 sections 1a, 1b, 1c and 4 have nothing to hold: their tables must still be
 there, every row in them is still checked, but empty tables are accepted where
 otherwise 1a must have rows and, while the header names screens, 1b or 1c and
-4 must too. The run prints one `NOTE` line on stdout saying so. A config that
+4 must too, and a `NO DESIGN` row there is refused as anywhere else: with no
+design file the tables stay empty. The run prints one `NOTE` line on stdout
+saying so. A config that
 carries no figma.file_key key at all is NO VERDICT: an absent key must never
 relax a gate, so a project without a design file says so with null.
 
@@ -96,6 +98,10 @@ WHAT IT REFUSES (exit 1), each per row and each with the row's line:
     - a status outside its section's closed vocabulary, including a qualified
       one ("PASS (header only)" is not PASS);
     - TODO anywhere; INCONCLUSIVE or FAIL in section 4;
+    - NO DESIGN in section 1c or 4: a screen or state with no frame blocks
+      until an agent has drawn its frame or frame state in the design tool,
+      a person has approved it, and it is frozen (a row in 1b) and measured
+      (a verdict in 4); the finding says so;
     - WAIVED by a name that is not on the allow-list;
     - evidence that is not a path or a URL where one is owed, and a local path
       that cannot be opened. A path is resolved against the repository root
@@ -194,11 +200,24 @@ HEADER_FIELDS = ["feature", "slug", "builder", "requester", "screens", "started"
 STATUS_COLUMN = {"1a": "status", "1b": "status", "1c": "status", "2": "status",
                  "3": "status", "4": "verdict", "5": "status"}
 NEEDS_REFERENCE = {
-    "1a": {"DONE"}, "1b": {"DONE"}, "1c": {"NO DESIGN"}, "2": {"DONE"},
-    "3": {"RE-FROZEN"}, "4": {"PASS", "NO DESIGN", "AHEAD", "WAIVED"},
+    "1a": {"DONE"}, "1b": {"DONE"}, "2": {"DONE"},
+    "3": {"RE-FROZEN"}, "4": {"PASS", "AHEAD", "WAIVED"},
     "4b": {"FIXED", "WAIVED", "NOT A BUG"}, "5": {"DONE"},
 }
 REASON_ONLY = {"5": {"N/A", "AFTER HAND-OFF"}}
+# Statuses a section recognises and refuses, each with what clears it: a row
+# that says what is still missing is a finding, never a pass. NO DESIGN is
+# owed work, not a verdict: what the product shows and no frame draws is
+# drawn, approved and frozen before it is built (ui-design section 5).
+BLOCKING = {
+    "1c": {"NO DESIGN": "a screen or state with no frame blocks the hand-off: an "
+           "agent draws its frame or frame state in the design tool, a person "
+           "approves it, it is frozen and gets its row in 1b, and this row is "
+           "deleted"},
+    "4": {"NO DESIGN": "a state with no frame blocks the hand-off: an agent "
+          "draws its frame or frame state in the design tool, a person approves "
+          "it, it is frozen, and this row is measured against it"},
+}
 # Statuses that carry an argument, as the vocabulary shows them.
 PARAMETERIZED = {"WAIVED": "WAIVED by <name>", "FIXED": "FIXED in <commit>",
                  "NOT A BUG": "NOT A BUG: <reason>"}
@@ -626,6 +645,10 @@ class Checklist(object):
         if status == "TODO":
             self.find(ln, "TODO: not done")
             return None
+        clears = BLOCKING.get(key, {}).get(status)
+        if clears:
+            self.find(ln, "%s `%s`: %s" % (col, status, clears))
+            return None
         if key == "4":
             if status.upper().startswith("INCONCLUSIVE"):
                 self.find(ln, "%s `%s`: INCONCLUSIVE is not a pass - fix the check and "
@@ -659,7 +682,8 @@ class Checklist(object):
                       "not covered goes in a row of its own" % (col, status, qualified[0],
                                                                  qualified[0], qualified[0]))
         else:
-            self.find(ln, "%s `%s` is not one of: %s" % (col, status, ", ".join(shown + ["TODO"])))
+            self.find(ln, "%s `%s` is not one of: %s"
+                      % (col, status, ", ".join(shown + sorted(BLOCKING.get(key, {})) + ["TODO"])))
         return None
 
     def check_rule_cell(self, ln, cell):

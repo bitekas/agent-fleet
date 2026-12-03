@@ -38,12 +38,12 @@ links point at design.example.com.
 |---|---|---|---|
 | [12 - cart](https://design.example.com/file/example?node=12) | T1 | DONE | `docs/plan.md` |
 | [14 - item](https://design.example.com/file/example?node=14) | T2 | DONE | [plan](../plan.md) |
+| [12 - sort sheet, empty](https://design.example.com/file/example?node=15) | T1 | DONE | `docs/plan.md` |
 
 ### 1c. Every screen the feature touches that has no frame
 
 | Screen | Asked | Status | Evidence |
 |---|---|---|---|
-| 12 - sort sheet, empty state | Dana | NO DESIGN | https://chat.example.com/feature-thread/m/1000000000000003 |
 
 ## 2. Scope
 
@@ -63,7 +63,7 @@ links point at design.example.com.
 | Screen and state | Frame | Verdict | Evidence |
 |---|---|---|---|
 | 12 - cart, default | [12 - cart](https://design.example.com/file/example?node=12) | PASS | `ABS_EVIDENCE` |
-| 12 - sort sheet, empty state | none | NO DESIGN | https://chat.example.com/feature-thread/m/1000000000000003 |
+| 12 - sort sheet, empty state | [12 - sort sheet, empty](https://design.example.com/file/example?node=15) | PASS | https://chat.example.com/feature-thread/m/1000000000000003 |
 | 14 - item, header | [14 - item](https://design.example.com/file/example?node=14) | AHEAD | https://chat.example.com/feature-thread/m/1000000000000007 |
 | 14 - item, photo | [14 - item](https://design.example.com/file/example?node=14) | WAIVED by Olive | https://chat.example.com/feature-thread/m/1000000000000008 |
 
@@ -76,7 +76,7 @@ links point at design.example.com.
 | # | Finding | Disposition | Evidence |
 |---|---|---|---|
 | 1 | The sort sheet clips its longest label | FIXED in COMMIT_SHA | https://chat.example.com/feature-thread/m/1000000000000013 |
-| 2 | An empty cart shows no sort hint | NOT A BUG: the design draws no hint for the empty state (1c) | https://chat.example.com/feature-thread/m/1000000000000014 |
+| 2 | An empty cart shows no sort hint | NOT A BUG: the approved frame draws no hint for the empty state | https://chat.example.com/feature-thread/m/1000000000000014 |
 | 3 | The sort lags on a 400-item cart | WAIVED by Dana | https://chat.example.com/feature-thread/m/1000000000000015 |
 
 ## 5. Definition-of-done gates

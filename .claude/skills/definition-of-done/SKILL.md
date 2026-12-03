@@ -126,8 +126,10 @@ documents the format. Its sections:
    `CONTEXT.md` names the people in both roles - and only then is the design
    frozen (the install's design-freeze procedure). (b) Every frozen frame,
    mapped to the plan item that builds it. (c) Every screen the feature touches
-   that has no frame, flagged `NO DESIGN` with who was asked - before code, not
-   at the tester's pass.
+   that has no frame, flagged `NO DESIGN` before code, not at the tester's pass.
+   The flag blocks the hand-off until an agent has drawn the frame or frame
+   state in the design tool, a person has approved it, and it is frozen into
+   (b).
 2. **Scope**: each agreed scope item, with the spec, flow or clip that proves it.
 3. **Rulings after approval**: each landed on its frame and note, re-frozen
    before more code is written against it, and implemented by a named commit.
@@ -550,7 +552,8 @@ the hand-off:
    at the bar that kit sets (`CONTEXT.md` names both). Nothing new is invented
    for this gate; it is the kit you already used, pointed at the whole scope. A
    verdict is `PASS`; `NO DESIGN` for a state with no frame, listed and never
-   skipped; `AHEAD` for a state whose current-page frame another task's freeze
+   skipped, and blocking until its frame is drawn, approved, frozen and
+   measured; `AHEAD` for a state whose current-page frame another task's freeze
    has put ahead, listed and never absorbed into this gate or edited down; or
    `WAIVED by <name>`. **`INCONCLUSIVE` is not green.** An instrument that could
    not see the subject has not passed it: dynamic content swamping a diff hides a

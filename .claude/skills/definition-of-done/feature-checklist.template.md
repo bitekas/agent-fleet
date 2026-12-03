@@ -83,9 +83,12 @@ exists to show before code, rather than at the tester's pass.
 ### 1c. Every screen the feature touches that has no frame
 
 <!--
-One row per touched screen or state with no design frame. Asked: who was
-asked for a frame. Evidence: the question and its answer. Status: NO DESIGN.
-Each one is flagged here before code, and listed again in section 4.
+One row per touched screen or state with no design frame, flagged here before
+code and listed again in section 4. Asked: who was asked to approve the frame
+drawn for it. Evidence: the ask. Status: NO DESIGN, which blocks the hand-off:
+an agent draws the frame or frame state in the design tool, a person approves
+it, it is frozen and gets its row in 1b, and this row is deleted. At the
+hand-off this table has no rows.
 -->
 
 | Screen | Asked | Status | Evidence |
@@ -123,14 +126,16 @@ One row per screen and state on the step sheet, plus every screen the task
 froze or moved. Frame: the frame's name as a link, or `none`. The check is run
 by an agent that did not build the feature. Verdict, exactly one of:
   PASS              at the verification kit's bar; Evidence: the verdict.
-  NO DESIGN         no frame exists; it is also a row in 1c.
   AHEAD             its frame on the current page is ahead because ANOTHER
                     task's freeze is in flight; Evidence: that freeze. Listed,
                     never absorbed into this feature and never edited down.
   WAIVED by <name>  a person on the waiver allow-list waived it; Evidence: the
                     waiver.
-INCONCLUSIVE, FAIL and TODO block the hand-off. INCONCLUSIVE means the check
-could not see the screen: fix the check, or have it waived by name.
+INCONCLUSIVE, FAIL, NO DESIGN and TODO block the hand-off. INCONCLUSIVE means
+the check could not see the screen: fix the check, or have it waived by name.
+NO DESIGN means no frame exists yet (it is also a row in 1c): an agent draws
+the frame or frame state, a person approves it, it is frozen, and the row is
+measured against it.
 -->
 
 | Screen and state | Frame | Verdict | Evidence |
