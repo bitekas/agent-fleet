@@ -253,15 +253,33 @@ C1_ROW = "| 12 - sort sheet, empty state | Dana | NO DESIGN | %s1000000000000003
 V4_PASS = ("| 12 - sort sheet, empty state | [12 - sort sheet, empty](https://design.example.com/file/example?node=15) "
            "| PASS | %s1000000000000003 |" % CHAT)
 V4_ROW = "| 12 - sort sheet, empty state | none | NO DESIGN | %s1000000000000003 |" % CHAT
-refused("NO DESIGN in 1c blocks until the frame is drawn, approved and frozen",
+refused("NO DESIGN in 1c blocks until the frame is drawn and approved",
         mutate(C1_EMPTY, C1_EMPTY + C1_ROW),
-        "Status `NO DESIGN`: a screen or state with no frame blocks the hand-off", "| Dana | NO DESIGN |")
+        "Status `NO DESIGN`: a screen or state with no frame blocks the hand-off: an agent draws "
+        "its frame or frame state in the design tool, a person approves it, this row then reads "
+        "APPROVED", "| Dana | NO DESIGN |")
+rc, out = run_one(mutate(C1_EMPTY, C1_EMPTY + C1_ROW.replace("| NO DESIGN |", "| APPROVED |")))
+check("an APPROVED row in 1c, with the approval as its evidence, passes", rc == 0, out)
+refused("APPROVED in 1c owes its evidence like any accepted status",
+        mutate(C1_EMPTY, C1_EMPTY + "| 12 - sort sheet, empty state | Dana | APPROVED | it was approved |\n"),
+        "no evidence a reviewer can open", "| Dana | APPROVED |")
+refused("a status outside 1c's vocabulary lists only the accepted word and TODO",
+        mutate(C1_EMPTY, C1_EMPTY + C1_ROW.replace("| NO DESIGN |", "| DONE |")),
+        "Status `DONE` is not one of: APPROVED, TODO", "| Dana | DONE |")
 refused("NO DESIGN in 4 blocks until the frame is drawn, approved and measured",
         mutate(V4_PASS, V4_ROW),
-        "Verdict `NO DESIGN`: a state with no frame blocks the hand-off", "| none | NO DESIGN |")
+        "Verdict `NO DESIGN`: a state with no frame blocks the hand-off: an agent draws its frame "
+        "or frame state in the design tool, a person approves it, it is frozen, and this row is "
+        "measured against it", "| none | NO DESIGN |")
+for verdict in ("WAIVED by Olive", "AHEAD"):
+    refused("%s with no frame link is refused: no accepted verdict stands in for a missing frame"
+            % verdict.split()[0],
+            mutate(V4_PASS, V4_ROW.replace("| NO DESIGN |", "| %s |" % verdict)),
+            "%s needs the frame it was checked against, as a link: a state with no frame is NO "
+            "DESIGN" % verdict.split()[0], "| none | %s |" % verdict)
 rc, out = run_one(mutate(V4_PASS, V4_ROW, mutate(C1_EMPTY, C1_EMPTY + C1_ROW)))
 found = [l for l in out.splitlines() if l.startswith(_tmp) and ": " in l]
-check("a checklist that passed with NO DESIGN rows in 1c and 4 now fails with exactly those two findings",
+check("a checklist with NO DESIGN rows in 1c and 4 (which passed before they blocked) fails with exactly those two findings",
       rc == 1 and len(found) == 2 and all("NO DESIGN" in l and "blocks the hand-off" in l for l in found)
       and "FINDINGS" in out and "PASS " not in out, out)
 refused("WAIVED by a name off the allow-list is refused",
@@ -517,12 +535,18 @@ rc, out = run([os.path.join(root, CL)])
 found = [l for l in out.splitlines() if l.startswith(root)]
 check("with a design file, the same empty sections are refused, exactly three findings",
       rc == 1 and len(found) == 3 and "1a has no rows" in out
-      and "no frames in 1b and no screens in 1c" in out and "4 has no rows" in out
+      and "no frames in 1b, while the header names screens" in out and "4 has no rows" in out
       and "NOTE:" not in out, out)
 root = repo({CL: mutate("| Contradictions and removals list | DONE |", "| Contradictions and removals list | TODO |")})
 rc, out = run([os.path.join(root, CL)], config=NO_DESIGN_CFG)
 check("no design file: a row that IS there is still checked (a TODO in 1a is refused)",
       rc == 1 and "TODO: not done" in out, out)
+root = repo({CL: mutate(C1_EMPTY, C1_EMPTY + C1_ROW, BARE)})
+rc, out = run([os.path.join(root, CL)], config=NO_DESIGN_CFG)
+found = [l for l in out.splitlines() if l.startswith(root)]
+check("no design file: a NO DESIGN row blocks, and its message says to delete it, not to draw",
+      rc == 1 and len(found) == 1 and "the project has no design file" in found[0]
+      and "delete this row" in found[0] and "design tool" not in found[0], out)
 root = repo({CL: mutate(PRES + "\n", "", BARE)})
 rc, out = run([os.path.join(root, CL)], config=NO_DESIGN_CFG)
 check("no design file: the presentation row is still owed, with the videos only",

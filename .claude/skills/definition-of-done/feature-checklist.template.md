@@ -84,11 +84,11 @@ exists to show before code, rather than at the tester's pass.
 
 <!--
 One row per touched screen or state with no design frame, flagged here before
-code and listed again in section 4. Asked: who was asked to approve the frame
-drawn for it. Evidence: the ask. Status: NO DESIGN, which blocks the hand-off:
-an agent draws the frame or frame state in the design tool, a person approves
-it, it is frozen and gets its row in 1b, and this row is deleted. At the
-hand-off this table has no rows.
+code and listed again in section 4. Asked: who is asked to approve the frame
+drawn for it. Status: NO DESIGN, which blocks the hand-off, until an agent has
+drawn the frame or frame state in the design tool and that person has
+approved it; then APPROVED, with the approval as Evidence, and the frozen
+frame gets its row in 1b. Evidence while NO DESIGN: the ask.
 -->
 
 | Screen | Asked | Status | Evidence |
@@ -123,7 +123,8 @@ Evidence: the re-freeze. No rows when no ruling arrived after approval.
 
 <!--
 One row per screen and state on the step sheet, plus every screen the task
-froze or moved. Frame: the frame's name as a link, or `none`. The check is run
+froze or moved. Frame: the frame's name as a link (`none` only while the row
+is NO DESIGN; every accepted verdict names its frame). The check is run
 by an agent that did not build the feature. Verdict, exactly one of:
   PASS              at the verification kit's bar; Evidence: the verdict.
   AHEAD             its frame on the current page is ahead because ANOTHER

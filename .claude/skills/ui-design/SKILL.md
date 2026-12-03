@@ -113,8 +113,8 @@ the **code-change authorizer** on building it.
 
 ## 5. Reading a design and building it
 
-- **The frame is the specification, and drawing it is the approval.** Build what
-  is drawn; a difference between app and frame is a defect, not a question.
+- **The approved frame is the specification.** Build what is drawn; a
+  difference between app and frame is a defect, not a question.
 - **Follow the drawn design, never an improved alternative.** Add only what
   makes it buildable. Where a note and a drawing disagree, the note and the
   latest drawing stand.

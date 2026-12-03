@@ -85,8 +85,8 @@ usage, bad config) goes to stderr.
 NO DESIGN FILE. With figma.file_key null the project has no design file, so
 sections 1a, 1b, 1c and 4 have nothing to hold: their tables must still be
 there, every row in them is still checked, but empty tables are accepted where
-otherwise 1a must have rows and, while the header names screens, 1b or 1c and
-4 must too, and a `NO DESIGN` row there is refused as anywhere else: with no
+otherwise 1a must have rows and, while the header names screens, 1b and 4
+must too, and a `NO DESIGN` row there is refused with its own message: with no
 design file the tables stay empty. The run prints one `NOTE` line on stdout
 saying so. A config that
 carries no figma.file_key key at all is NO VERDICT: an absent key must never
@@ -99,9 +99,12 @@ WHAT IT REFUSES (exit 1), each per row and each with the row's line:
       one ("PASS (header only)" is not PASS);
     - TODO anywhere; INCONCLUSIVE or FAIL in section 4;
     - NO DESIGN in section 1c or 4: a screen or state with no frame blocks
-      until an agent has drawn its frame or frame state in the design tool,
-      a person has approved it, and it is frozen (a row in 1b) and measured
-      (a verdict in 4); the finding says so;
+      until an agent has drawn its frame or frame state in the design tool
+      and a person has approved it (the 1c row then reads APPROVED, with the
+      approval as its evidence), and it is frozen (a row in 1b) and measured
+      (a verdict in 4); the finding says so. Every verdict section 4
+      accepts names its frame as a link, so a state with no frame cannot
+      pass there under another word;
     - WAIVED by a name that is not on the allow-list;
     - evidence that is not a path or a URL where one is owed, and a local path
       that cannot be opened. A path is resolved against the repository root
@@ -200,7 +203,7 @@ HEADER_FIELDS = ["feature", "slug", "builder", "requester", "screens", "started"
 STATUS_COLUMN = {"1a": "status", "1b": "status", "1c": "status", "2": "status",
                  "3": "status", "4": "verdict", "5": "status"}
 NEEDS_REFERENCE = {
-    "1a": {"DONE"}, "1b": {"DONE"}, "2": {"DONE"},
+    "1a": {"DONE"}, "1b": {"DONE"}, "1c": {"APPROVED"}, "2": {"DONE"},
     "3": {"RE-FROZEN"}, "4": {"PASS", "AHEAD", "WAIVED"},
     "4b": {"FIXED", "WAIVED", "NOT A BUG"}, "5": {"DONE"},
 }
@@ -212,12 +215,16 @@ REASON_ONLY = {"5": {"N/A", "AFTER HAND-OFF"}}
 BLOCKING = {
     "1c": {"NO DESIGN": "a screen or state with no frame blocks the hand-off: an "
            "agent draws its frame or frame state in the design tool, a person "
-           "approves it, it is frozen and gets its row in 1b, and this row is "
-           "deleted"},
+           "approves it, this row then reads APPROVED with the approval as its "
+           "evidence, and the frozen frame gets its row in 1b"},
     "4": {"NO DESIGN": "a state with no frame blocks the hand-off: an agent "
           "draws its frame or frame state in the design tool, a person approves "
           "it, it is frozen, and this row is measured against it"},
 }
+# With no design file (figma.file_key null) there is no frame to draw, so a
+# BLOCKING row is cleared by deleting it.
+BLOCKING_NO_DESIGN_FILE = ("the project has no design file (figma.file_key is "
+                           "null), so this table holds no rows: delete this row")
 # Statuses that carry an argument, as the vocabulary shows them.
 PARAMETERIZED = {"WAIVED": "WAIVED by <name>", "FIXED": "FIXED in <commit>",
                  "NOT A BUG": "NOT A BUG: <reason>"}
@@ -557,9 +564,10 @@ class Checklist(object):
         if self.design and not rows("1a"):
             self.find(sections["1a"][0], "1a has no rows: the design read is owed before any code")
         if self.design and not no_screens:
-            if not rows("1b") and not rows("1c"):
-                self.find(sections["1b"][0], "no frames in 1b and no screens in 1c, "
-                          "while the header names screens")
+            if not rows("1b"):
+                self.find(sections["1b"][0], "no frames in 1b, while the header names "
+                          "screens: every screen the feature touches has a frozen frame, "
+                          "and one with none is drawn, approved and frozen first (1c)")
             if not rows("4"):
                 self.find(sections["4"][0], "4 has no rows, while the header names "
                           "screens: every screen and state on the step sheet gets a verdict")
@@ -623,9 +631,11 @@ class Checklist(object):
                 self.check_refs(ln, "Evidence", evidence, required=False)
             if key == "1b" and cells["frame"].strip() and not URL_IN.search(cells["frame"]):
                 self.find(ln, "Frame needs the frame's name as a link to the design file")
-            if (key == "4" and word == "PASS" and cells["frame"].strip()
+            if (key == "4" and word and cells["frame"].strip()
                     and not URL_IN.search(cells["frame"])):
-                self.find(ln, "PASS needs the frame it was checked against, as a link")
+                self.find(ln, "%s needs the frame it was checked against, as a link: a "
+                          "state with no frame is NO DESIGN, which blocks until its "
+                          "frame is drawn, approved and frozen" % word)
             if key == "3":
                 if cells["date"].strip() and not ISO_DATE.match(cells["date"].strip()):
                     self.find(ln, "Date `%s` is not an ISO date" % cells["date"].strip())
@@ -647,7 +657,8 @@ class Checklist(object):
             return None
         clears = BLOCKING.get(key, {}).get(status)
         if clears:
-            self.find(ln, "%s `%s`: %s" % (col, status, clears))
+            self.find(ln, "%s `%s`: %s" % (col, status, clears if self.design
+                                           else BLOCKING_NO_DESIGN_FILE))
             return None
         if key == "4":
             if status.upper().startswith("INCONCLUSIVE"):
@@ -682,8 +693,7 @@ class Checklist(object):
                       "not covered goes in a row of its own" % (col, status, qualified[0],
                                                                  qualified[0], qualified[0]))
         else:
-            self.find(ln, "%s `%s` is not one of: %s"
-                      % (col, status, ", ".join(shown + sorted(BLOCKING.get(key, {})) + ["TODO"])))
+            self.find(ln, "%s `%s` is not one of: %s" % (col, status, ", ".join(shown + ["TODO"])))
         return None
 
     def check_rule_cell(self, ln, cell):
