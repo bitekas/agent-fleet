@@ -55,8 +55,14 @@ section 1).
   chosen, not drifted into.
 - **Cut scope, never completeness.** A smaller change that is whole on every
   surface it touches beats a larger one landed in part: the promised follow-up
-  often never comes. Inside that scope build the general mechanism, and leave
-  rare edge cases to a later change.
+  often never comes. Inside that scope build the general mechanism.
+- **Edge cases are a hard gate: implementation does not start until every edge
+  case fits cleanly into the model.** The model is the states, data and rules
+  the design is built on: list the edge cases before the first line of code and
+  change the model until each is a case of it, not a branch bolted beside it.
+  One that will not fit is a model to change or a scope to cut, never a later
+  change: a rare case is a daily one at scale, and one found mid-build means the
+  code already written encodes the model that missed it.
 - **Read before writing: the project's tool index, its architecture notes, the
   design of what you are changing, and the vendor's current documentation.** The
   helper probably exists, and memory or an old note states a past state.
