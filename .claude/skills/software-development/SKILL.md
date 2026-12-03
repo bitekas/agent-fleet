@@ -99,9 +99,11 @@ section 1).
 - **Never pick a backward-compatibility posture silently.** Installed clients
   and stored records outlive the deploy: say what each sees after the change,
   and test it.
-- **Fix the pre-existing bug, error or warning you meet, and propose the
-  refactoring you see.** Inside your scope, fix it; outside it, report it with
-  the commit you read.
+- **Fix the pre-existing bug, error or warning you meet in the same pass,
+  inside the task's scope or outside it, and propose the refactoring you
+  see.** The agent that met it holds the context to fix it now; a report alone
+  waits for an owner who may never come. Name each such fix in the task's
+  report.
 - **Comments and documents state what is true now; the commit message holds the
   history** (`/agent` section 7).
 
