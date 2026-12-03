@@ -55,7 +55,8 @@ section 1).
     runs on production-shaped data before and after the change, and its numbers
     travel with the summary.
 - **Do the task you were given; when it grows, say so before acting.** Scope is
-  chosen, not drifted into.
+  chosen, not drifted into. A pre-existing bug, error or warning you meet is
+  not growth: it is fixed in the same pass (section 2).
 - **Cut scope, never completeness.** A smaller change that is whole on every
   surface it touches beats a larger one landed in part: the promised follow-up
   often never comes. Inside that scope build the general mechanism.
