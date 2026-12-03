@@ -399,11 +399,13 @@ a cold one.
 The install's `CONTEXT.md` carries the measured wall-clock figures, the
 hardware they were taken on, and the resulting runaway thresholds. **Declare
 the applicable envelope in any work order that runs the suite.** A run that
-passes **~2x its ETA** is presumed runaway -> kill it and investigate (a wedged
-emulator, a spec awaiting input that never comes, a machine-load stall) rather
-than waiting it out. Re-run once the cause is understood; do not
-retry-until-green blind. A run legitimately slowed by heavy machine load is
-still killed and re-run on an idle machine, not waited through.
+passes **~2x its ETA** is presumed runaway: read its log, then ask the person
+you work for whether it should be stopped (`/software-development` section
+6); with no reply by **~3x its ETA**, kill it and investigate (a wedged
+emulator, a spec awaiting input that never comes, a machine-load stall).
+Re-run once the cause is understood; do not retry-until-green blind. A run
+slowed by heavy machine load follows the same rule, and its re-run goes to
+an idle machine.
 
 **TWO EXCEPTIONS, AND BOTH ARE A RUN BEHAVING PERFECTLY. Read the log before you
 kill anything.**
@@ -728,8 +730,8 @@ nothing to say so. Same shape as the port-sweeping dev script in section 7, and
 the same remedy: pull, or grep the runner for the lock library
 (`e2e.lock.library`) - no match means that checkout is lockless.
 
-**A queued run is NOT a runaway run**, and the ~2x-ETA rule (section 3.5) must
-not kill one. The ETA clock starts when the run ACQUIRES the lock; before that
+**A queued run is NOT a runaway run**, and the runaway rule (section 3.5) must
+not stop one. The ETA clock starts when the run ACQUIRES the lock; before that
 it prints the interlock's waiting heartbeat and is behaving correctly.
 
 ## 8. DO NOT `import` AN APP CONSTANT INTO A SPEC TO ASSERT ON IT: IT FAILS AT COLLECTION, AND A FILE THAT DOES NOT RUN LOOKS LIKE A SUITE WITH NOTHING TO SAY

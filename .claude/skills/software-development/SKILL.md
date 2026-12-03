@@ -174,8 +174,10 @@ section 1).
 
 - **Finish before you stop.** Never end a turn while a command you launched is
   still running: it ends with the turn and the work stalls in silence. Past
-  about twice its expected time a command is presumed runaway; read its log,
-  then stop it.
+  about twice its expected time a command is presumed runaway: read its log,
+  then ask the person you work for whether it should be stopped; with no reply
+  by about three times its expected time, stop it and fix the cause. The log
+  tells a slow run from a wedged one, and the person may know which.
 - **Stop mid-task only at a concrete blocker, naming what you need and from
   whom** (`/agent` section 6, `/talking-to-humans`).
 - **Report what you measured, on which commit and in which tree, and what you
