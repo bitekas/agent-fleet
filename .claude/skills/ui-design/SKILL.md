@@ -58,10 +58,13 @@ the **code-change authorizer** on building it.
   frames in wearing the in-build mark, report the mapping, and stop.** A mark a
   person must notice lives in the frame name and on the canvas, and is kept out
   of exports: the agent reads the interface, the person reads the board.
-- **Sever the copy from its source, and record its new ids with the ids they
-  replace.** A copied component instance stays bound to its master on the
-  approved page, so edits there still move the "frozen" frame; and a copy mints
-  new ids, so until then the repository points at the superseded frame.
+- **A frame is frozen from the moment it is copied: the copy alone is the
+  freeze.** Severing the copy from its source is a step of the same pass, not a
+  condition of the frame counting as frozen. Rebind its component instances to
+  masters on the implemented page: until then an edit on the approved page
+  still moves the frozen frame. And record its new ids with the ids they
+  replace: a copy mints new ids, so until then the repository points at the
+  superseded frame.
 - **Phase two has two gates: marked frames are deleted on the design-file
   owner's confirmation, and code is written on the code-change authorizer's.**
   Back the page up first, and pick what to delete by a property this task
