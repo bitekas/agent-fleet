@@ -224,9 +224,11 @@ next:
 **Every answer is the person's.** The tier in particular decides what the agent
 is ALLOWED to do in the workspace, which a skill never decides
 (`/claude-skill` section 1, rule 2): present the three tiers with what each
-permits and what each costs, and recommend none. The watchdog question is
-answered the same way. Question 6 carries a default because it is a technical
-choice: A, unless the person needs Remote Control or bills by API key.
+permits and what each costs, and, where you have one, your recommendation
+with its reason (`/talking-to-humans` rule 2); the person picks. The watchdog
+question is answered the same way. Question 6 carries a default because it is
+a technical choice: A, unless the person needs Remote Control or bills by API
+key.
 
 ## 2. The charter [here]
 

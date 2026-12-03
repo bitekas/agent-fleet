@@ -182,9 +182,10 @@ the **code-change authorizer** on building it.
 - **Scope decides the approver, not who proposed it.** A new screen, theme,
   brand or regrouping goes to the design approver; a design changed to match
   shipped code needs nobody. Default to doing it.
-- **A design question is options, each with what it changes for users, its
-  cost, its risk and what undoing it costs, every fact checked, and no pick**
-  (`/talking-to-humans`). The person decides on what you tell them.
+- **A design proposal to a person carries the options, each with what it
+  changes for users, its cost, its risk and what undoing it costs, every fact
+  checked, and your recommendation with its reason** (`/talking-to-humans`).
+  The person decides on what you tell them.
 - **A deletion ask carries a rendered preview of every frame on it,** and of
   its replacement, beside the name link. The owner decides from the picture.
 - **Feedback runs in rounds.** Wait for the reviewer's "done", duplicate the
