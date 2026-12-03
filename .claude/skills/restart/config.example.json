@@ -19,7 +19,7 @@
   "service": {
     "_comment": "The agent's own service unit and the two commands around it. 'unit' is what a reboot restarts, and it is the reason a reboot picks up new MCP servers, PATH changes and config edits at all - naming the wrong unit makes the whole point of the skill false without anything failing. 'reattach_command' is what the USER runs after boot to get back to the session; it is spoken to a person, so a wrong value is discovered by them and not by you. 'reboot_command' is the wrapper that actually reboots; point it at a wrapper rather than a bare `reboot` so the authorization for it lives in one auditable place. This file is install-wide while 'unit' and 'reattach_command' are per agent, so write both with the token <agent> where the agent's name goes: it is not a placeholder to fill in here, and the agent reading the value puts its own name in its place. The values below are the fleet's unit and attach command; on macOS 'unit' is the session job's launchd label, com.agent-fleet.session.<agent> (host.json launchd_prefix); 'reboot_command' reboots the whole machine and names no agent.",
     "unit": "claude-agent-<agent>.service",
-    "reattach_command": "claude-attach <agent>",
+    "reattach_command": "fleet attach <agent>",
     "reboot_command": "your-restart-command"
   },
   "stack": {

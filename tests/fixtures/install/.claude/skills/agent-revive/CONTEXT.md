@@ -6,7 +6,7 @@ install replaces this file with its own.
 ## How this fleet is laid out
 
 Agents live under `/tmp/fleet-fixture/agents/<agent>`; the session and unit templates
-are `config.json`'s `fleet` block. The roster is `claude-attach` with no argument.
+are `config.json`'s `fleet` block. The roster is `fleet attach` with no argument.
 
 ## Who signs in, when a human has to
 

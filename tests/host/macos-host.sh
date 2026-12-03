@@ -794,7 +794,8 @@ EOF
     eval "grep -q 'self=$H/fakebin/claude .* config=$A/$AG/.claude nobytecode=1' '$flog'"
   check "P5 boot: claude --update went to the fake" grep -q '^update ' "$flog"
   out="$(t "$H/.local/bin/claude-attach" 2>&1)"; rc=$?; echo "$out" | show
-  check "P5 claude-attach: the roster lists $AG (exit 2, the usage path)" eval "[ $rc -eq 2 ] && echo \"\$out\" | grep -qx '  $AG'"
+  check "P5 claude-attach (fleet attach): the roster lists $AG and since when (exit 2, the usage path)" \
+    eval "[ $rc -eq 2 ] && echo \"\$out\" | grep -q '^  $AG  since '"
 
   echo "-- the session is killed: the supervisor exits 1 and launchd starts a new one"
   t env TMUX_TMPDIR="$SOCKDIR" "$TMUX_BIN" kill-session -t "claude-$AG"

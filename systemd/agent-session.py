@@ -34,7 +34,7 @@ no Python it runs writes a __pycache__ into the fleet checkout, which is the
 administrator's and read-only to the agents. TMUX_TMPDIR (required, absolute) is the
 session's socket directory,
 <agents_root>/run/claude-tmux-<agent> by the fleet's convention; it comes from the
-plist's EnvironmentVariables, where bin/claude-attach, the stall watchdog and
+plist's EnvironmentVariables, where `fleet attach`, the stall watchdog and
 agent-revive read the same value. PATH must reach tmux; the session's login shell
 puts it in front of its own PATH, where `claude` is found. The plist's PATH is
 rendered from where tmux, claude and the interpreter are, then /opt/homebrew/bin,

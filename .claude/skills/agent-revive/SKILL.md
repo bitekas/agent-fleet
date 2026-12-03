@@ -1295,8 +1295,10 @@ other way (step 5, "Switching a token agent").
 ### 12. Verify and disconnect
 
 Confirm the agent is back at its ready `{U+276F}` input prompt and responding
-(`tmux_triage.sh <agent>` reports `healthy`). Then detach - `Ctrl-b d` if attached;
-do not kill the session. The agent keeps running.
+(`tmux_triage.sh <agent>` reports `healthy`). To watch it yourself, `fleet attach
+--read-only <agent>` opens the session without sending your keys to its prompt. Then
+detach - the tmux prefix then `d` (`Ctrl-b d` by default) if attached; do not kill
+the session. The agent keeps running.
 
 ---
 

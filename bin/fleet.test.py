@@ -41,6 +41,7 @@ cases that guard each property red.
 """
 import ast
 import hashlib
+import importlib.util
 import io
 import itertools
 import json
@@ -325,6 +326,53 @@ case "$1" in
 esac
 '''
 
+# tmux for `fleet attach`: no server, no terminal. It talks to the socket real tmux
+# would - `-S`, else the first field of $TMUX (which tmux takes over TMUX_TMPDIR),
+# else $TMUX_TMPDIR (default /tmp) /tmux-<uid>/default - and answers from
+# $FAKE_TMUX_STATE, {socket: [[session name, created epoch], ...]}: a socket not in it
+# has no server. An attach with $TMUX set is refused as nested, which is what real
+# tmux does to a person whose terminal is a pane of the server $TMUX names; it matches
+# `-t =<name>` exactly and a bare name as a prefix, and exits $FAKE_TMUX_ATTACH_EXIT.
+# Each call is logged with that socket and its parent pid.
+FAKE_TMUX = r'''#!@PY@
+import json, os, sys
+args = sys.argv[1:]
+if "-S" in args:
+    sock = args[args.index("-S") + 1]
+elif os.environ.get("TMUX"):
+    sock = os.environ["TMUX"].split(",")[0]
+else:
+    sock = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", "default")
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"tool": "tmux", "argv": args, "socket": sock, "TMUX": os.environ.get("TMUX"),
+                        "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR"), "ppid": os.getppid()}) + "\n")
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+words = [a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-S", "-L", "-F", "-t"))]
+sessions = json.loads(open(os.environ["FAKE_TMUX_STATE"]).read()).get(sock)
+if sessions is None:
+    fail(f"no server running on {sock}")
+if words[:1] in (["list-sessions"], ["ls"]):
+    fmt = args[args.index("-F") + 1] if "-F" in args else "#{session_name}: 1 windows"
+    for name, created in sessions:
+        print(fmt.replace("#{session_name}", name).replace("#{session_created}", str(created)))
+elif words[:1] in (["attach-session"], ["attach"], ["a"]):
+    if os.environ.get("TMUX"):
+        fail("sessions should be nested with care, unset $TMUX to force")
+    target = args[args.index("-t") + 1] if "-t" in args else ""
+    names = [n for n, _ in sessions]
+    if not (target[1:] in names if target.startswith("=") else any(n.startswith(target) for n in names)):
+        fail(f"can't find session: {target}")
+    sys.exit(int(os.environ.get("FAKE_TMUX_ATTACH_EXIT") or 0))
+else:
+    fail(f"fake tmux: unexpected call {args}")
+'''
+
 FAKE_GATE = r'''#!/usr/bin/env python3
 """Fake leak gate for bin/fleet.test.py: a commit whose subject holds LEAKME is a
 deny finding, printed in the real gate's `<sha12>:<where> <class>` form."""
@@ -438,7 +486,7 @@ def skill(tree, name, extra=(), body="", install=""):
 
 def populate(o):
     write(o / "bin/fleet", SUBJECT.read_bytes(), 0o755)
-    write(o / "bin/claude-attach", "#!/bin/sh\necho claude-attach stub\n", 0o755)
+    write(o / "bin/claude-attach", (REPO / "bin/claude-attach").read_bytes(), 0o755)
     for p in sorted(LIB.glob("*.py")):
         if not p.name.endswith(".test.py"):
             write(o / "lib/fleetlib" / p.name, p.read_bytes())
@@ -554,13 +602,14 @@ class World:
         self.log = self.root / "calls.log"
         self.proc = self.root / "proc"
         self.show = write(self.root / "show.json", "{}")
+        self.tmux_state = write(self.root / "tmux.json", "{}")
         self.gh_state = write(self.root / "gh.json", json.dumps(ORIGIN.gh_state))
         self.host_json = self.home / ".config/agent-fleet/host.json"
         self.udir = self.home / ".config/systemd/user"
         write(self.root / "releases/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz", TGZ)
         self.fakes = self.root / "fakes"
         for name, text in (("systemctl", FAKE_SYSTEMCTL), ("gh", FAKE_GH), ("npm", FAKE_NPM),
-                           ("curl", FAKE_CURL), ("uname", FAKE_UNAME)):
+                           ("curl", FAKE_CURL), ("uname", FAKE_UNAME), ("tmux", FAKE_TMUX)):
             write(self.fakes / name, text.replace("@PY@", PY), 0o755)
         self.home.mkdir()
         (self.agents / "claims").mkdir(parents=True)
@@ -595,8 +644,9 @@ class World:
              "FLEET_SERVICE_BACKEND": "systemd",
              "FLEET_SYSTEMCTL": str(self.fakes / "systemctl"), "FLEET_GH": str(self.fakes / "gh"),
              "FLEET_NPM": str(self.fakes / "npm"), "FLEET_PROC": str(self.proc),
+             "FLEET_TMUX": str(self.fakes / "tmux"),
              "FAKE_LOG": str(self.log), "FAKE_SYSTEMCTL_SHOW": str(self.show),
-             "FAKE_GH_STATE": str(self.gh_state)}
+             "FAKE_TMUX_STATE": str(self.tmux_state), "FAKE_GH_STATE": str(self.gh_state)}
         for k, v in extra.items():
             if v is None:
                 e.pop(k, None)
@@ -1400,7 +1450,10 @@ def systemd_show_value(command, runtime_dir):
 def agent_unit_show(w, fleet=None, form="system", follower=True):
     """The fake manager's answer for ada's agent unit: THE REAL TEMPLATE
     (templates/claude-agent.service.example) in `form`, every placeholder filled
-    for this world, its Exec lines serialized as systemd prints them. `fleet`
+    for this world, its Exec lines serialized as systemd prints them, and its
+    Environment= lines as `show -p Environment` prints them: one line, the
+    assignments space-separated, %t expanded (measured on systemd 259 with a user
+    unit file: `Environment=PROBE=%t/x` shows as PROBE=/run/user/<uid>/x). `fleet`
     stands for <fleet> in the boot message (default: the agents root's systemd/
     link into the host checkout, as status_world lays it out). follower=False
     deletes the boot message's follower sentence. Raises when the template no
@@ -1415,7 +1468,8 @@ def agent_unit_show(w, fleet=None, form="system", follower=True):
             "<fleet>": str(fleet or w.agents), "<project-dir>": "project", "<watch-job>": "slack-watch",
             "<watch-config-env>": "SLACK_WATCH_CONFIG", "<uid>": str(os.getuid()), "<agents-user>": "ada",
             "<auth-mode>": "login"}
-    answer = {"LoadState": "loaded"}
+    answer, env = {"LoadState": "loaded"}, []
+    runtime_dir = "/run" if form == "system" else f"/run/user/{os.getuid()}"
     for line in text.splitlines():
         line = line[len(keep):] if line.startswith(keep) else line
         if line.startswith(drop) or line.startswith("#"):
@@ -1426,7 +1480,10 @@ def agent_unit_show(w, fleet=None, form="system", follower=True):
         key, _, cmd = line.partition("=")
         if key in ("ExecStartPre", "ExecStart", "ExecStartPost"):
             assert key not in answer, f"the template has two {key} lines; the fake answers one"
-            answer[key] = systemd_show_value(cmd, "/run" if form == "system" else f"/run/user/{os.getuid()}")
+            answer[key] = systemd_show_value(cmd, runtime_dir)
+        elif key == "Environment":
+            env.append(shlex.quote(cmd.replace("%t", runtime_dir)))
+    answer["Environment"] = " ".join(env)
     post = answer.get("ExecStartPost", "")
     assert ";" in post and (not follower or post.index(";") < post.index("agent-daemons.py")), \
         "the boot message no longer names the follower after a `;`: this case no longer guards that class"
@@ -1796,6 +1853,215 @@ def status_names_a_daemon_writing_to_a_replaced_log():
     finally:
         child.kill()
         child.wait()
+
+
+# ------------------------------------------------------------------ attach
+
+T0 = 1764720000  # 2025-12-03 00:00 UTC: when the fake tmux says a session was created
+
+
+def socket_of(tmpdir):
+    """The socket tmux uses under a TMUX_TMPDIR: the fake's rule, which is tmux's."""
+    return f"{tmpdir}/tmux-{os.getuid()}/default"
+
+
+def unit_env(answer):
+    """The environment a fake `show` answer carries, split as systemd quotes it."""
+    return dict(a.partition("=")[::2] for a in shlex.split(answer.get("Environment", "")))
+
+
+def template_session(answer):
+    """The tmux session the agent unit's ExecStart creates (`tmux new-session ... -s
+    <name>`), read from an answer agent_unit_show built from the REAL template."""
+    argv = answer["ExecStart"].split(" argv[]=", 1)[1].split(" ; ignore_errors=", 1)[0].split()
+    assert argv[1:2] == ["new-session"] and "-s" in argv, f"the template's ExecStart is no longer tmux new-session -s: {argv[:6]}"
+    return argv[argv.index("-s") + 1]
+
+
+def supervisor_session(agent):
+    """The tmux session systemd/agent-session.py, the launchd form's session
+    supervisor, creates for `agent`: its own Session class, imported."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("agent_session", REPO / "systemd/agent-session.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Session("tmux", agent).name
+
+
+def attach_world():
+    """ada: the REAL template's system unit, active, its session up on the socket its
+    TMUX_TMPDIR names, beside a second session whose name starts with ada's (a prefix
+    match would land there). bob: a user unit, active, its session up. cy: a system
+    unit that failed, whose socket still has a server but no claude-cy session on it
+    (a live socket is not a live session). dan: a home and no unit in either manager.
+    Every session name comes from ada's: the template's ExecStart says what it is."""
+    w = World()
+    for name in ("bob", "cy", "dan"):
+        w.add_agent(name)
+    ada = {**agent_unit_show(w), "ActiveState": "active"}
+    w.ada_dir, w.session = unit_env(ada)["TMUX_TMPDIR"], template_session(ada)
+    assert w.session.endswith("ada"), f"the template's session name {w.session!r} does not end in the agent's name"
+    w.name_of = lambda agent: w.session[:-len("ada")] + agent
+    w.bob_dir, w.cy_dir = f"/run/user/{os.getuid()}/claude-tmux-bob", "/run/claude-tmux-cy"
+    w.answers = {"system:" + AGENT_SHOW: ada,
+                 "user:claude-agent-bob.service": {"LoadState": "loaded", "ActiveState": "active",
+                                                   "Environment": f"TMUX_TMPDIR={w.bob_dir}"},
+                 "system:claude-agent-cy.service": {"LoadState": "loaded", "ActiveState": "failed",
+                                                    "Environment": f"TMUX_TMPDIR={w.cy_dir}"}}
+    w.save = lambda: write(w.show, json.dumps(w.answers))
+    w.save()
+    w.tmux = {socket_of(w.ada_dir): [[w.session, T0], [w.session + "-dev", T0 + 60]],
+              socket_of(w.bob_dir): [[w.name_of("bob"), T0 + 3600]],
+              socket_of(w.cy_dir): [[w.name_of("cy") + "-metro", T0]]}
+    w.set_tmux = lambda state=None: write(w.tmux_state, json.dumps(w.tmux if state is None else state))
+    w.set_tmux()
+    return w
+
+
+def attaches(w, since=0):
+    """The attach calls the fake tmux logged, from call number `since` on."""
+    return [c for c in w.calls("tmux")[since:] if "attach" in c["argv"]]
+
+
+@case
+def attach_execs_tmux_attach_on_the_units_own_socket_with_tmux_dropped():
+    # ada's socket directory is the TMUX_TMPDIR its unit sets, and its session the name
+    # its ExecStart gives it, both from the REAL unit template: a template that renamed
+    # either reds here, not in a person's terminal. The caller sits inside tmux, its
+    # $TMUX naming a decoy server that ALSO hosts a session of ada's name. tmux takes
+    # $TMUX over TMUX_TMPDIR and so does the fake, so a subject that kept $TMUX would
+    # find ada live on the decoy and attach there (refused by the fake as nested), and
+    # the socket and $TMUX of every logged call say so.
+    w = attach_world()
+    decoy = str(w.root / "decoy-sock")
+    w.set_tmux({**w.tmux, decoy: [[w.session, T0]]})
+    r = w.fleet_cmd("attach", "ada", TMUX=f"{decoy},4242,0")
+    ok(r)
+    calls, att = w.calls("tmux"), attaches(w)
+    assert [c["argv"] for c in att] == [["attach", "-t", f"={w.session}"]], calls
+    assert att[0]["socket"] == socket_of(w.ada_dir) and att[0]["TMUX_TMPDIR"] == w.ada_dir, att
+    assert len(calls) > 1 and [c["TMUX"] for c in calls] == [None] * len(calls), f"a tmux call kept $TMUX: {calls}"
+    assert att[0]["ppid"] == os.getpid(), "fleet waited on tmux instead of becoming it (exec)"
+    lines = r.stdout.splitlines()
+    assert len(lines) == 1 and "detach with the tmux prefix then d" in lines[0] and "Ctrl-b Ctrl-b d" in lines[0] \
+        and "goes into ada's prompt" in lines[0], r.stdout
+    asked = [[a for a in c["argv"] if a != "--user"][:1] for c in w.calls("systemctl")]
+    assert asked and all(a == ["show"] for a in asked), f"attach only reads the service managers: {asked}"
+    # --read-only, and -r (tmux's own flag): the same session, and no key is sent.
+    for flag in ("--read-only", "-r"):
+        n = len(w.calls("tmux"))
+        r = w.fleet_cmd("attach", flag, "ada")
+        ok(r)
+        assert [c["argv"] for c in attaches(w, n)] == [["attach", "-r", "-t", f"={w.session}"]], attaches(w, n)
+        assert "detach with the tmux prefix then d" in r.stdout and "Ctrl-b Ctrl-b d" not in r.stdout \
+            and "not sent" in r.stdout, r.stdout
+    # Once attached, fleet IS tmux: tmux's exit code is the command's.
+    r = w.fleet_cmd("attach", "ada", FAKE_TMUX_ATTACH_EXIT=5)
+    assert r.returncode == 5, f"exit {r.returncode}\n{r.stdout}{r.stderr}"
+
+
+@case
+def attach_without_an_agent_or_with_an_unknown_one_lists_the_live_sessions_and_exits_2():
+    # The roster is the agents whose session ANSWERS: ada (a system unit) and bob (a
+    # user unit, read from the user manager). cy's unit is loaded and a server answers
+    # on its socket, but with no claude-cy session; dan has no unit. The CONTROL is that
+    # cy's socket was asked, so leaving cy out is the session check deciding.
+    w = attach_world()
+    rows = ["agents with a live session:", "  ada  since 2025-12-03 00:00 UTC", "  bob  since 2025-12-03 01:00 UTC"]
+    # claims/ is a directory of the agents root that is not an agent: no install, no unit.
+    for args, first in (((), None), (("zed",), "fleet attach: no agent zed on this host"),
+                        (("claims",), "fleet attach: no agent claims on this host"),
+                        (("Ada/..",), "fleet attach: no agent Ada/.. on this host")):
+        n = len(w.calls("tmux"))
+        r = w.fleet_cmd("attach", *args, TZ="UTC")
+        ok(r, 2)
+        err = r.stderr.splitlines()
+        assert err[-4:] == ["usage: fleet attach [--read-only] <agent>", *rows], r.stderr
+        assert (first is None and len(err) == 4) or (len(err) == 5 and err[0].startswith(first)), r.stderr
+        asked = [c for c in w.calls("tmux")[n:] if c["socket"] == socket_of(w.cy_dir)]
+        assert asked and not attaches(w, n), f"control: cy's socket was asked, and nothing attached: {w.calls('tmux')[n:]}"
+    w.set_tmux({})
+    r = w.fleet_cmd("attach", TZ="UTC")
+    ok(r, 2)
+    assert r.stderr.splitlines()[-1] == f"  (none: no agent of this host has a session that answers for uid {os.getuid()})", \
+        r.stderr
+
+
+@case
+def attach_to_an_agent_whose_session_is_not_running_names_its_unit_and_exits_1():
+    w = attach_world()
+    r = w.fleet_cmd("attach", "cy")
+    ok(r, 1)
+    for part in ("fleet attach: cy's session is not running", f"no tmux session {w.name_of('cy')} answers",
+                 "claude-agent-cy.service is failed", "systemctl status claude-agent-cy.service"):
+        assert part in r.stderr, f"{part!r} not in {r.stderr}"
+    r = w.fleet_cmd("attach", "dan")
+    ok(r, 1)
+    assert "fleet attach: dan's session is not running: no service manager has claude-agent-dan.service loaded" \
+        in r.stderr, r.stderr
+    w.answers["system:claude-agent-cy.service"]["Environment"] = "CLAUDE_CONFIG_DIR=/tmp/x"
+    w.save()
+    r = w.fleet_cmd("attach", "cy")
+    ok(r, 1)
+    assert "claude-agent-cy.service sets no TMUX_TMPDIR" in r.stderr, r.stderr
+    assert not attaches(w), attaches(w)
+    # The CONTROL: cy's unit naming a socket directory of its own, off the naming
+    # convention, with its session up there, attaches - so the exits above were the
+    # session's answer, and the directory is the unit's, never rebuilt from a name.
+    elsewhere = str(w.root / "sockets-cy")
+    w.answers["system:claude-agent-cy.service"]["Environment"] = f"TMUX_TMPDIR={elsewhere}"
+    w.save()
+    w.set_tmux({**w.tmux, socket_of(elsewhere): [[w.name_of("cy"), T0]]})
+    ok(w.fleet_cmd("attach", "cy"))
+    assert [(c["argv"], c["socket"]) for c in attaches(w)] == [(["attach", "-t", f"={w.name_of('cy')}"],
+                                                               socket_of(elsewhere))], attaches(w)
+
+
+@case
+def attach_under_launchd_reads_the_session_jobs_own_tmux_tmpdir():
+    # Under launchd the session job's EnvironmentVariables carry TMUX_TMPDIR, and the
+    # session is the one systemd/agent-session.py, the job's supervisor, creates: the
+    # fake hosts it under that module's own name for it.
+    w = attach_world()
+    write(w.host_json, json.dumps({**json.loads(w.host_json.read_text()), "launchd_prefix": LPFX}))
+    tmpdir, session, label = str(w.agents / "run/claude-tmux-ada"), supervisor_session("ada"), f"{LPFX}.session.ada"
+    write(w.root / "launchd.json", json.dumps({"loaded": {"system": {label: {
+        "path": f"/Library/LaunchDaemons/{label}.plist", "state": "running", "pid": 4300, "runs": 1,
+        "argv": [PY, str(w.fleet / "systemd/agent-session.py"), "--agent", "ada"], "env": {"TMUX_TMPDIR": tmpdir}}}}}))
+    w.set_tmux({socket_of(tmpdir): [[session, T0]]})
+    env = lenv(w, FLEET_LAUNCHD_SYSTEM_DIR=w.root / "LaunchDaemons", TZ="UTC")
+    r = w.fleet_cmd("attach", "ada", **env)
+    ok(r)
+    assert [(c["argv"], c["socket"]) for c in attaches(w)] == [(["attach", "-t", f"={session}"], socket_of(tmpdir))], \
+        attaches(w)
+    r = w.fleet_cmd("attach", **env)
+    ok(r, 2)
+    assert r.stderr.splitlines()[-2:] == ["agents with a live session:", "  ada  since 2025-12-03 00:00 UTC"], r.stderr
+    w.set_tmux({})
+    r = w.fleet_cmd("attach", "ada", **env)
+    ok(r, 1)
+    assert f"launchctl print system/{label}" in r.stderr and len(attaches(w)) == 1, r.stderr
+    assert not w.calls("systemctl"), "nothing reaches systemctl under launchd"
+    assert not lcalls(w), f"attach only reads launchd (print): {lcalls(w)}"
+
+
+@case
+def claude_attach_is_fleet_attach_run_from_its_real_directory():
+    # claude-attach is the name an install's configs may carry. Run through a link in
+    # another directory, as ~/.local/bin/claude-attach is, it must run the fleet command
+    # beside its REAL path: a decoy `fleet` beside the link marks a file if it runs.
+    w = attach_world()
+    local_bin, marker = w.root / "local-bin", w.root / "decoy-ran"
+    local_bin.mkdir()
+    os.symlink(w.fleet / "bin/claude-attach", local_bin / "claude-attach")
+    write(local_bin / "fleet", f"#!/bin/sh\ntouch '{marker}'\n", 0o755)
+    r = subprocess.run([str(local_bin / "claude-attach"), "ada", "-r"], cwd=w.root, env=w.env(),
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    ok(r)
+    assert [c["argv"] for c in attaches(w)] == [["attach", "-r", "-t", f"={w.session}"]] and not marker.exists(), \
+        f"{attaches(w)} decoy ran: {marker.exists()}"
+    subprocess.run([str(local_bin / "fleet")], check=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert marker.exists(), "control: the decoy marks its file when it runs"
 
 
 # ------------------------------------------------------------------ resolvers

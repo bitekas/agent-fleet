@@ -66,9 +66,9 @@
   this file or in `launchctl print`. It is required: a login agent's is empty.
 
   TMUX_TMPDIR is <agents-root>/run/claude-tmux-<agent-name>: launchd has no
-  runtime directory, so the socket lives under the agents root, where
-  bin/claude-attach, the stall watchdog's config and agent-revive's
-  fleet.tmux.tmpdir name it. The socket path, that directory plus
+  runtime directory, so the socket lives under the agents root. fleet attach
+  reads it from this job's EnvironmentVariables, and the stall watchdog's config
+  and agent-revive's fleet.tmux.tmpdir name it. The socket path, that directory plus
   /tmux-<uid>/default, must stay under 104 bytes.
 
   THE BOOT MESSAGE is typed literally (tmux send-keys -l), so unlike the systemd

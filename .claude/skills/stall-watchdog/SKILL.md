@@ -263,7 +263,9 @@ session doing real work.** The Escape lands first and interrupts whatever is run
 **A raw `tmux` command you type yourself needs `env -u TMUX`.** Inside a tmux
 session, `$TMUX` wins over `$TMUX_TMPDIR`, so `TMUX_TMPDIR=<other> tmux ls` lists the
 server you are sitting in - measured. `watchdog.py` drops `TMUX` itself, so the three
-commands above are safe as written; `tmux ls` typed beside them is not.
+commands above are safe as written; `tmux ls` typed beside them is not. To look at the
+session itself, `fleet attach --read-only <agent>` drops it for you and sends none of
+your keys to the prompt the watchdog is reading.
 
 ## 6. Install
 

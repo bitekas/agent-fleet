@@ -1102,8 +1102,10 @@ One message to the person (`/talking-to-humans`), covering:
   claude-agent-<agent-name>` on the target (`systemctl --user status` in the
   user form; on macOS `launchctl print system/<label>`, or
   `gui/<uid>/<label>` in the user form), and the session itself with `ssh -t
-  <target> 'env -u TMUX TMUX_TMPDIR=<the unit's TMUX_TMPDIR> tmux attach -t
-  claude-<agent-name>'`;
+  <target> '~/.local/bin/fleet attach <agent-name>'` (on macOS `ssh -t <target>
+  'PATH=<tools-path>:$PATH fleet attach <agent-name>'`): detach with the tmux
+  prefix then `d` (`Ctrl-b d` by default), and add `--read-only` to look without
+  typing into the agent's prompt;
 - the privilege check's verdict line, and every line of it that is not ok;
 - how it signs in (A, B or C), and for A when the token expires (one year
   from `claude setup-token`) and that a new one replaces the credential file

@@ -14,6 +14,9 @@ launchd job lives in a plist named `<label>.plist`; systemd has template units
 agent's. The job names `session` and `stall-watchdog` are refused: under launchd
 they would be the session's and the watchdog's labels.
 
+The session unit runs the agent's Claude Code in the tmux session tmux_session()
+names, on the tmux socket directory its own TMUX_TMPDIR sets (definition()'s env).
+
 SCOPES. "user": the user's own manager (`systemctl --user`; launchd's
 `<launchd_domain>/<uid>`, gui by default). "system": the system manager
 (`systemctl`; launchd's `system` domain), where the stall watchdog runs.
@@ -161,6 +164,17 @@ def unit(kind, agent=None, job=None):
     if kind == "session":
         return f"{p}.session.{agent}" if p else f"claude-agent-{agent}.service"
     return f"{p}.stall-watchdog.{agent}" if p else f"claude-agent-{agent}-stall-watchdog.service"
+
+
+def tmux_session(agent):
+    """The tmux session an agent's session unit runs Claude Code in, on both
+    backends. The unit template's ExecStart (`new-session -s claude-<agent-name>`)
+    and systemd/agent-session.py, which imports nothing from this library, create
+    it; bin/fleet.test.py's attach cases host their fake session under the name
+    each of them gives, so a rename on either side reds there."""
+    if not AGENT_RE.fullmatch(agent or ""):
+        raise Refused(f"not an agent name: {agent!r}")
+    return f"claude-{agent}"
 
 
 def parse(name):

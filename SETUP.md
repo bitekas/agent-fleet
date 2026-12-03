@@ -314,7 +314,8 @@ host settings file (`~/.config/agent-fleet/host.json`: agents root, fleet
 checkout, claims directory), enables the commit hooks on the checkout, makes
 its tracked files and directories read-only, installs each skill's Node
 sub-package, fetches gitleaks at the pinned version into `~/.local/bin`, links
-`~/.local/bin/fleet` and `~/.local/bin/claude-attach`, and renders the user
+`~/.local/bin/fleet` and `~/.local/bin/claude-attach` (`fleet attach` under the
+name an install's configs may carry), and renders the user
 units `--units` names: `refresh` the refresh timer, which it enables; `all`
 also the daemons' unit templates, which need an agent home holding its checkout
 of the install repository, so `/adding-an-agent` runs it with the first agent
@@ -502,6 +503,12 @@ Repeat for every agent until each table is clean, `fleet status` exits 0,
 person's step,
 and the privilege check ("The two users") exits 0 - or 4, UNPROTECTED, on a
 host with no administrator.
+
+To see an agent's own screen, run `fleet attach <agent-name>` as the agents
+user: it opens the agent's Claude Code session in your terminal, and what you
+type goes into its prompt; `--read-only` watches without sending a key. Detach
+with the tmux prefix then `d` (`Ctrl-b d` by default). With no agent it lists
+the agents whose session is live.
 
 `fleet status` reads this machine's systemd - the user's manager and the
 system's, read-only - whatever `HOME` it runs under; on macOS, launchd's user

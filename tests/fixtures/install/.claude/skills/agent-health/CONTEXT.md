@@ -11,8 +11,8 @@ and case pointers, so keep at least one `step N` of this skill and one
 
 ## The roster
 
-`claude-attach` with no argument prints the agents with a live tmux socket and exits
-2. `healer` excludes itself (step 1).
+`fleet attach` with no argument prints the agents with a live session and exits 2.
+`healer` excludes itself (step 1).
 
 ## The sweep cadence
 

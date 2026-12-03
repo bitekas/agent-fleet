@@ -103,7 +103,9 @@ default, and `<tag>` the newest release. `SETUP.md` is the rest of the way.
   outdated or not linked), links each agent's skills, upgrades and rolls back
   the host checkout, resolves an install's settings, chooses the install's
   skills and reports each one's install state (`fleet skills`), runs every
-  skill's install check, and reports drift.
+  skill's install check, reports drift, and opens an agent's Claude Code
+  session in your terminal (`fleet attach <agent>`; `--read-only` to watch
+  without typing into it; with no agent, the agents whose session is live).
 - **Templates** (`templates/`): the install manifest, the optional skill groups
   (`skill-groups.json`), three persona charters (a lead engineer, a health
   doctor, a root orchestrator), the agent's system unit and its launchd form,
