@@ -67,7 +67,7 @@ the **code-change authorizer** on building it.
   Back the page up first, and pick what to delete by a property this task
   introduced: a mark alone matches every pending task's frames.
 - **The in-build mark is a status, not part of the name, and it comes off when
-  the work is verified on the landing branch.** Until then the page is ahead of
+  the work has landed on the landing branch.** Until then the page is ahead of
   the branch by exactly that task's frames. A ruling made meanwhile lands on
   its frame and note, and the set is frozen again before more code is written.
 - **The reverse direction is bookkeeping.** Editing the implemented page to

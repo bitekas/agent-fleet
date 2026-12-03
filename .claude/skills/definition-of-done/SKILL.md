@@ -563,7 +563,7 @@ the hand-off:
 2. **Every frame in the task's scope carrying the deletion marker
    (`figma.deletion_marker_prefix`) is gone** from the current page, **and no
    frame the task froze still wears the in-build marker
-   (`figma.in_build_marker_prefix`)** once the landing is verified. Confirm both
+   (`figma.in_build_marker_prefix`)** once the work has landed. Confirm both
    by *reading the page*, not by remembering that phase 2 ran. A leftover marked
    frame leaves the mirror permanently wrong, sitting next to a deletion nobody
    will later dare make; a leftover in-build mark tells every later reader that
