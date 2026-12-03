@@ -14,9 +14,9 @@ description: >
   spawned agent (`EnterWorktree` is refused for cwd-pinned subagents - use
   `git worktree add`); the per-worktree REAL dependency install
   (`repo.install_command`; hardlinking installed dependencies from the main
-  checkout is BANNED); and the evidence rules - state the SHA you read, an
-  all-clear needs stronger evidence than a finding, and a claim's provenance
-  travels with the claim. Load before creating a worktree, before committing
+  checkout is BANNED); and the evidence rules - state the SHA you read, a
+  blocker is verified as hard as a pass, and a claim's provenance travels
+  with the claim. Load before creating a worktree, before committing
   anything, before removing a branch or worktree, and before reporting that
   something is landed, missing, or fine.
 requires_install: false
@@ -547,12 +547,12 @@ in its own output rather than reconstructed hours later from a log. **A log's
 birth time is not the run's start time** when `>` truncated a file an earlier
 session had left at that path.
 
-- **An ALL-CLEAR needs stronger evidence than a finding, because it is a
-  directive to stop looking.** A wrong finding costs one check and announces
-  itself; a wrong all-clear is silent. The usual mechanism: a grep of the
-  **working tree** while an uncommitted fix is in flight cannot distinguish
-  *never broken* from *already fixed*. **An absence is a claim about a revision:
-  name it.**
+- **A BLOCKER IS VERIFIED AS HARD AS A PASS (`/software-development` section
+  4), and either verdict names the revision and the scope it was read at.** A
+  grep of the **working tree** while an uncommitted fix is in flight cannot
+  distinguish *never broken* from *already fixed*, so its "broken" and its
+  "fine" are equally unproven until they name a commit. **An absence is a
+  claim about a revision and a search scope: name both.**
 - **A finding about ANOTHER agent's branch must name the SHA it was read at.**
   Parallel agents on separate branches cannot see each other's commits at all (a
   scan reads its own branch's **base**, not the other branch's HEAD), so a
@@ -689,9 +689,10 @@ have not read the mechanism, say so in words that survive one relay.
   never the commissioner's reading) can converge *and* return findings the first
   reader did not have; framed as *"confirm this is a non-bug"* it most likely
   confirms it, and two convergent readings are then **one reading counted twice
-  while looking exactly like corroboration**. This matters most for an all-clear,
-  which a primed second reader cannot supply. Hand over the CLAIM and the
-  QUESTIONS, and say plainly that disagreement is the useful outcome.
+  while looking exactly like corroboration**. A blocker is primed the same way:
+  framed as *"confirm this is broken"*, the second reader returns a blocker.
+  Hand over the CLAIM and the QUESTIONS, and say plainly that disagreement is
+  the useful outcome.
 - **A DOCUMENTED FACT IS NOT A DRAWN CONSEQUENCE.** A subsystem can be inert in
   production for weeks while its own design document says so in plain English
   the entire time: nothing stale or wrong, and nobody joining the true statement

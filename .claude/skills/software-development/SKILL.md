@@ -139,9 +139,13 @@ section 1).
   nothing about what neither can see.
 - **When a check disagrees with the artifact, suspect the check first.** Settle
   it with a positive control: the same instrument on a case known to be bad.
-- **An all-clear needs stronger evidence than a finding.** A wrong all-clear
-  tells everyone to stop looking. An absence is a claim about what was searched:
-  name the scope and the revision, and prove the search could have found it.
+- **A blocker is verified as hard as a pass.** A false blocker is the costlier
+  mistake: a check that wrongly says "this does not match" or "this cannot be
+  done" stops work that was fine, and looks responsible while doing it. Before
+  telling anyone that something fails or cannot be done, verify it with the
+  rigour you would demand of a pass.
+- **An absence is a claim about what was searched.** Name the scope and the
+  revision, and prove the search could have found it.
 - **When the evidence points one way and the choice is reversible, decide.** How
   hard an action is to undo sets the bar for proof, not how important it feels.
 
