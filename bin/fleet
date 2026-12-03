@@ -25,8 +25,8 @@ refused, and then NOTHING CHANGED; 3 environment fault. A mutating subcommand
 prints one line per thing it changed, or `nothing changed`; a repeat is a
 success, so install, link, unlink, pin-daemons and upgrade are safe to run twice.
 `attach` exits 2 when it lists the live sessions instead (no agent, or one this
-host does not have) and 1 when the agent's session is not running; once it
-attaches it IS tmux, and the exit code is tmux's.
+host does not have) or has no terminal to attach, and 1 when the agent's
+session is not running; once it attaches it IS tmux, and the exit code is tmux's.
 
 A FLEET TREE is a directory holding both bin/fleet and lib/fleetlib/: the host
 checkout (host.json `fleet_checkout`), or any clone or worktree. A link is the
@@ -219,21 +219,31 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     /run/user/<uid> for a user unit, <agents_root>/run under launchd), so the
     two cannot disagree, and the not-running message names that unit. The
     session is services.tmux_session(), the name the unit's command gives it,
-    matched exactly (`-t =<name>`): an agent's tmux server also hosts what the
-    agent opened in it, and a prefix match would attach to one of those.
+    matched exactly (`-t =<name>`): tmux falls back to a prefix match when no
+    session has the exact name, and an agent's server also hosts what the agent
+    opened in it, so a session that ended between the check and the attach
+    would otherwise attach to one of those.
 
-  * ATTACH DROPS $TMUX FROM EVERY TMUX CALL. Inside a tmux session $TMUX names
-    that session's server and tmux takes it over TMUX_TMPDIR (measured on tmux
-    3.6: `tmux attach` with $TMUX kept attached to the server $TMUX named, not
-    the one TMUX_TMPDIR named). With it kept, the liveness query reads the
-    caller's own server and the attach goes there: refused as nested, or into a
-    session of the same name on the wrong server.
+  * EVERY TMUX CALL NAMES THE SOCKET WITH -S, AND $TMUX IS KEPT. Inside a tmux
+    session $TMUX names that session's server, and tmux takes it over
+    TMUX_TMPDIR (measured on tmux 3.6: `tmux attach` with $TMUX kept and
+    TMUX_TMPDIR set attached to the server $TMUX named); -S outranks both, so
+    the query and the attach reach the agent's server from inside any other
+    tmux. $TMUX is kept, not dropped, because it is what tmux's own nesting
+    guard reads: from a pane of the agent's own server, the attach would show
+    the session inside itself, and tmux refuses that only while $TMUX is set
+    (measured on tmux 3.6: refused with it, nested without it).
 
-  * ATTACH CHANGES NOTHING. It reads the service managers (`show`/`print`) and
-    asks tmux which sessions it has; it never starts, stops or restarts a unit.
-    It then replaces itself with `tmux attach` (exec), so no fleet process sits
-    between the terminal and tmux, and the exit code is tmux's. --read-only is
-    `attach -r`: the keys a person types are not sent to the agent's prompt.
+  * ATTACH STARTS, STOPS AND RESTARTS NOTHING, AND NEEDS A TERMINAL. It reads
+    the service managers (`show`/`print`) and asks tmux which sessions it has.
+    Without a terminal on stdin and stdout it refuses (exit 2) before the
+    attach, rather than leave tmux's own `not a terminal` as an exit 1 that
+    reads like a stopped session. It then replaces itself with `tmux attach`
+    (exec), so no fleet process sits between the terminal and tmux, and the
+    exit code is tmux's. --read-only is `attach -r`: the keys a person types are
+    not sent to the agent's prompt. Like any tmux client, an attached terminal,
+    read-only or not, resizes the agent's window to its own size, and the window
+    keeps that size after it detaches (measured on tmux 3.6).
 """
 import argparse
 import functools
@@ -1619,31 +1629,35 @@ def share_rows(hc, homes):
 ATTACH_USAGE = "usage: fleet attach [--read-only] <agent>"
 
 
-def session_dirs(agent):
-    """[(scope, TMUX_TMPDIR or None)] for each service manager that has the agent's
-    session unit loaded, the system manager first (ATTACH READS THE SESSION FROM
-    ITS UNIT)."""
+def session_sockets(agent):
+    """[(scope, socket or None)] for each service manager that has the agent's
+    session unit loaded, the system manager first: the socket tmux makes under
+    the TMUX_TMPDIR that unit sets (ATTACH READS THE SESSION FROM ITS UNIT), by
+    tmux's own rule <TMUX_TMPDIR>/tmux-<uid>/default. The uid is the caller's,
+    as it is for tmux: a session another user runs is not found here. None when
+    the unit sets no TMUX_TMPDIR."""
     unit = services.unit("session", agent)
-    return [(scope, d["env"].get("TMUX_TMPDIR") or None)
-            for scope in ("system", "user") for d in [services.definition(unit, scope)] if d]
+    out = []
+    for scope in ("system", "user"):
+        d = services.definition(unit, scope)
+        if d:
+            tmpdir = d["env"].get("TMUX_TMPDIR")
+            out.append((scope, os.path.join(tmpdir, f"tmux-{os.getuid()}", "default") if tmpdir else None))
+    return out
 
 
-def tmux_env(tmpdir):
-    """The environment of a tmux call on `tmpdir`'s server: $TMUX dropped (ATTACH
-    DROPS $TMUX FROM EVERY TMUX CALL)."""
-    env = {k: v for k, v in os.environ.items() if k != "TMUX"}
-    env["TMUX_TMPDIR"] = tmpdir
-    return env
+def tmux_argv(sock, *args):
+    """A tmux call on `sock`'s server (EVERY TMUX CALL NAMES THE SOCKET WITH -S)."""
+    return [program("tmux"), "-S", sock, *args]
 
 
-def session_since(agent, tmpdir):
-    """When the agent's tmux session on `tmpdir`'s server was created (epoch
-    seconds); None when no server answers there or it has no such session."""
+def session_since(agent, sock):
+    """When the agent's tmux session on `sock` was created (epoch seconds); None
+    when no server answers there or it has no such session."""
     name = services.tmux_session(agent)
     try:
-        p = subprocess.run([program("tmux"), "list-sessions", "-F", "#{session_name} #{session_created}"],
-                           env=tmux_env(tmpdir), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                           timeout=30)
+        p = subprocess.run(tmux_argv(sock, "list-sessions", "-F", "#{session_name} #{session_created}"),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         fault(f"tmux could not run: {type(exc).__name__}: {exc}")
     found = [t for n, _, t in (ln.rpartition(" ") for ln in p.stdout.splitlines()) if n == name]
@@ -1651,24 +1665,26 @@ def session_since(agent, tmpdir):
 
 
 def live_session(agent):
-    """(scope, tmpdir, since) of the first of the agent's session units whose
+    """(scope, socket, since) of the first of the agent's session units whose
     session answers, or None."""
-    for scope, tmpdir in session_dirs(agent):
-        since = session_since(agent, tmpdir) if tmpdir else None
+    for scope, sock in session_sockets(agent):
+        since = session_since(agent, sock) if sock else None
         if since:
-            return scope, tmpdir, since
+            return scope, sock, since
     return None
 
 
 def attach_roster(agents_root):
     """The usage line and every agent of this host with a live session, on stderr:
-    the path for no agent and for one the host does not have. Exit 2."""
+    the path for no agent and for one the host does not have. Exit 2. The header
+    is the one install contexts already read the roster under (an agent-health
+    roster command parses the names indented below it)."""
     rows = [(agent, live[2]) for agent in sorted(p.name for p in Path(agents_root).iterdir()
                                                  if p.is_dir() and paths.AGENT_NAME.fullmatch(p.name))
             for live in [live_session(agent)] if live]
     width = max((len(agent) for agent, _ in rows), default=0)
     print(ATTACH_USAGE, file=sys.stderr)
-    print("agents with a live session:", file=sys.stderr)
+    print("agents with a live tmux socket:", file=sys.stderr)
     for agent, since in rows:
         print(f"  {agent:<{width}}  since {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(since))}",
               file=sys.stderr)
@@ -1689,39 +1705,52 @@ def is_install_home(home):
         return False
 
 
+def not_running(agent, socks):
+    """Why the agent's session does not answer, naming its unit and how to look at it."""
+    unit, session = services.unit("session", agent), services.tmux_session(agent)
+    if not socks:
+        return f"no service manager has {unit} loaded"
+    scope, sock = socks[0]
+    look = services.hint("status", unit, scope)
+    if sock is None:
+        return f"{unit} sets no TMUX_TMPDIR, so its tmux socket is unknown; look at it: {look}"
+    state = services.status(unit, scope)["active"] or "unknown"
+    why = f"no tmux session {session} answers on {sock}; {unit} is {state}: {look}"
+    if state == "active":
+        why += (" (an active unit whose session does not answer here usually runs as another user, and a "
+                "tmux socket is per user: run this as the user the unit runs as)")
+    return why
+
+
 def cmd_attach(a):
     agents_root = host()["agents_root"]
     agent = a.agent
     named = agent is not None and paths.AGENT_NAME.fullmatch(agent) is not None
-    dirs = session_dirs(agent) if named else []
-    if not named or (not dirs and not is_install_home(Path(agents_root) / agent)):
+    socks = session_sockets(agent) if named else []
+    if not named or (not socks and not is_install_home(Path(agents_root) / agent)):
         if agent is not None:
-            print(f"fleet attach: no agent {agent} on this host: no install under {Path(agents_root) / agent} "
-                  f"and no session unit loaded", file=sys.stderr)
+            why = (f"no install under {Path(agents_root) / agent} and no session unit "
+                   f"{services.unit('session', agent)} loaded" if named else "not an agent name")
+            print(f"fleet attach: no agent {agent} on this host: {why}", file=sys.stderr)
         return attach_roster(agents_root)
-    unit, session = services.unit("session", agent), services.tmux_session(agent)
     live = live_session(agent)
     if live is None:
-        if not dirs:
-            why = f"no service manager has {unit} loaded"
-        else:
-            scope, tmpdir = dirs[0]
-            look = services.hint("status", unit, scope)
-            why = (f"{unit} sets no TMUX_TMPDIR, so its tmux socket is unknown; look at it: {look}" if tmpdir is None
-                   else f"no tmux session {session} answers for uid {os.getuid()} under TMUX_TMPDIR={tmpdir}; "
-                        f"{unit} is {services.status(unit, scope)['active'] or 'unknown'}: {look}")
-        print(f"fleet attach: {agent}'s session is not running: {why}", file=sys.stderr)
+        print(f"fleet attach: {agent}'s session is not running: {not_running(agent, socks)}", file=sys.stderr)
         return DRIFT
-    _, tmpdir, _ = live
+    if not (os.isatty(0) and os.isatty(1)):
+        refuse("attaching needs a terminal on stdin and stdout, and this has none; run it in one "
+               "(`fleet attach` with no agent lists the live sessions without one)")
+    _, sock, _ = live
+    session = services.tmux_session(agent)
     detach = "detach with the tmux prefix then d (Ctrl-b d by default"
     detach += ("; you are inside tmux, so press it twice if both use the same prefix: Ctrl-b Ctrl-b d)"
                if os.environ.get("TMUX") else ")")
     typing = (f"read-only: what you type is not sent to {agent}'s prompt" if a.read_only
               else f"what you type goes into {agent}'s prompt (--read-only to only look)")
     print(f"attaching to {agent} (tmux session {session}); {detach}; {typing}", flush=True)
-    argv = [program("tmux"), "attach", *(["-r"] if a.read_only else []), "-t", f"={session}"]
+    argv = tmux_argv(sock, "attach", *(["-r"] if a.read_only else []), "-t", f"={session}")
     try:
-        os.execvpe(argv[0], argv, tmux_env(tmpdir))
+        os.execvp(argv[0], argv)
     except OSError as exc:
         fault(f"tmux could not run: {type(exc).__name__}: {exc}")
 
@@ -2502,10 +2531,12 @@ def parser():
                        description="Attach this terminal to the agent's Claude Code session: the tmux session "
                                    "its session unit runs, on the socket directory that unit's TMUX_TMPDIR "
                                    "names. Detach with the tmux prefix then d (Ctrl-b d by default). Without "
-                                   "--read-only what you type goes into the agent's prompt. Exit 2 lists the "
-                                   "agents with a live session (no agent, or one this host does not have); "
-                                   "exit 1 when the agent's session is not running, naming its unit; once "
-                                   "attached the exit code is tmux's. Never starts, stops or restarts anything.")
+                                   "--read-only what you type goes into the agent's prompt; read-only or not, "
+                                   "the agent's window takes your terminal's size, as with any tmux client. "
+                                   "Exit 2 lists the agents with a live session (no agent, or one this host "
+                                   "does not have), or refuses without a terminal; exit 1 when the agent's "
+                                   "session is not running, naming its unit; once attached the exit code is "
+                                   "tmux's. Never starts, stops or restarts anything.")
     p.add_argument("agent", nargs="?", help="the agent's name: its home under the agents root")
     p.add_argument("-r", "--read-only", action="store_true",
                    help="attach without sending keys (tmux attach -r), to look without typing into the prompt")

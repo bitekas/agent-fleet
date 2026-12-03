@@ -14,6 +14,6 @@
 # beside the link it was called through: run as ~/.local/bin/claude-attach, a link,
 # it resolves to the checkout's bin/ and runs that checkout's bin/fleet, the tree it
 # belongs to. bin/fleet.test.py runs it through a link with a decoy `fleet` beside the
-# link, which must not run.
+# link and first on PATH, which must not run.
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)" || exit 3
 exec "$here/fleet" attach "$@"
