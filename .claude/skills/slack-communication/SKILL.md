@@ -790,13 +790,22 @@ file, written as `token.path` is:
 and a restart of the watcher's unit. `SLACK_WATCH_APP_TOKEN_PATH=` (set, and
 empty) in the unit's env file turns it off again without touching the config. A
 path that cannot be read stops the watcher with `WATCH-CONFIG` naming
-`socket.app_token_path`, as an unreadable `token.path` does. Socket Mode needs
-`websockets` 15.x for the python the unit runs (`installation/requirements.txt`);
-missing, or at another major version - 12 and 13 import fine and then never
-connect - it stops the watcher with `WATCH-CONFIG` too, naming what it found.
-`installation/check` reports all three before a unit meets them: an app token
-file that is missing, unreadable, empty or not mode 600, and the websockets
-version.
+`socket.app_token_path`, as an unreadable `token.path` does - after one
+`WATCH-ERROR config: ...` line the follower passes, so the restart loop is seen.
+Socket Mode needs `websockets` 15 or newer for the python the unit runs - on a
+Debian/Ubuntu system python the `python3-websockets` package, elsewhere
+`installation/requirements.txt`. **Its dependency never stops the watcher**:
+missing, older than 15, or with a client that does not take the arguments the
+watcher passes (12 and 13 import fine and then never connect), Socket Mode is
+OFF, the poll runs at `poll.poll_secs` as without it, one `WATCH-INFO socket:
+Socket Mode is off - ...` line at start gives the detail and the fix, and
+`WATCH-ERROR socket off: <reason> - polling at the normal interval ...` repeats
+once an hour - with no digit in it, so the follower's `(?!.*429)` cannot drop
+it. `--once` prints the same lines. A newer websockets is accepted while its
+client still takes those arguments. `installation/check` reports, for the
+install's config and for every agent's own `slack-watch.json` under its unit's
+python, an app token file that is missing, unreadable, empty or not mode 600,
+and a websockets Socket Mode cannot use.
 
 **Why the poll stays.** An event Slack sends while no connection is open is not
 sent again by anything: Slack refreshes every connection periodically, and a
@@ -885,12 +894,17 @@ library's own log goes nowhere):
 - `WATCH-INFO socket down - polling every <n>s until it is back; cause: <cause>; next attempt in <s>s`
   - ONCE per outage, as WATCH-INFO and with a rate limit said in words, so the
   follower's filter, which drops a `WATCH-ERROR` carrying `429`, passes it;
-- `WATCH-ERROR socket still down after <m> min, polling every <n>s: <cause> ...`
-  - once an hour while the outage lasts;
-- `WATCH-INFO socket back up after <m> min - ...` - once, when it is back;
-- `WATCH-ERROR socket dropped after <s>s, reconnecting now: <cause>` - a
-  connection that had stayed up dropped; at most once an hour, the reconnect
-  being immediate;
+- `WATCH-ERROR socket still down, polling at the normal interval: <cause>` -
+  once an hour while the outage lasts;
+- `WATCH-INFO socket back up after <m> min - ...` - once, when it is back; the
+  process's first connection says `socket connected` instead, even after a
+  failed start;
+- `WATCH-ERROR socket dropped, reconnecting now: <cause>` - a connection that
+  had stayed up dropped; at most once an hour, the reconnect being immediate.
+
+The `WATCH-ERROR` lines carry no digit - each digit run of the cause is `#` -
+because the follower drops any `WATCH-ERROR` line holding `429`, a minute
+count, an errno or a port included;
 - `WATCH-ERROR socket: Slack reports <n> open Socket Mode connections ...` - see
   below.
 
@@ -1240,7 +1254,8 @@ An empty-text watcher line usually means a FILE:
 | A thread has gone invisible | Its parent was deleted - orphaned threads can't be listed. Recover via a saved permalink if one exists. |
 | A cleanup reported "all deleted", channel still has content | `conversations.history` cannot see thread replies. Verify with `conversations.replies` per parent (expect `thread_not_found`), and parse every `chat.delete` body - see Editing and deleting. |
 | Socket Mode configured, messages still arrive at poll speed | No `WATCH-INFO socket connected` in the watcher's log: read its `WATCH-INFO socket down ... cause:` line. `not_allowed_token_type` is the bot token in the app token's file; `invalid_auth` a wrong or revoked token; a refused `apps.connections.open` can also be Socket Mode turned off in the app. Meanwhile the poll delivers at `poll.poll_secs`. |
-| Exits with `WATCH-CONFIG ... socket.app_token_path is set, but ... websockets ...` | The watcher's python has no `websockets`, or not 15.x. Install `installation/requirements.txt` for that python, or set `SLACK_WATCH_APP_TOKEN_PATH=` (empty) in the unit's env file to run without Socket Mode. `installation/check` reports the same. |
+| `WATCH-ERROR socket off: ...` once an hour | Socket Mode is configured, and the watcher's python has no `websockets` it can use (missing, or older than 15); it polls meanwhile. The watcher's first `WATCH-INFO socket: Socket Mode is off - ...` line names the version and the python. Install `python3-websockets` (Debian/Ubuntu system python) or `installation/requirements.txt` for that python and restart the watcher, or set `SLACK_WATCH_APP_TOKEN_PATH=` (empty) in the unit's env file. `installation/check` reports the same. |
+| `WATCH-ERROR config: socket.app_token_path ... cannot be read`, and the unit restarting | The app-level token file is missing or unreadable, and the watcher stops (`WATCH-CONFIG`) until it can read it: write it mode 600 as the agent's user, or empty the key. |
 | `WATCH-ERROR socket: Slack reports <n> open Socket Mode connections` | Another process holds this app's token - a watcher on a copied config, or on another machine. Stop it: each event goes to one connection, and reactions it takes are lost. A single 2 right after a reconnect can be the old connection closing. |
 | `WATCH-INFO socket: another process holds a Socket Mode connection on the app token` | This watcher found the token file's lock taken and polls instead. Expected for a smoke test on a copied config beside the live watcher; otherwise find the holder. |
 

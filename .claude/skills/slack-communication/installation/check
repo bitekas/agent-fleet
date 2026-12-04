@@ -107,6 +107,7 @@ import re
 import secrets
 import socket
 import stat
+import subprocess
 import sys
 
 # realpath: through a personal skill link `abspath` names the agent's config
@@ -256,10 +257,71 @@ def socket_problem(watch):
                 f"`chmod 0600 {path}`.")
     problem = watch.websockets_problem()
     if problem:
-        return (f"socket.app_token_path is set, but {problem}, so the watcher stops on WATCH-CONFIG. "
-                f"Install websockets {watch.WEBSOCKETS_MAJOR}.x for the watcher's python, or empty "
-                f"socket.app_token_path to run without Socket Mode.")
+        return (f"socket.app_token_path is set, but {problem}, so the watcher runs with Socket Mode "
+                f"OFF, polling. Install websockets {watch.WEBSOCKETS_MIN} or newer for that python "
+                f"(Debian/Ubuntu system python: `apt install python3-websockets`; elsewhere: `pip "
+                f"install -r {os.path.join(SKILL, 'installation', 'requirements.txt')}`), or empty "
+                f"socket.app_token_path.")
     return None
+
+
+# The flag the per-agent leg runs this script with: ONE agent's watcher config
+# (SLACK_WATCH_CONFIG), under the python that agent's unit runs.
+SOCKET_ONLY = "--socket-only"
+
+
+def agent_socket_problems(root, python, config_rel, env_rel):
+    """Every agent watcher config under `root` that turns Socket Mode on and
+    could not run it, as ["<agent>: <finding>"]. The install's config.json is
+    not what a watcher runs on: each agent's unit runs its own
+    `<root>/<agent>/<config_rel>`, which is where `socket.app_token_path` is
+    written, under the units' python - so each is judged by running THIS script
+    in SOCKET_ONLY mode as that unit would: that python (`python`, an argv
+    prefix), that config, and the unit's env file `<root>/<agent>/<env_rel>`,
+    whose values outrank the config (SLACK_WATCH_APP_TOKEN_PATH= turns Socket
+    Mode off). The rule judged is `socket_problem`, the one the install-wide
+    leg uses."""
+    problems = []
+    if not os.path.isdir(root):
+        return problems          # no agents root, so no agent config to judge
+    for agent in sorted(os.listdir(root)):
+        cfg = os.path.join(root, agent, config_rel)
+        if not os.path.isfile(cfg):
+            continue
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SLACK_WATCH_")}
+        try:
+            with open(os.path.join(root, agent, env_rel), encoding="utf-8") as f:
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    if sep and k and not k.startswith("#"):
+                        env[k.strip()] = v.strip().strip("'\"")
+        except FileNotFoundError:
+            pass
+        env["SLACK_WATCH_CONFIG"] = cfg
+        r = subprocess.run([*python, os.path.realpath(__file__), SOCKET_ONLY], env=env,
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            said = (r.stdout.strip() or r.stderr.strip() or f"exit {r.returncode}").splitlines()[-1]
+            problems.append(f"{agent}: {said}")
+    return problems
+
+
+def socket_only() -> None:
+    """SOCKET_ONLY mode: judge the config SLACK_WATCH_CONFIG names with
+    `socket_problem`, under this python. Prints the finding and exits 1, or
+    exits 0 when Socket Mode is off or can run; a config the watcher itself
+    refuses is its WATCH-CONFIG line, exit 2."""
+    sys.path.insert(0, SKILL)
+    try:
+        import watch  # noqa: E402
+    except SystemExit as e:
+        print(e)
+        sys.exit(2)
+    problem = socket_problem(watch)
+    if problem:
+        print(problem)
+        sys.exit(1)
+    sys.exit(0)
 
 
 def install_context():
@@ -339,6 +401,8 @@ def claims_dir_problem(path):
 
 
 def main() -> None:
+    if SOCKET_ONLY in sys.argv:
+        socket_only()
     want = declared_version()
     context = install_context()
     state_file = os.path.join(context, "installation", ".install-state.json")
@@ -423,6 +487,31 @@ def main() -> None:
     problem = socket_problem(watch)
     if problem:
         out(2, f"NOT INSTALLED: {problem}")
+    # ...and in every AGENT's own watcher config, where adding-an-agent writes
+    # socket.app_token_path and which its unit runs on, judged under the units'
+    # python. The agents root, the python and the config path are the daemon
+    # manager's own (systemd/agent-daemons.py), never restated here; the env
+    # file is the unit's EnvironmentFile, `<config>.env` beside the config.
+    # Unreachable, the check says so instead of reporting installed.
+    agents_unchecked = None
+    try:
+        fleet = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
+        spec = importlib.util.spec_from_file_location(
+            "agent_daemons", os.path.join(fleet, "systemd", "agent-daemons.py"))
+        daemons = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(daemons)
+        with open(os.path.join(SKILL, "transport.json"), encoding="utf-8") as f:
+            job = json.load(f)["watch"]["job"]
+        config_rel = daemons.jobs()[job]["config"]
+        root = daemons.root()
+        agent_problems = agent_socket_problems(root, [daemons.python()], config_rel,
+                                               os.path.splitext(config_rel)[0] + ".env")
+    except Exception as e:  # noqa: BLE001 - any failure here is "could not check"
+        agents_unchecked = f"{type(e).__name__}: {e}"
+    else:
+        if agent_problems:
+            out(2, "NOT INSTALLED: Socket Mode cannot run as configured for "
+                   + "; ".join(agent_problems))
 
     # THE CLAIMS DIRECTORY, resolved by claim.py's own resolver (see the header).
     claim_py = os.path.join(os.path.dirname(SKILL), "chat-transport", "claim.py")
@@ -469,17 +558,24 @@ def main() -> None:
                f"The fleet checkout is older than the install; upgrade the fleet "
                f"(`fleet upgrade`) before running.")
 
-    # ⚠️ THIS SPEAKS ONLY FOR THE INSTALL'S config.json. The check sets
-    # SLACK_WATCH_CONFIG to it on purpose (so it validates the install, not
-    # whichever agent happens to be calling it), which means the per-agent configs
-    # the LIVE watchers actually run from are never read here. A green from this script
-    # says nothing about them; the only thing that validates one of those is
-    # arming the watcher against it. The line below says so, so that a reader
-    # cannot take this pass for a statement about a running watcher.
+    # ⚠️ THIS SPEAKS FOR THE INSTALL'S config.json, AND FOR THE AGENTS' CONFIGS
+    # ONLY AS FAR AS SOCKET MODE. The check sets SLACK_WATCH_CONFIG to the
+    # install's config on purpose (so it validates the install, not whichever
+    # agent happens to be calling it); the per-agent configs the LIVE watchers run
+    # from are read only by the Socket Mode leg above. A green from this script
+    # says nothing else about them; the only thing that validates one of those is
+    # arming the watcher against it. The lines below say so, so that a reader
+    # cannot take this pass for a statement about a running watcher - and when
+    # the agents' configs could not be reached at all, it is not an OK.
+    if agents_unchecked:
+        out(1, f"UNVERIFIED: the install's config.json is installed and current (version {want}), but "
+               f"the agents' own watcher configs could not be checked for Socket Mode "
+               f"({agents_unchecked}); run `{SOCKET_ONLY}` with SLACK_WATCH_CONFIG set to each "
+               f"agent's config, under its unit's python")
     out(0, f"OK: installed and current (version {want}), "
            f"workspace {watch.WORKSPACE_DOMAIN}, owner {watch.OWNER_CONFIG_DIR}, "
            f"claims dir {claims_dir} (link probe ok) "
-           f"(of the install's config.json only; the live per-agent configs are not read here)")
+           f"(of the install's config.json, and of the agents' configs for Socket Mode only)")
 
 
 if __name__ == "__main__":

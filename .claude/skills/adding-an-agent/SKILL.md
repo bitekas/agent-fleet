@@ -544,7 +544,7 @@ the validator, so a hand edit that breaks one is refused rather than shipped:
   one left out is a message that waits minutes for the poll: minimal gets
   `message.channels` and `message.groups`; standard and full add `message.im`,
   `reaction_added` and `reaction_removed`. The watcher's python needs
-  `websockets` 15.x for it (`/slack-communication`
+  `websockets` 15 or newer for it (`/slack-communication`
   `installation/requirements.txt`).
 - **Token rotation off.** With rotation the bot token expires every 12 hours,
   while the watcher reads one token file; and rotation cannot be turned off once

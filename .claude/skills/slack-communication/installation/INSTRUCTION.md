@@ -11,11 +11,14 @@ step 5's `CONTEXT.md` and step 7's record are install-wide, once.
 
 **Dependencies: none, unless Socket Mode is wanted.** `watch.py` is Python 3
 standard library only: if `python3` runs, the polling watcher runs. Socket Mode
-(`SKILL.md`, Socket Mode) also needs `websockets` 15.x for the python the
-watcher's unit runs - `requirements.txt` beside this file pins it:
-`python3 -m pip install -r "${CLAUDE_SKILL_DIR}/installation/requirements.txt"`.
-A watcher whose config turns Socket Mode on without it stops with
-`WATCH-CONFIG`, and `installation/check` reports it first. The claim it relies on is `/chat-transport`'s, which needs the
+(`SKILL.md`, Socket Mode) also needs `websockets` 15 or newer for the python the
+watcher's unit runs. On a Debian/Ubuntu system python (`/usr/bin/python3`,
+where pip refuses to install into the system as "externally managed") that is
+`sudo apt install python3-websockets`; elsewhere `requirements.txt` beside this
+file pins it: `python3 -m pip install -r
+"${CLAUDE_SKILL_DIR}/installation/requirements.txt"`. Without it a watcher whose
+config turns Socket Mode on polls, and says so once an hour;
+`installation/check` reports it for every agent, under its unit's python. The claim it relies on is `/chat-transport`'s, which needs the
 fleet installed on the host (`fleet install`).
 
 **Two directories are named below.** `${CLAUDE_SKILL_DIR}` is this skill's

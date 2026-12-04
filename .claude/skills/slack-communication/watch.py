@@ -1000,15 +1000,24 @@ def _catch_up(channel_id: str, channel_name: str | None, state: dict, start: str
     hist = api("conversations.history", channel=channel_id, limit=CATCHUP_LINES + 1)
     got = sorted(hist.get("messages", []), key=lambda m: -float(m["ts"]))
     pushed = state.get("pushed") or {}
+
+    def owes(m: dict) -> bool:
+        # With Socket Mode a message is owed only if the poll would print it AND
+        # no event did: a webhook post, a join, this bot's own post are owed by
+        # nobody, and counted, 205 of them beside 40 pushed posts announced 240
+        # "delivered" and the rest not - and raised the sweep floor over a gap.
+        # With nothing pushed every message counts, as it always has.
+        return m["ts"] not in pushed and (not pushed or is_deliverable(m))
+
     more, pages = (hist.get("response_metadata") or {}).get("next_cursor"), 1
     while (pushed and more and got and pages < CATCHUP_PAGES and float(got[-1]["ts"]) > float(start)
-           and sum(m["ts"] not in pushed for m in got) <= CATCHUP_LINES):
+           and sum(map(owes, got)) <= CATCHUP_LINES):
         hist = api("conversations.history", channel=channel_id, limit=CATCHUP_LINES + 1, cursor=more)
         got += sorted(hist.get("messages", []), key=lambda m: -float(m["ts"]))
         more, pages = (hist.get("response_metadata") or {}).get("next_cursor"), pages + 1
     cut, owed = len(got), 0       # newest: down to the CATCHUP_LINES-th message the catch-up owes
     for i, m in enumerate(got):
-        owed += m["ts"] not in pushed
+        owed += owes(m)
         if owed > CATCHUP_LINES:
             cut = i
             break
@@ -1472,11 +1481,14 @@ SOCKET_NOTE_SECS = 3600
 # The secret shapes a socket error's text could carry: a token, or the
 # connection URL with its one-use ticket. Replaced before any line is printed.
 _SECRET = re.compile(r"\bx(?:app|oxb|oxp|oxa)-[A-Za-z0-9-]+|\bwss?://\S+")
-# The websockets major version Socket Mode is tested on. Older ones import and
+# The oldest websockets major version Socket Mode runs on. Older ones import and
 # then never connect: 12.0 rejects `ping_interval`/`ping_timeout` on the sync
 # client and 13.1 fails with them, so the watcher would retry for good with the
-# install check green. Anything else is refused at startup (`websockets_problem`).
-WEBSOCKETS_MAJOR = 15
+# install check green. A newer one is accepted while its `connect` still names
+# every argument the watcher passes (`_websockets_check`).
+WEBSOCKETS_MIN = 15
+# What `_socket_connect` passes to websockets' `connect`, besides the URL.
+_CONNECT_ARGS = ("open_timeout", "ping_interval", "ping_timeout", "close_timeout", "logger")
 # The connection's own logger, with nothing to write to. websockets logs a dead
 # connection ("keepalive ping failed") with its traceback, and with no handler
 # configured Python's last-resort handler prints it to stderr - where a
@@ -1497,30 +1509,53 @@ def open_socket_url() -> str:
     return api("apps.connections.open", token_file=APP_TOKEN_FILE, post=True)["url"]
 
 
-def websockets_problem() -> str | None:
-    """Why Socket Mode cannot run on this python, or None: the `websockets`
-    package missing, or not the major version it is tested on
-    (WEBSOCKETS_MAJOR). main() stops on it with WATCH-CONFIG and
-    installation/check reports it, so neither says "installed" over a socket
-    that will never connect."""
+def _websockets_check() -> tuple[str, str] | None:
+    """Why Socket Mode cannot run on this python - (a short reason with no
+    digits, the detail) - or None. The `websockets` package missing, older than
+    WEBSOCKETS_MIN, or with a `connect` that does not name every argument
+    `_socket_connect` passes. Never a stop: the watcher polls without Socket
+    Mode and says why (`main`)."""
     try:
+        import inspect
         import websockets
-        import websockets.sync.client  # noqa: F401 - the client Socket Mode uses
+        from websockets.sync.client import connect
     except ImportError as e:
-        return f"the websockets package is not importable by {sys.executable} ({e})"
+        return ("the websockets package is not installed for the watcher's python",
+                f"the websockets package is not importable by {sys.executable} ({e})")
     version = str(getattr(websockets, "__version__", "unknown"))
-    if version.split(".")[0] != str(WEBSOCKETS_MAJOR):
-        return (f"websockets {version} is installed for {sys.executable}, and Socket Mode is tested "
-                f"on {WEBSOCKETS_MAJOR}.x")
+    try:
+        named = set(inspect.signature(connect).parameters)
+        major = int(version.split(".")[0])
+    except (TypeError, ValueError):
+        named, major = set(), 0
+    if major < WEBSOCKETS_MIN or not set(_CONNECT_ARGS) <= named:
+        return ("the installed websockets is too old for Socket Mode",
+                f"websockets {version} is installed for {sys.executable}; Socket Mode needs "
+                f"{WEBSOCKETS_MIN} or newer, whose client takes {', '.join(_CONNECT_ARGS)}")
     return None
+
+
+def websockets_problem() -> str | None:
+    """`_websockets_check`'s detail, for installation/check: one rule, read by
+    the watcher and the check alike."""
+    found = _websockets_check()
+    return found[1] if found else None
 
 
 def _socket_connect(url: str):
     """The WebSocket connection Socket Mode reads: websockets' sync client, its
-    keepalive pinging every 20 s, and its log sent nowhere (`_WS_LOGGER`)."""
+    keepalive pinging every 20 s, and its log sent nowhere (`_WS_LOGGER`). The
+    keyword arguments are `_CONNECT_ARGS`."""
     from websockets.sync.client import connect
     return connect(url, open_timeout=10, ping_interval=20, ping_timeout=20, close_timeout=5,
                    logger=_WS_LOGGER)
+
+
+def _digit_free(text: str) -> str:
+    """`text` with every digit run replaced: a socket WATCH-ERROR line goes
+    through the follower's `WATCH-ERROR (?!.*429)`, which drops any line holding
+    `429` - a minute count, an errno, a port - however unrelated to a rate limit."""
+    return re.sub(r"\d+", "#", text)
 
 
 def _retry_after(error: BaseException | None) -> float | None:
@@ -1612,8 +1647,7 @@ class SocketMode:
                 # per SOCKET_NOTE_SECS, as a line - never as a traceback (19p).
                 fails, self._down_since, self._back_said = 0, None, False
                 if error is not None and now - last_note >= SOCKET_NOTE_SECS:
-                    self._line(f"WATCH-ERROR socket dropped after {now - self._hello_at:.0f}s, "
-                               f"reconnecting now: {why}")
+                    self._line(f"WATCH-ERROR socket dropped, reconnecting now: {_digit_free(why)}")
                     last_note = now
                 continue
             fails += 1
@@ -1623,8 +1657,8 @@ class SocketMode:
                 self._line(f"WATCH-INFO socket down - polling every {POLL_SECS:g}s until it is back; "
                            f"cause: {why}; next attempt in {delay:g}s")
             elif now - last_note >= SOCKET_NOTE_SECS:
-                self._line(f"WATCH-ERROR socket still down after {(now - self._down_since) / 60:.0f} min, "
-                           f"polling every {POLL_SECS:g}s: {why}; next attempt in {delay:g}s")
+                self._line(f"WATCH-ERROR socket still down, polling at the normal interval: "
+                           f"{_digit_free(why)}")
                 last_note = now
             self._wait(delay)
 
@@ -1662,15 +1696,18 @@ class SocketMode:
         self._hello_at = self._clock()
         self.live = True
         self.hellos += 1
-        if self._down_since is not None and not self._back_said:
+        # The process's FIRST connection says "connected", even after a failed
+        # start: there was no "up" for it to be back from.
+        if self.hellos == 1:
+            self._line(f"WATCH-INFO socket connected - Socket Mode delivers messages, and reactions "
+                       f"on this bot's messages, as they arrive; the history poll runs every "
+                       f"{SOCKET_POLL_EVERY * POLL_SECS:g}s as the safety net")
+            self._back_said = self._down_since is not None
+        elif self._down_since is not None and not self._back_said:
             self._line(f"WATCH-INFO socket back up after "
                        f"{(self._hello_at - self._down_since) / 60:.0f} min - Socket Mode delivers "
                        f"again; the history poll is back to every {SOCKET_POLL_EVERY * POLL_SECS:g}s")
             self._back_said = True
-        elif self.hellos == 1:
-            self._line(f"WATCH-INFO socket connected - Socket Mode delivers messages, and reactions "
-                       f"on this bot's messages, as they arrive; the history poll runs every "
-                       f"{SOCKET_POLL_EVERY * POLL_SECS:g}s as the safety net")
         # ⚠️ Slack hands each event to ONE of an app's open connections. A second
         # holder of this app token - a copy run against another config - takes
         # part of this agent's traffic and nothing errors, so it is said here,
@@ -1683,9 +1720,48 @@ class SocketMode:
                        f"app token takes part of this watcher's events (SKILL.md, Socket Mode)")
 
 
-def start_socket_mode() -> "SocketMode | None":
-    """Open Socket Mode when an app token is configured; None, and the watcher is
-    the plain poller, when it is not or cannot be.
+def socket_preflight() -> str | None:
+    """Can Socket Mode start on this python, with this config? None when it can;
+    otherwise the short, digit-free reason it is off - the watcher then polls at
+    the normal interval and says so once an hour (`main`). The daemon form runs
+    this before it connects, and `--once` runs it too, so the smoke test shows
+    what the daemon will do.
+
+    ⚠️ THE DEPENDENCY NEVER STOPS THE WATCHER. A websockets that is missing, or
+    too old for the arguments `_socket_connect` passes, turns Socket Mode OFF
+    and leaves delivery to the poll: an exit there would be a restart loop that
+    delivers nothing, and on a host where websockets is the system package an
+    upgrade of it would silence every Socket Mode watcher at its next restart.
+    One WATCH-INFO line here gives the detail and the fix.
+    A token file that cannot be read IS a broken config, and stops it with
+    WATCH-CONFIG as an unreadable token.path does - after a WATCH-ERROR line
+    the follower passes, so the restart loop is seen, not silent."""
+    try:
+        with open(APP_TOKEN_FILE) as f:
+            f.read(1)
+    except OSError as e:
+        print(f"WATCH-ERROR config: socket.app_token_path {APP_TOKEN_FILE} cannot be read "
+              f"({e.strerror or type(e).__name__}) - the watcher stops until it can; fix the file, "
+              f"or set SLACK_WATCH_APP_TOKEN_PATH= (empty) to run without Socket Mode",
+              file=sys.stderr, flush=True)
+        sys.exit(f"WATCH-CONFIG {CONFIG_FILE}: socket.app_token_path {APP_TOKEN_FILE} cannot be read "
+                 f"({e.strerror or e})")
+    found = _websockets_check()
+    if not found:
+        return None
+    print(f"WATCH-INFO socket: Socket Mode is off - {found[1]}; the watcher polls every "
+          f"{POLL_SECS:g}s instead. Install websockets {WEBSOCKETS_MIN} or newer for that python "
+          f"(Debian/Ubuntu system python: `apt install python3-websockets`; elsewhere: `pip install "
+          f"-r <skill>/installation/requirements.txt`), then restart the watcher",
+          file=sys.stderr, flush=True)
+    return found[0]
+
+
+def start_socket_mode() -> tuple:
+    """(the running SocketMode, None) when an app token is configured and it can
+    start; (None, the reason it is off) when its dependency is not there
+    (`socket_preflight`); (None, None) with no app token, or when another
+    process holds the token - the watcher is then the plain poller.
 
     ⚠️ ONE CONNECTION PER APP TOKEN. Slack spreads an app's events over all its
     open connections, so a second process connected with the same token takes
@@ -1699,25 +1775,13 @@ def start_socket_mode() -> "SocketMode | None":
     is a new inode, and a process started after that locks it beside the old
     holder, so a token is rotated with the watcher stopped (SKILL.md, Socket
     Mode). A refused process does not try again; a restart does. `--once` never
-    calls this (main).
-    A token file that cannot be read, and a websockets that is missing or not
-    the version Socket Mode is tested on, stop the watcher with WATCH-CONFIG
-    before anything is locked - as token.path does: Socket Mode is configured
-    and cannot run, and `SLACK_WATCH_APP_TOKEN_PATH=` is the switch that says to
-    poll without it."""
+    calls this (main)."""
     if not APP_TOKEN_FILE:
-        return None
-    try:
-        fd = os.open(APP_TOKEN_FILE, os.O_RDONLY)
-    except OSError as e:
-        sys.exit(f"WATCH-CONFIG {CONFIG_FILE}: socket.app_token_path {APP_TOKEN_FILE} cannot be read "
-                 f"({e.strerror or e})")
-    problem = websockets_problem()
-    if problem:
-        os.close(fd)
-        sys.exit(f"WATCH-CONFIG {CONFIG_FILE}: socket.app_token_path is set, but {problem} - install "
-                 f"websockets {WEBSOCKETS_MAJOR}.x for that python, or set SLACK_WATCH_APP_TOKEN_PATH= "
-                 f"(empty) to run without Socket Mode")
+        return None, None
+    off = socket_preflight()
+    if off:
+        return None, off
+    fd = os.open(APP_TOKEN_FILE, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -1725,11 +1789,11 @@ def start_socket_mode() -> "SocketMode | None":
         print(f"WATCH-INFO socket: another process holds a Socket Mode connection on the app token "
               f"{APP_TOKEN_FILE} - not opening a second one; polling every {POLL_SECS:g}s",
               file=sys.stderr, flush=True)
-        return None
+        return None, None
     sock = SocketMode(open_socket_url, _socket_connect)
     sock.lock_fd = fd
     sock.start()
-    return sock
+    return sock, None
 
 
 # --- Socket Mode: delivery ---------------------------------------------------
@@ -1970,8 +2034,16 @@ def main() -> None:
     # Socket Mode, when an app token is configured; None otherwise, and then
     # every line below runs exactly as the plain poller's. `--once` never opens
     # a socket: it is the smoke test that runs beside the live watcher, and a
-    # second connection on the same app token would take part of its events.
-    sock = None if once else start_socket_mode()
+    # second connection on the same app token would take part of its events -
+    # but it runs the same preflight, so it shows what the daemon will do.
+    # `socket_off` is why Socket Mode is off when it is configured and cannot
+    # run here (`socket_preflight`): the poll runs every POLL_SECS, as without
+    # it, and one WATCH-ERROR line an hour says so (`off_noted`).
+    if once:
+        sock, socket_off = None, (socket_preflight() if APP_TOKEN_FILE else None)
+    else:
+        sock, socket_off = start_socket_mode()
+    off_noted = float("-inf")
     # No seed: discovery owns the channel set outright - the bot is a member of
     # many channels and none is privileged. Until the first discovery returns,
     # the set is empty and nothing is polled; cursors on disk make that a delay,
@@ -2055,6 +2127,11 @@ def main() -> None:
         # sweeps, revival steps and the budget keep their own per-poll schedule
         # (watch.test.py 19k-ii), from the edge the conversation's last read
         # reached. Without a socket every poll reads every page, exactly as before.
+        if socket_off and time.time() - off_noted >= SOCKET_NOTE_SECS:
+            off_noted = time.time()
+            # Digit-free, so the follower's `WATCH-ERROR (?!.*429)` cannot drop it.
+            print(f"WATCH-ERROR socket off: {socket_off} - polling at the normal interval until it is "
+                  f"fixed (SKILL.md, Socket Mode)", file=sys.stderr, flush=True)
         net = (sock is None or not sock.live or poll_count % SOCKET_POLL_EVERY == 0
                or sock.hellos != net_hellos)
         if sock is not None and net:

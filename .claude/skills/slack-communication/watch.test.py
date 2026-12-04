@@ -76,6 +76,8 @@ _REAL_EMIT = w.emit
 # check in 16 reported against `_bot_poll_api`, the regime control catching it
 # at 0 requests issued. Keep the real function here, before the first stub.
 _REAL_API = w.api
+# And for start_socket_mode, which _drive_main always replaces: section 19 drives the real one.
+_REAL_START = w.start_socket_mode
 
 BOT = w.BOT_USER
 # The synthetic people of these fixtures, labelled the way an install's
@@ -3336,9 +3338,10 @@ class _Clock:
     delegated so nothing in this section can depend on the wall clock.
     """
 
-    def __init__(self, polls):
+    def __init__(self, polls, step=0.0):
         self.limit = polls
         self.polls = 0
+        self.step = step     # seconds the clock moves per poll; 0 keeps it frozen
 
     def sleep(self, _secs):
         self.polls += 1
@@ -3346,10 +3349,10 @@ class _Clock:
             raise _StopLoop
 
     def time(self):
-        return 1784577770.0
+        return 1784577770.0 + self.polls * self.step
 
     def monotonic(self):
-        return 1784577770.0
+        return self.time()
 
 
 _ABSENT = object()
@@ -3358,7 +3361,7 @@ _ABSENT = object()
 def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=None,
                 sweep_every=None, sweep_fail=None, saves=None, once=False,
                 sweep_unfinished=None, sweep_pages=None, empty_states=None, sweep_greedy=None,
-                revive_log=None, sock=None, poll_log=None):
+                revive_log=None, sock=None, poll_log=None, clock_step=0.0):
     """Run main()'s REAL loop `polls` times with stubbed I/O.
 
     `channels`/`dms` are a dict, or a callable taking the 0-based discovery-cycle
@@ -3467,8 +3470,8 @@ def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=N
         w.revive_channel = _revive
         w.assert_configured_workspace = lambda: None
         w.acquire_singleton_lock = lambda: None
-        w.start_socket_mode = sock if callable(sock) else (lambda: sock)
-        w.time = _Clock(polls)
+        w.start_socket_mode = sock if callable(sock) else (lambda: (sock, None))
+        w.time = _Clock(polls, clock_step)
         if rediscover_every is not None:
             w.REDISCOVER_EVERY = rediscover_every
         if sweep_every is not None:
@@ -5619,7 +5622,7 @@ else:
         check(f"18. with no app token the {_part} is the plain poller's, byte for byte",
               _nt[_part] == _NT_GOLDEN[_part],
               f"got {_json.dumps(_nt[_part], indent=1)}")
-check("18b. with no app token there is no Socket Mode to start", w.start_socket_mode() is None,
+check("18b. with no app token there is no Socket Mode to start", w.start_socket_mode() == (None, None),
       f"APP_TOKEN_FILE={w.APP_TOKEN_FILE!r}")
 
 
@@ -5828,7 +5831,8 @@ _b3 = _sm_run([_FakeWS([_HELLO], end=ConnectionResetError(f"reset by {_SM_URL}")
                _FakeWS([_HELLO], end=ConnectionResetError("reset again"))], step=61.0)
 _b3_err = [ln for ln in _lines(_b3[2]) if ln.startswith("WATCH-ERROR")]
 check("19b-ii. two drops of stable connections within the hour: one WATCH-ERROR, redacted, no backoff",
-      len(_b3_err) == 1 and "dropped after 61s" in _b3_err[0] and "wss://" not in _b3_err[0]
+      len(_b3_err) == 1 and "socket dropped, reconnecting now" in _b3_err[0] and "wss://" not in _b3_err[0]
+      and not _re.search(r"\d", _b3_err[0])
       and "Traceback" not in _b3_err[0] and _FOLLOW.search(_b3_err[0]) and _b3[3] == [],
       f"errors={_b3_err} waits={_b3[3]}")
 
@@ -5856,11 +5860,17 @@ check("19c. the line carries neither the app token nor the URL's ticket",
       f"lines={_lines(_c_items)}")
 # 19c-ii. An outage that lasts says so again once SOCKET_NOTE_SECS has passed -
 #      an hour apart, not an attempt apart - as `WATCH-ERROR socket still down`.
-_c2 = _sm_run([_FakeWS([]), _FakeWS([]), _FakeWS([])], step=w.SOCKET_NOTE_SECS + 1)
+# The cause carries digits - an errno and a port holding 429 - which the
+#      follower's (?!.*429) would drop with the line: they must not reach it.
+_c2_cause = lambda: ConnectionResetError("[Errno 104] reset by peer on port 4290")
+_c2 = _sm_run([_FakeWS([], end=_c2_cause()), _FakeWS([], end=_c2_cause()), _FakeWS([], end=_c2_cause())],
+              step=w.SOCKET_NOTE_SECS + 1)
 _c2l = _lines(_c2[2])
 check("19c-ii. an outage prints 'socket down' once, then 'still down' once per SOCKET_NOTE_SECS",
       len([ln for ln in _c2l if ln.startswith("WATCH-INFO socket down")]) == 1
-      and len([ln for ln in _c2l if ln.startswith("WATCH-ERROR socket still down")]) == 2, f"lines={_c2l}")
+      and len([ln for ln in _c2l if ln.startswith("WATCH-ERROR socket still down")]) == 2
+      and all(not _re.search(r"\d", ln) and _FOLLOW.search(ln) for ln in _c2l if ln.startswith("WATCH-ERROR")),
+      f"lines={_c2l}")
 # 19c-iii. Back after an outage: ONE `socket back up` line, which the follower passes.
 _c3 = _sm_run([_FakeWS([_HELLO, _disconnect("refresh_requested")]), _FakeWS([]), _FakeWS([_HELLO])],
               step=61.0)
@@ -5897,6 +5907,12 @@ _c5_down = [ln for ln in _lines(_c5[2]) if ln.startswith("WATCH-INFO socket down
 check("19c-v. a 429 with Retry-After: 30 waits 30 s, and its 'socket down' line, free of '429', "
       "reaches the session", _c5[3][:1] == [30] and len(_c5_down) == 1 and "429" not in _c5_down[0]
       and "rate-limited" in _c5_down[0] and _FOLLOW.search(_c5_down[0]), f"waits={_c5[3]} lines={_lines(_c5[2])}")
+# 19c-vi. THE FIRST CONNECTION AFTER A FAILED START reads 'socket connected':
+#      there was no up for it to be 'back up' from (19c-v's run: an open refused
+#      at boot, then the first hello).
+check("19c-vi. after a failed first attempt, the first hello says 'socket connected', not 'back up'",
+      any(ln.startswith("WATCH-INFO socket connected") for ln in _lines(_c5[2]))
+      and not any("back up" in ln for ln in _lines(_c5[2])), f"lines={_lines(_c5[2])}")
 
 # 19d. A SECOND CONNECTION ON THE SAME APP TOKEN IS SAID OUT LOUD. Slack gives
 #      each event to ONE of an app's connections, so a second holder silently
@@ -6110,6 +6126,29 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
     check("19f-ii. all 260 pushed: no line, no false notice, cursor at the newest, pushed emptied",
           _bp[0] == [] and _bp[1] == [] and _bp[2]["channel_ts"] == _smts(260) and "pushed" not in _bp[2]
           and len(_bp[3]) == 3, f"lines={_bp[0][:3]} err={_bp[1]} calls={len(_bp[3])} state_keys={list(_bp[2])}")
+    # 19f-iii. WHAT NEITHER PATH PRINTS IS OWED BY NOBODY. The review's mix: 205
+    #      webhook posts (no user: the poll drops them, no event prints them) and
+    #      40 human posts, all 40 pushed, in one window since the cursor.
+    #      Counted as owed, the webhooks filled the cap: nothing printed, then
+    #      "delivered the newest 240 ... were not delivered", and the sweep floor
+    #      rose over them, where it could hide a reply a gap lost. Counted as the
+    #      poll would print them: no line, no notice, the floor where it was.
+    _mix = [({"ts": _smts(i), "user": "U0ADA", "text": f"human {i}"} if i % 6 == 0 else
+             {"ts": _smts(i), "subtype": "bot_message", "bot_id": "B0HOOK", "text": f"hook {i}"})
+            for i in range(1, 246)]
+    _humans = [m["ts"] for m in _mix if m.get("user")]
+    _mix_calls, _mout, _merr = [], io.StringIO(), io.StringIO()
+    _mst = {**_sm_state(), "pushed": {t: None for t in _humans}}
+    with _patched(api=_busy_api(_mix, _mix_calls)), contextlib.redirect_stdout(_mout), \
+            contextlib.redirect_stderr(_merr):
+        w.poll_channel("C1", "general", _mst)
+    check("19f-iii. POSITIVE EVIDENCE: 40 pushed human posts among 205 webhook posts, past the page",
+          len(_humans) == 40 and len(_mix) - len(_humans) == 205 and len(_mix_calls) >= 2,
+          f"humans={len(_humans)} calls={len(_mix_calls)}")
+    check("19f-iii. webhook posts are owed by nobody: no line, no notice, the sweep floor unmoved",
+          _mout.getvalue() == "" and _merr.getvalue() == "" and _mst["sweep_floor_ts"] == _smts(0)
+          and _mst["channel_ts"] == _smts(245) and "pushed" not in _mst,
+          f"out={_mout.getvalue()[:200]!r} err={_merr.getvalue()!r} floor={_mst['sweep_floor_ts']}")
     check("19f-ii. 255 pushed and 5 lost in a gap: the 5 print, and nothing is announced",
           sorted(ln.rsplit(": ", 1)[1] for ln in _bg[0]) == sorted(f"busy {i}" for i in (10, 70, 130, 190, 250))
           and _bg[1] == [], f"lines={_bg[0]} err={_bg[1]}")
@@ -6346,7 +6385,7 @@ _l_calls = []
 
 def _l_start():
     _l_calls.append(1)
-    return None
+    return None, None
 
 
 _drive_main(1, {"C1": "one"}, {}, once=True, sock=_l_start)
@@ -6374,37 +6413,43 @@ with tempfile.TemporaryDirectory() as _md:
         _m_held = w.start_socket_mode()
     _fcntl.flock(_holder, _fcntl.LOCK_UN)
     check("19m. while another process holds the app token's lock, no socket opens and one line says so",
-          _m_held is None and "another process holds a Socket Mode connection" in _m_err.getvalue(),
+          _m_held == (None, None) and "another process holds a Socket Mode connection" in _m_err.getvalue(),
           f"returned={_m_held!r} err={_m_err.getvalue()!r}")
     # ⚠️ The `websockets` package is NOT a dependency of these cases: a stand-in
-    # module, at a version of the case's choosing, is put where
-    # start_socket_mode imports it from, so the lock is measured on any runner
-    # and nothing connects. Section 19q is the one that drives the real library.
-    # Missing, and at a version Socket Mode is not tested on (13.1 imports and
-    # never connects), it is a WATCH-CONFIG stop, taken before the lock.
+    # module, at a version and with a `connect` of the case's choosing, is put
+    # where the watcher imports it from, so the lock and the dependency rule are
+    # measured on any runner and nothing connects. Section 19q drives the real
+    # library.
     import types as _types
 
-    def _with_websockets(client, version="15.0.1"):
-        """(what start_socket_mode returned, the WATCH-CONFIG text it exited with)."""
+    @contextlib.contextmanager
+    def _ws_installed(client, version):
         mods = ("websockets", "websockets.sync", "websockets.sync.client")
         saved_mods = {k: sys.modules.get(k, _ABSENT) for k in mods}
         top = _types.ModuleType("websockets")
         top.__version__ = version
         sys.modules.update({"websockets": top, "websockets.sync": _types.ModuleType("websockets.sync"),
                             "websockets.sync.client": client})
-        _orig_start, w.SocketMode.start = w.SocketMode.start, lambda self: _started.append(self)
         try:
-            with _patched(APP_TOKEN_FILE=_tok), contextlib.redirect_stderr(_m_err):
-                return w.start_socket_mode(), None
-        except SystemExit as e:
-            return None, str(e)
+            yield
         finally:
-            w.SocketMode.start = _orig_start
             for k, v in saved_mods.items():
                 if v is _ABSENT:
                     sys.modules.pop(k, None)
                 else:
                     sys.modules[k] = v
+
+    def _with_websockets(client, version="15.0.1"):
+        """(what start_socket_mode returned, the WATCH-CONFIG text if it exited)."""
+        _orig_start, w.SocketMode.start = w.SocketMode.start, lambda self: _started.append(self)
+        try:
+            with _ws_installed(client, version), _patched(APP_TOKEN_FILE=_tok), \
+                    contextlib.redirect_stderr(_m_err):
+                return w.start_socket_mode(), None
+        except SystemExit as e:
+            return (None, None), str(e)
+        finally:
+            w.SocketMode.start = _orig_start
 
     def _locked_elsewhere():
         try:
@@ -6414,34 +6459,78 @@ with tempfile.TemporaryDirectory() as _md:
         _fcntl.flock(_holder, _fcntl.LOCK_UN)
         return False
 
+    def _ok_connect(uri, *, open_timeout=10, ping_interval=20, ping_timeout=20, close_timeout=10,
+                    logger=None, **kwargs):
+        raise AssertionError("connect must not be reached")
+
+    def _old_connect(uri, **kwargs):     # a client without the keepalive arguments, as 12 and 13
+        raise AssertionError("connect must not be reached")
+
     _started = []
-    _stand_in = _types.ModuleType("websockets.sync.client")
-    _stand_in.connect = lambda *a, **k: (_ for _ in ()).throw(AssertionError("connect must not be reached"))
-    _m_sock, _ = _with_websockets(_stand_in)
+    _stand_in, _old_in = _types.ModuleType("websockets.sync.client"), _types.ModuleType("websockets.sync.client")
+    _stand_in.connect, _old_in.connect = _ok_connect, _old_connect
+    (_m_sock, _m_off), _ = _with_websockets(_stand_in)
     _m_locked = _locked_elsewhere()
     check("19m. a free token: Socket Mode starts and holds the lock against a second holder",
-          _m_sock is not None and _started == [_m_sock] and _m_locked, f"sock={_m_sock!r} locked={_m_locked}")
+          _m_sock is not None and _m_off is None and _started == [_m_sock] and _m_locked,
+          f"sock={_m_sock!r} locked={_m_locked}")
     if _m_sock is not None:
         os.close(_m_sock.lock_fd)
     _started.clear()
-    _m_none, _m_exit = _with_websockets(None)     # a None entry makes the import raise ImportError
-    check("19m. without the websockets package: a WATCH-CONFIG stop naming the package and the off "
-          "switch, nothing started, nothing locked",
-          _m_none is None and not _started and not _locked_elsewhere() and _m_exit
-          and _m_exit.startswith("WATCH-CONFIG") and "websockets package is not importable" in _m_exit
-          and "SLACK_WATCH_APP_TOKEN_PATH=" in _m_exit, f"exit={_m_exit!r}")
-    _m_old, _m_old_exit = _with_websockets(_stand_in, version="13.1")
-    check("19m. websockets 13.1 (imports, never connects): a WATCH-CONFIG stop naming both versions",
-          _m_old is None and not _started and not _locked_elsewhere() and _m_old_exit
-          and _m_old_exit.startswith("WATCH-CONFIG") and "websockets 13.1" in _m_old_exit
-          and f"{w.WEBSOCKETS_MAJOR}.x" in _m_old_exit, f"exit={_m_old_exit!r}")
+    # THE DEPENDENCY NEVER STOPS THE WATCHER. Missing, older than 15, or a 15
+    # whose `connect` lacks the arguments the watcher passes: Socket Mode OFF
+    # with a short, digit-free reason, no exit, nothing started or locked, and
+    # one WATCH-INFO line naming the fix in apt's form beside pip's.
+    for _case, _client, _ver in (("missing", None, "15.0.1"), ("13.1", _old_in, "13.1"),
+                                 ("15 whose connect lacks the keepalive arguments", _old_in, "15.0.1")):
+        _mark = len(_m_err.getvalue())
+        (_s, _off), _ex = _with_websockets(_client, version=_ver)
+        _said = _m_err.getvalue()[_mark:]
+        check(f"19m. websockets {_case}: Socket Mode off with its reason, no stop, nothing started or "
+              f"locked, the fix named (apt and pip)",
+              _ex is None and _s is None and _off and not _re.search(r"\d", _off) and not _started
+              and not _locked_elsewhere() and "python3-websockets" in _said and "requirements.txt" in _said,
+              f"exit={_ex!r} off={_off!r} said={_said!r}")
+    (_s16, _off16), _ex16 = _with_websockets(_stand_in, version="16.0")
+    check("19m. websockets 16, whose connect takes the watcher's arguments, is accepted",
+          _s16 is not None and _off16 is None and _ex16 is None, f"sock={_s16!r} off={_off16!r} exit={_ex16!r}")
+    if _s16 is not None:
+        os.close(_s16.lock_fd)
+    _started.clear()
+
+    # 19m-ii. ...IN main()'s REAL LOOP. With the package missing the daemon form
+    #      reads every conversation on EVERY poll (the cadence without Socket
+    #      Mode), says why Socket Mode is off in a WATCH-ERROR once an hour - a
+    #      line with no digit in it, so the follower's `(?!.*429)` cannot drop it -
+    #      and never exits: six polls three hours apart end by the harness's own
+    #      stop, not a SystemExit. `--once` prints the same line, so the smoke
+    #      test shows it.
+    _m2_log, _m2_exit = [], None
+    try:
+        with _ws_installed(None, "15.0.1"), _patched(APP_TOKEN_FILE=_tok):
+            _m2_err, _ = _drive_main(6, {"C1": "one"}, {}, sock=_REAL_START, poll_log=_m2_log,
+                                     clock_step=1800.0)
+            _m2_once, _ = _drive_main(1, {"C1": "one"}, {}, once=True, sock=_REAL_START)
+    except SystemExit as e:
+        _m2_err, _m2_once, _m2_exit = [], [], str(e)
+    _m2_off = [ln for ln in _m2_err if ln.startswith("WATCH-ERROR socket off")]
+    check("19m-ii. websockets missing: main() never exits, and reads the page on every poll",
+          _m2_exit is None and _ticks(_m2_log, "C1") == [0, 1, 2, 3, 4, 5], f"exit={_m2_exit!r} reads={_m2_log}")
+    check("19m-ii. ...and says why once an hour, in a digit-free line the follower passes",
+          len(_m2_off) == 3 and all(_FOLLOW.search(ln) and not _re.search(r"\d", ln) for ln in _m2_off),
+          f"lines={_m2_off}")
+    check("19m-ii. --once shows the same line", any(ln.startswith("WATCH-ERROR socket off") for ln in _m2_once),
+          f"once={_m2_once}")
     os.close(_holder)
     check("19m. the app token's text appears in no line", "not-a-real-token" not in _m_err.getvalue())
+# An unreadable app token IS a broken config: WATCH-CONFIG - after a WATCH-ERROR
+# line the follower passes, so the restart loop it causes is seen, not silent.
 _rc, _out, _err = _run_with_cfg({**_BASE_CFG, "socket": {"app_token_path": "/nonexistent/slack-app.key"}},
                                 "m.start_socket_mode()")
-check("19m. an app token file that cannot be read stops with WATCH-CONFIG naming the key and the path",
-      _rc != 0 and "WATCH-CONFIG" in _err and "socket.app_token_path /nonexistent/slack-app.key" in _err,
-      f"rc={_rc} err={_err[-300:]!r}")
+_m3 = [ln for ln in _err.splitlines() if ln.startswith("WATCH-ERROR config")]
+check("19m. an unreadable app token file stops with WATCH-CONFIG, after a line the follower passes",
+      _rc != 0 and "WATCH-CONFIG" in _err and "socket.app_token_path /nonexistent/slack-app.key" in _err
+      and len(_m3) == 1 and _FOLLOW.search(_m3[0]), f"rc={_rc} err={_err[-400:]!r}")
 
 # 19n. THE CONFIG SURFACE. `socket.app_token_path` switches Socket Mode on and
 #      is expanded like token.path; SLACK_WATCH_APP_TOKEN_PATH outranks it, and
@@ -6598,7 +6687,7 @@ _r_chk = _im.SourceFileLoader("slack_install_check",
 
 def _r_leg(path, problem=None):
     return _r_chk.socket_problem(_types2.SimpleNamespace(
-        APP_TOKEN_FILE=path, websockets_problem=lambda: problem, WEBSOCKETS_MAJOR=w.WEBSOCKETS_MAJOR))
+        APP_TOKEN_FILE=path, websockets_problem=lambda: problem, WEBSOCKETS_MIN=w.WEBSOCKETS_MIN))
 
 
 with tempfile.TemporaryDirectory() as _rd:
@@ -6628,6 +6717,55 @@ check("19r. an unreadable token file is refused as unreadable, not as missing",
 check("19r. an empty token file and a missing one are refused, each as itself",
       _r_empty and "empty" in _r_empty and _r_missing and "no app-level token file" in _r_missing,
       f"empty={_r_empty!r} missing={_r_missing!r}")
+
+# 19r-ii. ...FOR EVERY AGENT, ON ITS OWN CONFIG, UNDER ITS UNIT'S PYTHON. A unit
+#      runs its watcher on `<root>/<agent>/config/slack-watch.json`, which is
+#      where adding-an-agent writes socket.app_token_path - never on the
+#      install's config.json. So the check runs itself once per agent, in its
+#      --socket-only mode, with that agent's config, the unit's env file and the
+#      units' python. Four agents: one whose token is mode 644, one with no
+#      socket block, one ready, and one whose env file turns Socket Mode off
+#      over a token path that does not exist. Then the SAME root under a python
+#      that cannot import websockets (`python3 -S`): the ready agent fails there
+#      - the verdict is the unit's python's, not the check's.
+with tempfile.TemporaryDirectory() as _ra:
+    _r_bot = os.path.join(_ra, "bot.key")
+    with open(_r_bot, "w") as _f:
+        _f.write("bot token stand-in")
+
+    def _r_agent(name, socket=None, mode=0o600, env=None):
+        home = os.path.join(_ra, "agents", name, "config")
+        os.makedirs(home)
+        cfg_r = {**_BASE_CFG, "token": {"path": _r_bot}}
+        if socket is not None:
+            tok = os.path.join(_ra, f"{name}-app.key")
+            if socket:
+                with open(tok, "w") as f:
+                    f.write("app token stand-in")
+                os.chmod(tok, mode)
+            cfg_r["socket"] = {"app_token_path": tok}
+        with open(os.path.join(home, "slack-watch.json"), "w") as f:
+            _json.dump(cfg_r, f)
+        if env:
+            with open(os.path.join(home, "slack-watch.env"), "w") as f:
+                f.write(env)
+
+    _r_agent("ana", socket=True, mode=0o644)
+    _r_agent("bo")
+    _r_agent("cy", socket=True)
+    _r_agent("dee", socket=False, env="# Socket Mode off for now\nSLACK_WATCH_APP_TOKEN_PATH=\n")
+    _r_args = (os.path.join(_ra, "agents"), "config/slack-watch.json", "config/slack-watch.env")
+    _r_here = _r_chk.agent_socket_problems(_r_args[0], [sys.executable], *_r_args[1:])
+    _r_bare = _r_chk.agent_socket_problems(_r_args[0], [sys.executable, "-S"], *_r_args[1:])
+check("19r-ii. per agent: the mode-644 token is found, and nothing else under a python with websockets",
+      len(_r_here) == 1 and _r_here[0].startswith("ana: ") and "mode 644" in _r_here[0]
+      if w.websockets_problem() is None else False,
+      f"problems={_r_here} websockets here: {w.websockets_problem()!r}")
+check("19r-ii. per agent, under a python without websockets: the ready agent fails too, on websockets",
+      [p.split(":")[0] for p in _r_bare] == ["ana", "cy"] and "websockets" in _r_bare[1]
+      and "python3-websockets" in _r_bare[1], f"problems={_r_bare}")
+check("19r-ii. a missing agents root is no agents, not a failure",
+      _r_chk.agent_socket_problems(os.path.join(_ra, "nowhere"), [sys.executable], *_r_args[1:]) == [])
 
 print()
 if _failures:
