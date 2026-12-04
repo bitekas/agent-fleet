@@ -152,6 +152,33 @@ check(not sm.validate(edge, TABLE), "2c a 35-character name and an 80-character 
 mini = sm.build("minimal", "Ada", table=TABLE)
 check(mini["features"]["app_home"]["messages_tab_enabled"] is False,
       "2d minimal keeps the Messages tab closed (it cannot read DMs)")
+# 2e. Socket Mode on, and each tier subscribes exactly the bot events its scopes
+#     allow - the expectation written out, never derived from scope_events, so
+#     a table or a pairing that drifts reds here.
+EVENTS_WANT = {"minimal": ["message.channels", "message.groups"],
+               "standard": ["message.channels", "message.groups", "message.im",
+                            "reaction_added", "reaction_removed"]}
+EVENTS_WANT["full"] = EVENTS_WANT["standard"]
+for t in sm.TIERS:
+    st = sm.build(t, "Ada", table=TABLE)["settings"]
+    check(st.get("socket_mode_enabled") is True
+          and st.get("event_subscriptions") == {"bot_events": EVENTS_WANT[t]},
+          f"2e {t}: Socket Mode on, bot events {EVENTS_WANT[t]}"
+          + ("" if st.get("event_subscriptions") == {"bot_events": EVENTS_WANT[t]} else f" - got {st}"))
+check(all(e["scope"] in TABLE for e in sm.load_events(table=TABLE)),
+      "2f every event row names a scope of the scope table")
+with tempfile.TemporaryDirectory() as td:
+    ev_file = os.path.join(td, "scopes.json")
+    with open(sm.SCOPES_FILE, encoding="utf-8") as f:
+        doc = json.load(f)
+    doc["events"].append({"event": "message.mpim", "scope": "mpim:history", "why": "x", "source": "y"})
+    with open(ev_file, "w", encoding="utf-8") as f:
+        json.dump(doc, f)
+    try:
+        sm.load_events(ev_file)
+        check(False, "2g load_events refuses an event whose scope the table lacks (mpim:history)")
+    except ValueError:
+        check(True, "2g load_events refuses an event whose scope the table lacks (mpim:history)")
 
 # ---------------------------------------------------------------- 3. negative
 
@@ -177,11 +204,27 @@ CONTROLS = [
      lambda m: m["features"]["bot_user"].update(display_name="d" * 81)),
     ("unknown settings key", "slack.settings",
      lambda m: m["settings"].update(socket_mode=False)),
-    ("token rotation turned on", "fleet.polling-profile",
+    ("token rotation turned on", "fleet.agent-profile",
      lambda m: m["settings"].update(token_rotation_enabled=True)),
-    ("DM scopes removed but the Messages tab left open", "fleet.dm-reachable",
+    ("Socket Mode turned off", "fleet.agent-profile",
+     lambda m: m["settings"].update(socket_mode_enabled=False)),
+    ("event subscriptions removed", "fleet.agent-profile",
+     lambda m: m["settings"].pop("event_subscriptions")),
+    ("a request URL beside Socket Mode", "fleet.agent-profile",
+     lambda m: m["settings"]["event_subscriptions"].update(request_url="https://example.invalid/slack")),
+    ("a granted event left out (message.im, with im:history held)", "fleet.agent-profile",
+     lambda m: m["settings"]["event_subscriptions"]["bot_events"].remove("message.im")),
+    ("an event whose scope is not held (message.mpim, no mpim:history)", "fleet.agent-profile",
+     lambda m: m["settings"]["event_subscriptions"]["bot_events"].append("message.mpim")),
+    ("the reaction scope removed while its events stay", "fleet.agent-profile",
      lambda m: m["oauth_config"]["scopes"].update(
-         bot=[s for s in m["oauth_config"]["scopes"]["bot"] if s not in ("im:read", "im:history")])),
+         bot=[s for s in m["oauth_config"]["scopes"]["bot"] if s != "reactions:read"])),
+    # message.im goes with im:history, so this measures the tab alone: left
+    # subscribed, it is a fleet.agent-profile finding of its own.
+    ("DM scopes removed but the Messages tab left open", "fleet.dm-reachable",
+     lambda m: (m["oauth_config"]["scopes"].update(
+         bot=[s for s in m["oauth_config"]["scopes"]["bot"] if s not in ("im:read", "im:history")]),
+         m["settings"]["event_subscriptions"]["bot_events"].remove("message.im"))),
     ("unknown display_information key", "slack.display-information",
      lambda m: m["display_information"].update(icon="x")),
     ("description of 141 characters", "slack.description",

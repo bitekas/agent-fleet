@@ -100,7 +100,7 @@ command themselves. Claude never writes under /etc any other way.
    handing over the token (the default), approving a sign-in in their browser
    and sending back its code once, or handing over an API key (section 3 step 4);
 3. creating the Slack app from the generated manifest, installing it, and
-   handing over its bot token (section 4.3 steps 1 to 3);
+   handing over its bot token and its app-level token (section 4.3 steps 1 to 3);
 4. inviting the bot to a channel and posting the test message there (section 6).
 
 Placeholders used below: `<target>` (the SSH destination of the agents user on
@@ -120,7 +120,8 @@ that calls it, in the same shell call: the shell does not keep it between calls.
 
 ## Handing over a secret
 
-The sign-in token or API key and the Slack bot token each go to one file on the
+The sign-in token or API key, the Slack bot token and the Slack app-level token
+each go to one file on the
 target, mode 600, in the agent's personal-secrets directory (`/agent` section 3),
 holding the bare value on one line. Claude names the secret and its file; the
 person picks one of two ways:
@@ -155,10 +156,10 @@ person picks one of two ways:
    `secrets/personal/`, which section 3 step 1 creates first.
 
 `/safe-box` section 1 says what each way does with the value. **When the
-sign-in credential and the Slack token are both still to come, take them in one
-hand-over**: the person creates and installs the Slack app (section 4.3 steps 1
-and 2) and runs `claude setup-token` first, and one safe-box session declares
-both names.
+sign-in credential and the Slack tokens are all still to come, take them in one
+hand-over**: the person creates and installs the Slack app and generates its
+app-level token (section 4.3 steps 1 to 3) and runs `claude setup-token`
+first, and one safe-box session declares every name.
 
 Either way, Claude then checks the file without opening it, and sets its mode
 when a file that was already there kept another:
@@ -532,11 +533,19 @@ with `validate <file>` the same way.
 **Why the manifest is shaped this way** - each property is a `fleet.*` rule in
 the validator, so a hand edit that breaks one is refused rather than shipped:
 
-- **No event subscriptions, Socket Mode off.** The agent's watcher POLLS the Web
-  API (`/slack-communication`) and reads direct messages with
-  `conversations.history`. Slack's App Home page tells an app to subscribe to
-  `message.im`; that step is for apps driven by the Events API, which needs a
-  public request URL or a Socket Mode client the watcher does not run.
+- **Socket Mode on, and exactly the bot events the tier's scopes allow.** The
+  agent's watcher takes Slack's events over a Socket Mode connection, so a
+  message reaches the session in about a second, and polls the Web API as the
+  safety net for what a reconnect loses (`/slack-communication`, Socket Mode).
+  Socket Mode needs no public request URL, so the manifest declares none. The
+  events are the `events` table of `slack-scopes.json`, each with the one scope
+  Slack requires for it, and the manifest subscribes those whose scope the tier
+  requests - Slack sends no event to an app without its scope, and a granted
+  one left out is a message that waits minutes for the poll: minimal gets
+  `message.channels` and `message.groups`; standard and full add `message.im`,
+  `reaction_added` and `reaction_removed`. `message.mpim` is in no tier: it
+  needs `mpim:history`, which no tier requests, and the watcher delivers no
+  group DM.
 - **Token rotation off.** With rotation the bot token expires every 12 hours,
   while the watcher reads one token file; and rotation cannot be turned off once
   it is on (Slack's token and token-rotation pages), so the mistake is permanent.
@@ -557,13 +566,24 @@ the token, and does everything after them.
    workspace, pastes `manifest.json`, reviews, **Create**.
 2. **The person**, on the app's **OAuth & Permissions** page, clicks **Install
    to Workspace**. A workspace that requires app approval sends the request to
-   its admins first.
-3. **The person hands over the bot token** from **OAuth Tokens** on the same
-   page (*Handing over a secret*), as `<home>/secrets/personal/slack-bot.key`
-   on the target, holding the token alone. A token minted for one agent is a
-   personal credential (`/agent` section 3), so it does not go in the
-   organization store `FLEET_SECRETS_DIR` names.
-4. Prove the token holds exactly the tier. The token is read on the target into
+   its admins first. The manifest already turns Socket Mode on and subscribes
+   the bot events (section 4.2); whenever Slack later shows a banner asking to
+   **reinstall** the app - it does after any change to its scopes or events -
+   the person clicks it, or the change does not reach the token.
+3. **The person hands over two tokens** (*Handing over a secret*), each a file
+   on the target holding the token alone:
+   - the **bot token**, from **OAuth Tokens** on the same page, as
+     `<home>/secrets/personal/slack-bot.key`;
+   - the **app-level token**, which Socket Mode connects with: on the
+     app's **Basic Information** page, under **App-Level Tokens**, **Generate
+     Token and Scopes**, any name, the one scope `connections:write`,
+     **Generate** - as `<home>/secrets/personal/slack-app.key`. No manifest
+     can create it, which is why it is a step of its own; the app's **Socket
+     Mode** page shows Socket Mode on once it exists.
+
+   A token minted for one agent is a personal credential (`/agent` section 3),
+   so neither goes in the organization store `FLEET_SECRETS_DIR` names.
+4. Prove the bot token holds exactly the tier. The token is read on the target into
    `printf`, a shell builtin, and reaches curl on its standard input as a header
    (`-H @-`), so it is in no command's arguments:
 
@@ -578,14 +598,31 @@ the token, and does everything after them.
    downgraded (Slack's OAuth guide), so moving an agent DOWN a tier means
    uninstalling the app from the workspace and installing it again, then
    re-running this check until it exits 0.
+
+   Then prove the app-level token opens a Socket Mode connection, the same way.
+   Its answer carries a connection URL that is itself a credential, so only
+   `ok` or the error code is printed:
+
+   ```bash
+   ssh <target> 'printf "Authorization: Bearer %s\n" "$(cat <home>/secrets/personal/slack-app.key)" | curl -sS -X POST -H @- https://slack.com/api/apps.connections.open' \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("ok") else d.get("error"))'
+   ```
+
+   `ok` is the pass. `not_allowed_token_type` is the bot token in the app
+   token's file; `invalid_auth` a wrong or revoked token; a token without
+   `connections:write` is refused too, and a new one is generated with it.
 5. Write the watcher's config from `/slack-communication`'s
    `config.example.json`, here, and copy it to `<home>/config/slack-watch.json`
    on the target, the path its unit reads (section 5 step 3), with `ssh <target>
    'umask 077 && cat > <home>/config/slack-watch.json' < <local copy>`: the bot
    user id, its handle and the team id from the body of the same `auth.test`
-   call without `-D-` (`user_id`, `user`, `team_id`, `url`), the token file's
-   path, the owner config directory `<home>/.claude`, a `state.dir` under
-   `<home>/state`, and a `state.prefix` no other agent uses.
+   call without `-D-` (`user_id`, `user`, `team_id`, `url`), the bot token
+   file's path in `token.path`, the app-level token file's path in
+   `socket.app_token_path` (the watcher refuses to start, `WATCH-CONFIG`, on a
+   path it cannot read, so step 3 comes first), the owner config directory
+   `<home>/.claude`, a `state.dir` under `<home>/state`, and a `state.prefix`
+   no other agent uses. Once its unit runs, the watcher's log carries one
+   `WATCH-INFO socket connected` line.
 6. **Invite the bot** to each channel it should hear: a member of the channel
    types /invite @<Agent-Name> there. Channel membership is the only control
    over what reaches its session (`/slack-communication`). The person does it in
@@ -1121,7 +1158,9 @@ One message to the person (`/talking-to-humans`), covering:
 - the charter's placeholder check printed nothing, after its negative control
   printed lines; the agent unit's check the same;
 - no secret was printed, and each secret file on the target is mode 600;
-- with Slack, `granted --tier <tier>` exits 0;
+- with Slack, `granted --tier <tier>` exits 0, the app-level token's
+  `apps.connections.open` check prints `ok`, and the watcher's log carries
+  `WATCH-INFO socket connected`;
 - `claude-agent-<agent-name>.service` is active - a system unit running as the
   agents user, or in the user form a user unit - with lingering on for the
   agents user (on macOS: its session job is running, a LaunchDaemon with

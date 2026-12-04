@@ -38,12 +38,18 @@ families:
 
   slack.*   Slack's documented schema. A manifest failing one is refused by
             Slack, or carries a scope Slack would refuse for a bot token.
-  fleet.*   This skill's own profile for an agent that POLLS the Web API. A
-            manifest failing one is accepted by Slack and then breaks the agent:
-            token rotation expires the bot token every 12 hours and cannot be
-            turned off again; Socket Mode and event subscriptions need a client
-            the watcher does not run; a Messages tab without the DM scopes lets
+  fleet.*   This skill's own profile for a fleet agent, whose watcher takes
+            Slack's events over Socket Mode and polls the Web API as its
+            safety net. A manifest failing one is accepted by Slack and then
+            breaks the agent: token rotation expires the bot token every 12
+            hours and cannot be turned off again; an event subscribed without
+            its scope is never sent, and a granted one left out is a message
+            that waits for the poll; a Messages tab without the DM scopes lets
             people write to a bot that can never read them.
+
+THE EVENT TABLE is the `events` list in the same file: each bot event the
+watcher takes, with the one scope Slack requires for it. A manifest subscribes
+exactly the events whose scope its bot scopes hold.
 
 THE SCOPE VOCABULARY is slack-scopes.json beside this file, the checked-in
 table with one source URL per scope. A scope absent from it is refused even if
@@ -71,6 +77,7 @@ ROTATION_REF = "https://docs.slack.dev/authentication/using-token-rotation"
 TOKENS_REF = "https://docs.slack.dev/authentication/tokens"
 APP_HOME_REF = "https://docs.slack.dev/surfaces/app-home"
 OAUTH_REF = "https://docs.slack.dev/authentication/installing-with-oauth"
+EVENTS_REF = "https://docs.slack.dev/reference/events"
 SKILL_REF = "SKILL.md section 4 (this skill)"
 
 # rule id -> (source, what it requires). Checked 2026-11-06 against the pages named.
@@ -90,8 +97,8 @@ RULES = {
     "slack.scope-token-type": (SCOPES_REF, "a scope under bot is one Slack grants a Bot token; a scope under user is one Slack grants a User token"),
     "slack.settings": (MANIFEST_REF, "settings, when present, is an object whose keys are documented settings, and its documented booleans are booleans"),
     "slack.org-deploy": (MANIFEST_REF, "settings.org_deploy_enabled is true when the manifest declares functions, workflows, datastores, types, outgoing_domains or events"),
-    "fleet.polling-profile": (SKILL_REF + "; " + ROTATION_REF + "; " + TOKENS_REF,
-                              "settings sets socket_mode_enabled, org_deploy_enabled and token_rotation_enabled, each false, and declares no event_subscriptions; features.bot_user is present"),
+    "fleet.agent-profile": (SKILL_REF + "; " + ROTATION_REF + "; " + TOKENS_REF + "; " + EVENTS_REF,
+                            "settings sets socket_mode_enabled true, org_deploy_enabled and token_rotation_enabled false, and event_subscriptions.bot_events is exactly the events of slack-scopes.json whose scope the bot scopes hold, with no request_url; features.bot_user is present"),
     "fleet.dm-reachable": (APP_HOME_REF, "a writable Messages tab and the im:read + im:history bot scopes come together: neither without the other"),
 }
 
@@ -113,7 +120,7 @@ SETTINGS_KEYS = {"allowed_ip_address_ranges", "app_level_token_rotation_enabled"
 SETTINGS_BOOLS = {"app_level_token_rotation_enabled", "org_deploy_enabled", "socket_mode_enabled",
                   "token_rotation_enabled", "is_hosted", "is_mcp_enabled"}
 NEEDS_ORG_DEPLOY = ("functions", "workflows", "datastores", "types", "outgoing_domains", "events")
-FLEET_FALSE = ("socket_mode_enabled", "org_deploy_enabled", "token_rotation_enabled")
+FLEET_FALSE = ("org_deploy_enabled", "token_rotation_enabled")
 HEX = re.compile(r"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 
 
@@ -142,8 +149,33 @@ def tier_scopes(table, tier):
     return [s for s, r in table.items() if r["tier"] in upto]
 
 
-def validate(m, table):
-    """Every violation as (rule id, message). An empty list is a valid manifest."""
+def load_events(path=SCOPES_FILE, table=None):
+    """The event table: rows of {event, scope, why, source}. Raises on a row that
+    is malformed or names a scope the scope table lacks, for load_table's reason:
+    a row dropped silently would leave its event out of every manifest, and a
+    message that should arrive in a second would wait for the poll."""
+    table = table or load_table(path)
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f).get("events")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{path}: no events table")
+    for r in rows:
+        if not (r.get("event") and r.get("why") and r.get("source")) or r.get("scope") not in table:
+            raise ValueError(f"{path}: malformed event row {r!r}")
+    return rows
+
+
+def scope_events(events, scopes):
+    """The bot events a manifest with these bot scopes subscribes, in table order:
+    each event whose required scope it holds."""
+    held = set(scopes)
+    return [e["event"] for e in events if e["scope"] in held]
+
+
+def validate(m, table, events=None):
+    """Every violation as (rule id, message). An empty list is a valid manifest.
+    `events` is the event table (`load_events`), read from SCOPES_FILE when None."""
+    events = events if events is not None else load_events(table=table)
     out = []
 
     def bad(rule, msg):
@@ -239,11 +271,27 @@ def validate(m, table):
 
     for k in FLEET_FALSE:
         if st.get(k) is not False:
-            bad("fleet.polling-profile", f"settings.{k} must be present and false for a polling agent")
-    if "event_subscriptions" in st:
-        bad("fleet.polling-profile", "settings.event_subscriptions is declared; a polling agent reads the Web API instead")
+            bad("fleet.agent-profile", f"settings.{k} must be present and false for a fleet agent")
+    if st.get("socket_mode_enabled") is not True:
+        bad("fleet.agent-profile", "settings.socket_mode_enabled must be true: the watcher takes events over "
+            "Socket Mode, and the agent has no public request URL")
+    subs = st.get("event_subscriptions")
+    want = scope_events(events, lists.get("bot", []))
+    if not isinstance(subs, dict) or set(subs) != {"bot_events"} or not isinstance(subs["bot_events"], list):
+        bad("fleet.agent-profile", "settings.event_subscriptions must hold bot_events and nothing else "
+            "(no request_url: Socket Mode needs none)")
+    else:
+        got = subs["bot_events"]
+        missing = [e for e in want if e not in got]
+        extra = [e for e in got if e not in want]
+        if missing:
+            bad("fleet.agent-profile", f"bot_events lacks {', '.join(missing)}, whose scope the bot holds: "
+                "those messages would wait for the poll")
+        if extra:
+            bad("fleet.agent-profile", f"bot_events has {', '.join(map(str, extra))}, not in the event table or "
+                "without its scope in the bot scopes: Slack never sends it")
     if bu is None:
-        bad("fleet.polling-profile", "features.bot_user is missing; the agent posts as its bot user")
+        bad("fleet.agent-profile", "features.bot_user is missing; the agent posts as its bot user")
     dm_tab = isinstance(ah, dict) and ah.get("messages_tab_enabled") is True \
         and ah.get("messages_tab_read_only_enabled") is not True
     dm_scopes = {"im:read", "im:history"} <= set(lists.get("bot", []))
@@ -253,10 +301,11 @@ def validate(m, table):
     return out
 
 
-def build(tier, name, display_name=None, description=None, table=None):
-    """The manifest for tier T. Nothing else: no event subscriptions, no Socket
-    Mode, no token rotation, no org-wide deploy (fleet.polling-profile says why)."""
+def build(tier, name, display_name=None, description=None, table=None, events=None):
+    """The manifest for tier T: Socket Mode on, the bot events its scopes allow,
+    no token rotation, no org-wide deploy (fleet.agent-profile says why)."""
     table = table or load_table()
+    events = events if events is not None else load_events(table=table)
     dms = "im:history" in tier_scopes(table, tier)
     di = {"name": name}
     if description:
@@ -269,8 +318,9 @@ def build(tier, name, display_name=None, description=None, table=None):
             "bot_user": {"display_name": display_name or name, "always_online": True},
         },
         "oauth_config": {"scopes": {"bot": tier_scopes(table, tier)}},
-        "settings": {"org_deploy_enabled": False, "socket_mode_enabled": False,
-                     "token_rotation_enabled": False},
+        "settings": {"org_deploy_enabled": False, "socket_mode_enabled": True,
+                     "token_rotation_enabled": False,
+                     "event_subscriptions": {"bot_events": scope_events(events, tier_scopes(table, tier))}},
     }
 
 

@@ -38,6 +38,14 @@ import urllib.request
 # config cases below pass their own fixture explicitly, so they are unaffected.
 os.environ["SLACK_WATCH_CONFIG"] = os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "config.example.json")
+# ⚠️ And never with Socket Mode on from the caller's environment. An ambient
+# SLACK_WATCH_APP_TOKEN_PATH would switch it on in the module imported below,
+# and every case that drives main() would then open a REAL connection to Slack
+# with a real app token. Popped here, before the import and before any
+# subprocess inherits the environment; the Socket Mode cases (section 19) set
+# what they need explicitly.
+for _var in ("SLACK_WATCH_APP_TOKEN_PATH", "SLACK_WATCH_SOCKET_POLL_SECS"):
+    os.environ.pop(_var, None)
 
 # watch.py's signatures use PEP-604 unions (`str | None`) and it carries no
 # `from __future__ import annotations`, so they are evaluated at def time: on
@@ -3340,6 +3348,9 @@ class _Clock:
     def time(self):
         return 1784577770.0
 
+    def monotonic(self):
+        return 1784577770.0
+
 
 _ABSENT = object()
 
@@ -3347,7 +3358,7 @@ _ABSENT = object()
 def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=None,
                 sweep_every=None, sweep_fail=None, saves=None, once=False,
                 sweep_unfinished=None, sweep_pages=None, empty_states=None, sweep_greedy=None,
-                revive_log=None):
+                revive_log=None, sock=None, poll_log=None):
     """Run main()'s REAL loop `polls` times with stubbed I/O.
 
     `channels`/`dms` are a dict, or a callable taking the 0-based discovery-cycle
@@ -3368,7 +3379,11 @@ def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=N
     whole budget it is handed and never finish, collecting (conversation id,
     poll index, calls it found left). `revive_log`, when given, makes every
     revival step report itself unfinished and collects (conversation id, poll
-    index, the position object it was handed).
+    index, the position object it was handed). `sock` is what
+    `start_socket_mode` returns - None, the plain poller, unless a Socket Mode
+    case hands in a fake (or a callable, which stands in for the function
+    itself): stubbed always, so no case here can open a real one. `poll_log`,
+    when given, collects (conversation id, 0-based poll index) per poll reached.
 
     Returns (stderr lines, {conversation id: times poll_channel was reached}).
     ⚠️ The second element is not diagnostics, it is the POSITIVE EVIDENCE that
@@ -3394,6 +3409,8 @@ def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=N
 
     def _poll(cid, _cname, _state, is_dm=False):
         polled[cid] = polled.get(cid, 0) + 1
+        if poll_log is not None:
+            poll_log.append((cid, w.time.polls))
         if cid in fail:
             raise fail[cid]()
         return "1.0"   # an edge: something is off this conversation's page
@@ -3424,7 +3441,8 @@ def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=N
 
     names = ("discover_channels", "discover_dms", "poll_channel", "load_state",
              "save_state", "assert_configured_workspace", "acquire_singleton_lock",
-             "time", "REDISCOVER_EVERY", "sweep_channel", "SWEEP_EVERY", "revive_channel")
+             "time", "REDISCOVER_EVERY", "sweep_channel", "SWEEP_EVERY", "revive_channel",
+             "start_socket_mode")
     # _ABSENT, not a bare getattr: a module without a sweep must still be
     # drivable, so that tree REDS the sweep checks instead of crashing the file.
     saved = {n: getattr(w, n, _ABSENT) for n in names}
@@ -3449,6 +3467,7 @@ def _drive_main(polls, channels, dms, fail=None, rediscover_every=None, sweeps=N
         w.revive_channel = _revive
         w.assert_configured_workspace = lambda: None
         w.acquire_singleton_lock = lambda: None
+        w.start_socket_mode = sock if callable(sock) else (lambda: sock)
         w.time = _Clock(polls)
         if rediscover_every is not None:
             w.REDISCOVER_EVERY = rediscover_every
@@ -5383,6 +5402,914 @@ check("17y. POSITIVE EVIDENCE: the feed's second sweep page was refused for rate
       _iq_at is not None and len([ln for ln in _IQ.err if "429" in ln]) == 1, f"refused on poll {_iq_at}: {_IQ.err}")
 check("17y. a sweep refused for rate is not capped: the pass does not call it again in that poll",
       _iq_calls == [_H, _H], f"sweep calls on poll {_iq_at}={_iq_calls}")
+
+
+# === 18. NO APP TOKEN: THE WATCHER IS THE POLLER IT WAS, BYTE FOR BYTE ========
+# Socket Mode is opt-in, and with no app token configured nothing about the
+# watcher may change - not a line, not a call, not a cursor file. A statement
+# of that is worth nothing, so it is measured: main()'s REAL loop - real
+# discovery, first sight, poll, thread reads, cursor files on disk - is driven
+# through a scripted workspace on a clock only its own sleeps advance, and its
+# whole transcript (stdout, stderr, every Slack call with its parameters, every
+# sleep, every cursor file) is compared with `_NT_GOLDEN`, the transcript the
+# plain poller produces for the same scenario.
+# The scenario covers what the poll decides: the invite-race replay, the DM
+# window, a thread read on the page, a broadcast, a private channel, another
+# bot's [bot] line, an edited message, and the drops - a join, a webhook post,
+# this bot's own reply in a channel and in a DM.
+# ⚠️ The golden is a RECORDING, so a deliberate change to the poll path
+# re-records it (`print(_json.dumps(_nt_transcript(w), indent=1))`), and the
+# commit that does so says why; an unexplained diff here is a regression.
+# It reads the example config's poll values (poll_secs 5, the 600 s join and
+# 90 s DM windows), which are in its calls.
+class _NtStop(Exception):
+    pass
+
+
+def _nt_transcript(m, polls=6):
+    T0 = 1784577770.0
+    BOT = m.BOT_USER
+
+    def t(x):
+        return f"{T0 + x:.6f}"
+
+    P, DP = t(-40), t(-60)
+    msgs = {
+        "C1": [
+            {"ts": t(-100), "user": BOT, "subtype": "channel_join", "text": "joined"},
+            {"ts": t(-50), "user": "U0ADA", "text": "hello before the first poll"},
+            {"ts": P, "user": "U0GRACE", "text": "thread parent"},
+            {"ts": t(2), "user": "U0ADA", "text": "first reply", "thread_ts": P},
+            {"ts": t(3), "user": "U0GRACE", "subtype": "channel_join", "text": "joined"},
+            {"ts": t(7), "user": BOT, "bot_id": "B0SELF", "text": "own reply", "thread_ts": P},
+            {"ts": t(8), "user": "U0GRACE", "subtype": "thread_broadcast", "text": "also sent",
+             "thread_ts": P},
+            {"ts": t(12), "user": "U0HOP", "bot_id": "B0HOP", "text": "agent reply",
+             "thread_ts": P},
+            {"ts": t(13), "user": "U0ADA", "text": "fixed   typo", "edited": {"user": "U0ADA"}},
+            {"ts": t(14), "subtype": "bot_message", "bot_id": "B0HOOK", "text": "webhook"},
+            {"ts": t(21), "user": "U0ADA", "text": "late in the run"},
+        ],
+        "G1": [
+            {"ts": t(-30), "user": "U0ADA", "text": "before first sight"},
+            {"ts": t(6), "user": "U0GRACE", "text": "private hi"},
+        ],
+        "D1": [
+            {"ts": t(-200), "user": "U0ADA", "text": "ancient"},
+            {"ts": DP, "user": "U0ADA", "text": "dm opener"},
+            {"ts": t(9), "user": "U0ADA", "text": "dm reply", "thread_ts": DP},
+            {"ts": t(16), "user": BOT, "bot_id": "B0SELF", "text": "bot answers", "thread_ts": DP},
+        ],
+    }
+    clock = {"now": T0, "sleeps": []}
+    calls = []
+
+    def visible(cid):
+        return [x for x in msgs[cid] if float(x["ts"]) <= clock["now"]]
+
+    def top(x):
+        return "thread_ts" not in x or x["thread_ts"] == x["ts"] or x.get("subtype") == "thread_broadcast"
+
+    def with_thread(cid, x):
+        x = dict(x)
+        reps = [r for r in visible(cid) if r.get("thread_ts") == x["ts"] and r["ts"] != x["ts"]]
+        if reps:
+            x["thread_ts"] = x["ts"]
+            x["reply_count"] = len(reps)
+            x["latest_reply"] = max((r["ts"] for r in reps), key=float)
+        return x
+
+    def api(method, **p):
+        calls.append(" ".join([method] + [f"{k}={p[k]}" for k in sorted(p)]))
+        if method == "users.conversations":
+            if p["types"] == "im":
+                return {"ok": True, "channels": [{"id": "D1", "user": "U0ADA"}]}
+            return {"ok": True, "channels": [{"id": "C1", "name": "general"},
+                                             {"id": "G1", "name": "secret"}]}
+        if method == "conversations.history":
+            cid = p["channel"]
+            got = [with_thread(cid, x) for x in visible(cid) if top(x)]
+            if "oldest" in p:
+                got = [x for x in got if float(x["ts"]) > float(p["oldest"])]
+            if "latest" in p:
+                got = [x for x in got if float(x["ts"]) < float(p["latest"])]
+            got.sort(key=lambda x: float(x["ts"]), reverse="latest" in p or "oldest" not in p)
+            lim = int(p.get("limit", 100))
+            return {"ok": True, "messages": got[:lim], "has_more": len(got) > lim}
+        if method == "conversations.replies":
+            cid, parent = p["channel"], p["ts"]
+            head = [with_thread(cid, x) for x in visible(cid) if x["ts"] == parent]
+            reps = [x for x in visible(cid) if x.get("thread_ts") == parent and x["ts"] != parent
+                    and float(x["ts"]) > float(p.get("oldest", 0))]
+            return {"ok": True, "messages": head + sorted(reps, key=lambda x: float(x["ts"])),
+                    "has_more": False}
+        raise RuntimeError(f"unscripted call {method}")
+
+    class Clock:
+        def time(self):
+            return clock["now"]
+
+        def monotonic(self):
+            return clock["now"]
+
+        def sleep(self, s):
+            clock["sleeps"].append(s)
+            clock["now"] += s
+            if len(clock["sleeps"]) >= polls:
+                raise _NtStop
+
+    names = ("api", "time", "CACHE_DIR", "assert_configured_workspace", "acquire_singleton_lock",
+             "KNOWN_USERS")
+    saved = {n: getattr(m, n) for n in names}
+    argv = sys.argv
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            m.api, m.time, m.CACHE_DIR = api, Clock(), d
+            m.assert_configured_workspace = lambda: None
+            m.acquire_singleton_lock = lambda: None
+            m.KNOWN_USERS = {**m.KNOWN_USERS, "U0ADA": "Ada", "U0GRACE": "Grace", "U0HOP": "Hopper"}
+            sys.argv = ["watch.py"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    m.main()
+                except _NtStop:
+                    pass
+        finally:
+            for n, v in saved.items():
+                setattr(m, n, v)
+            sys.argv = argv
+        state = {}
+        for name in sorted(os.listdir(d)):
+            with open(os.path.join(d, name)) as f:
+                state[name] = f.read()
+    return {"stdout": out.getvalue().splitlines(), "stderr": err.getvalue().splitlines(),
+            "calls": calls, "sleeps": clock["sleeps"], "state": state}
+
+
+_NT_GOLDEN = {
+    "stdout": [
+        "SLACK #general message [ts 1784577720.000000] Ada (U0ADA): hello before the first poll",
+        "SLACK #general message [ts 1784577730.000000] Grace (U0GRACE): thread parent",
+        "SLACK DM message [ts 1784577710.000000] Ada (U0ADA): dm opener",
+        "SLACK #general reply in thread 1784577730.000000 [ts 1784577772.000000] Ada (U0ADA): first reply",
+        "SLACK DM reply in thread 1784577710.000000 [ts 1784577779.000000] Ada (U0ADA): dm reply",
+        "SLACK #general reply in thread 1784577730.000000 [ts 1784577778.000000] Grace (U0GRACE): also sent",
+        "SLACK #secret message [ts 1784577776.000000] Grace (U0GRACE): private hi",
+        "SLACK #general reply in thread 1784577730.000000 [ts 1784577782.000000] Hopper [bot] (U0HOP): agent reply",
+        "SLACK #general message [ts 1784577783.000000] Ada (U0ADA): fixed typo",
+        "SLACK #general message [ts 1784577791.000000] Ada (U0ADA): late in the run",
+    ],
+    "stderr": [],
+    "calls": [
+        "users.conversations exclude_archived=true limit=200 types=public_channel,private_channel",
+        "users.conversations exclude_archived=true limit=200 types=im",
+        "conversations.history channel=C1 limit=200 oldest=1784577170.000000",
+        "conversations.history channel=G1 limit=200 oldest=1784577170.000000",
+        "conversations.history channel=D1 limit=200 oldest=1784577680.000000",
+        "conversations.history channel=G1 limit=50",
+        "conversations.history channel=D1 limit=50",
+        "conversations.history channel=C1 limit=50",
+        "conversations.replies channel=C1 limit=50 oldest=1784577730.000000 ts=1784577730.000000",
+        "conversations.history channel=D1 limit=50",
+        "conversations.replies channel=D1 limit=50 oldest=1784577710.000000 ts=1784577710.000000",
+        "conversations.history channel=C1 limit=50",
+        "conversations.replies channel=C1 limit=50 oldest=1784577772.000000 ts=1784577730.000000",
+        "conversations.history channel=G1 limit=50",
+        "conversations.history channel=C1 limit=50",
+        "conversations.replies channel=C1 limit=50 oldest=1784577778.000000 ts=1784577730.000000",
+        "conversations.history channel=G1 limit=50",
+        "conversations.history channel=D1 limit=50",
+        "conversations.history channel=G1 limit=50",
+        "conversations.history channel=D1 limit=50",
+        "conversations.replies channel=D1 limit=50 oldest=1784577779.000000 ts=1784577710.000000",
+        "conversations.history channel=C1 limit=50",
+        "conversations.history channel=D1 limit=50",
+        "conversations.history channel=C1 limit=50",
+        "conversations.history channel=G1 limit=50",
+    ],
+    "sleeps": [5.0] * 6,
+    "state": {
+        "acme-slack-watch-C1.json": '{"channel_ts": "1784577791.000000", "baseline_ts": "1784577670.000000", '
+                                    '"sweep_floor_ts": "1784577670.000000", "threads": '
+                                    '{"1784577730.000000": "1784577782.000000"}}',
+        "acme-slack-watch-D1.json": '{"channel_ts": "1784577710.000000", "baseline_ts": "1784577680.000000", '
+                                    '"sweep_floor_ts": "1784577680.000000", "threads": '
+                                    '{"1784577710.000000": "1784577786.000000"}}',
+        "acme-slack-watch-G1.json": '{"channel_ts": "1784577776.000000", "baseline_ts": "1784577770.000000", '
+                                    '"sweep_floor_ts": "1784577770.000000", "threads": {}}',
+    },
+}
+
+# 18-REGIME CONTROL. The comparison means "no token, no change" only while the
+# module under test HAS no token: an ambient one would measure the socket path.
+# And the scenario must reach the poll at all - lines delivered prove it did.
+# ⚠️ Under the REAL emit: sections above leave `w.emit` a capture stub, and a
+# transcript taken through a stub has no lines - which this control caught.
+_saved_emit, w.emit = w.emit, _REAL_EMIT
+try:
+    _nt = _nt_transcript(w)
+finally:
+    w.emit = _saved_emit
+if w.APP_TOKEN_FILE is not None or len(_nt["stdout"]) < 5:
+    check("18. with no app token the transcript is the plain poller's", False,
+          f"NO VERDICT - app token {w.APP_TOKEN_FILE!r}, {len(_nt['stdout'])} line(s) delivered")
+else:
+    for _part in ("stdout", "stderr", "calls", "sleeps", "state"):
+        check(f"18. with no app token the {_part} is the plain poller's, byte for byte",
+              _nt[_part] == _NT_GOLDEN[_part],
+              f"got {_json.dumps(_nt[_part], indent=1)}")
+check("18b. with no app token there is no Socket Mode to start", w.start_socket_mode() is None,
+      f"APP_TOKEN_FILE={w.APP_TOKEN_FILE!r}")
+
+
+# === 19. SOCKET MODE ===========================================================
+# Offline: a scripted connection stands in for the WebSocket (`_FakeWS`), the
+# socket loop runs on THIS thread (`_sm_run`), and no case reads a token or
+# opens a socket. SKILL.md, "Socket Mode", is what these pin.
+import queue as _queue
+
+_SM_T0 = 1784577770.0
+_SM_CLOCK = type("_SMFixed", (), {"time": staticmethod(lambda: _SM_T0 + 60),
+                                  "monotonic": staticmethod(lambda: _SM_T0 + 60)})
+
+
+def _smts(x):
+    return f"{_SM_T0 + x:.6f}"
+
+
+class _SMClock:
+    """The socket loop's monotonic clock: each recv() moves it `step` seconds,
+    each backoff wait by the wait."""
+
+    def __init__(self, step=0.0):
+        self.now, self.step = 0.0, step
+
+    def __call__(self):
+        return self.now
+
+
+class _LogQueue(_queue.Queue):
+    """The socket thread's hand-over queue, logging each put into the same log
+    as the acks, so their ORDER is measurable."""
+
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+
+    def put(self, item, *a, **k):
+        self.log.append(("put", item[0], item[2] if item[0] == "event" else item[1]))
+        super().put(item, *a, **k)
+
+
+class _FakeWS:
+    """A scripted Socket Mode connection: recv() hands out its frames in order,
+    then raises `end` (by default a reset: the connection dropped)."""
+
+    def __init__(self, frames, end=None):
+        self.frames, self.end = list(frames), end
+        self.clock, self.log, self.acks, self.closed = None, [], [], False
+
+    def recv(self):
+        if self.clock is not None:
+            self.clock.now += self.clock.step
+        if not self.frames:
+            raise self.end if self.end is not None else ConnectionResetError("the peer went away")
+        f = self.frames.pop(0)
+        return f if isinstance(f, str) else _json.dumps(f)
+
+    def send(self, data):
+        eid = _json.loads(data)["envelope_id"]
+        self.acks.append(eid)
+        self.log.append(("ack", eid))
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+_SM_URL = "wss://wss-primary.slack.com/link/?ticket=t-SECRET-TICKET&app_id=A0EXAMPLE"
+
+
+def _sm_run(conns, step=0.0, open_fail=None):
+    """Run SocketMode.run() on this thread over scripted connections. `conns`
+    items are a _FakeWS, or an exception the connect raises; `open_fail` maps an
+    attempt number (1-based) to an exception `apps.connections.open` raises.
+    Once the script is spent, the next connect stops the loop. Returns (sock,
+    log of acks and puts, items handed over, backoff waits, open attempts)."""
+    log, waits, opened, script, held = [], [], [], list(conns), {}
+    clock = _SMClock(step)
+
+    def open_url():
+        opened.append(1)
+        if open_fail and len(opened) in open_fail:
+            raise open_fail[len(opened)]
+        return _SM_URL
+
+    def connect(url):
+        if not script:
+            held["sock"].stop()
+            raise _StopLoop
+        c = script.pop(0)
+        if isinstance(c, BaseException):
+            raise c
+        c.clock, c.log = clock, log
+        return c
+
+    def wait(secs):
+        waits.append(secs)
+        clock.now += secs
+
+    sock = w.SocketMode(open_url, connect, events=_LogQueue(log), wait=wait, clock=clock)
+    held["sock"] = sock
+    sock.run()
+    items = []
+    while True:
+        try:
+            items.append(sock.events.get_nowait())
+        except _queue.Empty:
+            break
+    return sock, log, items, waits, len(opened)
+
+
+def _env(eid, event, kind="events_api"):
+    return {"envelope_id": eid, "type": kind, "accepts_response_payload": False, "retry_attempt": 0,
+            "payload": {"type": "event_callback", "event_id": f"Ev{eid}", "event": event}}
+
+
+_HELLO = {"type": "hello", "num_connections": 1, "debug_info": {"host": "applink-test"},
+          "connection_info": {"app_id": "A0EXAMPLE"}}
+
+
+def _disconnect(reason):
+    return {"type": "disconnect", "reason": reason, "debug_info": {"host": "applink-test"}}
+
+
+def _lines(items, kind="line"):
+    return [i[1] for i in items if i[0] == kind]
+
+
+_SM_MSG = {"type": "message", "channel": "C1", "channel_type": "channel", "user": "U0ADA",
+           "text": "hi there", "ts": _smts(1), "event_ts": _smts(1), "client_msg_id": "x"}
+_SM_REACT = {"type": "reaction_added", "user": "U0ADA", "reaction": "white_check_mark",
+             "item_user": "U0GRACE", "item": {"type": "message", "channel": "C1", "ts": _smts(1)},
+             "event_ts": _smts(2)}
+_SM_MENTION = {**_SM_MSG, "type": "app_mention"}
+_SM_UNKNOWN = {"type": "channel_rename", "channel": {"id": "C1", "name": "renamed", "created": 1}}
+
+# 19a. EVERY ENVELOPE IS ACKED, AT ONCE, BEFORE ANYTHING ELSE IS DONE WITH IT.
+#      Slack re-sends an envelope it got no ack for within 3 s, so the ack is the
+#      first thing done with each one, whatever its type - a message, a
+#      reaction, an app_mention, a slash command, an interactive payload, an
+#      event type nobody subscribed this watcher to. The order is measured in
+#      one log: the ack of an event precedes its hand-over. A hello and a
+#      disconnect carry no envelope id and are not acked.
+_a_ws = _FakeWS([_HELLO, _env("e1", _SM_MSG), _env("e2", _SM_REACT), _env("e3", _SM_MENTION),
+                 {"envelope_id": "e4", "type": "slash_commands", "payload": {"command": "/x"}},
+                 {"envelope_id": "e5", "type": "interactive", "payload": {"type": "block_actions"}},
+                 _env("e6", _SM_UNKNOWN), _disconnect("refresh_requested")])
+_a_sock, _a_log, _a_items, _a_waits, _a_opened = _sm_run([_a_ws], step=20.0)
+check("19a. POSITIVE EVIDENCE: the scripted connection was read to its disconnect",
+      _a_opened == 2 and not _a_ws.frames and _a_ws.closed, f"opened={_a_opened} left={_a_ws.frames}")
+check("19a. every envelope that carries an id is acked, whatever its type",
+      _a_ws.acks == ["e1", "e2", "e3", "e4", "e5", "e6"], f"acks={_a_ws.acks}")
+def _at(entry):
+    return _a_log.index(entry) if entry in _a_log else None
+
+
+_a_order = [(_at(("ack", e)), _at(("put", "event", f"Ev{e}"))) for e in ("e1", "e2", "e3", "e6")]
+check("19a. each event is acked BEFORE it is handed to the poll loop",
+      all(a is not None and p is not None and a < p for a, p in _a_order),
+      f"(ack index, hand-over index)={_a_order} log={_a_log}")
+
+# 19b. A DISCONNECT, OR A DROP, OPENS A FRESH CONNECTION. Slack refreshes
+#      connections (`refresh_requested`), warns before closing one, and a
+#      network drops them: each ends in a NEW `apps.connections.open`, the old
+#      connection closed. One that had stayed up is replaced at once, with no
+#      backoff and no line - a refresh is routine. Both connections' events
+#      arrive.
+#      ⚠️ The frame scripted AFTER the disconnect is what makes this measure the
+#      disconnect: without it, the scripted connection would drop right there
+#      and a watcher that IGNORED `disconnect` would reconnect on the drop and
+#      pass. It must never be read.
+_b1 = _FakeWS([_HELLO, _env("b1", {**_SM_MSG, "ts": _smts(3)}), _disconnect("refresh_requested"),
+               _env("b1-after", {**_SM_MSG, "ts": _smts(5)})])
+_b2 = _FakeWS([_HELLO, _env("b2", {**_SM_MSG, "ts": _smts(4)})])
+_b_sock, _b_log, _b_items, _b_waits, _b_opened = _sm_run([_b1, _b2], step=40.0)
+check("19b. a disconnect opens a fresh connection: apps.connections.open again, the old one closed",
+      _b_opened == 3 and _b1.closed and _b_sock.hellos == 2, f"opened={_b_opened} closed={_b1.closed}")
+check("19b. the disconnect itself ends the connection: the frame after it is never read",
+      len(_b1.frames) == 1 and "b1-after" not in _b1.acks, f"unread={_b1.frames} acks={_b1.acks}")
+check("19b. the events of both connections are handed over",
+      [i[2] for i in _b_items if i[0] == "event"] == ["Evb1", "Evb2"], f"items={_b_items}")
+check("19b. a connection that stayed up is replaced at once - no backoff",
+      _b_waits == [], f"waits={_b_waits}")
+check("19b. a routine refresh prints no error, and 'connected' once",
+      [ln for ln in _lines(_b_items) if "WATCH-ERROR" in ln] == []
+      and len([ln for ln in _lines(_b_items) if ln.startswith("WATCH-INFO socket connected")]) == 1,
+      f"lines={_lines(_b_items)}")
+
+# 19c. FAILURES BACK OFF, AND SAY SO ONCE - WITH NO SECRET IN THE LINE. A
+#      refused open, a drop before the hello, a connection that dies within a
+#      minute: 1, 2, 4 s apart, and ONE WATCH-ERROR line for the streak, not one
+#      per attempt (each line wakes the session). The error's text carried the
+#      app token and the connection URL with its ticket: neither is printed.
+_SECRET_ERR = ConnectionError(f"refused by {_SM_URL} for xapp-1-A0EXAMPLE-1-deadbeefcafe")
+_c_sock, _c_log, _c_items, _c_waits, _c_opened = _sm_run(
+    [_FakeWS([]), _FakeWS([_HELLO])], step=5.0, open_fail={1: _SECRET_ERR})
+_c_err = [ln for ln in _lines(_c_items) if ln.startswith("WATCH-ERROR")]
+check("19c. POSITIVE EVIDENCE: three failed attempts, then the stop",
+      _c_opened == 4, f"opened={_c_opened}")
+check("19c. failed attempts back off 1, 2, 4 seconds", _c_waits == [1, 2, 4], f"waits={_c_waits}")
+check("19c. one WATCH-ERROR line for the streak, naming the cause and the poll cadence",
+      len(_c_err) == 1 and "ConnectionError" in _c_err[0] and "reconnecting in 1s" in _c_err[0]
+      and f"every {w.POLL_SECS:g}s" in _c_err[0], f"errors={_c_err}")
+_c_all = " ".join(_lines(_c_items))
+check("19c. the line carries neither the app token nor the URL's ticket",
+      "xapp-" not in _c_all and "SECRET" not in _c_all and "wss://" not in _c_all and _c_err,
+      f"lines={_lines(_c_items)}")
+# 19c-ii. The line repeats once SOCKET_NOTE_SECS has passed, so a socket that
+#      stays down keeps saying so - an hour apart, not an attempt apart.
+_c2 = _sm_run([_FakeWS([]), _FakeWS([]), _FakeWS([])], step=w.SOCKET_NOTE_SECS + 1)
+check("19c-ii. a socket that stays down repeats its line once per SOCKET_NOTE_SECS",
+      len([ln for ln in _lines(_c2[2]) if ln.startswith("WATCH-ERROR")]) == 3, f"lines={_lines(_c2[2])}")
+# 19c-iii. Back after a reported failure: ONE line says so.
+_c3 = _sm_run([_FakeWS([_HELLO], end=ConnectionResetError("x")), _FakeWS([]), _FakeWS([_HELLO])],
+              step=61.0)
+check("19c-iii. a socket that comes back after a reported failure says 'connected again'",
+      len([ln for ln in _lines(_c3[2]) if ln.startswith("WATCH-INFO socket connected again")]) == 1
+      and len([ln for ln in _lines(_c3[2]) if ln.startswith("WATCH-ERROR")]) == 1,
+      f"lines={_lines(_c3[2])}")
+# 19c-iv. A FLAPPING CONNECTION IS ONE STREAK. Up for a while, then a failure,
+#      then three connections that each say hello and drop within seconds: ONE
+#      error line and ONE "connected again" for the lot. A hello is not
+#      recovery - only a connection that stays up SOCKET_STABLE_SECS ends the
+#      streak - or each flap would print two lines, each a wake-up.
+_steady = [_HELLO] + [{"type": "keepalive-test"}] * 13    # 14 reads x 5 s: up 65 s
+_c4 = _sm_run([_FakeWS(_steady), _FakeWS([]), _FakeWS([_HELLO]), _FakeWS([_HELLO]), _FakeWS([_HELLO])],
+              step=5.0)
+_c4_lines = _lines(_c4[2])
+check("19c-iv. a flapping connection prints one error line and one 'connected again', not one per flap",
+      len([ln for ln in _c4_lines if ln.startswith("WATCH-ERROR")]) == 1
+      and len([ln for ln in _c4_lines if ln.startswith("WATCH-INFO socket connected again")]) == 1
+      and _c4[0].hellos == 4, f"hellos={_c4[0].hellos} lines={_c4_lines}")
+
+# 19d. A SECOND CONNECTION ON THE SAME APP TOKEN IS SAID OUT LOUD. Slack gives
+#      each event to ONE of an app's connections, so a second holder silently
+#      takes part of this agent's events. Its hello says how many are open.
+#      NEGATIVE CONTROL: one connection prints nothing.
+_d2 = _sm_run([_FakeWS([{**_HELLO, "num_connections": 2}])], step=1.0)
+_d1 = _sm_run([_FakeWS([_HELLO])], step=1.0)
+check("19d. a hello reporting 2 connections prints a WATCH-ERROR naming them",
+      any(ln.startswith("WATCH-ERROR") and "2 open Socket Mode connections" in ln for ln in _lines(_d2[2])),
+      f"lines={_lines(_d2[2])}")
+check("19d. NEGATIVE CONTROL: a hello reporting 1 connection prints no such line",
+      not any("open Socket Mode connections" in ln for ln in _lines(_d1[2])), f"lines={_lines(_d1[2])}")
+
+
+@contextlib.contextmanager
+def _patched(**attrs):
+    saved = {k: getattr(w, k, _ABSENT) for k in attrs}
+    try:
+        for k, v in attrs.items():
+            setattr(w, k, v)
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is _ABSENT:
+                delattr(w, k)
+            else:
+                setattr(w, k, v)
+
+
+def _sm_state():
+    return {"channel_ts": _smts(0), "baseline_ts": _smts(0), "sweep_floor_ts": _smts(0), "threads": {}}
+
+
+_SM_CH, _SM_DM = {"C1": "general"}, {"D1": "U0ADA"}
+
+
+def _sm_deliver(events, states, api=None, channels=None, dms=None, retired=None):
+    """Hand `events` to handle_socket_item as the socket thread would; return
+    (stdout lines, stderr lines). Cursor files go to a scratch CACHE_DIR."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        for ev in events:
+            item = ev if isinstance(ev, tuple) else ("event", ev, None)
+            w.handle_socket_item(item, _SM_CH if channels is None else channels,
+                                 _SM_DM if dms is None else dms, retired or set(), states)
+    return out.getvalue().splitlines(), err.getvalue().splitlines()
+
+
+def _sm_poll(cid, state, history, replies=(), is_dm=False):
+    """One real poll_channel against a fixed page; its stdout lines."""
+    def api(method, **p):
+        if method == "conversations.history":
+            return {"ok": True, "messages": sorted(history, key=lambda m: -float(m["ts"])), "has_more": False}
+        if method == "conversations.replies":
+            return {"ok": True, "messages": list(replies), "has_more": False}
+        raise RuntimeError(method)
+    out = io.StringIO()
+    with _patched(api=api), contextlib.redirect_stdout(out):
+        w.poll_channel(cid, "general" if not is_dm else _SM_DM[cid], state, is_dm=is_dm)
+    return out.getvalue().splitlines()
+
+
+_sm_tmp = tempfile.mkdtemp()
+# Under the REAL emit, for the reason section 18 gives.
+with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
+              KNOWN_USERS={**w.KNOWN_USERS, "U0HOP": "Hopper"}):
+    # 19e. AN EVENT PRINTS THE LINE THE POLL PRINTS, BYTE FOR BYTE. Each message
+    #      is delivered once through the poll (a real poll_channel over a page
+    #      holding it) and once as an event, each on a fresh cursor, and the two
+    #      lines compared: a top-level post, another bot's post, a thread reply,
+    #      a broadcast, a DM reply.
+    _P = _smts(1)
+    _parent = {"ts": _P, "user": "U0GRACE", "text": "parent", "thread_ts": _P, "reply_count": 1,
+               "latest_reply": _smts(2)}
+    _cases = [
+        ("a top-level post", "C1", {"ts": _smts(2), "user": "U0ADA", "text": "hello   there\nfriend"}, [], False),
+        ("another bot's post", "C1", {"ts": _smts(2), "user": "U0HOP", "bot_id": "B0HOP",
+                                      "text": "agent here"}, [], False),
+        ("a thread reply", "C1", {"ts": _smts(2), "user": "U0ADA", "text": "a reply", "thread_ts": _P},
+         [_parent], False),
+        ("a broadcast", "C1", {"ts": _smts(2), "user": "U0ADA", "text": "also sent",
+                               "subtype": "thread_broadcast", "thread_ts": _P}, [], False),
+        ("a DM reply", "D1", {"ts": _smts(2), "user": "U0ADA", "text": "dm reply", "thread_ts": _P},
+         [_parent], True),
+    ]
+    for _name, _cid, _m, _page, _dm in _cases:
+        # A reply's parent sits AT the channel cursor, so the poll prints the
+        # reply alone - the line under comparison - and not its parent too.
+        _is_reply = "thread_ts" in _m and _m.get("subtype") is None
+        _fresh = {**_sm_state(), "channel_ts": _P} if _is_reply else _sm_state()
+        _poll_lines = _sm_poll(_cid, dict(_fresh, threads={}), _page if _is_reply else [_m],
+                               replies=[_parent, _m] if _is_reply else (), is_dm=_dm)
+        _ev = {**_m, "type": "message", "channel": _cid, "event_ts": _m["ts"],
+               "channel_type": "im" if _dm else "channel"}
+        _ev_lines, _ev_err = _sm_deliver([_ev], {_cid: dict(_fresh, threads={})})
+        check(f"19e. {_name}: the event's line is the poll's line, byte for byte",
+              len(_poll_lines) == 1 and _ev_lines == _poll_lines and not _ev_err,
+              f"poll={_poll_lines} event={_ev_lines} err={_ev_err}")
+
+    # 19f. EVENT AND POLL DELIVER A MESSAGE ONCE, ACROSS A RESTART. M2 arrives as
+    #      an event; M1, posted before it, never does (the reconnect gap). The
+    #      cursor file is then read back from DISK into a fresh process's state,
+    #      and the poll reads a page holding both: it delivers M1 and not M2.
+    #      ⚠️ M1 is the teeth for "an event never moves a cursor": had the event
+    #      advanced the channel cursor to M2, the poll would skip M1 for good.
+    _M1 = {"ts": _smts(2), "user": "U0ADA", "text": "lost in the gap"}
+    _M2 = {"ts": _smts(3), "user": "U0ADA", "text": "pushed"}
+    _st = {"C1": _sm_state()}
+    _f1, _ = _sm_deliver([{**_M2, "type": "message", "channel": "C1"},
+                          {**_M2, "type": "message", "channel": "C1"}], _st)
+    _disk = w.load_state("C1")
+    check("19f. the event is delivered once, though Slack sent it twice",
+          len(_f1) == 1 and "pushed" in _f1[0], f"lines={_f1}")
+    check("19f. the delivery is on disk, keyed by its ts, and the cursor did NOT move",
+          _disk.get("pushed") == {_M2["ts"]: None} and _disk["channel_ts"] == _smts(0), f"disk={_disk}")
+    _f2 = _sm_poll("C1", _disk, [_M1, _M2])
+    check("19f. after a restart the poll delivers the message the gap lost, and not the pushed one",
+          len(_f2) == 1 and "lost in the gap" in _f2[0], f"poll lines={_f2}")
+    check("19f. the poll's cursor passes the pushed message, which leaves the record (key and all)",
+          _disk["channel_ts"] == _M2["ts"] and "pushed" not in _disk, f"state={_disk}")
+    _f3, _ = _sm_deliver([{**_M1, "type": "message", "channel": "C1"},
+                          {**_M2, "type": "message", "channel": "C1"}], {"C1": _disk})
+    check("19f. an event for a message the poll already passed prints nothing", _f3 == [], f"lines={_f3}")
+    # A reply: the event first, then the poll's thread read.
+    _R = {"ts": _smts(5), "user": "U0ADA", "text": "pushed reply", "thread_ts": _P}
+    _rs = {"C1": {**_sm_state(), "channel_ts": _P}}
+    _r1, _ = _sm_deliver([{**_R, "type": "message", "channel": "C1"}], _rs)
+    _r2 = _sm_poll("C1", _rs["C1"], [{**_parent, "latest_reply": _R["ts"]}], replies=[_parent, _R])
+    check("19f. a reply pushed by an event is not delivered again by the poll's thread read",
+          len(_r1) == 1 and "reply in thread" in _r1[0] and _r2 == []
+          and _rs["C1"]["threads"].get(_P) == _R["ts"] and "pushed" not in _rs["C1"],
+          f"event={_r1} poll={_r2} state={_rs['C1']}")
+
+    # 19g. WHAT THE POLL DROPS, AN EVENT DROPS. An edit, a delete, a join, this
+    #      bot's own post, a webhook post with no user; a message in an MPIM (no
+    #      discovery lists one), a channel not discovered yet, a retired one; a
+    #      conversation whose first sight has not happened (the poll's first
+    #      sight delivers its opening messages). None prints a line or records
+    #      anything. NEGATIVE CONTROL: a plain message on the same state does.
+    _BOT = w.BOT_USER
+    _drop = [
+        {"type": "message", "subtype": "message_changed", "channel": "C1", "ts": _smts(7),
+         "message": {"user": "U0ADA", "text": "edited", "ts": _smts(2)}},
+        {"type": "message", "subtype": "message_deleted", "channel": "C1", "ts": _smts(8),
+         "deleted_ts": _smts(2), "previous_message": {"user": "U0ADA", "ts": _smts(2)}},
+        {"type": "message", "subtype": "channel_join", "channel": "C1", "user": "U0GRACE", "ts": _smts(9)},
+        {"type": "message", "channel": "C1", "user": _BOT, "bot_id": "B0SELF", "ts": _smts(10), "text": "me"},
+        {"type": "message", "subtype": "bot_message", "channel": "C1", "bot_id": "B0HOOK", "ts": _smts(11)},
+        {"type": "message", "channel": "G0MPIM", "channel_type": "mpim", "user": "U0ADA", "ts": _smts(12),
+         "text": "group dm"},
+        {"type": "message", "channel": "C0NEW", "user": "U0ADA", "ts": _smts(13), "text": "new channel"},
+        {"type": "message", "channel": "C0RET", "user": "U0ADA", "ts": _smts(14), "text": "retired"},
+        {"type": "message", "channel": "C0FRESH", "user": "U0ADA", "ts": _smts(15), "text": "no first sight"},
+    ]
+    _gs = {"C1": _sm_state(), "C0RET": _sm_state(), "C0FRESH": {}}
+    _g, _g_err = _sm_deliver(_drop, _gs, channels={"C1": "general", "C0RET": "ret", "C0FRESH": "fresh"},
+                             retired={"C0RET"})
+    check("19g. edits, deletes, joins, own posts, webhooks, MPIMs, undiscovered, retired and "
+          "first-sight-pending conversations print nothing",
+          _g == [] and _g_err == [] and "pushed" not in _gs["C1"] and _gs["C0FRESH"] == {},
+          f"lines={_g} err={_g_err} state={_gs}")
+    _gc, _ = _sm_deliver([{"type": "message", "channel": "C1", "user": "U0ADA", "ts": _smts(16),
+                           "text": "control"}], _gs)
+    check("19g. NEGATIVE CONTROL: a plain message on the same state is delivered", len(_gc) == 1, f"{_gc}")
+
+    # 19h. REACTIONS: ONE LINE EACH, PUSH ONLY. Added and removed, in a channel
+    #      and a DM, by a person and by another bot (its marker from users.info,
+    #      asked once per user); the thread named when this process saw the
+    #      message's event - this bot's own reply included, though that reply
+    #      printed nothing. This bot's own reaction, a reaction on a file, and a
+    #      re-sent reaction (same event_id) print nothing.
+    _users = []
+
+    def _users_api(method, **p):
+        _users.append(p.get("user"))
+        if method == "users.info":
+            return {"ok": True, "user": {"id": p["user"], "is_bot": p["user"] == "U0HOP"}}
+        raise RuntimeError(method)
+
+    def _react(kind, uid, cid, ts, eid=None):
+        return ("event", {"type": kind, "user": uid, "reaction": "white_check_mark", "item_user": _BOT,
+                          "item": {"type": "message", "channel": cid, "ts": ts}, "event_ts": _smts(30)}, eid)
+
+    _OWN = _smts(20)
+    # Fresh process memories: the cases above delivered replies whose threads
+    # this process now remembers, as a real one would.
+    with _patched(api=_users_api, _THREAD_OF={}, _REACTIONS_SEEN={}, _IS_BOT={}):
+        _h, _h_err = _sm_deliver([
+            {"type": "message", "channel": "C1", "user": _BOT, "bot_id": "B0SELF", "ts": _OWN,
+             "thread_ts": _P, "text": "the bot's own reply"},
+            _react("reaction_added", "U0ADA", "C1", _smts(2), "Ev1"),
+            _react("reaction_removed", "U0ADA", "C1", _smts(2), "Ev2"),
+            _react("reaction_added", "U0HOP", "C1", _OWN, "Ev3"),
+            _react("reaction_added", "U0HOP", "D1", _smts(2), "Ev4"),
+            _react("reaction_added", _BOT, "C1", _smts(2), "Ev5"),
+            _react("reaction_added", "U0ADA", "C1", _smts(2), "Ev1"),
+            ("event", {"type": "reaction_added", "user": "U0ADA", "reaction": "eyes",
+                       "item": {"type": "file", "file": "F0EXAMPLE"}, "event_ts": _smts(31)}, "Ev6"),
+        ], {"C1": _sm_state()})
+    check("19h. a reaction added and removed, by a person, on a top-level message",
+          _h[:2] == [f"SLACK #general reaction :white_check_mark: added by Ada (U0ADA) on [ts {_smts(2)}]",
+                     f"SLACK #general reaction :white_check_mark: removed by Ada (U0ADA) on [ts {_smts(2)}]"],
+          f"lines={_h}")
+    check("19h. another bot's reaction carries [bot], and names the thread of a reply this process saw",
+          _h[2:3] == [f"SLACK #general reaction :white_check_mark: added by Hopper [bot] (U0HOP) on "
+                      f"reply in thread {_P} [ts {_OWN}]"], f"lines={_h}")
+    check("19h. a reaction in a DM reads `SLACK DM reaction ...`",
+          _h[3:4] == [f"SLACK DM reaction :white_check_mark: added by Hopper [bot] (U0HOP) on [ts {_smts(2)}]"],
+          f"lines={_h}")
+    check("19h. this bot's own reaction, a re-sent one and one on a file print nothing; users.info "
+          "is asked once per user", len(_h) == 4 and not _h_err and sorted(_users) == ["U0ADA", "U0HOP"],
+          f"lines={_h} err={_h_err} users.info={_users}")
+    check("19h. every reaction line starts `SLACK `, so the follower's default filter passes it",
+          all(ln.startswith("SLACK ") for ln in _h) and _h, f"lines={_h}")
+
+    # 19h-ii. users.info failing costs the marker, not the line: the line prints
+    #      unmarked, and ONE WATCH-INFO says why, not one per reaction.
+    def _no_users(method, **p):
+        raise w.SlackApiError(method, "missing_scope")
+
+    with _patched(api=_no_users, _IS_BOT={}, _BOT_LOOKUP_NOTED=set()):
+        _h2, _h2_err = _sm_deliver([_react("reaction_added", "U0GRACE", "C1", _smts(2), "Ev7"),
+                                    _react("reaction_added", "U0GRACE", "C1", _smts(2), "Ev8")],
+                                   {"C1": _sm_state()})
+    check("19h-ii. a failed users.info prints the line unmarked, and says so once",
+          len(_h2) == 2 and "Grace (U0GRACE)" in _h2[0] and "[bot]" not in _h2[0]
+          and len(_h2_err) == 1 and "missing_scope" in _h2_err[0], f"lines={_h2} err={_h2_err}")
+
+    # 19i. THE ENVELOPES OF 19a, END TO END: everything was acked; the message
+    #      and the reaction print a line each, and the app_mention (a repeat of
+    #      the message) and the unknown event type print nothing.
+    with _patched(api=_users_api, _THREAD_OF={}, _REACTIONS_SEEN={}, _IS_BOT={}):
+        _i, _i_err = _sm_deliver(_a_items, {"C1": _sm_state()})
+    check("19i. of the acked envelopes, the message and the reaction print one line each; "
+          "the app_mention and the unknown type print nothing; the socket's own line goes to stderr",
+          [ln.split(" ")[2] for ln in _i] == ["message", "reaction"]
+          and [ln.split(" - ")[0] for ln in _i_err] == ["WATCH-INFO socket connected"],
+          f"lines={_i} err={_i_err}")
+    # 19i-ii. ⚠️ AND ON THEIR OWN. Above, the app_mention follows its message, so
+    #      a watcher that took it FOR a message would be saved by the dedupe and
+    #      still pass. Alone - an app_mention whose message event never came, and
+    #      an unknown type shaped exactly like a message - neither prints.
+    #      NEGATIVE CONTROL: the same fields as type `message` do print.
+    _shape = {"channel": "C1", "user": "U0ADA", "ts": _smts(50), "text": "shaped like a message"}
+    with _patched(_THREAD_OF={}):
+        _i2, _i2_err = _sm_deliver([{**_shape, "type": "app_mention"},
+                                    {**_shape, "type": "something_new"}], {"C1": _sm_state()})
+        _i2c, _ = _sm_deliver([{**_shape, "type": "message"}], {"C1": _sm_state()})
+    check("19i-ii. a lone app_mention and an unknown message-shaped type print nothing",
+          _i2 == [] and _i2_err == [] and len(_i2c) == 1, f"lines={_i2} err={_i2_err} control={_i2c}")
+
+    # 19j. ONE EVENT'S FAILURE COSTS NO OTHER. A cursor file holding a value that
+    #      is not a ts raises inside the delivery: one WATCH-ERROR line, and the
+    #      next event is delivered.
+    _j, _j_err = _sm_deliver([{"type": "message", "channel": "C1", "user": "U0ADA", "ts": _smts(40), "text": "a"},
+                              {"type": "message", "channel": "D1", "user": "U0ADA", "ts": _smts(41), "text": "b"}],
+                             {"C1": {**_sm_state(), "baseline_ts": "not-a-ts"}, "D1": _sm_state()})
+    check("19j. a delivery that raises is one WATCH-ERROR line, and the next event still arrives",
+          len(_j) == 1 and "DM" in _j[0] and len(_j_err) == 1 and _j_err[0].startswith("WATCH-ERROR socket event"),
+          f"lines={_j} err={_j_err}")
+
+
+# 19k. THE SAFETY NET, in main()'s REAL loop. With the socket up the history
+#      poll reads a conversation every SOCKET_POLL_EVERY polls; on EVERY poll
+#      while the socket is down; on the first poll after a new hello (the
+#      reconnect gap); and a conversation whose first sight is pending on every
+#      poll. Events queued by the socket are delivered during the wait.
+#      CONTROL: with no socket every conversation is read on every poll.
+class _FakeSock:
+    """What main() reads of a SocketMode: `live`, `hellos` and `events`, per
+    poll. Its queue's wait counts a poll on the _Clock, as a sleep does."""
+
+    def __init__(self, down=(), hellos=None, items=None):
+        self.down, self.hello_at, self.items = set(down), dict(hellos or {0: 1}), dict(items or {})
+        self.events = self
+
+    @property
+    def live(self):
+        return w.time.polls not in self.down
+
+    @property
+    def hellos(self):
+        return max(v for k, v in self.hello_at.items() if k <= w.time.polls)
+
+    def get_nowait(self):
+        if self.items.get(w.time.polls):
+            return self.items[w.time.polls].pop(0)
+        raise _queue.Empty
+
+    def get(self, timeout=None):
+        if self.items.get(w.time.polls):
+            return self.items[w.time.polls].pop(0)
+        w.time.sleep(timeout)
+        raise _queue.Empty
+
+
+def _ticks(log, cid):
+    return [p for c, p in log if c == cid]
+
+
+_k_log, _k_out = [], io.StringIO()
+_k_sock = _FakeSock(down={4}, hellos={0: 1, 5: 2}, items={1: [
+    ("event", {"type": "message", "channel": "C1", "user": "U0ADA", "ts": "1784577771.000001",
+               "text": "pushed between polls"}, "Ev1"),
+    ("line", "WATCH-INFO socket connected - test")]})
+with _patched(SOCKET_POLL_EVERY=3, emit=_REAL_EMIT), contextlib.redirect_stdout(_k_out):
+    _k_err, _ = _drive_main(7, {"C1": "one", "C3": "fresh"}, {}, sock=_k_sock, poll_log=_k_log,
+                            empty_states=("C3",))
+_kc_log = []
+with _patched(SOCKET_POLL_EVERY=3):
+    _drive_main(7, {"C1": "one"}, {}, poll_log=_kc_log)
+check("19k. CONTROL: with no socket a conversation is read on every poll",
+      _ticks(_kc_log, "C1") == [0, 1, 2, 3, 4, 5, 6], f"ticks={_ticks(_kc_log, 'C1')}")
+check("19k. with the socket up: every 3rd poll, every poll it is down, the poll after a new hello",
+      _ticks(_k_log, "C1") == [0, 3, 4, 5, 6], f"ticks={_ticks(_k_log, 'C1')}")
+check("19k. a conversation whose first sight is pending is read on every poll",
+      _ticks(_k_log, "C3") == [0, 1, 2, 3, 4, 5, 6], f"ticks={_ticks(_k_log, 'C3')}")
+check("19k. an event queued between polls is delivered, and the socket's line printed",
+      _k_out.getvalue().splitlines() == ["SLACK #one message [ts 1784577771.000001] Ada (U0ADA): "
+                                         "pushed between polls"]
+      and "WATCH-INFO socket connected - test" in _k_err, f"out={_k_out.getvalue()!r} err={_k_err}")
+
+# 19k-ii. A SWEEP PHASE IS NEVER STEPPED OVER. A conversation is due a sweep
+#      every SWEEP_EVERY polls at its own phase; with the socket up it is read
+#      only on safety-net polls, so a due poll can fall between two of them -
+#      and with SWEEP_EVERY 4 and safety-net polls every 2nd, an odd phase would
+#      NEVER land on one. A due poll passed since the last read counts, so each
+#      conversation sweeps once every SWEEP_EVERY polls: its first sweep within
+#      SWEEP_EVERY polls, then exactly SWEEP_EVERY apart - never skipped, never
+#      doubled.
+#      REGIME CONTROL: the ids are chosen so one phase is odd and one even, and
+#      the phase-only form (`since` dropped) never sweeps the odd one on these
+#      polls - otherwise this scenario cannot see the step-over: NO VERDICT.
+import zlib as _zlib
+
+_ids = {}
+for _n in range(1, 50):
+    _ids.setdefault(_zlib.crc32(f"C{_n}".encode()) % 2, f"C{_n}")
+_odd, _even = _ids[1], _ids[0]
+_k2_sweeps = []
+with _patched(SOCKET_POLL_EVERY=2):
+    _drive_main(16, {_odd: "odd", _even: "even"}, {}, sock=_FakeSock(), sweeps=_k2_sweeps, sweep_every=4)
+with _patched(SWEEP_EVERY=4):
+    _k2_naive = [t for t in range(0, 16, 2) if w.sweep_due(_odd, t)]
+
+
+def _every_4(ticks):
+    return len(ticks) >= 3 and ticks[0] < 4 + 2 and all(b - a == 4 for a, b in zip(ticks, ticks[1:]))
+
+
+if _k2_naive:
+    check("19k-ii. a conversation's sweep phase is never stepped over", False,
+          f"NO VERDICT - the phase-only form sweeps {_odd} on {_k2_naive}: the scenario cannot see it")
+else:
+    check("19k-ii. a conversation's sweep phase is never stepped over: both phases sweep every 4 polls",
+          _every_4(_ticks(_k2_sweeps, _odd)) and _every_4(_ticks(_k2_sweeps, _even)),
+          f"odd {_odd}: {_ticks(_k2_sweeps, _odd)} even {_even}: {_ticks(_k2_sweeps, _even)}")
+
+# 19l. `--once` NEVER OPENS A SOCKET. It is the smoke test that runs beside the
+#      live watcher, and a second connection on the app token would take part of
+#      its events. The daemon form, the CONTROL, does ask for one.
+_l_calls = []
+
+
+def _l_start():
+    _l_calls.append(1)
+    return None
+
+
+_drive_main(1, {"C1": "one"}, {}, once=True, sock=_l_start)
+_l_once = len(_l_calls)
+_drive_main(1, {"C1": "one"}, {}, sock=_l_start)
+check("19l. --once never starts Socket Mode; the daemon form does",
+      _l_once == 0 and len(_l_calls) == 1, f"once={_l_once} daemon={len(_l_calls) - _l_once}")
+
+# 19m. ONE CONNECTION PER APP TOKEN, ON THIS MACHINE. start_socket_mode takes
+#      an exclusive flock on the token file: while another process holds it,
+#      it opens nothing, says so, and the watcher polls. Free, it takes the lock
+#      and holds it. The token's text appears in no line.
+#      And an app token file that cannot be read is a WATCH-CONFIG stop naming
+#      the key, as an unreadable bot token is.
+import fcntl as _fcntl
+
+with tempfile.TemporaryDirectory() as _md:
+    _tok = os.path.join(_md, "slack-app.key")
+    with open(_tok, "w") as _f:
+        _f.write("xapp-1-A0EXAMPLE-0-not-a-real-token")
+    _holder = os.open(_tok, os.O_RDONLY)
+    _fcntl.flock(_holder, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+    _m_err = io.StringIO()
+    with _patched(APP_TOKEN_FILE=_tok), contextlib.redirect_stderr(_m_err):
+        _m_held = w.start_socket_mode()
+    _fcntl.flock(_holder, _fcntl.LOCK_UN)
+    check("19m. while another process holds the app token's lock, no socket opens and one line says so",
+          _m_held is None and "another process holds a Socket Mode connection" in _m_err.getvalue(),
+          f"returned={_m_held!r} err={_m_err.getvalue()!r}")
+    _started = []
+    with _patched(APP_TOKEN_FILE=_tok), contextlib.redirect_stderr(_m_err):
+        _orig_start, w.SocketMode.start = w.SocketMode.start, lambda self: _started.append(self)
+        try:
+            _m_sock = w.start_socket_mode()
+        finally:
+            w.SocketMode.start = _orig_start
+    try:
+        _fcntl.flock(_holder, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _m_locked = False
+    except OSError:
+        _m_locked = True
+    check("19m. a free token: Socket Mode starts and holds the lock against a second holder",
+          _m_sock is not None and _started == [_m_sock] and _m_locked, f"sock={_m_sock!r} locked={_m_locked}")
+    if _m_sock is not None:
+        os.close(_m_sock.lock_fd)
+    os.close(_holder)
+    check("19m. the app token's text appears in no line", "not-a-real-token" not in _m_err.getvalue())
+_rc, _out, _err = _run_with_cfg({**_BASE_CFG, "socket": {"app_token_path": "/nonexistent/slack-app.key"}},
+                                "m.start_socket_mode()")
+check("19m. an app token file that cannot be read stops with WATCH-CONFIG naming the key and the path",
+      _rc != 0 and "WATCH-CONFIG" in _err and "socket.app_token_path /nonexistent/slack-app.key" in _err,
+      f"rc={_rc} err={_err[-300:]!r}")
+
+# 19n. THE CONFIG SURFACE. `socket.app_token_path` switches Socket Mode on and
+#      is expanded like token.path; SLACK_WATCH_APP_TOKEN_PATH outranks it, and
+#      set EMPTY turns it off. `socket.poll_secs` (default 300) sets the safety
+#      net, rounded to whole polls; SLACK_WATCH_SOCKET_POLL_SECS outranks it.
+#      The example config, copied by every adopter, leaves it off.
+_q = "print(m.APP_TOKEN_FILE, m.SOCKET_POLL_EVERY)"
+_on = {**_BASE_CFG, "socket": {"app_token_path": "~/k/slack-app.key", "poll_secs": 31}}
+_cases_n = [
+    ("the example config leaves Socket Mode off; the safety net defaults to 300 s",
+     _BASE_CFG, {}, f"None {round(300 / w.POLL_SECS)}"),
+    ("socket.app_token_path turns it on, expanded; socket.poll_secs rounds to whole polls",
+     _on, {}, f"{os.path.expanduser('~/k/slack-app.key')} {round(31 / w.POLL_SECS)}"),
+    ("SLACK_WATCH_APP_TOKEN_PATH outranks the config", _on,
+     {"SLACK_WATCH_APP_TOKEN_PATH": "/elsewhere/app.key"}, f"/elsewhere/app.key {round(31 / w.POLL_SECS)}"),
+    ("SLACK_WATCH_APP_TOKEN_PATH set empty turns Socket Mode off", _on,
+     {"SLACK_WATCH_APP_TOKEN_PATH": ""}, f"None {round(31 / w.POLL_SECS)}"),
+    ("SLACK_WATCH_SOCKET_POLL_SECS outranks socket.poll_secs", _on,
+     {"SLACK_WATCH_SOCKET_POLL_SECS": "50"}, f"{os.path.expanduser('~/k/slack-app.key')} {round(50 / w.POLL_SECS)}"),
+]
+for _name, _cfg_n, _env_n, _want in _cases_n:
+    _rc, _out, _err = _run_with_cfg(_cfg_n, _q, env_extra=_env_n)
+    check(f"19n. {_name}", _rc == 0 and _out == _want, f"rc={_rc} out={_out!r} want={_want!r} err={_err[-200:]!r}")
+check("19n. the example config carries the socket block an adopter fills in",
+      "app_token_path" in _BASE_CFG.get("socket", {}) and "poll_secs" in _BASE_CFG.get("socket", {}),
+      f"socket={_BASE_CFG.get('socket')}")
+
+# 19o. NO SECRET SURVIVES _redact: an app, bot or user token, and a wss:// URL.
+_o = w._redact("open failed: xapp-1-A0X-1-abc xoxb-1-2-def xoxp-9-ghi at wss://wss-primary.slack.com/link/?ticket=t")
+check("19o. _redact removes every token shape and the socket URL",
+      not any(s in _o for s in ("xapp-", "xoxb-", "xoxp-", "wss://", "ticket")) and _o.startswith("open failed"),
+      f"redacted={_o!r}")
 
 print()
 if _failures:

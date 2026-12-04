@@ -14,6 +14,15 @@ recipes, this script's contract): SKILL.md beside this file. Policy (who may
 request what, triage): the owning agent's charter, which the install's
 CONTEXT.md for this skill names.
 
+Socket Mode (opt-in, `socket.app_token_path`):
+  Slack pushes each event over a WebSocket and the same line prints in about a
+  second; a reaction prints a line of its own. The poll keeps running, slower,
+  as the safety net for what a reconnect loses, and the two paths deliver each
+  message once (`_prune_pushed`). Without the key nothing of it runs and the
+  watcher is the poller described here. What it delivers, why the poll stays,
+  the connection's lines and the one-connection-per-token guard: SKILL.md,
+  "Socket Mode", the one statement of it.
+
 Channel autodiscovery (no hardcoded channel list):
   The watcher polls EVERY channel the bot is a member of - PUBLIC and PRIVATE
   alike - discovered at runtime via `users.conversations`
@@ -109,7 +118,9 @@ carries `sweep_floor_ts` (SKILL.md, the sweep floor), and while a revival cycle
 is in progress `revival_ts`, its position (SKILL.md, the revival scan). The
 bot's own messages and join/system subtypes are skipped; a `thread_broadcast` is
 not (Who gets delivered).
-Requires only stdlib + the token file; no MCP, no Slack SDK.
+Requires only stdlib + the token file; no MCP, no Slack SDK. Socket Mode alone
+also needs the `websockets` package (its sync client), imported only when an app
+token is configured; without it the watcher says so once and polls.
 
 Who gets delivered:
   Everyone but this bot. A message from another user is delivered whether that
@@ -135,7 +146,7 @@ prefix, the poll tunables and the known-user labels all live
 in the config SLACK_WATCH_CONFIG names - the ONLY way this script is configured
 (the transport's watcher contract), so it is required and an unset variable is
 a WATCH-CONFIG exit. Required keys are fatal when absent (naming the key); only
-poll.* and slack.* default. Run against a different workspace by pointing
+poll.*, socket.* and slack.* default. Run against a different workspace by pointing
 SLACK_WATCH_CONFIG at another copy - no code change. Give it its own
 state.prefix so the two watchers' cursors and locks stay independent.
 """
@@ -145,9 +156,11 @@ import http.client
 import json
 import math
 import os
+import queue
 import re
 import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -334,6 +347,25 @@ def state_file(channel_id: str) -> str:
     return os.path.join(CACHE_DIR, f"{STATE_PREFIX}-{channel_id}.json")
 
 
+# --- Socket Mode (opt-in) --------------------------------------------------
+# What it delivers, what the operator enables in the Slack app, and why the poll
+# stays: SKILL.md, "Socket Mode" - the one statement of it. Off unless
+# `socket.app_token_path` names the app-level (`xapp-`) token's file; the env
+# override wins, and set EMPTY it turns Socket Mode off without a config edit.
+# Off, nothing below runs and the watcher is the poller it has always been.
+# ⚠️ The token is read by api() for one call and is never printed: the URL that
+# call returns carries a ticket, so it is never printed either (`_redact`).
+_APP_TOKEN_PATH = os.environ.get("SLACK_WATCH_APP_TOKEN_PATH",
+                                 cfg("socket.app_token_path", default="")) or ""
+APP_TOKEN_FILE = expand_path(_APP_TOKEN_PATH) if _APP_TOKEN_PATH else None
+# While the socket is up, every conversation's history is still read once every
+# SOCKET_POLL_EVERY polls - the safety net for an event lost in a reconnect gap.
+# Rounded to whole polls, so the rest of the loop keeps counting in polls.
+SOCKET_POLL_SECS = float(os.environ.get("SLACK_WATCH_SOCKET_POLL_SECS",
+                                        cfg("socket.poll_secs", default=300)))
+SOCKET_POLL_EVERY = max(1, round(SOCKET_POLL_SECS / POLL_SECS))
+
+
 class SlackApiError(RuntimeError):
     """A Slack call that answered `{"ok": false, "error": "<code>"}`.
 
@@ -397,12 +429,19 @@ _READ_ATTEMPTS = 3
 _RETRYABLE_READ_ERRORS = (http.client.IncompleteRead, ConnectionResetError, TimeoutError)
 
 
-def api(method: str, **params) -> dict:
-    with open(TOKEN_FILE) as f:
+def api(method: str, *, token_file: str | None = None, post: bool = False, **params) -> dict:
+    """One Slack Web API call with the bot token, or with the token in
+    `token_file` (Socket Mode's app-level token). `post` sends the params as a
+    form body instead of a query string: `apps.connections.open` is documented as
+    a POST. The token travels in the header only, never in the URL or a message."""
+    with open(token_file or TOKEN_FILE) as f:
         token = f.read().strip()
-    url = f"{API_BASE}/{method}?" + urllib.parse.urlencode(params)
+    if post:
+        url, body_out = f"{API_BASE}/{method}", urllib.parse.urlencode(params).encode()
+    else:
+        url, body_out = f"{API_BASE}/{method}?" + urllib.parse.urlencode(params), None
     for attempt in range(_READ_ATTEMPTS):
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        req = urllib.request.Request(url, data=body_out, headers={"Authorization": f"Bearer {token}"})
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 # Read the body, then parse. `IncompleteRead.partial` is
@@ -651,10 +690,22 @@ def label(msg: dict) -> str:
     (measured 2026-09-04 against live `conversations.history`); a human's never
     does.
     """
-    uid = msg.get("user", "?")
+    return _label(msg.get("user", "?"), bool(msg.get("bot_id")))
+
+
+def _label(uid: str, is_bot: bool) -> str:
+    """`Name (UID)`, `Name [bot] (UID)`, or the bare UID with its marker: the one
+    spelling of a sender, for a message line (`label`) and a reaction line
+    (`deliver_reaction`) alike."""
     name = KNOWN_USERS.get(uid)
-    marker = " [bot]" if msg.get("bot_id") else ""
+    marker = " [bot]" if is_bot else ""
     return f"{name}{marker} ({uid})" if name else f"{uid}{marker}"
+
+
+def _conversation(channel_name: str | None, is_dm: bool) -> str:
+    """How a line names its conversation: `DM`, or `#<name>`. A DM has no name,
+    and the marker lets a session's triage tell it from a channel post at a glance."""
+    return "DM" if is_dm else f"#{channel_name}"
 
 
 def emit(msg: dict, channel_name: str | None, parent_ts: str | None = None,
@@ -677,10 +728,8 @@ def emit(msg: dict, channel_name: str | None, parent_ts: str | None = None,
         ago = f"{int(age // 86400)}d" if age >= 86400 else f"{int(age // 3600)}h"
         text = f"[late: posted {ago} ago] {text}"
     text = text[:500]
-    # A DM has no channel name - mark it "DM" so the session's triage can tell a
-    # direct message from a channel post at a glance.
-    prefix = "DM" if is_dm else f"#{channel_name}"
-    print(f"SLACK {prefix} {where} [ts {msg['ts']}] {label(msg)}: {text}", flush=True)
+    print(f"SLACK {_conversation(channel_name, is_dm)} {where} [ts {msg['ts']}] {label(msg)}: {text}",
+          flush=True)
 
 
 def load_state(channel_id: str) -> dict:
@@ -698,6 +747,38 @@ def save_state(channel_id: str, state: dict) -> None:
     with open(tmp, "w") as f:
         json.dump(state, f)
     os.replace(tmp, path)
+
+
+# THE DEDUPE BETWEEN SOCKET MODE AND THE POLL. A cursor file's `pushed` maps the
+# ts of every message an EVENT delivered to its thread's parent ts (None for a
+# top-level message or a broadcast), for as long as the poll's cursors have not
+# passed it. Keyed by (conversation, ts): the file is the conversation's, and a
+# poll result carries no event id. The poll skips a message whose ts is in it,
+# and the event path skips one the cursors have passed or that is already in it
+# (`deliver_message_event`), so whichever path reads a message first delivers it
+# and the other does not. On disk, so it holds across a restart.
+# ⚠️ AN EVENT NEVER MOVES A CURSOR, and that is what keeps the poll a safety
+# net. A cursor means "everything at or below this is done"; events arrive with
+# gaps (a reconnect) and out of order, so an event that moved one would make
+# the poll skip the message the gap swallowed. `pushed` records only what the
+# event path itself printed, so it can suppress nothing else.
+# An entry goes once its cursor passes it - the channel cursor for a top-level
+# entry, its thread's cursor for a reply - or once it is older than the window,
+# below which no poll path reads (a reply in a thread the poll never reads, its
+# parent past the horizon, would otherwise stay for good). The key goes with its
+# last entry, so a file the event path never wrote is byte-identical to today's.
+def _prune_pushed(state: dict) -> None:
+    pushed = state.get("pushed")
+    if pushed is None:
+        return
+    edge = time.time() - WINDOW_SECS
+    threads = state.get("threads") or {}
+    for ts, parent in list(pushed.items()):
+        cursor = state["channel_ts"] if parent is None else threads.get(parent)
+        if float(ts) < edge or (cursor is not None and float(ts) <= float(cursor)):
+            del pushed[ts]
+    if not pushed:
+        del state["pushed"]
 
 
 def own_join_ts(messages: list) -> str | None:
@@ -866,11 +947,12 @@ def _read_thread(channel_id: str, channel_name: str | None, state: dict, parent_
         return False
     replies = api("conversations.replies", channel=channel_id, ts=parent_ts, oldest=seen, limit=50)
     messages = replies.get("messages", [])
+    pushed = state.get("pushed") or {}   # delivered by Socket Mode (`_prune_pushed`)
     newest_read = seen
     for r in sorted(messages, key=lambda m: float(m["ts"])):
         if float(r["ts"]) > float(seen) and r["ts"] != parent_ts:
             newest_read = r["ts"]
-            if is_deliverable(r) and r.get("subtype") != THREAD_BROADCAST:
+            if is_deliverable(r) and r.get("subtype") != THREAD_BROADCAST and r["ts"] not in pushed:
                 emit(r, channel_name, parent_ts=parent_ts, is_dm=is_dm)
     if latest_reply is None:
         parent = next((m for m in messages if m.get("ts") == parent_ts), {})
@@ -1010,9 +1092,10 @@ def poll_channel(channel_id: str, channel_name: str | None, state: dict,
     # drop-in fix: frozen at the upgrade, on the page it would suppress replies
     # the ratchet still delivers (posted before the upgrade, after the cursor).
     floor = state.get("baseline_ts") or state["channel_ts"]
+    pushed = state.get("pushed") or {}   # delivered by Socket Mode (`_prune_pushed`)
     for msg in sorted(messages, key=lambda m: float(m["ts"])):
         if float(msg["ts"]) > float(state["channel_ts"]):
-            if is_deliverable(msg):
+            if is_deliverable(msg) and msg["ts"] not in pushed:
                 emit(msg, channel_name, is_dm=is_dm)
             # ⚠️ The cursor moves with EVERY message, not once at the end: main()
             # keeps and saves this same dict when a later call in the poll raises,
@@ -1023,17 +1106,25 @@ def poll_channel(channel_id: str, channel_name: str | None, state: dict,
         if msg.get("reply_count"):
             _read_thread(channel_id, channel_name, state, msg["ts"],
                          msg.get("latest_reply", "0"), floor, is_dm)
+    _prune_pushed(state)
     return edge
 
 
-def sweep_due(conversation_id: str, poll_count: int) -> bool:
+def sweep_due(conversation_id: str, poll_count: int, since: int | None = None) -> bool:
     """Is poll `poll_count` a DUE poll of `conversation_id` - one that starts its
     sweep, or opens a new period of history pages for the one in progress? Once
     every SWEEP_EVERY polls, at a phase derived from the id, so a fleet of
     conversations does not sweep on the same poll. crc32
     rather than hash(): hash() of a str is salted per process, and a phase nobody
-    can reproduce cannot be tested."""
-    return (poll_count + zlib.crc32(conversation_id.encode())) % SWEEP_EVERY == 0
+    can reproduce cannot be tested.
+    `since` is the poll that last read this conversation, when it is not read on
+    every poll (Socket Mode, `main`): then a due poll that fell between the two
+    counts, or a conversation whose phase lands between safety-net polls would
+    never sweep. With `since` one poll back the two forms agree."""
+    phase = zlib.crc32(conversation_id.encode())
+    if since is None:
+        return (poll_count + phase) % SWEEP_EVERY == 0
+    return (poll_count + phase) // SWEEP_EVERY > (since + phase) // SWEEP_EVERY
 
 
 def new_sweep(edge: str | None) -> dict | None:
@@ -1347,6 +1438,349 @@ def _note_saturation(saturated: dict, budget: dict, sweeps: dict) -> None:
               file=sys.stderr, flush=True)
 
 
+# --- Socket Mode: the connection ------------------------------------------
+# A connection attempt that fails, or a connection that ends before it has
+# stayed up SOCKET_STABLE_SECS, waits 1, 2, 4 ... seconds before the next one,
+# at most SOCKET_BACKOFF_MAX. `apps.connections.open` is Tier 1 (about one call
+# a minute sustained), so the ceiling sits above a minute. A connection that
+# did stay up - Slack refreshes them periodically - is replaced at once.
+SOCKET_BACKOFF_MAX = 120
+SOCKET_STABLE_SECS = 60
+# While the socket stays down, its WATCH-ERROR line repeats at most this often:
+# the first failure says so at once, and the repetition says it has not ended,
+# without one wake-up per attempt.
+SOCKET_NOTE_SECS = 3600
+# The secret shapes a socket error's text could carry: a token, or the
+# connection URL with its one-use ticket. Replaced before any line is printed.
+_SECRET = re.compile(r"\bx(?:app|oxb|oxp|oxa)-[A-Za-z0-9-]+|\bwss?://\S+")
+
+
+def _redact(text: str) -> str:
+    return _SECRET.sub("<redacted>", text)
+
+
+def open_socket_url() -> str:
+    """A fresh Socket Mode URL from `apps.connections.open`, called with the
+    app-level token. Never printed: the URL is a credential for one connection."""
+    return api("apps.connections.open", token_file=APP_TOKEN_FILE, post=True)["url"]
+
+
+class SocketMode:
+    """The Socket Mode connection, on a thread of its own. It acknowledges each
+    envelope the moment it is read and hands every event and every line it has
+    to say to the poll loop's thread through `events`, as ("event", event,
+    event_id) and ("line", text). It touches no cursor and prints nothing: one
+    thread writes the cursor files and stdout, so nothing interleaves.
+
+    `live` is True from Slack's `hello` to the end of that connection, and
+    `hellos` counts the hellos; main() reads both to decide when the history
+    poll must run in full (`main`, the safety net)."""
+
+    def __init__(self, open_url, connect, events=None, wait=None, clock=time.monotonic):
+        self.events = events if events is not None else queue.Queue()
+        self.live = False
+        self.hellos = 0
+        self.lock_fd = None
+        self._open_url, self._connect, self._clock = open_url, connect, clock
+        self._stop = threading.Event()
+        self._wait = wait or self._stop.wait
+        self._ws = None
+        self._hello_at = None
+        # A failure STREAK runs from a failed attempt to the next connection that
+        # stays up SOCKET_STABLE_SECS. It prints one WATCH-ERROR line (again each
+        # SOCKET_NOTE_SECS it lasts) and at most one "connected again": a hello
+        # alone does not end it, or a connection that flaps - hello, drop, hello -
+        # would print two lines per flap, each a wake-up.
+        self._streak_noted = False
+        self._recovery_said = False
+
+    def start(self) -> None:
+        threading.Thread(target=self.run, name="slack-socket-mode", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        ws = self._ws
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+
+    def _line(self, text: str) -> None:
+        self.events.put(("line", text))
+
+    def run(self) -> None:
+        fails, last_note = 0, float("-inf")
+        while not self._stop.is_set():
+            self._hello_at, error, reason = None, None, None
+            try:
+                with self._connect(self._open_url()) as ws:
+                    self._ws = ws
+                    reason = self._serve(ws)
+            except Exception as e:   # a refused open, a failed handshake, a dropped socket
+                error = e
+            finally:
+                self._ws = None
+                self.live = False
+            if self._stop.is_set():
+                return
+            now = self._clock()
+            if self._hello_at is not None and now - self._hello_at >= SOCKET_STABLE_SECS:
+                fails, self._streak_noted, self._recovery_said = 0, False, False
+                continue
+            fails += 1
+            delay = min(SOCKET_BACKOFF_MAX, 2 ** (fails - 1))
+            if not self._streak_noted or now - last_note >= SOCKET_NOTE_SECS:
+                if error is not None:
+                    why = f"{type(error).__name__}: {_redact(str(error))}"
+                elif self._hello_at is None:
+                    why = f"Slack ended the connection before its hello ({reason or 'no reason given'})"
+                else:
+                    why = (f"Slack ended the connection after {now - self._hello_at:.0f}s "
+                           f"({reason or 'no reason given'})")
+                self._line(f"WATCH-ERROR socket {why} - reconnecting in {delay:g}s; the history "
+                           f"poll runs every {POLL_SECS:g}s until it is back")
+                self._streak_noted, last_note = True, now
+            self._wait(delay)
+
+    def _serve(self, ws) -> str | None:
+        """Read frames until Slack asks for a new connection, returning the reason
+        it gave. A dropped connection raises out of `recv`."""
+        while not self._stop.is_set():
+            raw = ws.recv()
+            try:
+                frame = json.loads(raw)
+            except ValueError:
+                frame = None
+            if not isinstance(frame, dict):
+                self._line("WATCH-ERROR socket: a frame that is not a JSON object was skipped")
+                continue
+            # ⚠️ ACK FIRST, BEFORE ANYTHING ELSE IS DONE WITH THE ENVELOPE. Slack
+            # wants the ack within 3 s and re-sends an envelope it did not get one
+            # for; every envelope that carries an id is acked, whatever its type,
+            # so an event this watcher ignores is never re-sent either.
+            envelope = frame.get("envelope_id")
+            if envelope:
+                ws.send(json.dumps({"envelope_id": envelope}))
+            kind = frame.get("type")
+            if kind == "hello":
+                self._hello(frame)
+            elif kind == "disconnect":
+                return str(frame.get("reason") or "")
+            elif kind == "events_api":
+                payload = frame.get("payload") or {}
+                if isinstance(payload.get("event"), dict):
+                    self.events.put(("event", payload["event"], payload.get("event_id")))
+        return None
+
+    def _hello(self, frame: dict) -> None:
+        self._hello_at = self._clock()
+        self.live = True
+        self.hellos += 1
+        if self.hellos == 1:
+            self._line(f"WATCH-INFO socket connected - Socket Mode delivers messages and reactions as "
+                       f"they arrive; the history poll runs every {SOCKET_POLL_EVERY * POLL_SECS:g}s "
+                       f"as the safety net")
+            self._recovery_said = self._streak_noted
+        elif self._streak_noted and not self._recovery_said:
+            self._line("WATCH-INFO socket connected again - Socket Mode delivers again; the history "
+                       f"poll is back to every {SOCKET_POLL_EVERY * POLL_SECS:g}s")
+            self._recovery_said = True
+        # ⚠️ Slack hands each event to ONE of an app's open connections. A second
+        # holder of this app token - a copy run against another config - takes
+        # part of this agent's traffic and nothing errors, so it is said here,
+        # on every hello that shows it. The poll still delivers the messages it
+        # took, late; the reactions it took are lost.
+        n = frame.get("num_connections")
+        if isinstance(n, int) and n > 1:
+            self._line(f"WATCH-ERROR socket: Slack reports {n} open Socket Mode connections for this "
+                       f"app - each event goes to only one of them, so another process holding this "
+                       f"app token takes part of this watcher's events (SKILL.md, Socket Mode)")
+
+
+def start_socket_mode() -> "SocketMode | None":
+    """Open Socket Mode when an app token is configured; None, and the watcher is
+    the plain poller, when it is not or cannot be.
+
+    ⚠️ ONE CONNECTION PER APP TOKEN. Slack spreads an app's events over all its
+    open connections, so a second process connected with the same token takes
+    part of the traffic with nothing failing. The daemon form's own lock stops a
+    second watcher on the same config; this stops one on a COPY of it: an
+    exclusive flock on the token file itself, held for the life of the process.
+    Advisory, on a read-only descriptor, so nothing that reads the file is
+    affected, and nothing is written beside a secret. A holder found here costs
+    this process its socket, not its delivery: it polls as it always has, and
+    says so. `--once` never calls this (main)."""
+    if not APP_TOKEN_FILE:
+        return None
+    try:
+        fd = os.open(APP_TOKEN_FILE, os.O_RDONLY)
+    except OSError as e:
+        sys.exit(f"WATCH-CONFIG {CONFIG_FILE}: socket.app_token_path {APP_TOKEN_FILE} cannot be read "
+                 f"({e.strerror or e})")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        print(f"WATCH-INFO socket: another process holds a Socket Mode connection on the app token "
+              f"{APP_TOKEN_FILE} - not opening a second one; polling every {POLL_SECS:g}s",
+              file=sys.stderr, flush=True)
+        return None
+    try:
+        from websockets.sync.client import connect
+    except ImportError as e:
+        os.close(fd)
+        print(f"WATCH-INFO socket: {e} - Socket Mode needs the `websockets` package for "
+              f"{sys.executable}; polling every {POLL_SECS:g}s", file=sys.stderr, flush=True)
+        return None
+    sock = SocketMode(open_socket_url, lambda url: connect(
+        url, open_timeout=10, ping_interval=20, ping_timeout=20, close_timeout=5))
+    sock.lock_fd = fd
+    sock.start()
+    return sock
+
+
+# --- Socket Mode: delivery ---------------------------------------------------
+# Process-scoped memories, each bounded at MEMORY_ITEMS, oldest out first.
+MEMORY_ITEMS = 5000
+# (conversation, ts) -> thread parent ts, for every thread reply an event showed
+# this process, whoever wrote it - this bot's own included, as the reply a person
+# reacts to is most often one of the bot's. A reaction event names only its
+# message's ts, so this is how its line can name the thread too.
+_THREAD_OF: dict = {}
+# event_id of every reaction line printed: Slack re-sends an event whose ack it
+# missed, and a reaction has no cursor to stop the repeat.
+_REACTIONS_SEEN: dict = {}
+# user id -> is a bot (`users.info`), for the reaction line's marker.
+_IS_BOT: dict = {}
+_BOT_LOOKUP_NOTED: set = set()
+
+
+def _remember(memory: dict, key, value) -> None:
+    memory[key] = value
+    if len(memory) > MEMORY_ITEMS:
+        del memory[next(iter(memory))]
+
+
+def _watched(conversation_id: str, channels: dict, dms: dict, retired: set) -> bool:
+    """Does the poll watch this conversation? An event anywhere else - an MPIM,
+    which no discovery lists, or a channel not discovered yet - prints nothing:
+    it has no name for its line, and a conversation's first sight is the poll's,
+    which delivers what arrived before it (the invite race, the DM window)."""
+    return conversation_id not in retired and (conversation_id in channels or conversation_id in dms)
+
+
+def deliver_message_event(event: dict, channels: dict, dms: dict, retired: set,
+                          states: dict) -> None:
+    """Print a `message` event's line - the line the poll prints for that
+    message, byte for byte - unless the poll's rules drop the message, the poll
+    delivered it already, or an event did. The rules are the poll's own:
+    `is_deliverable` (an edit, a delete, a join, this bot's own post: nothing),
+    the first-sight floor, the channel cursor for a top-level message and a
+    broadcast, the thread's cursor for a reply. Records the delivery in
+    `pushed` (`_prune_pushed`) and saves, so the poll does not deliver it again.
+    A conversation with no first sight yet is left to the poll's first sight."""
+    cid, ts = event.get("channel"), event.get("ts")
+    if not cid or not ts:
+        return
+    parent = event.get("thread_ts")
+    if parent and parent != ts:
+        _remember(_THREAD_OF, (cid, ts), parent)
+    if not _watched(cid, channels, dms, retired) or not is_deliverable(event):
+        return
+    state = states.get(cid)
+    if state is None:
+        state = states[cid] = load_state(cid)
+    if not state:
+        return
+    if parent == ts or event.get("subtype") == THREAD_BROADCAST:
+        parent = None   # listed in history at top level, behind the channel cursor
+    cursor = state["channel_ts"] if parent is None else (state.get("threads") or {}).get(parent)
+    floor = state.get("baseline_ts") or state["channel_ts"]
+    if float(ts) <= float(floor) or (cursor is not None and float(ts) <= float(cursor)) \
+            or ts in (state.get("pushed") or {}):
+        return
+    is_dm = cid in dms
+    try:
+        emit(event, dms.get(cid) if is_dm else channels.get(cid), parent_ts=parent, is_dm=is_dm)
+        # After the line, never before: a process killed between the two
+        # delivers the message again from the poll, rather than not at all.
+        state.setdefault("pushed", {})[ts] = parent
+    finally:
+        _prune_pushed(state)
+        save_state(cid, state)
+
+
+# The reaction events a line is printed for, and the word the line says.
+REACTION_EVENTS = {"reaction_added": "added", "reaction_removed": "removed"}
+
+
+def _is_bot(uid: str) -> bool:
+    """Is this user a bot? A reaction event carries no `bot_id`, so the marker
+    comes from `users.info`, asked once per user per process. A failed lookup
+    prints the line without the marker and is not cached, so the next reaction
+    asks again; ONE WATCH-INFO line per error code says the marker is missing."""
+    if uid not in _IS_BOT:
+        try:
+            _IS_BOT[uid] = bool((api("users.info", user=uid).get("user") or {}).get("is_bot"))
+        except Exception as e:
+            code = getattr(e, "code", type(e).__name__)
+            if code not in _BOT_LOOKUP_NOTED:
+                _BOT_LOOKUP_NOTED.add(code)
+                print(f"WATCH-INFO users.info failed ({code}) - reaction lines carry no [bot] marker "
+                      f"while it does", file=sys.stderr, flush=True)
+            return False
+    return _IS_BOT[uid]
+
+
+def deliver_reaction(event: dict, event_id: str | None, channels: dict, dms: dict,
+                     retired: set) -> None:
+    """Print ONE line for a reaction added to or removed from a message:
+
+        SLACK <#name|DM> reaction :<name>: <added|removed> by <sender> on [ts <message ts>]
+        SLACK <#name|DM> reaction :<name>: <added|removed> by <sender> on reply in thread <parent ts> [ts <message ts>]
+
+    The conversation and the sender read as on a message line; `[ts ...]` is the
+    reacted-to message's, so a claim keyed on it is that message's claim. The
+    thread is named when this process saw the message's event (`_THREAD_OF`).
+    Push only: no poll reads a reaction, so one made while the socket is down
+    is never delivered. This bot's own reactions, reactions on a file, and
+    reactions in a conversation the poll does not watch print nothing."""
+    item = event.get("item") or {}
+    cid, ts, uid, name = item.get("channel"), item.get("ts"), event.get("user"), event.get("reaction")
+    if item.get("type") != "message" or not (cid and ts and uid and name) or uid == BOT_USER:
+        return
+    if not _watched(cid, channels, dms, retired) or (event_id and event_id in _REACTIONS_SEEN):
+        return
+    is_dm = cid in dms
+    thread = _THREAD_OF.get((cid, ts))
+    on = f"reply in thread {thread} [ts {ts}]" if thread else f"[ts {ts}]"
+    print(f"SLACK {_conversation(channels.get(cid), is_dm)} reaction :{name}: "
+          f"{REACTION_EVENTS[event['type']]} by {_label(uid, _is_bot(uid))} on {on}", flush=True)
+    if event_id:
+        _remember(_REACTIONS_SEEN, event_id, True)
+
+
+def handle_socket_item(item: tuple, channels: dict, dms: dict, retired: set, states: dict) -> None:
+    """One item from the socket thread, on the poll loop's thread: print its
+    line, or deliver its event. A message and a reaction are delivered; every
+    other event type - `app_mention`, which repeats a message, and anything
+    unknown - was acked and prints nothing. One event's failure is one line and
+    costs no other event."""
+    if item[0] == "line":
+        print(item[1], file=sys.stderr, flush=True)
+        return
+    _, event, event_id = item
+    try:
+        if event.get("type") == "message":
+            deliver_message_event(event, channels, dms, retired, states)
+        elif event.get("type") in REACTION_EVENTS:
+            deliver_reaction(event, event_id, channels, dms, retired)
+    except Exception as e:
+        print(f"WATCH-ERROR socket event {event.get('type')} {type(e).__name__}: {_redact(str(e))}",
+              file=sys.stderr, flush=True)
+
+
 def acquire_singleton_lock():
     """Slack-agent-only + single-instance guards (both exit 0 so a Monitor just ends).
 
@@ -1426,6 +1860,11 @@ def main() -> None:
     # saves on its way out; `run()` then ends the process by the signal.
     signal.signal(signal.SIGTERM, _on_sigterm)
     assert_configured_workspace()
+    # Socket Mode, when an app token is configured; None otherwise, and then
+    # every line below runs exactly as the plain poller's. `--once` never opens
+    # a socket: it is the smoke test that runs beside the live watcher, and a
+    # second connection on the same app token would take part of its events.
+    sock = None if once else start_socket_mode()
     # No seed: discovery owns the channel set outright - the bot is a member of
     # many channels and none is privileged. Until the first discovery returns,
     # the set is empty and nothing is polled; cursors on disk make that a delay,
@@ -1446,6 +1885,20 @@ def main() -> None:
     spent: dict = {}               # budgeted calls of its streak, {(conversation, kind): calls}
     long_noted: dict = {}          # when each conversation's last long-sweep line was printed
     poll_count = 0
+    last_read: dict[str, int] = {}  # Socket Mode: the poll that last read each conversation
+    net_hellos = -1                 # Socket Mode: the socket's hello count at the last full poll
+
+    def pump(secs: float) -> None:
+        # Socket Mode: deliver what the socket thread queued, waiting up to `secs`
+        # for more. 0 drains what is queued now (between conversations of a poll).
+        deadline = time.monotonic() + secs
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                item = sock.events.get(timeout=left) if left > 0 else sock.events.get_nowait()
+            except queue.Empty:
+                return
+            handle_socket_item(item, channels, dms, retired, states)
 
     def sweep_step(cid: str, name: str | None, is_dm: bool, edge: str | None, step=None) -> None:
         # ⚠️ A completed sweep arms ONE revival step, which waits until it has run:
@@ -1483,9 +1936,20 @@ def main() -> None:
             # known set - from un-retiring everything and re-flooding. A sweep
             # or revival step in progress is forgotten the same way.
             retired.intersection_update(channels.keys() | dms.keys())
-            for in_progress in (sweeps, revivals):
+            for in_progress in (sweeps, revivals, last_read):
                 for gone in in_progress.keys() - (channels.keys() | dms.keys()):
                     del in_progress[gone]
+        # ⚠️ THE SAFETY NET. With Socket Mode up, events deliver and the history
+        # poll reads every conversation only every SOCKET_POLL_EVERY polls - and
+        # on EVERY poll while the socket is down, and on the first poll after
+        # each new hello, because a reconnect is where events are lost. A
+        # conversation with no first sight is read on any poll: the poll's first
+        # sight is what delivers its opening messages. Without a socket every
+        # poll is a full one, exactly as before.
+        net = (sock is None or not sock.live or poll_count % SOCKET_POLL_EVERY == 0
+               or sock.hellos != net_hellos)
+        if sock is not None and net:
+            net_hellos = sock.hellos
         # ONE budget per poll for every sweep's calls, shared by all conversations,
         # so sweeps in progress together cannot stack (SKILL.md, the sweep's cost).
         # The saturation line counts the calls of the streak it reports: from the
@@ -1507,18 +1971,22 @@ def main() -> None:
         # sweeps are delayed, never starved for good, and the per-poll ceiling stays
         # where it was. watch.test.py 17r.
         for cid, name, is_dm in watched:
-            if cid not in retired and revivals.get(cid, {}).get("waited", 0) >= SWEEP_EVERY:
+            if net and cid not in retired and revivals.get(cid, {}).get("waited", 0) >= SWEEP_EVERY:
                 run_sweep(cid, name, states[cid], None, revivals, budget, is_dm=is_dm,
                           step=revive_channel)
         polled = []   # the conversations polled this cycle, in this cycle's order, with their edges
         for cid, name, is_dm in watched:
-            if cid in retired:
+            if sock is not None:
+                pump(0)
+            if cid in retired or (not net and states.get(cid)):
                 continue
             # Its due polls: one every SWEEP_EVERY, at its phase (`sweep_due`). A due poll
             # starts a sweep, or opens a new period of history pages for the one in
             # progress (THE PACING, `sweep_channel`) - before the poll, so a poll
             # that fails does not hold the cap for one more period.
-            due = once or sweep_due(cid, poll_count)
+            due = once or sweep_due(cid, poll_count, since=last_read.get(cid) if sock else None)
+            if sock is not None:
+                last_read[cid] = poll_count
             if due and cid in sweeps:
                 sweeps[cid]["period_pages"] = 0
                 sweeps[cid]["periods"] += 1
@@ -1555,7 +2023,7 @@ def main() -> None:
         # conversation's sweep: there it would take calls first-come from the sweeps
         # of the conversations after it in this poll's order. The order is still this
         # poll's rotated one, so a budget the sweeps leave short reaches every step.
-        if budget is not None:
+        if budget is not None and net:
             _note_saturation(saturated, budget, sweeps)
         for cid, name, is_dm, _edge in polled:
             pos = revivals.get(cid)
@@ -1582,7 +2050,10 @@ def main() -> None:
         poll_count += 1
         if once:
             return
-        time.sleep(POLL_SECS)
+        if sock is None:
+            time.sleep(POLL_SECS)
+        else:
+            pump(POLL_SECS)
 
 
 class Terminated(BaseException):

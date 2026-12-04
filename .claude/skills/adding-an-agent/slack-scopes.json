@@ -160,5 +160,37 @@
     {"scope": "search:read", "token_types": ["User"], "tier": null,
      "why": "Search messages and files across the workspace (search.messages, search.all). User token only.",
      "source": "https://docs.slack.dev/reference/scopes/search.read"}
+  ],
+  "_events_comment": [
+    "The bot events the agent's Slack app subscribes to, delivered to its watcher over Socket Mode",
+    "(slack-communication SKILL.md, Socket Mode). One row per event: the event, the ONE scope Slack",
+    "requires for it, why the watcher wants it, and the page that says so. A manifest subscribes",
+    "exactly the rows whose scope its tier requests, because Slack sends an event only to an app",
+    "holding its scope; slack_manifest.py builds and validates that pairing (fleet.agent-profile).",
+    "",
+    "Source and date: each row's required scope was read off Slack's event reference page,",
+    "https://docs.slack.dev/reference/events/<event>.md, on 2026-12-04. The `source` column is the",
+    "same URL without '.md'. Every scope named here must be a row of the scopes table above.",
+    "",
+    "message.mpim is not a row: it needs mpim:history, which no tier requests, and the watcher",
+    "delivers no group DM - discovery lists none, so a group DM's event has no conversation to",
+    "print against. Adding it means a tier that requests mpim:history and a watcher that delivers it."
+  ],
+  "events": [
+    {"event": "message.channels", "scope": "channels:history",
+     "why": "A message or thread reply in a public channel the bot is in, as it is posted.",
+     "source": "https://docs.slack.dev/reference/events/message.channels"},
+    {"event": "message.groups", "scope": "groups:history",
+     "why": "The same for a private channel the bot is in.",
+     "source": "https://docs.slack.dev/reference/events/message.groups"},
+    {"event": "message.im", "scope": "im:history",
+     "why": "A direct message to the bot, as it is sent.",
+     "source": "https://docs.slack.dev/reference/events/message.im"},
+    {"event": "reaction_added", "scope": "reactions:read",
+     "why": "An emoji reaction added to a message in a conversation the bot is in; no poll reads reactions, so this is the only way one reaches the agent.",
+     "source": "https://docs.slack.dev/reference/events/reaction_added"},
+    {"event": "reaction_removed", "scope": "reactions:read",
+     "why": "The same for a reaction removed.",
+     "source": "https://docs.slack.dev/reference/events/reaction_removed"}
   ]
 }

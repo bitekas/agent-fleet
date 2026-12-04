@@ -9,7 +9,7 @@
     "script hardcodes NONE of it: point SLACK_WATCH_CONFIG at another copy of",
     "this file to run the same watcher against a different workspace.",
     "",
-    "Every key below is REQUIRED except those under 'poll' and 'slack', which",
+    "Every key below is REQUIRED except those under 'poll', 'socket' and 'slack', which",
     "carry defaults. A missing required key is a loud startup failure naming",
     "the key: a watcher that silently defaulted an identity value would poll",
     "the wrong workspace or answer to the wrong owner.",
@@ -52,6 +52,11 @@
     "rediscover_secs": 60,
     "recent_join_window_secs": 600,
     "dm_baseline_window_secs": 90
+  },
+  "socket": {
+    "_comment": "Socket Mode, optional and OFF while app_token_path is empty: messages and reactions arrive as Slack pushes them, in about a second, instead of on the next poll (SKILL.md, Socket Mode). app_token_path is the path to the file holding the app's APP-LEVEL token (xapp-..., scope connections:write) - a second token, separate from token.path's bot token, kept beside it with the same care: mode 600, outside any checkout, the fleet layout being <agents-root>/<agent>/secrets/personal/slack-app.key; expanded exactly as token.path is. A path that cannot be read stops the watcher with WATCH-CONFIG. poll_secs is the SAFETY-NET poll: with the socket up, every conversation's history is still read this often (rounded to whole poll.poll_secs) to deliver what a reconnect gap lost; while the socket is down the poll runs every poll.poll_secs as without Socket Mode. Env vars win: SLACK_WATCH_APP_TOKEN_PATH (set it EMPTY to turn Socket Mode off without editing this file) and SLACK_WATCH_SOCKET_POLL_SECS.",
+    "app_token_path": "",
+    "poll_secs": 300
   },
   "slack": {
     "_comment": "API host. Optional; there is no reason to change it.",

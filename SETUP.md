@@ -677,6 +677,7 @@ carries outside its `_comment` keys, one line per skill.
       `owner.claude_config_dir`, `state.dir`, `state.prefix`, `poll.poll_secs`,
       `poll.sweep_secs`, `poll.sweep_budget`, `poll.rediscover_secs`,
       `poll.recent_join_window_secs`, `poll.dm_baseline_window_secs`,
+      `socket.app_token_path`, `socket.poll_secs`,
       `slack.api_base`, `known_users.<user-id>`
 - [ ] `soft-restart` - `service.unit` (keeps its <agent> token, which the
       reading agent fills), `checkpoint.file`, `handoff.note`,

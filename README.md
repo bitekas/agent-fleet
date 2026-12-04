@@ -211,7 +211,9 @@ it is.
 - Linux with systemd, lingering enabled for the agents' user so their user
   units run with nobody logged in; or macOS (below). tmux; git.
 - Python 3.11 or newer, standard library only; the fleet is tested on 3.14.
-  Node 22 for the skills that carry a Node sub-package.
+  The one exception is optional: the Slack watcher's Socket Mode needs the
+  `websockets` package (`slack-communication`, Socket Mode), and without it the
+  watcher polls. Node 22 for the skills that carry a Node sub-package.
 - Claude Code, on the agents' user's login PATH.
 - `gh`, signed in, for `fleet upgrade`, which reads a tag's CI result through
   it.

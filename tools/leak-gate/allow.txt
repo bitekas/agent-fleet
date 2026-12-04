@@ -13,3 +13,8 @@
 .claude/skills/agent-revive/read_recovery_code.py:60a67132f5876dc40061d73869791cfa282e49cf1022aa270808320099915540
 # agent-revive: an upstream package's deprecation notice that npm records in the lockfile.
 .claude/skills/agent-revive/signin_driver/package-lock.json:14390f75be285444c07ea70f49c2989c215b10dedf1cc3f4ce9e4f9104f2aba6
+# slack-communication: fake Slack token shapes the Socket Mode tests feed to the redaction and the token lock (19c, 19m, 19o); no real token.
+.claude/skills/slack-communication/watch.test.py:cd5ca95460f0c2d93e247a998367d4663568f77faa118febaf3b5e5d10654306
+.claude/skills/slack-communication/watch.test.py:d8237beea99913afd1246377d308b7f219a693ad23d13ead6a575185fb0c9908
+.claude/skills/slack-communication/watch.test.py:ba1823bd0f558018ac3ed08c990bd8ac097383fe6797531500453bf0d3da2f4d
+.claude/skills/slack-communication/watch.test.py:77d1a4b3af971af3d3905a8cabf7e492b9aa5ccab471c6ae8b8a8838d9716fd5

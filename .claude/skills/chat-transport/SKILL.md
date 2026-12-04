@@ -95,8 +95,12 @@ transport skill states the reason for every clause of its own filter.
   `<line_prefix> `. The line carries the conversation's label, `[<id label>
   <message id>]`, `reply in thread <thread id>` when it is a reply, and the
   sender as `Name (id)` or the bare id, with ` [bot]` when the sender is a bot;
-  at most 500 characters of text. Nothing else ever goes to stdout: a follower
-  delivers every stdout line as a message.
+  at most 500 characters of text. A transport that delivers reactions prints
+  one line per reaction too, starting `<line_prefix> <conversation label>
+  reaction `, naming the reactor in the same form and the reacted-to message by
+  its `[<id label> <message id>]`, with no `: text` part so nothing takes it for
+  a message (Slack's: `slack-communication`, What a line means). Nothing else
+  ever goes to stdout: a follower delivers every stdout line to the session.
 - **stderr**: diagnostics, prefixed `WATCH-GUARD`, `WATCH-INFO` or
   `WATCH-ERROR`.
 

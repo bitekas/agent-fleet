@@ -9,9 +9,12 @@ unit reads; `/adding-an-agent` section 4 drives steps 1 to 3 for each agent it
 adds. Step 3's `config.json` in the install context, step 4's claims directory,
 step 5's `CONTEXT.md` and step 7's record are install-wide, once.
 
-**Dependencies: none.** `watch.py` is Python 3 standard library only, which is
-why there is no `requirements.txt` beside this file. If `python3` runs, the
-skill runs. The claim it relies on is `/chat-transport`'s, which needs the
+**Dependencies: none, unless Socket Mode is wanted.** `watch.py` is Python 3
+standard library only, which is why there is no `requirements.txt` beside this
+file. If `python3` runs, the skill runs. Socket Mode (`SKILL.md`, Socket Mode)
+also needs the `websockets` package for the python the watcher's unit runs
+(`python3 -c 'import websockets.sync.client'` exits 0); without it the watcher
+says so in one line and polls. The claim it relies on is `/chat-transport`'s, which needs the
 fleet installed on the host (`fleet install`).
 
 **Two directories are named below.** `${CLAUDE_SKILL_DIR}` is this skill's
@@ -54,6 +57,12 @@ personal-secrets directory (`/agent` section 3) -
 never the organization secrets directory, and it must be readable by the user
 the watcher runs as. **Keep it outside any checkout**: a path inside one is a different file in every worktree, so the key
 is missing from all but one of them, and one stray `git add` publishes it.
+
+**For Socket Mode, the app-level token (`xapp-`) is a second personal key,**
+written the same way to a file of its own -
+`<agents-root>/<agent>/secrets/personal/slack-app.key` in the default layout -
+and named by `socket.app_token_path` in step 3. Write the file before the
+config names it: a path the watcher cannot read stops it with `WATCH-CONFIG`.
 
 ## 3. Create `config.json` in the install context
 
