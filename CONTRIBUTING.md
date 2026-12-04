@@ -62,7 +62,8 @@ bash tests/gates/run.sh     # the structural gates, tests/gates/*.test.sh
 Some tests need dependencies from outside the repository. On CI the runner carries the system packages and each test job installs the rest (section 9). Install them once per clone or worktree, from its root:
 
 ```bash
-python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
+python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt \
+  -r .claude/skills/slack-communication/installation/requirements.txt
 sudo apt-get install -y xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick
 npm ci --prefix .claude/skills/agent-revive/signin_driver
 cd .claude/skills/agent-revive/signin_driver

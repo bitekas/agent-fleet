@@ -1,0 +1,11 @@
+# Socket Mode only (SKILL.md, Socket Mode). The plain poller is standard library
+# and needs none of this; a watcher whose config sets socket.app_token_path
+# stops with WATCH-CONFIG without it.
+#
+# websockets' sync client, at the major version the watcher checks for
+# (WEBSOCKETS_MAJOR in watch.py): 12.0 rejects the keepalive arguments the
+# watcher passes and 13.1 fails with them, both after importing fine. Pinned
+# exactly, as the fleet's CI installs from this file; it has no dependencies of
+# its own. To move: bump it here and WEBSOCKETS_MAJOR together, and re-run
+# watch.test.py, whose section 19q drives this library against a local server.
+websockets==15.0.1

@@ -221,6 +221,47 @@ def wrong_shape(err):
                          errno.ENAMETOOLONG, errno.EINVAL)
 
 
+def socket_problem(watch):
+    """The NOT INSTALLED finding for Socket Mode, or None: none when the config
+    sets no `socket.app_token_path`. Set, the app-level token file must open,
+    hold something and be mode 600, and `websockets` must be the version the
+    watcher is tested on - each of them a state in which the watcher stops on
+    WATCH-CONFIG and its unit restart-loops, so a green here over one of them
+    would be the check passing an install that cannot start. The token is read
+    as the bot token is (`read_first_byte`), and websockets is judged by the
+    watcher's own `websockets_problem`, never a copy of its rule. Reports the
+    python THIS check runs under; the unit's is the one in its ExecStart."""
+    path = watch.APP_TOKEN_FILE
+    if not path:
+        return None
+    ok, nbytes, err = read_first_byte(path)
+    if not ok:
+        if err.errno == errno.ENOENT:
+            return (f"no app-level token file at {path}, which socket.app_token_path names. Write "
+                    f"the app-level token there: `install -m 0600 /dev/null {path}` then paste it "
+                    f"in, or empty socket.app_token_path to run without Socket Mode.")
+        if wrong_shape(err):
+            return (f"socket.app_token_path points at {path}, and some component of that path is "
+                    f"not a readable regular file ({errname(err)}: {err.strerror or err}). `ls -ld` "
+                    f"each component, and write the token as a plain file: `install -m 0600 "
+                    f"/dev/null {path}`.")
+        return (f"the app-level token file at {path} exists but cannot be read by {whoami()} "
+                f"({errname(err)}: {err.strerror or err}), so the watcher stops on WATCH-CONFIG. "
+                f"A machine ADMIN repairs it: `sudo chown {whoami()} {path} && chmod 0600 {path}`.")
+    if nbytes == 0:
+        return f"app-level token file is empty at {path}"
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if mode != 0o600:
+        return (f"the app-level token file at {path} is mode {mode:o}; a personal key is mode 600: "
+                f"`chmod 0600 {path}`.")
+    problem = watch.websockets_problem()
+    if problem:
+        return (f"socket.app_token_path is set, but {problem}, so the watcher stops on WATCH-CONFIG. "
+                f"Install websockets {watch.WEBSOCKETS_MAJOR}.x for the watcher's python, or empty "
+                f"socket.app_token_path to run without Socket Mode.")
+    return None
+
+
 def install_context():
     """The install's directory for this skill (CONTEXT.md, config.json,
     installation/.install-state.json), through fleetlib - or exit 2 naming why
@@ -377,6 +418,11 @@ def main() -> None:
                f"chmod 0600 {watch.TOKEN_FILE}`.")
     if nbytes == 0:
         out(2, f"NOT INSTALLED: bot token file is empty at {watch.TOKEN_FILE}")
+
+    # SOCKET MODE, when the config turns it on: the app-level token and websockets.
+    problem = socket_problem(watch)
+    if problem:
+        out(2, f"NOT INSTALLED: {problem}")
 
     # THE CLAIMS DIRECTORY, resolved by claim.py's own resolver (see the header).
     claim_py = os.path.join(os.path.dirname(SKILL), "chat-transport", "claim.py")

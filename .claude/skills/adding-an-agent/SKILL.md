@@ -543,9 +543,9 @@ the validator, so a hand edit that breaks one is refused rather than shipped:
   requests - Slack sends no event to an app without its scope, and a granted
   one left out is a message that waits minutes for the poll: minimal gets
   `message.channels` and `message.groups`; standard and full add `message.im`,
-  `reaction_added` and `reaction_removed`. `message.mpim` is in no tier: it
-  needs `mpim:history`, which no tier requests, and the watcher delivers no
-  group DM.
+  `reaction_added` and `reaction_removed`. The watcher's python needs
+  `websockets` 15.x for it (`/slack-communication`
+  `installation/requirements.txt`).
 - **Token rotation off.** With rotation the bot token expires every 12 hours,
   while the watcher reads one token file; and rotation cannot be turned off once
   it is on (Slack's token and token-rotation pages), so the mistake is permanent.

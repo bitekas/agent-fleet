@@ -10,11 +10,12 @@ adds. Step 3's `config.json` in the install context, step 4's claims directory,
 step 5's `CONTEXT.md` and step 7's record are install-wide, once.
 
 **Dependencies: none, unless Socket Mode is wanted.** `watch.py` is Python 3
-standard library only, which is why there is no `requirements.txt` beside this
-file. If `python3` runs, the skill runs. Socket Mode (`SKILL.md`, Socket Mode)
-also needs the `websockets` package for the python the watcher's unit runs
-(`python3 -c 'import websockets.sync.client'` exits 0); without it the watcher
-says so in one line and polls. The claim it relies on is `/chat-transport`'s, which needs the
+standard library only: if `python3` runs, the polling watcher runs. Socket Mode
+(`SKILL.md`, Socket Mode) also needs `websockets` 15.x for the python the
+watcher's unit runs - `requirements.txt` beside this file pins it:
+`python3 -m pip install -r "${CLAUDE_SKILL_DIR}/installation/requirements.txt"`.
+A watcher whose config turns Socket Mode on without it stops with
+`WATCH-CONFIG`, and `installation/check` reports it first. The claim it relies on is `/chat-transport`'s, which needs the
 fleet installed on the host (`fleet install`).
 
 **Two directories are named below.** `${CLAUDE_SKILL_DIR}` is this skill's

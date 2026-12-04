@@ -93,7 +93,9 @@ jobs:
           python3.14 -m venv --clear "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: Python dependencies of the skills' tests
-        run: python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
+        run: >-
+          python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
+          -r .claude/skills/slack-communication/installation/requirements.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"

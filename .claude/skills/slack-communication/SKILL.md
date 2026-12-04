@@ -80,13 +80,11 @@ What a fleet needs before any of this works:
      beside the bot token's, mode 600, and `config.json`'s
      `socket.app_token_path` names that file.
    - **Event Subscriptions** on, with the bot events `message.channels`,
-     `message.groups`, `message.im`, `message.mpim`, `reaction_added` and
-     `reaction_removed`. Slack sends an event only to an app holding its scope:
-     `channels:history`, `groups:history`, `im:history`, `mpim:history` and,
-     for both reaction events, `reactions:read`. A reaction line's `[bot]`
-     marker comes from `users.info`, which needs `users:read`. `message.mpim`
-     needs `mpim:history`, and the watcher delivers no group DM (*Known gaps*),
-     so an app without that scope leaves it out.
+     `message.groups`, `message.im`, `reaction_added` and `reaction_removed`.
+     Slack sends an event only to an app holding its scope:
+     `channels:history`, `groups:history`, `im:history` and, for both reaction
+     events, `reactions:read`. A reaction line's `[bot]` marker comes from
+     `users.info`, which needs `users:read`.
    - **Reinstall** the app when Slack asks: a change to its scopes or events
      reaches the token only through the reinstall.
    `/adding-an-agent` section 4 generates an agent's app with all of this
@@ -157,7 +155,8 @@ Line formats:
 - channels (public and private alike): `SLACK #<channel-name> ... Name (UID): text`
 - DMs: `SLACK DM ... Name (UID): text`
 - from a bot, either kind: `... Name [bot] (UID): text`
-- a reaction, Socket Mode only: `SLACK #<channel-name> reaction :<name>: added by Name (UID) on [ts <message ts>]`
+- a reaction on one of this bot's own messages, Socket Mode only:
+  `SLACK #<channel-name> reaction :<name>: added by Name (UID) on [ts <message ts>]`
   (`removed by` for a removal; `SLACK DM reaction ...` in a DM; `on reply in
   thread <parent ts> [ts <message ts>]` when the watcher knows the thread)
 
@@ -240,15 +239,16 @@ refreshes only when discovery SUCCEEDS. Verify the layer the claim is about.
   can type the same text into a message, and such a line looks exactly like a
   late one - when a message was posted is what its `[ts ...]` says.
 - **`reaction :<name>: added by Name (UID) on [ts <ts>]`** - a person or a bot
-  reacted to a message; `removed by` when the reaction was taken away. The
-  `[ts ...]` is the REACTED-TO message's, not a message the reactor sent, so a
-  claim keyed on it (*Claiming a request*) is that message's claim. `on reply
-  in thread <parent ts> [ts <ts>]` names the thread when the watcher saw that
-  message's event; without it, `conversations.replies` with the message's ts
-  returns its thread. The line has no `: text` part, so nothing that parses a
-  message line takes it for one. A reaction made by this bot prints nothing.
-  Another agent's `eyes` on a request is its acknowledgement of a claim, never
-  the claim: the claim file decides (`/chat-transport`, Claiming a request).
+  reacted to one of THIS bot's own messages; `removed by` when the reaction was
+  taken away. Only those: a reaction on the bot's post is someone answering it,
+  while every other reaction - each agent's claim `eyes` and hourglass sit on a
+  person's request - would wake every agent's session in the channel for
+  nothing. A reaction made by this bot prints nothing either. The `[ts ...]`
+  is the REACTED-TO message's, the bot's own, not a message the reactor sent.
+  `on reply in thread <parent ts> [ts <ts>]` names the thread when this
+  watcher process saw that message's event; otherwise the line carries the
+  ts alone, and `conversations.replies` with it returns the thread. The line
+  has no `: text` part, so nothing that parses a message line takes it for one.
   The `[bot]` marker here comes from `users.info`, Slack's reaction event
   carrying no `bot_id`: when that call fails the line prints without it, and
   one `WATCH-INFO users.info failed` line says so. Socket Mode only - *Socket
@@ -773,7 +773,8 @@ further polls or lines for it. (The case it covers: a DM that stays in
 WebSocket, and each message prints in about a second instead of on the next
 poll** - the same line the poll prints for it, byte for byte, so the follower,
 its filter, the claim and everything else that reads a line are unchanged.
-Reactions print a line of their own. Without the key nothing below runs: the
+A reaction on one of this bot's own messages prints a line of its own. Without
+the key nothing below runs: the
 watcher polls exactly as it does without Socket Mode, and `watch.test.py`
 section 18 measures that against a recorded transcript of the plain poller.
 The Slack side is *Setting up a workspace* item 5; this is the watcher side.
@@ -790,8 +791,12 @@ and a restart of the watcher's unit. `SLACK_WATCH_APP_TOKEN_PATH=` (set, and
 empty) in the unit's env file turns it off again without touching the config. A
 path that cannot be read stops the watcher with `WATCH-CONFIG` naming
 `socket.app_token_path`, as an unreadable `token.path` does. Socket Mode needs
-the `websockets` package for the python the unit runs; without it one
-`WATCH-INFO socket: ...` line says so and the watcher polls.
+`websockets` 15.x for the python the unit runs (`installation/requirements.txt`);
+missing, or at another major version - 12 and 13 import fine and then never
+connect - it stops the watcher with `WATCH-CONFIG` too, naming what it found.
+`installation/check` reports all three before a unit meets them: an app token
+file that is missing, unreadable, empty or not mode 600, and the websockets
+version.
 
 **Why the poll stays.** An event Slack sends while no connection is open is not
 sent again by anything: Slack refreshes every connection periodically, and a
@@ -807,12 +812,16 @@ cadence:
 - and a conversation whose first sight has not happened - a new DM, a channel
   the bot was just invited to - on every poll until it has: first sight is the
   poll's, and it is what delivers the messages that made the conversation
-  appear (the invite race and the DM window, *State and replay guards*). Those
-  arrive at poll latency; events deliver from then on.
+  appear (the invite race and the DM window, *State and replay guards*). **The
+  first message of a new conversation, and any event between its discovery and
+  its first sight, arrive at poll speed**; events deliver from then on.
 
-Rediscovery keeps its own cadence (`poll.rediscover_secs`). Sweeps and the
-revival scan run on the safety-net polls; a sweep due between two of them runs
-at the next, so no conversation's phase is stepped over.
+Only the page read waits for the safety net. Rediscovery keeps its own cadence
+(`poll.rediscover_secs`), and sweeps, the revival scan and the per-poll budget
+keep theirs: every conversation is swept every `poll.sweep_secs` at its phase,
+exactly as without Socket Mode, from the edge its last page read reached - a
+reply in a thread whose parent is off the page needs the sweep whatever
+delivers the messages.
 
 **Delivered once, across both paths and across restarts.** An event never moves
 a cursor: a cursor says "everything up to here is done", and events arrive with
@@ -826,7 +835,10 @@ channel cursor, or its thread's - passes it, or once it is older than the
 7-day window; the key leaves with its last entry, so a watcher without Socket
 Mode writes the same cursor files as always. A watcher started from a version
 without Socket Mode on such a file ignores `pushed` and delivers those messages
-once more.
+once more. A catch-up (*Threads off the page, and the sweep*) counts toward its
+200 only the messages no event delivered, reading older pages while delivered
+ones fill it, so a busy channel's safety-net poll announces no skip that did
+not happen.
 
 **What an event delivers is what the poll delivers.** A `message` event goes
 through the poll's own rules: `is_deliverable` (an edit, a delete, a join, this
@@ -835,16 +847,26 @@ first-sight floor, and the cursors. It prints only for a conversation the poll
 watches - a channel, a private channel, a DM - so a group-DM (MPIM) event, an
 event in a channel not yet discovered and one in a retired conversation print
 nothing. Every other event type - `app_mention`, which repeats a message, and
-anything unknown - is acknowledged and prints nothing.
+anything unknown - is acknowledged and prints nothing. An upload - a file, a
+voice clip - is `subtype: file_share` in its event and a plain message in
+history; the event path reads it as history does, so it prints at once, the
+poll's line for it. Two differences from the poll remain, by design of push:
+**an edit made within the poll interval reaches the session as the ORIGINAL
+text** - the event carries what was posted, the edit is a `message_changed`
+that prints nothing, and the poll, which would have read the edited text,
+skips the message as delivered; and a message deleted within the interval has
+already been delivered.
 
-**Reactions are push only.** `reaction_added` and `reaction_removed` print one
-line each (*What a line means*), except a reaction by this bot (its own
-acknowledgements), one on a file, and one Slack re-sends (same event id). No
-poll reads reactions, so **a reaction made while the socket is down or
-reconnecting is never delivered**, and a watcher without Socket Mode delivers
-none. The thread on the line comes from the message events this process saw,
-this bot's own included; after a restart, or for an older message, the line
-carries the message's ts alone.
+**Reactions are push only, and only on this bot's own messages.**
+`reaction_added` and `reaction_removed` print one line each (*What a line
+means*) when the reacted-to message is this bot's (`item_user`) and the
+reactor is not; a reaction on anyone else's message, one on a file, and one
+Slack re-sends (same event id) print nothing. No poll reads reactions, so **a
+reaction made while the socket is down or reconnecting is never delivered**,
+and a watcher without Socket Mode delivers none. **A reaction's thread is
+named only if this process saw the message's event** - the bot's own post,
+which it receives as an event and does not print; after a restart, or for an
+older message, the line carries the message's ts alone.
 
 **The connection.** `apps.connections.open` (with the app-level token) returns
 the WebSocket URL. Every envelope is acknowledged the moment it is read, before
@@ -853,14 +875,22 @@ acknowledgement for within 3 s. `hello` marks the connection up; `disconnect`
 (`refresh_requested`, `warning`, any reason) and a dropped socket each close
 it and open a fresh one. A connection that stayed up a minute or more is
 replaced at once; otherwise attempts back off 1, 2, 4 ... seconds, at most 120
-(`apps.connections.open` is Tier 1). Its lines:
+(`apps.connections.open` is Tier 1), and a rate-limited open waits as long as
+Slack's `Retry-After` says. An OUTAGE runs from a failed attempt to the next
+connection that stays up a minute, so a connection that flaps is one outage.
+Its lines, each a single line with the cause redacted, never a traceback (the
+library's own log goes nowhere):
 
 - `WATCH-INFO socket connected - ...` - once, at the process's first hello;
-- `WATCH-ERROR socket <cause> - reconnecting in <n>s; the history poll runs every <s>s until it is back`
-  - once when a failure streak starts and once an hour while it lasts, never
-  once per attempt; a streak ends only when a connection stays up a minute, so
-  a connection that flaps is one streak;
-- `WATCH-INFO socket connected again - ...` - once per streak, when it is back;
+- `WATCH-INFO socket down - polling every <n>s until it is back; cause: <cause>; next attempt in <s>s`
+  - ONCE per outage, as WATCH-INFO and with a rate limit said in words, so the
+  follower's filter, which drops a `WATCH-ERROR` carrying `429`, passes it;
+- `WATCH-ERROR socket still down after <m> min, polling every <n>s: <cause> ...`
+  - once an hour while the outage lasts;
+- `WATCH-INFO socket back up after <m> min - ...` - once, when it is back;
+- `WATCH-ERROR socket dropped after <s>s, reconnecting now: <cause>` - a
+  connection that had stayed up dropped; at most once an hour, the reconnect
+  being immediate;
 - `WATCH-ERROR socket: Slack reports <n> open Socket Mode connections ...` - see
   below.
 
@@ -873,7 +903,11 @@ one on a copy of the config on the same machine (it polls instead, with one
 `WATCH-INFO socket: another process holds ...` line); `--once` never connects;
 and any hello reporting more than one open connection prints the `WATCH-ERROR`
 line above, every time - a 2 right after a reconnect can be Slack still closing
-the old connection, while one that repeats is another holder.
+the old connection, while one that repeats is another holder. The lock is on
+the token file's inode: a token replaced by a RENAME is a new inode, and a
+process started after it locks that beside the old holder - so a token is
+rotated with the watcher stopped, or written in place. A process refused the
+lock does not try again; a restart does.
 
 **The token is never printed.** It is read for the one `apps.connections.open`
 call and sent in its header; the URL that call returns carries a one-use ticket
@@ -892,8 +926,14 @@ without Socket Mode, which therefore stays the ceiling to size against.
   history API can't list orphaned threads).
 - **Group DMs (MPIMs) are not delivered**, by the poll or by Socket Mode:
   discovery lists none, so their events print nothing.
-- **A reaction is delivered only over Socket Mode**, and one made while the
-  socket is down or reconnecting is never delivered (*Socket Mode*).
+- **A reaction is delivered only over Socket Mode, and only on this bot's own
+  messages**; one made while the socket is down or reconnecting is never
+  delivered, and its thread is named only if this process saw the message
+  (*Socket Mode*).
+- With Socket Mode, **the first message of a new conversation, and an event
+  between its discovery and its first sight, arrive at poll speed**, and **an
+  edit made within the poll interval reaches the session as the original text**
+  (*Socket Mode*).
 - A reply in a thread whose parent is **older than the 7-day window and off the
   poll's page**, with no reply in that thread read inside the window, arrives
   **late**: the revival scan reads it within one revival cycle, one completed
@@ -1199,7 +1239,8 @@ An empty-text watcher line usually means a FILE:
 | `{"ok":false,"error":"..."}` on an HTTP 200 | Always parse the body; common ones: `channel_not_found` (wrong/guessed ID), `not_in_channel` (bot not invited), `missing_scope`. |
 | A thread has gone invisible | Its parent was deleted - orphaned threads can't be listed. Recover via a saved permalink if one exists. |
 | A cleanup reported "all deleted", channel still has content | `conversations.history` cannot see thread replies. Verify with `conversations.replies` per parent (expect `thread_not_found`), and parse every `chat.delete` body - see Editing and deleting. |
-| Socket Mode configured, messages still arrive at poll speed | No `WATCH-INFO socket connected` in the watcher's log: read its `WATCH-ERROR socket ...` or `WATCH-INFO socket: ...` line. `not_allowed_token_type` is the bot token in the app token's file; `invalid_auth` a wrong or revoked token; a refused `apps.connections.open` can also be Socket Mode turned off in the app. Meanwhile the poll delivers at `poll.poll_secs`. |
+| Socket Mode configured, messages still arrive at poll speed | No `WATCH-INFO socket connected` in the watcher's log: read its `WATCH-INFO socket down ... cause:` line. `not_allowed_token_type` is the bot token in the app token's file; `invalid_auth` a wrong or revoked token; a refused `apps.connections.open` can also be Socket Mode turned off in the app. Meanwhile the poll delivers at `poll.poll_secs`. |
+| Exits with `WATCH-CONFIG ... socket.app_token_path is set, but ... websockets ...` | The watcher's python has no `websockets`, or not 15.x. Install `installation/requirements.txt` for that python, or set `SLACK_WATCH_APP_TOKEN_PATH=` (empty) in the unit's env file to run without Socket Mode. `installation/check` reports the same. |
 | `WATCH-ERROR socket: Slack reports <n> open Socket Mode connections` | Another process holds this app's token - a watcher on a copied config, or on another machine. Stop it: each event goes to one connection, and reactions it takes are lost. A single 2 right after a reconnect can be the old connection closing. |
 | `WATCH-INFO socket: another process holds a Socket Mode connection on the app token` | This watcher found the token file's lock taken and polls instead. Expected for a smoke test on a copied config beside the live watcher; otherwise find the holder. |
 

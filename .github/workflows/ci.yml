@@ -100,7 +100,11 @@ jobs:
       - name: Python dependencies of the skills' tests
         # PyJWT[crypto], declared once in google-spreadsheet's requirements: without it
         # gsheets.test.py signs nothing and exits 2 (INCONCLUSIVE), a failure here.
-        run: python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
+        # websockets, declared once in slack-communication's: without it watch.test.py
+        # section 19q, the Socket Mode client against a real local server, has NO VERDICT.
+        run: >-
+          python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
+          -r .claude/skills/slack-communication/installation/requirements.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
