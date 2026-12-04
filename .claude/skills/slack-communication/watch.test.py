@@ -6255,22 +6255,53 @@ with tempfile.TemporaryDirectory() as _md:
     check("19m. while another process holds the app token's lock, no socket opens and one line says so",
           _m_held is None and "another process holds a Socket Mode connection" in _m_err.getvalue(),
           f"returned={_m_held!r} err={_m_err.getvalue()!r}")
-    _started = []
-    with _patched(APP_TOKEN_FILE=_tok), contextlib.redirect_stderr(_m_err):
+    # ⚠️ The `websockets` package is NOT a dependency of this test: a stand-in
+    # module is put where start_socket_mode imports it from, so the case
+    # measures the lock on any runner, with the package installed or not, and
+    # never connects. The second form, the import made to fail, is the
+    # fallback: one line, the lock let go, and the watcher polls.
+    import types as _types
+
+    def _with_websockets(client):
+        mods = ("websockets", "websockets.sync", "websockets.sync.client")
+        saved_mods = {k: sys.modules.get(k, _ABSENT) for k in mods}
+        sys.modules.update({"websockets": _types.ModuleType("websockets"),
+                            "websockets.sync": _types.ModuleType("websockets.sync"),
+                            "websockets.sync.client": client})
         _orig_start, w.SocketMode.start = w.SocketMode.start, lambda self: _started.append(self)
         try:
-            _m_sock = w.start_socket_mode()
+            with _patched(APP_TOKEN_FILE=_tok), contextlib.redirect_stderr(_m_err):
+                return w.start_socket_mode()
         finally:
             w.SocketMode.start = _orig_start
-    try:
-        _fcntl.flock(_holder, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        _m_locked = False
-    except OSError:
-        _m_locked = True
+            for k, v in saved_mods.items():
+                if v is _ABSENT:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def _locked_elsewhere():
+        try:
+            _fcntl.flock(_holder, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except OSError:
+            return True
+        _fcntl.flock(_holder, _fcntl.LOCK_UN)
+        return False
+
+    _started = []
+    _stand_in = _types.ModuleType("websockets.sync.client")
+    _stand_in.connect = lambda *a, **k: (_ for _ in ()).throw(AssertionError("connect must not be reached"))
+    _m_sock = _with_websockets(_stand_in)
+    _m_locked = _locked_elsewhere()
     check("19m. a free token: Socket Mode starts and holds the lock against a second holder",
           _m_sock is not None and _started == [_m_sock] and _m_locked, f"sock={_m_sock!r} locked={_m_locked}")
     if _m_sock is not None:
         os.close(_m_sock.lock_fd)
+    _started.clear()
+    _m_none = _with_websockets(None)     # a None entry makes the import raise ImportError
+    check("19m. without the websockets package: no socket, the lock let go, one line naming the package",
+          _m_none is None and not _started and not _locked_elsewhere()
+          and "needs the `websockets` package" in _m_err.getvalue(), f"returned={_m_none!r} err={_m_err.getvalue()!r}")
     os.close(_holder)
     check("19m. the app token's text appears in no line", "not-a-real-token" not in _m_err.getvalue())
 _rc, _out, _err = _run_with_cfg({**_BASE_CFG, "socket": {"app_token_path": "/nonexistent/slack-app.key"}},
