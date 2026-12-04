@@ -225,13 +225,15 @@ def wrong_shape(err):
 def socket_problem(watch):
     """The NOT INSTALLED finding for Socket Mode, or None: none when the config
     sets no `socket.app_token_path`. Set, the app-level token file must open,
-    hold something and be mode 600, and `websockets` must be the version the
-    watcher is tested on - each of them a state in which the watcher stops on
-    WATCH-CONFIG and its unit restart-loops, so a green here over one of them
-    would be the check passing an install that cannot start. The token is read
-    as the bot token is (`read_first_byte`), and websockets is judged by the
-    watcher's own `websockets_problem`, never a copy of its rule. Reports the
-    python THIS check runs under; the unit's is the one in its ExecStart."""
+    hold something and be mode 600, and `websockets` must be one Socket Mode can
+    use. What each costs differs, and none of them is a green: a token file
+    missing or unreadable stops the watcher on WATCH-CONFIG and its unit
+    restart-loops; an empty token, or a websockets that is missing or too old,
+    leaves it running with Socket Mode off, polling; a token not mode 600 runs,
+    and is a personal key left readable. The token is read as the bot token is
+    (`read_first_byte`), and websockets is judged by the watcher's own
+    `websockets_problem`, never a copy of its rule - under the python this
+    check runs on, which for each agent is its unit's (`agent_socket_problems`)."""
     path = watch.APP_TOKEN_FILE
     if not path:
         return None

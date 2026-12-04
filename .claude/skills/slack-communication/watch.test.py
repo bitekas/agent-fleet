@@ -6108,15 +6108,17 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
 
     _busy = [{"ts": _smts(i), "user": "U0ADA", "text": f"busy {i}"} for i in range(1, 261)]
 
-    def _busy_run(pushed_ts):
+    _SOCKET_ON = "/configured/slack-app.key"   # Socket Mode configured: only its truth is read here
+
+    def _busy_run(pushed_ts, msgs=None, socket=True):
         st = {**_sm_state(), "pushed": {t: None for t in pushed_ts}} if pushed_ts else _sm_state()
         calls, out, err = [], io.StringIO(), io.StringIO()
-        with _patched(api=_busy_api(_busy, calls)), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
+        with _patched(api=_busy_api(msgs or _busy, calls), APP_TOKEN_FILE=_SOCKET_ON if socket else None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             w.poll_channel("C1", "general", st)
         return out.getvalue().splitlines(), err.getvalue().splitlines(), st, calls
 
-    _bc = _busy_run(None)
+    _bc = _busy_run(None, socket=False)
     _bp = _busy_run([m["ts"] for m in _busy])
     _gap = {_smts(i) for i in (10, 70, 130, 190, 250)}
     _bg = _busy_run([m["ts"] for m in _busy if m["ts"] not in _gap])
@@ -6139,7 +6141,7 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
     _humans = [m["ts"] for m in _mix if m.get("user")]
     _mix_calls, _mout, _merr = [], io.StringIO(), io.StringIO()
     _mst = {**_sm_state(), "pushed": {t: None for t in _humans}}
-    with _patched(api=_busy_api(_mix, _mix_calls)), contextlib.redirect_stdout(_mout), \
+    with _patched(api=_busy_api(_mix, _mix_calls), APP_TOKEN_FILE=_SOCKET_ON), contextlib.redirect_stdout(_mout), \
             contextlib.redirect_stderr(_merr):
         w.poll_channel("C1", "general", _mst)
     check("19f-iii. POSITIVE EVIDENCE: 40 pushed human posts among 205 webhook posts, past the page",
@@ -6152,6 +6154,25 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
     check("19f-ii. 255 pushed and 5 lost in a gap: the 5 print, and nothing is announced",
           sorted(ln.rsplit(": ", 1)[1] for ln in _bg[0]) == sorted(f"busy {i}" for i in (10, 70, 130, 190, 250))
           and _bg[1] == [], f"lines={_bg[0]} err={_bg[1]}")
+
+    # 19f-iv. A WEBHOOK FEED, WITH NOTHING PUSHED. 260 posts neither path prints
+    #      since the cursor, so `pushed` stays EMPTY: what the catch-up owes is
+    #      keyed on Socket Mode being configured, never on `pushed` holding
+    #      anything. With the socket configured: no line, no notice, the sweep
+    #      floor unmoved, the cursor at the newest.
+    #      CONTROL: the same feed with no app token is today's poller, unchanged:
+    #      one call, and the notice it has always printed.
+    _feed = [{"ts": _smts(i), "subtype": "bot_message", "bot_id": "B0FEED", "text": f"feed {i}"}
+             for i in range(1, 261)]
+    _fs = _busy_run(None, msgs=_feed)
+    _fc = _busy_run(None, msgs=_feed, socket=False)
+    check("19f-iv. CONTROL: with no app token the webhook feed takes one call and announces, as today",
+          len(_fc[3]) == 2 and any("catch-up delivered the newest" in ln for ln in _fc[1]),
+          f"calls={len(_fc[3])} err={_fc[1]}")
+    check("19f-iv. with the socket configured and nothing pushed, the feed owes nothing: no line, no "
+          "notice, the floor unmoved",
+          _fs[0] == [] and _fs[1] == [] and _fs[2]["sweep_floor_ts"] == _smts(0)
+          and _fs[2]["channel_ts"] == _smts(260), f"out={_fs[0][:2]} err={_fs[1]} floor={_fs[2]['sweep_floor_ts']}")
 
     # 19g. WHAT THE POLL DROPS, AN EVENT DROPS. An edit, a delete, a join, this
     #      bot's own post, a webhook post with no user; a message in an MPIM (no

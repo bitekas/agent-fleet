@@ -991,26 +991,32 @@ def _catch_up(channel_id: str, channel_name: str | None, state: dict, start: str
     it precedes, and the sweep floor rises to the oldest message kept, so the
     replies under the skipped parents are bounded by the same cap; never lowered.
     Nothing is counted: a count costs a call per 200 skipped, in one poll.
-    ⚠️ SOCKET MODE. A message an event already delivered (`pushed`) is not a
-    line the catch-up owes, so the cap counts only the others, and older pages
-    are read while delivered ones fill it and the cursor is not reached yet - at
-    most CATCHUP_PAGES calls. Counting every message, a busy channel's
-    safety-net poll would announce, falsely, that 200 messages were delivered
-    and the rest were not. With nothing pushed this is the one call above."""
+    ⚠️ SOCKET MODE. A message an event already delivered (`pushed`), or one
+    neither path prints (`is_deliverable`), is not a line the catch-up owes, so
+    the cap counts only the others, and older pages are read while the rest
+    fill it and the cursor is not reached yet - at most CATCHUP_PAGES calls.
+    Counting every message, a busy channel's safety-net poll would announce,
+    falsely, that 200 messages were delivered and the rest were not. Without an
+    app token this is the one call above, as it always was."""
     hist = api("conversations.history", channel=channel_id, limit=CATCHUP_LINES + 1)
     got = sorted(hist.get("messages", []), key=lambda m: -float(m["ts"]))
     pushed = state.get("pushed") or {}
+    # Keyed on Socket Mode being CONFIGURED, never on `pushed` holding anything:
+    # a webhook feed's posts are printed by neither path, so `pushed` stays
+    # empty there, and 200 of them in one safety-net window would still announce
+    # a skip. Without an app token every line below is the poller's own.
+    socket_on = bool(APP_TOKEN_FILE)
 
     def owes(m: dict) -> bool:
         # With Socket Mode a message is owed only if the poll would print it AND
         # no event did: a webhook post, a join, this bot's own post are owed by
         # nobody, and counted, 205 of them beside 40 pushed posts announced 240
         # "delivered" and the rest not - and raised the sweep floor over a gap.
-        # With nothing pushed every message counts, as it always has.
-        return m["ts"] not in pushed and (not pushed or is_deliverable(m))
+        # Without it every message counts, as it always has.
+        return m["ts"] not in pushed and (not socket_on or is_deliverable(m))
 
     more, pages = (hist.get("response_metadata") or {}).get("next_cursor"), 1
-    while (pushed and more and got and pages < CATCHUP_PAGES and float(got[-1]["ts"]) > float(start)
+    while (socket_on and more and got and pages < CATCHUP_PAGES and float(got[-1]["ts"]) > float(start)
            and sum(map(owes, got)) <= CATCHUP_LINES):
         hist = api("conversations.history", channel=channel_id, limit=CATCHUP_LINES + 1, cursor=more)
         got += sorted(hist.get("messages", []), key=lambda m: -float(m["ts"]))
@@ -1024,7 +1030,7 @@ def _catch_up(channel_id: str, channel_name: str | None, state: dict, start: str
     newest, beyond = got[:cut], got[cut:]
     kept = [m for m in newest if float(m["ts"]) >= float(start)]
     # Pages left unread above the cursor once CATCHUP_PAGES ran out: a skip, said.
-    unseen = bool(pushed and more and got) and cut == len(got) and float(got[-1]["ts"]) > float(start)
+    unseen = bool(socket_on and more and got) and cut == len(got) and float(got[-1]["ts"]) > float(start)
     edge, note = start, []
     if kept and ((beyond and float(beyond[0]["ts"]) > float(start)) or unseen):
         edge = kept[-1]["ts"]
