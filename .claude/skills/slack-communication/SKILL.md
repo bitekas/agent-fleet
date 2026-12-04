@@ -155,10 +155,11 @@ Line formats:
 - channels (public and private alike): `SLACK #<channel-name> ... Name (UID): text`
 - DMs: `SLACK DM ... Name (UID): text`
 - from a bot, either kind: `... Name [bot] (UID): text`
-- a reaction on one of this bot's own messages, Socket Mode only:
+- a reaction, Socket Mode only:
   `SLACK #<channel-name> reaction :<name>: added by Name (UID) on [ts <message ts>]`
-  (`removed by` for a removal; `SLACK DM reaction ...` in a DM; `on reply in
-  thread <parent ts> [ts <message ts>]` when the watcher knows the thread)
+  (`removed by` for a removal from this bot's own message; `SLACK DM reaction
+  ...` in a DM; `on reply in thread <parent ts> [ts <message ts>]` when the
+  watcher knows the thread)
 
 **It runs as a supervised service that restarts it, and the session arms a
 FOLLOWER of its output under a persistent Monitor**; each line the follower
@@ -239,12 +240,13 @@ refreshes only when discovery SUCCEEDS. Verify the layer the claim is about.
   can type the same text into a message, and such a line looks exactly like a
   late one - when a message was posted is what its `[ts ...]` says.
 - **`reaction :<name>: added by Name (UID) on [ts <ts>]`** - a person or a bot
-  reacted to one of THIS bot's own messages; `removed by` when the reaction was
-  taken away. Only those: a reaction on the bot's post is someone answering it,
-  while every other reaction - each agent's claim `eyes` and hourglass sit on a
-  person's request - would wake every agent's session in the channel for
-  nothing. A reaction made by this bot prints nothing either. The `[ts ...]`
-  is the REACTED-TO message's, the bot's own, not a message the reactor sent.
+  reacted to a message, anyone's, in a conversation this watcher watches.
+  Every reaction added is delivered except this bot's own, so another agent's
+  claim `eyes` arrives too: it acknowledges a claim, and the claim file, not
+  the reaction, says who owns the request (`/chat-transport`, Claiming a
+  request). `removed by` - a reaction taken away - is delivered only from
+  this bot's own messages. The `[ts ...]` is the REACTED-TO message's, not a
+  message the reactor sent.
   `on reply in thread <parent ts> [ts <ts>]` names the thread when this
   watcher process saw that message's event; otherwise the line carries the
   ts alone, and `conversations.replies` with it returns the thread. The line
@@ -773,7 +775,7 @@ further polls or lines for it. (The case it covers: a DM that stays in
 WebSocket, and each message prints in about a second instead of on the next
 poll** - the same line the poll prints for it, byte for byte, so the follower,
 its filter, the claim and everything else that reads a line are unchanged.
-A reaction on one of this bot's own messages prints a line of its own. Without
+A reaction prints a line of its own. Without
 the key nothing below runs: the
 watcher polls exactly as it does without Socket Mode, and `watch.test.py`
 section 18 measures that against a recorded transcript of the plain poller.
@@ -866,16 +868,20 @@ that prints nothing, and the poll, which would have read the edited text,
 skips the message as delivered; and a message deleted within the interval has
 already been delivered.
 
-**Reactions are push only, and only on this bot's own messages.**
-`reaction_added` and `reaction_removed` print one line each (*What a line
-means*) when the reacted-to message is this bot's (`item_user`) and the
-reactor is not; a reaction on anyone else's message, one on a file, and one
-Slack re-sends (same event id) print nothing. No poll reads reactions, so **a
-reaction made while the socket is down or reconnecting is never delivered**,
-and a watcher without Socket Mode delivers none. **A reaction's thread is
-named only if this process saw the message's event** - the bot's own post,
-which it receives as an event and does not print; after a restart, or for an
-older message, the line carries the message's ts alone.
+**Reactions are push only.** Every `reaction_added` in a watched
+conversation prints one line (*What a line means*), by a person or a bot, on
+anyone's message, except a reaction this bot made: its own acknowledgements
+would echo back to it. A `reaction_removed` prints only when the reacted-to
+message is this bot's (`item_user`). A reaction on a file, and one Slack
+re-sends (same event id), print nothing. **The cost: every reaction added in a
+channel reaches the session of every agent in it** - each agent's claim `eyes`
+included - which is accepted because reactions are made seldom. No poll reads
+reactions, so **a reaction made while the socket is down or reconnecting is
+never delivered**, and a watcher without Socket Mode delivers none. **A
+reaction's thread is named only if this process saw the message's event** -
+any reply's, this bot's own included, which it receives as an event and does
+not print; after a restart, or for an older message, the line carries the
+message's ts alone.
 
 **The connection.** `apps.connections.open` (with the app-level token) returns
 the WebSocket URL. Every envelope is acknowledged the moment it is read, before
@@ -940,9 +946,9 @@ without Socket Mode, which therefore stays the ceiling to size against.
   history API can't list orphaned threads).
 - **Group DMs (MPIMs) are not delivered**, by the poll or by Socket Mode:
   discovery lists none, so their events print nothing.
-- **A reaction is delivered only over Socket Mode, and only on this bot's own
-  messages**; one made while the socket is down or reconnecting is never
-  delivered, and its thread is named only if this process saw the message
+- **A reaction is delivered only over Socket Mode**; one made while the socket
+  is down or reconnecting is never delivered, a removal only from this bot's own
+  message, and its thread is named only if this process saw the message
   (*Socket Mode*).
 - With Socket Mode, **the first message of a new conversation, and an event
   between its discovery and its first sight, arrive at poll speed**, and **an

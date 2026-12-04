@@ -99,8 +99,8 @@ transport skill states the reason for every clause of its own filter.
   one line per reaction it delivers too, starting `<line_prefix> <conversation
   label> reaction `, naming the reactor in the same form and the reacted-to
   message by its `[<id label> <message id>]`, with no `: text` part so nothing
-  takes it for a message (Slack's, which delivers only reactions on the agent's
-  own messages: `slack-communication`, What a line means). Nothing else
+  takes it for a message (Slack's, which delivers every reaction added except
+  the agent's own: `slack-communication`, What a line means). Nothing else
   ever goes to stdout: a follower delivers every stdout line to the session.
 - **stderr**: diagnostics, prefixed `WATCH-GUARD`, `WATCH-INFO` or
   `WATCH-ERROR`.

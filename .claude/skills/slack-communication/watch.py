@@ -1705,8 +1705,8 @@ class SocketMode:
         # The process's FIRST connection says "connected", even after a failed
         # start: there was no "up" for it to be back from.
         if self.hellos == 1:
-            self._line(f"WATCH-INFO socket connected - Socket Mode delivers messages, and reactions "
-                       f"on this bot's messages, as they arrive; the history poll runs every "
+            self._line(f"WATCH-INFO socket connected - Socket Mode delivers messages and reactions "
+                       f"as they arrive; the history poll runs every "
                        f"{SOCKET_POLL_EVERY * POLL_SECS:g}s as the safety net")
             self._back_said = self._down_since is not None
         elif self._down_since is not None and not self._back_said:
@@ -1805,10 +1805,10 @@ def start_socket_mode() -> tuple:
 # --- Socket Mode: delivery ---------------------------------------------------
 # Process-scoped memories, each bounded at MEMORY_ITEMS, oldest out first.
 MEMORY_ITEMS = 5000
-# (conversation, ts) -> thread parent ts, for every thread reply of THIS bot's
-# that an event showed this process: a reaction line is printed only for a
-# reaction on one of the bot's own messages (`deliver_reaction`), and a reaction
-# event names only its message's ts, so this is how the line can name the thread.
+# (conversation, ts) -> thread parent ts, for every thread reply an event showed
+# this process, whoever wrote it - this bot's own included, though they print
+# nothing: a reaction event names only its message's ts, so this is how its
+# line can name the thread (`deliver_reaction`).
 _THREAD_OF: dict = {}
 # Subtypes an EVENT carries where conversations.history lists the same message
 # with none: an upload (a file, a voice clip) is `file_share` in the event and a
@@ -1855,7 +1855,7 @@ def deliver_message_event(event: dict, channels: dict, dms: dict, retired: set,
     if not cid or not ts:
         return
     parent = event.get("thread_ts")
-    if parent and parent != ts and event.get("user") == BOT_USER:
+    if parent and parent != ts:
         _remember(_THREAD_OF, (cid, ts), parent)
     if not _watched(cid, channels, dms, retired) or not is_deliverable(event):
         return
@@ -1906,8 +1906,8 @@ def _is_bot(uid: str) -> bool:
 
 def deliver_reaction(event: dict, event_id: str | None, channels: dict, dms: dict,
                      retired: set) -> None:
-    """Print ONE line for a reaction added to or removed from one of THIS bot's
-    own messages:
+    """Print ONE line for a reaction added to any message in a watched
+    conversation, and for one removed from THIS bot's own messages:
 
         SLACK <#name|DM> reaction :<name>: <added|removed> by <sender> on [ts <message ts>]
         SLACK <#name|DM> reaction :<name>: <added|removed> by <sender> on reply in thread <parent ts> [ts <message ts>]
@@ -1916,16 +1916,18 @@ def deliver_reaction(event: dict, event_id: str | None, channels: dict, dms: dic
     reacted-to message's. The thread is named when this process saw that
     message's event (`_THREAD_OF`). Push only: no poll reads a reaction, so one
     made while the socket is down is never delivered.
-    ⚠️ ONLY ON THE BOT'S OWN MESSAGE (`item_user`), and never the bot's own
-    reaction. A reaction on the bot's post is someone answering it - the one an
-    agent acts on. Every other reaction is noise to it: each agent's claim
-    `eyes` and hourglass sit on a person's request, and delivered, every claim
-    in a shared channel would wake every other agent's session. A reaction on a
-    file, or in a conversation the poll does not watch, prints nothing either."""
+    ⚠️ EVERY REACTION ADDED, by a person or a bot, on anyone's message - a
+    reaction is a layer of the conversation, made seldom enough that the
+    sessions it wakes are worth it - except this bot's OWN, which would echo its
+    acknowledgements back to it. A bot's carries `[bot]` (`_is_bot`). A
+    REMOVED reaction prints only on this bot's own message (`item_user`). A
+    reaction on a file, or in a conversation the poll does not watch, prints
+    nothing."""
     item = event.get("item") or {}
     cid, ts, uid, name = item.get("channel"), item.get("ts"), event.get("user"), event.get("reaction")
-    if item.get("type") != "message" or not (cid and ts and uid and name) or uid == BOT_USER \
-            or event.get("item_user") != BOT_USER:
+    if item.get("type") != "message" or not (cid and ts and uid and name) or uid == BOT_USER:
+        return
+    if event["type"] == "reaction_removed" and event.get("item_user") != BOT_USER:
         return
     if not _watched(cid, channels, dms, retired) or (event_id and event_id in _REACTIONS_SEEN):
         return

@@ -6206,17 +6206,19 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
                            "text": "control"}], _gs)
     check("19g. NEGATIVE CONTROL: a plain message on the same state is delivered", len(_gc) == 1, f"{_gc}")
 
-    # 19h. REACTIONS ON THIS BOT'S OWN MESSAGES: ONE LINE EACH, PUSH ONLY. Added
-    #      and removed, in a channel and a DM, by a person and by another bot
-    #      (its marker from users.info, asked once per user); the thread named
-    #      when this process saw the message's event - the bot's own reply, which
-    #      printed nothing. Nothing for: a reaction on SOMEONE ELSE's message
-    #      (`item_user` not this bot - every agent's claim `eyes` sits on a
-    #      person's request, and it would wake every other session), this bot's
-    #      own reaction, a reaction on a file, a re-sent reaction (same event_id).
-    #      ⚠️ The someone-else case is the NEGATIVE CONTROL for the item_user
-    #      rule: the same reaction, by the same person, on the same ts, with only
-    #      `item_user` changed, and it must be the one that prints nothing.
+    # 19h. REACTIONS: EVERY ONE ADDED, BY ANYONE, EXCEPT THIS AGENT'S OWN - ONE
+    #      LINE EACH, PUSH ONLY. Added by a person on this bot's message and on
+    #      another person's; added by another bot (its [bot] marker from
+    #      users.info, asked once per user), on this bot's reply and on a
+    #      person's reply, each naming its thread because this process saw the
+    #      reply's event; in a DM. A REMOVAL prints only from this bot's own
+    #      message. Nothing for: this agent's own reaction, on its own message or
+    #      anyone's; a removal from someone else's message; a reaction on a
+    #      file; a re-sent reaction (same event_id).
+    #      ⚠️ Each rule has its pair here, differing in the one field the rule
+    #      reads: the same person's reaction on this bot's message and on
+    #      another's (`item_user`), the agent's and another bot's (`user`), a
+    #      removal and an addition on the same message (`type`).
     _users = []
 
     def _users_api(method, **p):
@@ -6230,36 +6232,48 @@ with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
                           "item_user": owner or _BOT,
                           "item": {"type": "message", "channel": cid, "ts": ts}, "event_ts": _smts(30)}, eid)
 
-    _OWN = _smts(20)
+    _OWN, _GR, _S2, _S3 = _smts(20), _smts(21), _smts(2), _smts(3)
     # Fresh process memories: the cases above delivered replies whose threads
     # this process now remembers, as a real one would.
     with _patched(api=_users_api, _THREAD_OF={}, _REACTIONS_SEEN={}, _IS_BOT={}):
-        _h, _h_err = _sm_deliver([
+        _h_all, _h_err = _sm_deliver([
             {"type": "message", "channel": "C1", "user": _BOT, "bot_id": "B0SELF", "ts": _OWN,
              "thread_ts": _P, "text": "the bot's own reply"},
-            _react("reaction_added", "U0ADA", "C1", _smts(2), "Ev1"),
-            _react("reaction_removed", "U0ADA", "C1", _smts(2), "Ev2"),
+            {"type": "message", "channel": "C1", "user": "U0GRACE", "ts": _GR, "thread_ts": _P,
+             "text": "a person's reply"},
+            _react("reaction_added", "U0ADA", "C1", _S2, "Ev1"),
+            _react("reaction_removed", "U0ADA", "C1", _S2, "Ev2"),
             _react("reaction_added", "U0HOP", "C1", _OWN, "Ev3"),
-            _react("reaction_added", "U0HOP", "D1", _smts(2), "Ev4"),
-            _react("reaction_added", _BOT, "C1", _smts(2), "Ev5"),
-            _react("reaction_added", "U0ADA", "C1", _smts(2), "Ev1"),
+            _react("reaction_added", "U0HOP", "D1", _S2, "Ev4"),
+            _react("reaction_added", _BOT, "C1", _S2, "Ev5"),
+            _react("reaction_added", "U0ADA", "C1", _S2, "Ev1"),
             ("event", {"type": "reaction_added", "user": "U0ADA", "reaction": "eyes", "item_user": _BOT,
                        "item": {"type": "file", "file": "F0EXAMPLE"}, "event_ts": _smts(31)}, "Ev6"),
-            _react("reaction_added", "U0ADA", "C1", _smts(2), "Ev9", owner="U0GRACE"),
+            _react("reaction_added", "U0ADA", "C1", _S3, "Ev9", owner="U0GRACE"),
+            _react("reaction_added", _BOT, "C1", _S3, "Ev10", owner="U0GRACE"),
+            _react("reaction_removed", "U0ADA", "C1", _S3, "Ev11", owner="U0GRACE"),
+            _react("reaction_added", "U0HOP", "C1", _GR, "Ev12", owner="U0GRACE"),
         ], {"C1": _sm_state()})
-    check("19h. a reaction added and removed, by a person, on this bot's top-level message",
-          _h[:2] == [f"SLACK #general reaction :white_check_mark: added by Ada (U0ADA) on [ts {_smts(2)}]",
-                     f"SLACK #general reaction :white_check_mark: removed by Ada (U0ADA) on [ts {_smts(2)}]"],
-          f"lines={_h}")
-    check("19h. another bot's reaction carries [bot], and names the thread of a reply this process saw",
-          _h[2:3] == [f"SLACK #general reaction :white_check_mark: added by Hopper [bot] (U0HOP) on "
-                      f"reply in thread {_P} [ts {_OWN}]"], f"lines={_h}")
+    _h = [ln for ln in _h_all if " reaction :" in ln]
+    _rl = "SLACK #general reaction :white_check_mark:"
+    check("19h. a person's reaction on this bot's message: added and removed, one line each",
+          f"{_rl} added by Ada (U0ADA) on [ts {_S2}]" in _h
+          and f"{_rl} removed by Ada (U0ADA) on [ts {_S2}]" in _h, f"lines={_h}")
+    check("19h. a person's reaction ADDED on another person's message prints",
+          f"{_rl} added by Ada (U0ADA) on [ts {_S3}]" in _h, f"lines={_h}")
+    check("19h. a bot's reaction prints, marked [bot], naming the thread of the bot's reply and of a "
+          "person's reply this process saw",
+          f"{_rl} added by Hopper [bot] (U0HOP) on reply in thread {_P} [ts {_OWN}]" in _h
+          and f"{_rl} added by Hopper [bot] (U0HOP) on reply in thread {_P} [ts {_GR}]" in _h, f"lines={_h}")
     check("19h. a reaction in a DM reads `SLACK DM reaction ...`",
-          _h[3:4] == [f"SLACK DM reaction :white_check_mark: added by Hopper [bot] (U0HOP) on [ts {_smts(2)}]"],
+          f"SLACK DM reaction :white_check_mark: added by Hopper [bot] (U0HOP) on [ts {_S2}]" in _h,
           f"lines={_h}")
-    check("19h. a reaction on someone else's message, this bot's own reaction, a re-sent one and one "
-          "on a file print nothing; users.info is asked once per user",
-          len(_h) == 4 and not _h_err and sorted(_users) == ["U0ADA", "U0HOP"],
+    check("19h. this agent's own reaction prints nothing, on its own message or another's",
+          not any(_BOT in ln for ln in _h), f"lines={_h}")
+    check("19h. a reaction REMOVED from another person's message prints nothing",
+          f"{_rl} removed by Ada (U0ADA) on [ts {_S3}]" not in _h, f"lines={_h}")
+    check("19h. six lines in all: the re-sent one and the one on a file print nothing; users.info is "
+          "asked once per user", len(_h) == 6 and not _h_err and sorted(_users) == ["U0ADA", "U0HOP"],
           f"lines={_h} err={_h_err} users.info={_users}")
     check("19h. every reaction line starts `SLACK `, so the follower's default filter passes it",
           all(ln.startswith("SLACK ") for ln in _h) and _h, f"lines={_h}")
