@@ -53,6 +53,7 @@ import { tmpdir } from 'node:os';
 import net from 'node:net';
 import { PROFILE_IN_USE, configPathFrom, expandHome, resolveProfile, profileInUse, profileNameRefusal } from './profile.mjs';
 import { APP_START, DISPLAY_FILE, stopShare, wipeAllButRecord, writeJson600 } from './share.mjs';
+import { humanClick } from './cursor.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL = dirname(HERE);
@@ -339,6 +340,8 @@ const darwin = process.platform === 'darwin';
 if (appWindow) writeJson600(join(runDir, DISPLAY_FILE), { display: darwin ? null : process.env.DISPLAY || null, xauthority: darwin ? null : process.env.XAUTHORITY || null, app_window: true, pid: process.pid, parent: process.ppid });
 let shotN = 0;
 
+// Where each page's pointer was left, so the next click's path starts from it.
+const pointer = new WeakMap();
 const pg = i => { const p = ctx.pages()[i ?? 0]; if (!p || p.isClosed()) throw new Error(`no open page at index ${i ?? 0}`); return p; };
 const shortUrl = p => p.url().replace(/([?&#].*)$/, m => (m.length > 80 ? m.slice(0, 80) + '…' : m));
 
@@ -390,7 +393,15 @@ async function handle(cmd) {
       loc = loc.first();
       await loc.waitFor({ state: 'visible', timeout: cmd.timeout ?? 10000 });
       const popupP = ctx.waitForEvent('page', { timeout: cmd.settle ?? 3000 }).catch(() => null);
-      await loc.click();
+      // Never loc.click(): it jumps the pointer onto the button and presses at once,
+      // and the claude.ai login page refuses a sign-in started that way ("We
+      // couldn't verify your browser"). Move along a path first (cursor.mjs).
+      await loc.scrollIntoViewIfNeeded();
+      const box = await loc.boundingBox();
+      if (!box) throw new Error('click target has no box on the page');
+      const vp = p.viewportSize() || { width: 1280, height: 800 };
+      const from = pointer.get(p) || { x: vp.width * (0.2 + 0.6 * Math.random()), y: vp.height * (0.6 + 0.3 * Math.random()) };
+      pointer.set(p, await humanClick(p, box, from));
       const popup = await popupP;
       await p.waitForTimeout(cmd.settle ?? 3000).catch(() => {});
       return { clicked: true, newPage: !!popup, pagesBefore: before, pagesAfter: ctx.pages().length, url: p.isClosed() ? 'closed' : p.url() };

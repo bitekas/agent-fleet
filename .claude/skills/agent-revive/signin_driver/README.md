@@ -76,6 +76,13 @@ node signin.mjs profiles-check [--profile <username>] [--config P] [--pool-file 
 - **`inspect`** is the one you live in: the page's visible text plus every visible
   interactive element with its role, label, text and disabled state. It is what lets
   an agent act on a screen nobody has seen before.
+- **`click` moves the pointer to the target first** (`cursor.mjs`): a curved path of
+  small, unevenly timed steps from where the last click left it, to a point inside the
+  element, then a held press. The claude.ai login page answers a click with no pointer
+  movement before it - what `locator.click()` does - with "We couldn't verify your
+  browser", on the button that starts the sign-in. It judges how the button was
+  pressed, not the browser. The same page, after that message, still offers
+  "Continue with Google": a person on the share presses it, and the sign-in goes on.
 - **`pages`** matters more than it looks. Google moves the sign-in into a **popup**,
   so from the "Continue with Google" click onward the page to act on is index 1, not
   0. Re-read `pages` after any click that could open or close a window.
@@ -242,7 +249,13 @@ node log.test.mjs
 node liveness.test.mjs
 node profiles.test.mjs
 node share.test.mjs
+node cursor.test.mjs
 ```
+
+`cursor.test.mjs` runs offline, with no browser and no `node_modules`. It pins the
+path `click` moves along - many small steps, curved, ending exactly on a point inside
+the target - and that every move comes before the press; its control is a one-jump
+click, which each path check must catch.
 
 `liveness.test.mjs` runs offline, with no browser and no `node_modules`. It pins what
 `start` does with a `driver.sock` it finds: a listener that replies, even with an
