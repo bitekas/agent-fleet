@@ -22,20 +22,21 @@ sends that command therefore has to be alive **after** the turn ends, and ending
 signals the turn's children, so it cannot be one of them either.
 
 `compact.py` spawns that sender: a process double-forked into its own session and
-process group, with its stdio closed and SIGHUP ignored, which waits a few seconds for
-the turn to finish and then types the message into the agent's own tmux pane and presses
-Enter. The same process then waits a further `--wake-delay` and types a second line, the
-wake line, with its own Enter. The parent prints the sender's pid and exits immediately,
-so the agent's turn is free to end, which is exactly what the sender is waiting for.
+process group, with its stdio closed and SIGHUP ignored, which waits until the session
+is idle with an empty input line, types the message into the agent's own tmux pane,
+presses Enter and reads the pane back to confirm the line was taken. The same process
+then waits for the compaction to finish and types a second line, the wake line, the
+same way. The parent prints the sender's pid and exits immediately, so the agent's turn
+is free to end, which is exactly what the sender is waiting for.
 
 **The wake line is what makes "the first turn after the compaction" real.** A
 compaction's output is a local command record, not a user turn: when it finishes, the
-session sits idle at its prompt and no turn runs. Nothing else wakes it: after the
-compaction the session's watchers and monitors are stopped (section 5), so no inbound line
-arrives to start a turn. Without the wake line the session stays idle, with its watchers
-down, until something outside it types into the pane. The wake
-line is ordinary text, so it is submitted as a user message and starts an ordinary turn,
-and that turn is where the post-compaction duties run.
+session sits idle at its prompt and no turn runs. Whether anything else wakes it
+depends on the Claude Code build: on some the compaction stops the session's monitors,
+so no inbound line arrives to start a turn, and on others they keep running and the
+next inbound line starts one with the post-compaction duties undone (section 5). The
+wake line is ordinary text, so it is submitted as a user message and starts an ordinary
+turn, and that turn is where the post-compaction duties run.
 
 **It escapes the process tree and deliberately not the cgroup.** Where an agent session
 runs as a service that kills by control group, a service restart takes down everything
@@ -95,9 +96,9 @@ because it is trusted.
 ## 3. Running it
 
 ```
-"${CLAUDE_SKILL_DIR}/compact.py"               # /compact in 3 s, then the wake line 120 s later
+"${CLAUDE_SKILL_DIR}/compact.py"               # /compact once idle, then the wake line once compacted
 "${CLAUDE_SKILL_DIR}/compact.py" --no-wake     # /compact only, nothing wakes the session
-"${CLAUDE_SKILL_DIR}/compact.py" --dry-run     # print the resolved target and both sends, spawn nothing
+"${CLAUDE_SKILL_DIR}/compact.py" --dry-run     # print the resolved target, both sends and the log, spawn nothing
 "${CLAUDE_SKILL_DIR}/compact.py" --wake-message "<the install's wake text>"
 ```
 
@@ -105,42 +106,77 @@ because it is trusted.
 install context** (`fleet where self-compact CONTEXT.md` prints its path), and is passed
 with `--wake-message`. Without it the generic default below is typed.
 
-The sender makes two sends, in order, from one process:
+The sender makes two sends, in order, from one process, and **types nothing blind**:
 
-1. `--delay` seconds after the spawn, the message, then Enter.
-2. `--wake-delay` seconds after that, the wake line, then Enter.
+1. The message. At least `--delay` seconds after the spawn, it waits until the session
+   is READY - the prompt box is on the pane, no turn is running (no `esc to interrupt`
+   beside the box), no dialog is up, and the input line is empty - on two reads in a
+   row, a second apart. Then it types the text, confirms the text is in the input line,
+   presses Enter, and reads the pane again.
+2. The wake line. It waits until the session is ready again AND either the pane
+   carries a new `Compacted` line (the compaction finished) or `--wake-delay` seconds
+   have passed since the message, whichever comes first, then sends it the same way.
 
-Each send is two `send-keys` calls, the literal text (`-l --`) and a separate Enter (section 4).
-The second wait is measured from the first send, so it is the time the compaction has to
-finish before the wake line arrives.
+**Every Enter is verified.** After it, the input line must be empty within a few
+seconds (the line was submitted, or queued behind a turn). If the text is still there,
+the sender waits for the session to be idle and presses Enter again, up to three
+Enters per send; when the input ends in an empty row (an Enter that became a newline,
+section 4), it presses BSpace first so the line submits as typed. It presses Enter only
+into an idle session, never into a running turn. The session ending after the Enter
+counts as delivered: that is what `/exit` does.
+
+**A send it cannot confirm fails loudly and types nothing more.** That is: the session
+never ready within `--ready-timeout` (default 1800 s per send), the typed text not
+showing in the input line, three Enters that did not take, a dialog on the pane after
+the Enter, or the input line holding text that is not this send. The sender is
+detached, so its exit status reaches nobody; its outcome is in the **sender log**, one
+timestamped line per event, and every run ends there with `OK` or `FAILED send <n>
+(<name>): <why>`. A failure is also shown on the pane with `tmux display-message`, which
+a person attached to it sees. The log is `--log`, by default
+`$XDG_STATE_HOME/self-compact/<tmux session>.log` (`~/.local/state` when that is unset);
+the spawn prints its path, and the dry run prints it too. **On the first turn after a
+compaction, or on any turn where a compaction was expected and no wake line came, read
+the log's last line.** `FAILED` means nothing more was typed: read the pane, clear the
+cause, and run the sender again.
+
+The pane is read the way `/agent-health` step 2 reads an agent's input line, and for
+the reasons measured there: `capture-pane -p -e`; the line is the `U+276F` row directly
+under the prompt box's top border (a run of `U+2500` at column 0), never the last
+`U+276F` on the screen, which may be the agents panel's cursor; text drawn dim (the
+placeholder an empty box shows) is not typed text, to the end of the line when the dim
+span is unterminated; NBSP reads as a space.
 
 Options: `--message` (default `/compact`), `--delay` seconds (default 3),
 `--wake-message` (default `Compaction done. First: re-arm the monitors your charter
 names. Then re-read your charter and the agent rules, pick up what you were holding, and
 stand by.` - `compact.test.py` compares this quotation with the script's default),
-`--wake-delay` seconds (default 120), `--no-wake`, `--socket`, `--tmpdir`, `--target`,
-`--dry-run`.
-Exit 0 means the sender is spawned: it prints the sender's pid and, unless `--no-wake`,
-a second line saying when the wake line will be typed. Exit 2 is a
+`--wake-delay` seconds (default 120: the latest the wake line waits after the message
+when no new `Compacted` line appears), `--no-wake`, `--ready-timeout` seconds (default
+1800), `--log`, `--socket`, `--tmpdir`, `--target`, `--dry-run`.
+Exit 0 means the sender is spawned: it prints the sender's pid, unless `--no-wake` a
+second line saying when the wake line will be typed, and a last line naming the log. Exit 2 is a
 refusal with one line saying why, and it refuses rather than guesses whenever the target
 is ambiguous, unreachable, not the caller's own session, the message or the wake line is
-empty or carries a newline, or either delay is negative. With `--no-wake` the wake
+empty or carries a newline, either delay is negative, `--ready-timeout` is not
+positive, or the log cannot be written. With `--no-wake` the wake
 options are not read. An empty `--wake-message` is a refusal rather than a quiet
 `--no-wake`: an unset variable expanding to nothing would otherwise drop the one turn
 that re-arms the session, with nothing printed.
 
 **A second caller.** `/soft-restart` step 6 runs this sender as `--message /exit
 --no-wake`, after the same with `--dry-run`, so a change to those options or to what
-the dry run prints is a change to that skill too.
+the dry run prints is a change to that skill too. Its `/exit` is verified like any
+send: the session ending is the delivery, and an exit dialog that takes the Enter ends
+the run `FAILED` with no further key pressed.
 
-**Then end the turn.** The delay is the margin for that, so a turn that runs on for
-another minute after the spawn defeats it. Spawn the sender as the last thing the turn
-does.
+**Then end the turn.** The sender waits for the session to go idle, so a turn that runs
+on after the spawn only delays the send; spawning the sender as the last thing the turn
+does keeps that delay to the `--delay` floor.
 
 **After the compaction, the first-turn duties run on the turn the wake line starts.**
-The compaction ends the session's Monitors - the daemon followers among them; the daemon
-services themselves keep running and their lines wait in the logs - so that turn is what
-re-arms them, and the wake line says so first. A compacted context is not the context
+Where the compaction ends the session's Monitors - the daemon followers among them; the
+daemon services themselves keep running and their lines wait in the logs - that turn is
+what re-arms them, and the wake line says so first. A compacted context is not the context
 that read the charter, so on that turn the charter and the standing agent rules are read
 again from their files rather than from what survived the summary. With `--no-wake`
 there is no such turn until something else types into the pane, so use it only when
@@ -161,14 +197,29 @@ something else will.
 - **A socket path is a unix socket path, capped near 108 bytes.** A `--socket` under a
   deep scratch directory fails with `File name too long`, which reads as a missing server
   rather than as a path problem.
-- **A wake line that arrives before the compaction finishes has not been measured.** The
-  120 s default is sized so that it does not; a session with a context large enough to
-  take longer is given a larger `--wake-delay`.
-- **Text already sitting in the input box is prepended to the message.** The sender
-  types; it does not clear the line first, deliberately, because clearing it would throw
-  away whatever a person or another tool had half-written there. The result of the
-  collision is visible and harmless - the concatenated line is submitted and is not a
-  command - so the recovery is to look at the pane and send again.
+- **An Enter can land as a newline instead of a submit.** Measured on Claude Code
+  2.1.337 (section 5): an Enter that arrived as a turn ended left the text in the input
+  line with a newline after it. Nothing submits it afterwards: it sits there across every
+  later turn, and whatever is typed next is appended behind it and submitted with it as
+  one plain message, so a `/compact` typed then is text, not a command. That is why
+  every Enter is read back, and why an input that ends in an empty row gets a BSpace
+  before the next Enter.
+- **An Enter pressed during a running turn is not a delivery.** On Claude Code 2.1.337
+  it queues the line, which runs when the turn ends (section 5); the 2.1.339 binary
+  carries the hint `enter to interrupt and send`, which would cut the agent's turn short
+  instead. The sender therefore presses Enter only into an idle session, whatever the
+  build does with the other case.
+- **Text already in the input line stops the send.** The sender does not type into it
+  and does not clear it, because clearing would throw away whatever a person or another
+  tool had half-written there. It waits, within `--ready-timeout`, for the line to empty,
+  and fails the run when it does not. The recovery is to read the pane, clear the cause,
+  and send again.
+- **A wake line typed while the compaction is still running has not been measured.**
+  The wake line waits for a new `Compacted` line on the pane; when none appears it falls
+  back to `--wake-delay` after the message, still only into a ready session. Whether a
+  running compaction draws `esc to interrupt` has not been measured, so a session whose
+  compaction outlasts 120 s and draws no `Compacted` line is given a larger
+  `--wake-delay`.
 - **This skill must never be named after the command it types.** A project skill
   whose name equals a built-in slash command SHADOWS the built-in: typing `/compact` at
   the prompt then loads the skill's own `SKILL.md` as a skill invocation instead of
@@ -176,17 +227,29 @@ something else will.
   nothing is compacted. Every visible sign is of success, which is why the name is the
   fix rather than a note. That is what `self-compact` is for, and renaming it to the
   command's own name breaks it silently.
-- **Never test with a real `/compact`.** Use `--message ping` against a throwaway tmux
-  server (`tmux -S <short path> new-session -d -s probe 'cat > <file>'`), where the file
-  shows both the text and the Enter that followed it. Testing against a live session
-  costs that session its context, which is the one failure this skill cannot undo.
+- **Never test with a real `/compact`.** Testing against a live session costs that
+  session its context, which is the one failure this skill cannot undo. A bare `cat`
+  pane is no target either: it draws no prompt box, so the sender never finds it ready
+  and fails the run having typed nothing. `compact_live.test.py` (section 6) is the
+  probe: a throwaway tmux server whose pane draws the prompt box and records what is
+  submitted, driven by the real `compact.py` with `--message ping`.
 
 ## 5. Measured
 
-- **2026-10-03**, tmux 3.6: `compact.py --message ping --delay 1 --wake-delay 3` against a
-  throwaway server (`tmux -S /tmp/cfu-s new-session -d -s probe 'cat > <file>'`) leaves
-  the file holding `ping` and the default wake line, each ending in the newline its own
-  Enter submits, 4 s after the spawn.
+- **2026-12-10**, tmux 3.6: `compact_live.test.py` - the real sender against a pane
+  drawing the prompt box - submits `ping` and then the wake line into an idle box, sends
+  no byte while the box shows `esc to interrupt` and both lines once it clears, and,
+  when the pane turns the first Enter into a newline, submits `ping` exactly as typed
+  after a BSpace and a second Enter. Each run ends `OK` in the sender log.
+- **2026-12-10**, Claude Code 2.1.337, read from an agent's transcript: a `/compact`
+  typed while the turn that spawned the sender was still running was queued
+  (`queue-operation enqueue /compact`) and ran when that turn ended. The session's
+  monitors kept running through the compaction: a follower event started a turn 40 s
+  after it. The wake line, typed blind 120 s after the message, arrived within a tenth
+  of a second of the end of that turn; its Enter did not submit it and left it in the
+  input line with a newline after it. It sat there unsubmitted for 2 h 17 min while
+  later turns ran, and the next `/compact`, typed behind it, was submitted as the plain
+  message `<wake line>` + newline + `/compact`, which compacted nothing.
 - **2026-10-01**, Claude Code 2.1.286: `/compact` typed by the sender compacts the
   session and starts no turn; without a wake line the session stays idle, its monitors
   stopped, until something types into the pane.
@@ -221,12 +284,24 @@ python3 "${CLAUDE_SKILL_DIR}/compact.test.py"
 ```
 
 Offline, no tmux server needed: target resolution from `$TMUX`, from `$TMUX_TMPDIR` and
-from the overrides, every refusal (the wake line's included), the exact argv and step
-list the sender will run (both sends, their order and their waits, with and without
-`--no-wake`), the dry run, and the double fork exercised against a python one-liner
-rather than tmux, timing the wait before the wake step. The file's header names the
-two controls that hold it up and what each one costs if it is removed. Read that before
-editing it.
+from the overrides, every refusal (the wake line's and the log's included), the exact
+argv and the plan the sender gets (both sends, their order and their waits, with and
+without `--no-wake`), the dry run, the pane reading (the input line under the border,
+the dim placeholder, the running-turn marker, a dialog), the sender against a simulated
+session on a fake clock (a turn running at the send time, the Enter that became a
+newline, an Enter that never takes, a session never idle, text already in the input
+line, the wake line waiting for idle and falling back to `--wake-delay`, `/exit` ending
+the session, an exit dialog), and the double fork exercised against a python callable
+rather than tmux. The file's header names the three controls that hold it up and what
+each one costs if it is removed. Read that before editing it.
+
+```
+python3 "${CLAUDE_SKILL_DIR}/compact_live.test.py"
+```
+
+The real sender against a throwaway tmux server, about ten seconds: the cases of the
+first 2026-12-10 line in section 5. Exit 3 is NO VERDICT (no tmux, or a pane never drew
+its box).
 
 ## 7. What is NOT here
 

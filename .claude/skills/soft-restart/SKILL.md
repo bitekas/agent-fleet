@@ -332,10 +332,11 @@ The session reading this after the restart does these in order, each once:
 
 - **Step 0 reads `NONE` or `NO VERDICT`**: no restart. Report the line.
 - **The `/exit` did not take** - the session is still there at its next turn and
-  step 0 still reads `PENDING`. Text already in the input box is prepended to the
-  typed `/exit` (`/self-compact` section 4), and a dialog on screen takes the
-  keys. Re-arm your followers first, since step 6 stopped them; then read the
-  pane, clear the cause, and send again. Do not post "back".
+  step 0 still reads `PENDING`. The sender types nothing into an input box that
+  already holds text, and a dialog on screen takes the keys; either way the last
+  line of its log reads `FAILED` and says why (`/self-compact` section 3 names
+  the log). Re-arm your followers first, since step 6 stopped them; then read the
+  log and the pane, clear the cause, and send again. Do not post "back".
 - **The exit dialog takes the `/exit`.** Claude Code asks before it exits a
   session with background work running: the pane reads `Background work is
   running`, lists what will stop (`1 monitor`), and offers `1. Exit and stop
