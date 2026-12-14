@@ -39,7 +39,7 @@ Placeholders used below:
 |---|---|
 | `<clone>` | the clone of the fleet this file was read from, here: `~/agent-fleet` |
 | `<admin-host>` | the SSH destination the target guide ends with, `<admin>@<address>`: `<admin>` is the login with `sudo`, the administrator; `localhost` is a target like any other |
-| `<agents-user>` | the dedicated user the agents run as, without sudo (step 3 question 9; `agents` unless the person names another) |
+| `<agents-user>` | the dedicated user the agents run as, created without sudo (step 3 question 9; `agents` unless the person names another) |
 | `<host>` | the agents user's SSH destination, `<agents-user>@<address>`, from step 4 on; every [target] step runs as it. With no administrator it is `<admin-host>` itself |
 | `<agents-root>` | on the target, the directory the agent homes sit in: `~/agents` of the agents user unless the person names another |
 | `<fleet>` | the target's fleet checkout: with an administrator `/opt/agent-fleet`, the administrator's and outside the agents root (step 4 makes it), else `<agents-root>/fleet` |
@@ -72,7 +72,12 @@ physical machine whenever the login has sudo; a login with no sudo at all is
 the one case with no administrator (step 2), where the agents run as that login
 in user units and the install reports them UNPROTECTED. On macOS the system
 units are LaunchDaemons with `UserName` the agents user, which is also the
-account that logs in automatically (`targets/macos.md` section 5).
+account that logs in automatically (`targets/macos.md` section 5). **Giving the
+agents user sudo is the person's choice alone** (`SETUP.md`, "Giving the agents
+user sudo"): this skill never proposes it, and takes it only when the request
+or the person asks for it and then says yes to that section's cost and its
+"when it is not" list, shown whole. Every other step stays as written; step 4
+says where the grant goes, and step 8's check takes `--agents-sudo`.
 
 **This file and every skill it hands off to are READ BY PATH from `<clone>`.**
 In a skill read that way, a skill named as `/adding-an-agent` is
@@ -128,7 +133,9 @@ password comes in by either way above, and the target guide's key install
 uses the same file.
 Claude asks ONCE before that step, saying what it will install and why, and
 never runs it silently. On macOS the one restart after it (step 4) is asked
-for the same way, unless the person restarts the Mac themselves.
+for the same way, unless the person restarts the Mac themselves, and so is the
+agents user's sudo grant, the one other root step, only where the person chose
+it ("Two users on the target").
 
 **The running session's own config directory is never linked** (`fleet link`;
 it is `$CLAUDE_CONFIG_DIR`, else `~/.claude`) unless the person asks for exactly
@@ -274,8 +281,11 @@ this order:
    the name of the user the agents run as, `agents` proposed. Say what it is
    for in one line - the agents run with every prompt off, and this user has
    no sudo, so they cannot become root or switch off their own watchdog - and
-   that step 4 creates it, with the person's key. A name that is already an
-   account is used as it is, unless step 4's check finds it has sudo. On macOS
+   that step 4 creates it, with the person's key. Never offer it sudo; a request
+   or answer that asks for it is the choice "Two users on the target" describes.
+   A name that is already an account is used as it is, unless step 4's check
+   finds it has sudo (an install that keeps a chosen grant takes its file out
+   for that run, and puts it back after). On macOS
    the agents user is also the account that logs in automatically, so it has a
    password, which the person chooses and which comes in as a secret (step 4),
    and the Mac needs FileVault off (`targets/macos.md` sections 4 and 5). Its
@@ -335,6 +345,16 @@ root), and adds the administrator to the agents user's group, so it reads the
 agents root (mode 750) at its next login. `--install` ends by checking again and exits by that
 check: step 5 starts only on its 0, and on `ssh -o BatchMode=yes <host> true`
 exiting 0 from here.
+
+**The agents user's sudo, only where the person chose it** ("Two users on the
+target"): after `--install` exits 0, never before - the bootstrap refuses an
+agents user that already has sudo - on the person's OK to this step on its
+own, the administrator runs the grant block of `SETUP.md`, "Giving the agents
+user sudo", [admin], with `<user>` written out and, where its `sudo` asks for a
+password, `sudo -S -p ""` fed the way step 4's was. It prints `parsed OK` for
+the new file and then for every sudoers file, or installs nothing and the
+person hears why. `ssh <host> 'sudo -n true'` exiting 0 is the proof the grant
+took.
 
 **On macOS** the agents user is a standard account and the automatic-login
 account, in place of lingering, and both need its password (question 9). It
@@ -549,18 +569,24 @@ Fix anything else and run it again. `fleet check-all <agent-name>` comes with
 an agent: `/adding-an-agent` runs it for each agent it adds.
 
 Then the privilege check, as the agents user - `--no-admin` when step 2 found
-no administrator, and an `--agent <agent-name>` for each agent step 7 linked:
+no administrator, `--agents-sudo` when the person chose to give the agents user
+sudo (step 4), and an `--agent <agent-name>` for each agent step 7 linked:
 
 ```bash
-ssh <host> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py [--no-admin] [--agent <agent-name>]...'
+ssh <host> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py [--no-admin | --agents-sudo] [--agent <agent-name>]...'
 ```
 
 It is read only and prints facts, never a secret; its header lists each check.
-Exit 0 is PROTECTED. Exit 1 is a FAIL line - the agents user can use sudo, or
-change or stop what supervises it, or anything in the fleet checkout - and the
-install does not go on until it is fixed. Exit 3 is NO VERDICT and names what it
-could not measure. Exit 4 is the no-administrator form's UNPROTECTED, which the
-closing summary states. On macOS it reads launchd instead of systemd: each
+Exit 0 is PROTECTED. Exit 1 is a FAIL line - the agents user can use sudo
+(without `--agents-sudo`), or change or stop what supervises it, or anything in
+the fleet checkout - and the install does not go on until it is fixed. A FAIL
+naming sudo is never answered by adding `--agents-sudo`: that flag records the
+person's choice, made before it, never a way past the check. Exit 3 is NO
+VERDICT and names what it could not measure. Exit 4 is the no-administrator
+form's UNPROTECTED, which the closing summary states. Exit 5 is SUDO ACCEPTED,
+the chosen sudo, which the closing summary states with its cost; under
+`--agents-sudo` an exit 2 that prints REFUSED means the grant did not take,
+and is fixed like a FAIL. On macOS it reads launchd instead of systemd: each
 agent's session and watchdog must be loaded in the system domain from a plist
 in `/Library/LaunchDaemons` the agents user cannot change, with `UserName` the
 agents user, and the watchdog's config, program and interpreter out of the
@@ -585,8 +611,9 @@ ssh <host> 'rm -rf <work>'
    interview, the charter, the home, the sign-in, the chat app, the units, the
    health check - and this skill restates none of them. Hand it `<host>` as its
    `<target>`, `<admin-host>` as its `<admin-target>` and the unit form
-   (`system` with an administrator, `user` without one), and the project's
-   remote. When the person accepts, follow it, then come back here.
+   (`system` with an administrator, `user` without one), whether the person
+   gave the agents user sudo (step 4), and the project's remote. When the
+   person accepts, follow it, then come back here.
 2. **With two or more accounts (question 8), offer doctor**: one more agent
    through `/adding-an-agent`, from the health-doctor persona template, and
    each account registered in the account pool as `/agent-revive`'s "Adding an
@@ -599,7 +626,8 @@ ssh <host> 'rm -rf <work>'
    reached - `<admin-host>` for the administrator and `<host>` for the agents
    user - its fleet checkout and tag, the units choice, the project commit, the
    knowledge store, each agent added, and the privilege check's verdict line
-   with any line of it that is not ok), every line that `ssh <host> 'cd
+   with any line of it that is not ok - a SUDO ACCEPTED with the cost
+   `SETUP.md`, "Giving the agents user sudo", lists), every line that `ssh <host> 'cd
    <agents-root>/<an agent>/<project-dir> && python3
    <fleet>/.claude/skills/agent-health/pool_pick.py --shares'` prints, repeated
    as it is - one "N agents share account X" per shared account, so a share is

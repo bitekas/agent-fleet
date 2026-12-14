@@ -161,7 +161,7 @@ quoting it, read those SKUs again or use the Google Cloud pricing calculator.
 agent creates `ubuntu` from the key in the instance metadata and gives it sudo
 with no password, so the bootstrap's stdin stays empty, and `ubuntu` is the
 administrator: the agents run as the separate agents user the bootstrap
-creates, without sudo (`../SKILL.md`, "Two users on the target"). **That user's
+creates with no sudo (`../SKILL.md`, "Two users on the target"). **That user's
 key never goes into the instance metadata.** The guest agent adds every user it
 provisions from metadata keys to its `google-sudoers` group, which is sudo with
 no password, and leaves alone the accounts it did not create

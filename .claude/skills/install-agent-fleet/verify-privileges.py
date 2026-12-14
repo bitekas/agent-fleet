@@ -4,7 +4,7 @@
 Usage, run AS the agents user on the target (install-agent-fleet step 8 and
 adding-an-agent section 5 step 10 run it over SSH as that user):
 
-    python3 verify-privileges.py [--no-admin] [--agent <agent-name>]... [--identities <file>]
+    python3 verify-privileges.py [--no-admin | --agents-sudo] [--agent <agent-name>]... [--identities <file>]
 
 The fleet's privilege split: a dedicated agents user WITHOUT sudo runs the
 agents, and an administrator installs, as system units the agents user cannot
@@ -69,9 +69,35 @@ every finding but the sudo ones prints UNPROTECTED instead of FAIL, because
 nothing on the machine can protect the units from their own user; a sudo
 finding still FAILs, since that form is only for a user with none.
 
+--agents-sudo is the form where the operator has deliberately given the agents
+user sudo (SETUP.md, "Giving the agents user sudo"). It changes the sudo rows
+of the table and nothing else:
+
+  host   `sudo -n true` succeeds                          ACCEPTED
+         `sudo -n -l` lists a command it may run          ACCEPTED
+         the user is in group sudo, admin or wheel        ACCEPTED
+         `sudo -n true` is refused and `sudo -n -l`
+         lists no NOPASSWD rule: no sudo an agent can
+         use unattended                                   REFUSED, exit 2
+  every other row                                         as the tables say
+
+Every other check keeps its FAIL. Each reads the user's own access - ownership,
+mode and the directory chain (fleetlib.paths.changeable), polkit's answer, the
+unit's User= - which a sudoers grant does not change, so on the fleet's layout
+with the grant added every one of them is ok, and a FAIL there is the layout
+itself broken: by the install, or by an agent that used its sudo to change it.
+Accepting those too would hide exactly that, and would leave a host that is not
+PROTECTED once the grant is taken back. An ok line there is true of the user
+WITHOUT sudo: an agent cannot change that path by accident, only on purpose.
+The output says so once, on a `==` line after the sudo rows, never per line,
+and the verdict is SUDO ACCEPTED, never PROTECTED. With --no-admin it is a
+usage error: that form is for a user with no sudo at all.
+
 Exit codes: 0 PROTECTED; 1 a FAIL
-line; 2 usage, or run as root; 3 NO VERDICT, nothing failed but a fact could not
-be measured (the line names it); 4 UNPROTECTED (--no-admin).
+line; 2 usage, run as root, or --agents-sudo where the user has no sudo an agent
+can use; 3 NO VERDICT, nothing failed but a fact could not be measured (the
+line names it); 4 UNPROTECTED (--no-admin); 5 SUDO ACCEPTED (--agents-sudo),
+nothing failed and nothing went unmeasured.
 
 LOAD-BEARING PROPERTIES - each one is here because removing it opens a hole:
 
@@ -162,6 +188,26 @@ LOAD-BEARING PROPERTIES - each one is here because removing it opens a hole:
 
   * A ROOT RUN IS REFUSED. Root may write every path and run sudo, so its
     findings say nothing about the agents user.
+
+  * --agents-sudo IS A CHOICE THE OPERATOR STATES AND A SUDO THE RUN MEASURES.
+    The flag is never inferred from the machine: a sudo finding in the default
+    form is that form doing its job. Its acceptance needs positive evidence,
+    `sudo -n true` succeeding or `sudo -n -l` listing a NOPASSWD rule; a
+    listing without one is not enough, because whether a sudo lists a
+    password-only rule without asking for the password is the implementation's
+    (C sudo's listpw; sudo-rs, Ubuntu 26.04's default, does not document it),
+    and a wrong guess here would accept a sudo no agent can use. A group
+    membership alone is a sudo that asks for a password, which nobody types for
+    an agent, and a sudoers drop-in that sudo skipped grants nothing; with
+    neither, the run is REFUSED, exit 2, and prints no verdict. A fallback to
+    the default form there would print PROTECTED under a flag that says the
+    opposite, and the operator would learn that the grant never took only when
+    an agent's sudo failed. The verdict is exit 5, never 0: a caller that reads
+    exit 0 as protected (`if verify-privileges.py ...; then`, an `&&` chain)
+    must not read a root-equivalent host that way. FAIL and NO VERDICT outrank
+    it, as they outrank PROTECTED. verify-privileges.test.py section 8 runs one
+    fake sudo through all three forms; its control is that fake's yes seen
+    reaching the script, without which a refusal proves nothing.
 
 What this does not claim: the watchdog runs AS the agents user, so that user
 can still signal its process (Restart=always, launchd's KeepAlive, brings it
@@ -328,29 +374,45 @@ def manager_path():
     return SYSTEMD_PATH, "systemd's fixed default, the manager's environment block naming none"
 
 
-def host_checks(user, guard, identities=None, launchd=False):
+def sudo_checks(user, sudo):
+    """The sudo rows, each finding printed as `sudo` (FAIL, or ACCEPTED under
+    --agents-sudo). Returns (whether an agent can use sudo unattended, why not):
+    `sudo -n true` succeeds or `sudo -n -l` lists a NOPASSWD rule (the module
+    docstring, --agents-sudo IS A CHOICE...)."""
+    usable, why = False, []
     r = run("sudo", "-n", "true")
     if r is None:
         say("ok", "sudo is not installed")
+        why.append("sudo is not installed")
     else:
         if r[0] == 0:
-            say("FAIL", f"sudo -n true succeeds for {user}: it runs anything as root with no password")
+            usable = True
+            say(sudo, f"sudo -n true succeeds for {user}: it runs anything as root with no password")
         else:
             say("ok", f"sudo -n true is refused for {user} (exit {r[0]})")
         r = run("sudo", "-n", "-l")
         if r[0] == 0 and "may run the following commands" in r[1]:
-            say("FAIL", f"sudo -n -l lists commands {user} may run as another user with no password")
+            # A listing is a sudo right; only a NOPASSWD rule in it is one an agent can use.
+            usable = usable or "NOPASSWD" in r[1]
+            say(sudo, f"sudo -n -l lists commands {user} may run as another user with no password")
         else:
             say("ok", f"sudo -n -l lists no command {user} may run with no password")
+        if not usable:
+            why.append("sudo -n true is refused and sudo -n -l lists no NOPASSWD rule")
     r = run("id", "-nG")
     groups = r[1].split() if r and r[0] == 0 else None
     if groups is None:
         say("NO VERDICT", f"id -nG did not name {user}'s groups")
     elif set(groups) & set(SUDO_GROUPS):
         bad = " ".join(g for g in groups if g in SUDO_GROUPS)
-        say("FAIL", f"{user} is in group {bad}, which the distribution's sudoers lets run anything as root")
+        say(sudo, f"{user} is in group {bad}, which the distribution's sudoers lets run anything as root")
+        why.append(f"group {bad} alone asks for a password, which nobody types for an agent")
     else:
         say("ok", f"{user} is in none of the groups {', '.join(SUDO_GROUPS)}")
+    return usable, "; ".join(why)
+
+
+def host_checks(user, guard, identities=None, launchd=False):
     if launchd:
         say("ok", "launchd: only root bootstraps, boots out, disables or edits a job of the system domain")
     for action in () if launchd else POLKIT_ACTIONS:
@@ -508,7 +570,11 @@ def launchd_agent_checks(agent, user, guard):
 
 def main():
     ap = argparse.ArgumentParser(description="Can the agents user escape its supervision? Read only.")
-    ap.add_argument("--no-admin", action="store_true", help="no separate administrator: user units, UNPROTECTED")
+    form = ap.add_mutually_exclusive_group()
+    form.add_argument("--no-admin", action="store_true", help="no separate administrator: user units, UNPROTECTED")
+    form.add_argument("--agents-sudo", action="store_true",
+                      help="the agents user has sudo by the operator's choice: its sudo ACCEPTED, "
+                           "verdict SUDO ACCEPTED (exit 5), REFUSED (exit 2) when it has none an agent can use")
     ap.add_argument("--agent", action="append", default=[], help="an agent whose units to check (repeatable)")
     ap.add_argument("--identities", help="the identities file the checkout owner's fleet upgrade trusts "
                                          "(default: <owner's home>/.config/agent-fleet/identities.json)")
@@ -522,13 +588,24 @@ def main():
     r = run("id", "-un")
     user = r[1].strip() if r and r[0] == 0 else str(os.geteuid())
     form = "no separate administrator (--no-admin)" if a.no_admin else "an administrator installs the system units"
+    if a.agents_sudo:
+        form += ", and the agents user has sudo by the operator's choice (--agents-sudo)"
     print(f"== verify-privileges: agents user {user}, {form}")
     guard = "UNPROTECTED" if a.no_admin else "FAIL"
     launchd = services.backend() == "launchd"
+    usable, why = sudo_checks(user, "ACCEPTED" if a.agents_sudo else "FAIL")
+    if a.agents_sudo:
+        if not usable:
+            print(f"REFUSED: --agents-sudo, but {user} has no sudo an agent can use ({why}), so there is "
+                  "nothing to accept: run it without --agents-sudo for the default form, or make the grant "
+                  "(SETUP.md, \"Giving the agents user sudo\")")
+            return 2
+        print(f"== with sudo, {user} can change, stop or read everything checked below: an ok line below is "
+              f"{user}'s access WITHOUT sudo, which keeps an agent from changing that by accident, never on purpose")
     host_checks(user, guard, a.identities, launchd)
     for agent in a.agent:
         (launchd_agent_checks if launchd else agent_checks)(agent, user, guard)
-    count = {s: sum(1 for st, _ in lines if st == s) for s in ("ok", "FAIL", "NO VERDICT", "UNPROTECTED")}
+    count = {s: sum(1 for st, _ in lines if st == s) for s in ("ok", "FAIL", "NO VERDICT", "UNPROTECTED", "ACCEPTED")}
     tally = ", ".join(f"{n} {s.lower()}" for s, n in count.items() if n)
     if count["FAIL"]:
         verdict, code = "FAIL", 1
@@ -536,6 +613,10 @@ def main():
         verdict, code = "NO VERDICT", 3
     elif count["UNPROTECTED"]:
         verdict, code = "UNPROTECTED", 4
+    elif a.agents_sudo:
+        print(f"== SUDO ACCEPTED: {user} has sudo by the operator's choice, so every agent on this host is "
+              f"root-equivalent and nothing on it is protected from the agents; {tally}")
+        return 5
     else:
         verdict, code = "PROTECTED", 0
     print(f"== {verdict}: {tally}")

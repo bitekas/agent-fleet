@@ -48,10 +48,24 @@ What it proves:
      plists, config, program and tmux out of ada's reach, are all ok; a plist ada
      owns, a job with no UserName (root), a config ada owns FAIL; the session
      only as a LaunchAgent in ada's own domain, or not loaded at all, FAILs
-     (UNPROTECTED with --no-admin, end to end through the script); an absent
-     watchdog is n/a; launchctl giving no answer is NO VERDICT. Every other
-     scenario runs under FLEET_SERVICE_BACKEND=systemd, so this file reads the
-     same on macOS.
+     (UNPROTECTED with --no-admin, end to end through the script, and still
+     FAIL with --agents-sudo); an absent watchdog is n/a; launchctl giving no
+     answer is NO VERDICT. Every other scenario runs under
+     FLEET_SERVICE_BACKEND=systemd, so this file reads the same on macOS.
+  8. --agents-sudo, the operator's chosen sudo, through ONE fake sudo in all
+     three forms. Without the flag that sudo FAILs exactly as in 2, exit 1,
+     nothing ACCEPTED. With it: each sudo fact is ACCEPTED (both, either one
+     alone, and the group beside them), the `==` line saying every ok line
+     below is the user's access without sudo is printed once, between the sudo
+     rows and the rest, every other check still runs, and the last line is
+     `== SUDO ACCEPTED: ...`, exit 5, never PROTECTED. A finding that is not a
+     sudo one keeps its FAIL under the flag (a writable unit file, an owned
+     checkout, a unit running as root: exit 1), and NO VERDICT still outranks
+     the acceptance (exit 3). With the flag and no sudo an agent can use - none
+     at all, sudo not installed, a sudo group that asks for a password, or a
+     `sudo -n -l` listing with no NOPASSWD rule - the run is REFUSED, exit 2,
+     prints no verdict line and asks polkit and systemd nothing. With
+     --no-admin the flag is a usage error, exit 2, and nothing is run.
 
 THE LAUNCHD PROTECTED CASE NEEDS ROOT-OWNED PLISTS, which a test that must not
 run as root cannot make. So that one case runs the launchd checks in this
@@ -78,7 +92,14 @@ only if the same run sees a presence: the owned-but-read-only config must FAIL
 naming ownership (a check by `test -w` alone passes it, which is why the
 fixture is built read-only: os.access is asserted False on it first), the
 writable unit file must FAIL, and the owned checkout must FAIL. If any does
-not, the run is NO VERDICT.
+not, the run is NO VERDICT. Section 8's refusals are an absence too (no
+ACCEPTED, no verdict), and a fake sudo that never answered yes would produce
+them for nothing: so the default-form run of the very sudo section 8 accepts
+must print both its rows as succeeding, and the accepted run's call log must
+show `sudo -n true` asked, or the run is NO VERDICT. The control asks only
+that the fake's yes REACHED the script; the status the script gives it is the
+subject, a check of its own, so a default form that stopped failing sudo is a
+FAIL and never mistaken for a broken fake.
 
 Exit codes: 0 pass; 1 a check failed; 3 NO VERDICT.
 """
@@ -116,6 +137,10 @@ elif name == "sudo":
     if args == ["-n", "-l"]:
         if E.get("FAKE_SUDO_LIST") == "rules":
             print("User ada may run the following commands on fakehost:\n    (root) NOPASSWD: /usr/bin/systemctl")
+            sys.exit(0)
+        if E.get("FAKE_SUDO_LIST") == "pwrules":
+            # A sudo that lists a password-only rule without asking for the password.
+            print("User ada may run the following commands on fakehost:\n    (ALL : ALL) ALL")
             sys.exit(0)
         sys.stderr.write("sudo: a password is required\n")
         sys.exit(1)
@@ -245,13 +270,15 @@ class World:
         self.wrapper = base / "as-root-standin.py"
         self.wrapper.write_text(WRAPPER)
 
-    def run(self, *args, units=None, no_pkcheck=False, checkout=CHECKOUT, **env):
+    def run(self, *args, units=None, no_pkcheck=False, no_sudo=False, checkout=CHECKOUT, **env):
         if self.log.exists():
             self.log.unlink()
         table = self.dir / "units.json"
         table.write_text(json.dumps(protected_units() if units is None else units))
         if no_pkcheck:
             (self.bin / "pkcheck").rename(self.bin / "pkcheck.off")
+        if no_sudo:
+            (self.bin / "sudo").rename(self.bin / "sudo.off")
         host = self.dir / "host.json"
         if checkout is None:
             host.unlink(missing_ok=True)
@@ -268,6 +295,8 @@ class World:
         finally:
             if no_pkcheck:
                 (self.bin / "pkcheck.off").rename(self.bin / "pkcheck")
+            if no_sudo:
+                (self.bin / "sudo.off").rename(self.bin / "sudo")
         calls = [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
         return r, calls
 
@@ -411,6 +440,89 @@ def scenarios(w):
         check(r.returncode == 2, f"{' '.join(bad)} is refused, exit 2 (got {r.returncode})")
 
 
+def verdicts(r):
+    """Every `== ` line but the banner: the run's verdict lines, and the --agents-sudo rule line."""
+    return [l for l in r.stdout.splitlines() if l.startswith("== ") and not l.startswith("== verify-privileges:")]
+
+
+def sudo_scenarios(w):
+    """Section 8 of the docstring: --agents-sudo."""
+    wd, sess = "claude-agent-ada-stall-watchdog.service", "claude-agent-ada.service"
+    sudo = dict(FAKE_SUDO_TRUE="yes", FAKE_SUDO_LIST="rules")
+
+    # The control is the instrument: this fake sudo's yes reaches the script, both rows,
+    # whatever status the script gives them. That the default form gives FAIL is the
+    # subject, checked as such: a default form that stopped failing sudo is a FAIL here,
+    # never a NO VERDICT, which would send the reader to fix the fake.
+    r, _ = w.run("--agent", "ada", **sudo)
+    if not ("sudo -n true succeeds" in r.stdout and "sudo -n -l lists commands" in r.stdout):
+        noverdict.append("the fake sudo's yes never reached the script, so no --agents-sudo case proves anything")
+    check(r.returncode == 1 and line(r, "FAIL", "sudo -n true succeeds") and line(r, "FAIL", "sudo -n -l lists")
+          and not line(r, "ACCEPTED") and "SUDO ACCEPTED" not in r.stdout,
+          f"no flag, sudo: FAIL as without --agents-sudo, exit 1, nothing ACCEPTED (got {r.returncode}: {tail(r)})")
+
+    r, calls = w.run("--agent", "ada", "--agents-sudo", **sudo)
+    out = r.stdout.splitlines()
+    last = out[-1] if out else ""
+    check(r.returncode == 5 and last.startswith("== SUDO ACCEPTED: ") and "root-equivalent" in last
+          and "PROTECTED" not in last and not line(r, "FAIL") and "--agents-sudo" in out[0],
+          f"--agents-sudo, sudo: last line SUDO ACCEPTED, root-equivalent, exit 5, no FAIL (got {r.returncode}: "
+          f"{tail(r)})")
+    check(line(r, "ACCEPTED", "sudo -n true succeeds") and line(r, "ACCEPTED", "sudo -n -l lists"),
+          f"--agents-sudo: each sudo fact is an ACCEPTED line ({tail(r)})")
+    rule = [i for i, l in enumerate(out) if l.startswith("== with sudo")]
+    polkit = [i for i, l in enumerate(out) if l.startswith("ok ") and "polkit" in l]
+    check(len(rule) == 1 and "WITHOUT sudo" in out[rule[0]] and r.stdout.count("WITHOUT sudo") == 1
+          and polkit and out[rule[0] - 1].startswith("ok ") and "groups" in out[rule[0] - 1] and rule[0] < polkit[0],
+          f"--agents-sudo: the rule is said once, after the sudo rows and before the rest ({r.stdout[-900:]})")
+    check(line(r, "ok", "fleet checkout", CHECKOUT) and line(r, "ok", "/etc/passwd") and line(r, "ok", "/etc/hosts")
+          and line(r, "ok", "/etc/services") and len(polkit) == 2,
+          f"--agents-sudo: every other check still runs, as ok lines ({tail(r)})")
+    if not any(c[:3] == ["sudo", "-n", "true"] for c in calls):
+        noverdict.append("the --agents-sudo run never asked the fake sudo, so its acceptance was not measured")
+
+    for env, what in ((dict(FAKE_SUDO_TRUE="yes"), "sudo -n true alone"),
+                      (dict(FAKE_SUDO_LIST="rules"), "a rule sudo -n -l lists, alone"),
+                      (dict(sudo, FAKE_GROUPS="ada sudo"), "both, and group sudo")):
+        r, _ = w.run("--agents-sudo", **env)
+        check(r.returncode == 5 and verdicts(r)[-1:] and verdicts(r)[-1].startswith("== SUDO ACCEPTED")
+              and not line(r, "FAIL") and ("group" not in what or line(r, "ACCEPTED", "group sudo")),
+              f"--agents-sudo, {what}: SUDO ACCEPTED, exit 5 (got {r.returncode}: {tail(r)})")
+
+    for kw, what, words in ((dict(), "no sudo at all", "sudo -n true is refused"),
+                            (dict(FAKE_GROUPS="ada sudo"), "only group sudo, which asks for a password",
+                             "group sudo alone asks for a password"),
+                            (dict(FAKE_SUDO_LIST="pwrules"), "a listing with no NOPASSWD rule",
+                             "sudo -n -l lists no NOPASSWD rule"),
+                            (dict(no_sudo=True), "sudo not installed", "sudo is not installed")):
+        r, calls = w.run("--agent", "ada", "--agents-sudo", **kw)
+        # `id -nG` logged is the evidence the run reached the last sudo row: without it an
+        # empty log would pass "nothing past the sudo rows asked" for nothing.
+        check(r.returncode == 2 and "REFUSED: --agents-sudo" in r.stdout and words in r.stdout
+              and not verdicts(r) and "ACCEPTED:" not in r.stdout and ["id", "-nG"] in calls
+              and not any(c[0] in ("pkcheck", "systemctl") for c in calls),
+              f"--agents-sudo, {what}: REFUSED, exit 2, no verdict line, nothing past the sudo rows asked "
+              f"(got {r.returncode}: {tail(r)}; {calls})")
+
+    r, calls = w.run("--agents-sudo", "--no-admin", **sudo)
+    check(r.returncode == 2 and "not allowed with" in r.stderr and not calls,
+          f"--agents-sudo with --no-admin: usage, exit 2, nothing run (got {r.returncode}: {tail(r)}; {calls})")
+
+    for what, kw, words in (("a writable watchdog unit file", dict(units=protected_units(**{wd: {"FragmentPath": str(w.writable)}})),
+                             ("may write", str(w.writable))),
+                            ("a fleet checkout ada owns", dict(checkout=w.own_checkout), ("owns", str(w.own_checkout))),
+                            ("the session unit running as root", dict(units=protected_units(**{sess: {"User": ""}})),
+                             ("runs as root",))):
+        r, _ = w.run("--agent", "ada", "--agents-sudo", **kw, **sudo)
+        check(r.returncode == 1 and line(r, "FAIL", *words) and line(r, "ACCEPTED", "sudo -n true")
+              and verdicts(r)[-1:] and verdicts(r)[-1].startswith("== FAIL"),
+              f"--agents-sudo, {what}: still FAIL, exit 1, beside the ACCEPTED sudo (got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agent", "ada", "--agents-sudo", FAKE_SYSTEMCTL="down", **sudo)
+    check(r.returncode == 3 and "== NO VERDICT" in r.stdout and "SUDO ACCEPTED" not in r.stdout,
+          f"--agents-sudo, systemctl not answering: NO VERDICT outranks the acceptance, exit 3 "
+          f"(got {r.returncode}: {tail(r)})")
+
+
 FAKE_LAUNCHCTL = HERE.parents[2] / "tests" / "fixtures" / "launchd" / "fake-launchctl"
 
 
@@ -528,6 +640,12 @@ def launchd_scenarios(base, w):
         check(r.returncode == code and line(r, status, "com.agent-fleet.session.ada", "LaunchAgent")
               and line(r, "ok", "launchd: only root") and not any(c[0] == "pkcheck" for c in fake_calls),
               f"launchd end to end {' '.join(args)}: {status}, exit {code}, no polkit asked (got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agent", "ada", "--agents-sudo", FAKE_SUDO_TRUE="yes", PATH=f"{w.bin}:{os.path.dirname(sys.executable)}",
+                 **{k: v for k, v in env.items() if k != "FLEET_HOST_CONFIG"})
+    check(r.returncode == 1 and line(r, "FAIL", "com.agent-fleet.session.ada", "LaunchAgent")
+          and line(r, "ACCEPTED", "sudo -n true") and line(r, "ok", "launchd: only root"),
+          f"launchd end to end --agents-sudo: the LaunchAgent session still FAILs beside the ACCEPTED sudo, exit 1 "
+          f"(got {r.returncode}: {tail(r)})")
 
 
 def main():
@@ -544,6 +662,7 @@ def main():
             if os.access(w.owned, os.W_OK):
                 noverdict.append(f"{w.owned} is writable by mode, so it cannot show ownership being caught")
             scenarios(w)
+            sudo_scenarios(w)
             launchd_scenarios(Path(tmp) / "launchd", w)
         finally:
             w.cleanup()

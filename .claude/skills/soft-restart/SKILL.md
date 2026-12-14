@@ -287,7 +287,8 @@ unit's main process - with it, `Restart=always` starts the unit again after
 installed binary with this conversation restored, and the start handshake types
 the boot message. On macOS the session supervisor exits 1 when the session ends,
 and launchd relaunches every exit but 0. **Do not restart the unit yourself
-instead**: in the system form the agents user cannot, and in the user form the
+instead**: in the system form the agents user cannot, unless the person gave it
+sudo on purpose, and wherever it can - that sudo, or the user form - the
 restart kills the turn that issued it, mid-command.
 
 The unit's command ends `claude ... --continue || claude ...`. The process the

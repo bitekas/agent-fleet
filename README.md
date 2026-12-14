@@ -229,11 +229,11 @@ scripts under macOS's own bash 3.2. launchd keeps a user's jobs only while that
 user is logged in, so the agents user is the account the Mac logs in
 automatically, which is what brings the agents back after a restart, as
 lingering does on Linux. With an administrator, each agent's session and stall
-watchdog are LaunchDaemons that run as the agents user and that it can neither
-stop nor edit; such an agent signs in with a token or an API key only, since a
-LaunchDaemon has no window server and no login Keychain. agent-revive's
-tap-to-solve share is not on macOS. `SETUP.md`, "A macOS host", lists every
-difference and why.
+watchdog are LaunchDaemons that run as the agents user and that, without sudo,
+it can neither stop nor edit; such an agent signs in with a token or an API key
+only, since a LaunchDaemon has no window server and no login Keychain.
+agent-revive's tap-to-solve share is not on macOS. `SETUP.md`, "A macOS host",
+lists every difference and why.
 
 ## Documents
 

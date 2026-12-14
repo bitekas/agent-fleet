@@ -153,7 +153,7 @@ or the AWS pricing calculator.
 **The target is ready: `<admin-host>` is `ubuntu@<address>`.** Ubuntu's cloud
 image gives `ubuntu` sudo with no password, so the bootstrap's stdin stays
 empty, and `ubuntu` is the administrator: the agents run as the separate agents
-user the bootstrap creates, without sudo (`../SKILL.md`, "Two users on the
+user the bootstrap creates with no sudo (`../SKILL.md`, "Two users on the
 target").
 
 ## 6. Day to day

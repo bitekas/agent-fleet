@@ -103,8 +103,8 @@ as lingering does on Linux. So the agents user is the automatic-login account.
   (`../SKILL.md` step 4); macOS keeps it for the automatic login. Each agent's
   session and stall watchdog are LaunchDaemons that `<user>` installs
   root:wheel 644 into `/Library/LaunchDaemons`, with `UserName` the agents
-  user (`/adding-an-agent` section 5, steps 6 and 7): the agents user can
-  neither boot them out nor edit them. Homebrew, its formulas and the
+  user (`/adding-an-agent` section 5, steps 6 and 7): without sudo the agents
+  user can neither boot them out nor edit them. Homebrew, its formulas and the
   `python3` the stall watchdog runs are `<user>`'s: an agents user that owned
   them could replace the interpreter of the job that supervises it.
   `../verify-privileges.py` checks all of it, the watchdog's interpreter

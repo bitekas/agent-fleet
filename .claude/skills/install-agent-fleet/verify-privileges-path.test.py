@@ -37,7 +37,7 @@ WHAT EACH CHECK IS FOR
         reaches no tmux): ok, naming Environment= as the source.
      S3 the user-installed layout, on systemd: tmux in a ~/.local/bin this user owns:
         FAIL naming "the tmux the watchdog runs", exit 1; UNPROTECTED, exit 4, with
-        --no-admin.
+        --no-admin; still FAIL, exit 1, beside the ACCEPTED sudo with --agents-sudo.
      S4 a directory this user may write, searched before a protected tmux: FAIL naming
         that directory, and no finding about the tmux itself. Root's directories and
         one that does not exist under root's / before the same tmux: PROTECTED.
@@ -182,10 +182,12 @@ def systemd(base):
     w = vt.World(base)
     std = w.tmux_bin
 
-    def go(path=None, *args, manager=None, **props):
+    def go(path=None, *args, manager=None, sudo=False, **props):
         env = ENV + (f" PATH={path}" if path is not None else "")
         units = vt.protected_units(**{WD: dict({"Environment": env}, **props)})
         extra = {} if manager is None else {"FAKE_MANAGER_PATH": manager}
+        if sudo:
+            extra["FAKE_SUDO_TRUE"] = "yes"
         r, _ = w.run("--agent", "ada", *args, units=units, **extra)
         return r
 
@@ -213,6 +215,10 @@ def systemd(base):
         r = go(layout, "--no-admin")
         check(r.returncode == 4 and vt.line(r, "UNPROTECTED", "the tmux the watchdog runs", str(mine)),
               f"S3, --no-admin: UNPROTECTED, exit 4 (got {r.returncode}: {vt.tail(r)})")
+        r = go(layout, "--agents-sudo", sudo=True)
+        check(r.returncode == 1 and vt.line(r, "FAIL", "the tmux the watchdog runs", str(mine))
+              and vt.line(r, "ACCEPTED", "sudo -n true"),
+              f"S3, --agents-sudo: still FAIL beside the ACCEPTED sudo, exit 1 (got {r.returncode}: {vt.tail(r)})")
 
         shadow = base / "shadow-bin"
         shadow.mkdir()

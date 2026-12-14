@@ -13,7 +13,8 @@ description: >
   without printing it; install and start its daemons as user units of the
   agents user, and its own session and its stall watchdog as system units the
   install's administrator installs (user units when the install has no
-  administrator); prove the agents user cannot stop or edit them; get its
+  administrator); prove the agents user cannot stop or edit them, or, where
+  the person gave it sudo on purpose, report that sudo as accepted; get its
   health check clean; and confirm a test message reached it. Load before adding
   an agent, before generating or changing an agent's Slack app manifest, and
   when asked what an agent's Slack bot can or cannot be allowed to do.
@@ -71,9 +72,12 @@ only the printed root commands. That is the `system` form of section 5 steps 6
 and 7. An install whose only user has no sudo at all has no administrator:
 the agents run as that user, their units are user units it controls (the
 `user` form), the watchdog needs root that nobody on the machine has, and
-step 10 reports the agent UNPROTECTED. `/install-agent-fleet` hands over
-`<target>`, `<admin-target>` (empty for the user form) and the form; asked
-otherwise. On a macOS target the system form's session and watchdog are
+step 10 reports the agent UNPROTECTED. An install whose person gave the
+agents user sudo on purpose (`SETUP.md`, "Giving the agents user sudo") keeps
+the system form as written; only step 10's check changes. `/install-agent-fleet`
+hands over `<target>`, `<admin-target>` (empty for the user form), the form
+and whether the agents user has that chosen sudo; asked otherwise, and never
+inferred from the machine. On a macOS target the system form's session and watchdog are
 LaunchDaemons with `UserName` the agents user, installed root:wheel 644 into
 /Library/LaunchDaemons by one root command each, and the user form's are
 LaunchAgents in the agents user's own GUI session, which that user controls
@@ -1069,21 +1073,27 @@ too, and only the watchdog needs root.
 10. **The privilege check**, as the agents user: can it escape its supervision?
 
     ```bash
-    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agent <agent-name>'              # system form
-    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --no-admin --agent <agent-name>'   # user form
+    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agent <agent-name>'                # system form
+    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --no-admin --agent <agent-name>'     # user form
+    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agents-sudo --agent <agent-name>'  # system form, sudo the person chose
     ```
 
     Read only; one line per fact and a verdict line; its header says what each
     check is and what it does not claim. On a macOS target the same commands
     check the launchd jobs: the session and the watchdog as LaunchDaemons with
     `UserName` the agents user and plists it cannot change. Exit 0 PROTECTED is done. Exit 1 is a
-    FAIL line - sudo for the agents user, a unit file, the watchdog's config,
+    FAIL line - sudo for the agents user (without `--agents-sudo`), a unit file, the watchdog's config,
     program or interpreter, the tmux its PATH reaches or a directory searched
     before it, anything in the fleet checkout or the identities `fleet upgrade`
     trusts that it can change, a session unit that is not a system unit or
     runs as anyone else - fixed before the agent counts as added, never
-    reported past. Exit 3 NO VERDICT names what it could not measure. Exit 4
-    UNPROTECTED is the user form's, and the report says so.
+    reported past. A FAIL naming sudo is never answered by adding
+    `--agents-sudo`: the flag records the person's choice, and only the person
+    makes it. Exit 3 NO VERDICT names what it could not measure. Exit 4
+    UNPROTECTED is the user form's, and the report says so. Exit 5 SUDO
+    ACCEPTED is the chosen sudo's, and the report says so with what it costs;
+    there an exit 2 that prints REFUSED means the agents user has no sudo an
+    agent can use, the grant did not take, and is fixed like a FAIL.
 
 ## 6. The test message
 
@@ -1168,7 +1178,8 @@ One message to the person (`/talking-to-humans`), covering:
   login on for the agents user), its boot message was sent, and both follower
   cursors are fresh;
 - the privilege check (section 5 step 10) exits 0, or 4 in the user form, which
-  the report states as UNPROTECTED;
+  the report states as UNPROTECTED, or 5 where the person gave the agents user
+  sudo, which the report states as SUDO ACCEPTED;
 - the test message is in the watcher's log and the follower's cursor has passed
   it, and a DM the same for the standard and full tiers;
 - `fleet check-all <agent-name>` and `fleet status <agent-name>` are clean,

@@ -56,7 +56,9 @@ given; Claude prompts you for each one when it comes up:
    answers, nothing can reach the machine except someone sitting at it.
 2. **A `sudo` password, on a machine whose `sudo` asks for one.** Only you
    know it. It goes to the `sudo -S` invocations that install what the machine
-   needs and each agent's system units ("The two users"), and to nothing else.
+   needs and each agent's system units ("The two users") - and, only if you
+   choose it, to the agents user's own sudo grant ("Giving the agents user
+   sudo") - and to nothing else.
 3. **The Claude sign-in, for each account** (`/adding-an-agent`, option A by
    default). The vendor issues a sign-in to a person, in a browser.
 4. **The Slack app and its token** (`/adding-an-agent`): create the app from
@@ -88,7 +90,10 @@ transcript on your computer. Or type it into `/safe-box`, a one-time form on
 gives you the command for - so Claude never sees it.
 
 Your answers to Claude's questions, and your OK before it installs packages,
-commits to your project or pushes, are yours by design.
+commits to your project or pushes, are yours by design. So is the choice to
+give the agents user sudo ("Giving the agents user sudo"): Claude never
+proposes it, and makes that grant only when you ask for it and confirm once you
+have read what it costs.
 
 **Your computer shows the fleet's notice.** The project now carries the session
 check (`CONVENTIONS.md`, "Adopted projects"), and a computer that only drives
@@ -132,8 +137,8 @@ users:
 
 | User | Who | What it does |
 |---|---|---|
-| the administrator, `<admin>` | the login with sudo: a cloud image's default user, or the person's own account on a physical machine | installs the prerequisites and creates the agents user (`install-agent-fleet`'s `bootstrap-target.sh`); owns the fleet checkout, `<fleet>` (`/opt/agent-fleet`), outside the agents root, and clones, installs (`fleet install --part checkout`) and upgrades it (`fleet upgrade`) without sudo; installs each agent's session unit and stall watchdog as system units, one printed root command each (`/adding-an-agent`); on an upgrade, re-installs those only when the release changed what they were rendered from (section 9). Its sudo is used for nothing else |
-| the agents user, `<user>` | a dedicated account with no sudo and a locked password, which the bootstrap creates with the administrator's SSH keys | owns the agents root (mode 750, in its own group, which the bootstrap adds the administrator to so `fleet upgrade` can read the installs) and every agent home, and only reads the fleet checkout, through its skill links; runs `fleet install --part agents`, `fleet link`, every agent session (through the system units, as `User=`) and the daemons (its own user units, lingering on). It can neither change the fleet checkout, nor stop, disable or edit the system units that run and watch its agents, nor the watchdog's config under `/etc/agent-fleet/` |
+| the administrator, `<admin>` | the login with sudo: a cloud image's default user, or the person's own account on a physical machine | installs the prerequisites and creates the agents user (`install-agent-fleet`'s `bootstrap-target.sh`); owns the fleet checkout, `<fleet>` (`/opt/agent-fleet`), outside the agents root, and clones, installs (`fleet install --part checkout`) and upgrades it (`fleet upgrade`) without sudo; installs each agent's session unit and stall watchdog as system units, one printed root command each (`/adding-an-agent`); on an upgrade, re-installs those only when the release changed what they were rendered from (section 9). Its sudo is used for nothing else, except the agents user's own grant where you choose one ("Giving the agents user sudo") |
+| the agents user, `<user>` | a dedicated account with a locked password and no sudo (unless you choose otherwise, "Giving the agents user sudo"), which the bootstrap creates with the administrator's SSH keys | owns the agents root (mode 750, in its own group, which the bootstrap adds the administrator to so `fleet upgrade` can read the installs) and every agent home, and only reads the fleet checkout, through its skill links; runs `fleet install --part agents`, `fleet link`, every agent session (through the system units, as `User=`) and the daemons (its own user units, lingering on). Without sudo it can neither change the fleet checkout, nor stop, disable or edit the system units that run and watch its agents, nor the watchdog's config under `/etc/agent-fleet/` |
 
 This applies on every cloud instance, and on a physical machine whenever the
 login has sudo. A login with no sudo at all has no administrator: the agents run
@@ -157,7 +162,95 @@ python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agent 
 `--no-admin` is the form with no administrator, where it reports UNPROTECTED
 instead of failing. It FAILs, too, when the agents user can change any file or
 directory of the fleet checkout, or a directory above it: the checkout is the
-code every agent runs.
+code every agent runs. `--agents-sudo` is the form for an agents user you gave
+sudo on purpose (below), where that sudo reads ACCEPTED and the verdict is
+SUDO ACCEPTED, exit 5, never PROTECTED.
+
+### Giving the agents user sudo
+
+**Not recommended. The fleet's default, and its recommendation, is the split
+above: the agents user has no sudo.** Some operators choose otherwise for a
+machine that exists only to run the fleet. This is how to do it on purpose, and
+what it costs.
+
+**What it is.** The administrator gives the agents user passwordless sudo with
+one file naming that user, and changes nothing else. As `<admin>`, with
+`<user>` written out:
+
+```bash
+printf '%s ALL=(ALL) NOPASSWD: ALL\n' '<user>' > ~/agent-fleet-agents-sudo
+sudo sh -c 'visudo -cf "$1" && install -m 440 "$1" /etc/sudoers.d/agent-fleet-agents-sudo && visudo -c' sh ~/agent-fleet-agents-sudo
+rm ~/agent-fleet-agents-sudo
+```
+
+`visudo -cf` checks the file before it goes in, and nothing installs it unless
+that prints `parsed OK`, because a sudoers file that does not parse can stop
+`sudo` working for everyone, the administrator included; `visudo -c` then
+checks every sudoers file together and prints `parsed OK` for each. Its name
+holds no dot: sudo skips a file in `/etc/sudoers.d/` whose name has one, and the
+grant then silently does not exist. `NOPASSWD` is required, not a convenience:
+the agents user's password is locked on Linux, only the automatic login uses it
+on macOS, and nobody is there to type a password for an agent, so membership of
+`sudo`, `admin` or `wheel` alone gives a sudo that asks for one, which no agent
+can use.
+
+**What it costs.** Every agent runs with every permission prompt off, so with
+this grant:
+
+- every agent is root on the machine, not only one that needed it;
+- any agent can stop, disable or edit the units that run and supervise it and
+  every other agent, the stall watchdog and its config included;
+- any agent can change the fleet checkout every agent runs, and the identities
+  `fleet upgrade` trusts;
+- any agent can read every other user's files and secrets on the machine: the
+  administrator's, every other agent's credentials, anything else stored there.
+
+The fleet's protections against a hung or misbehaving session are then
+conventions the agents keep, not rules the machine enforces.
+
+**When it is reasonable**: a single-purpose machine or VM that exists only for
+the fleet, isolated from other hosts and data, whose agents need root for their
+work (installing packages, running containers, managing services), where
+waiting for an administrator is not acceptable.
+
+**When it is not**: a shared machine; a machine holding other people's data or
+credentials; a host the fleet does not own, such as a work laptop, a build
+server or a machine with access to production.
+
+**What still applies**: everything else in this document. The administrator
+still installs each agent's system units by the printed root commands, owns the
+fleet checkout outside the agents root, and keeps the watchdog's config under
+`/etc/agent-fleet/`: an agent then changes those only through a deliberate
+`sudo`, never by a stray write, and taking the grant back leaves a protected
+host. `bootstrap-target.sh` still creates the agents user without sudo and
+refuses one that has it (its `agents-sudo` or `agents-user` line reads
+UNSUPPORTED), so the grant comes after its `--install`, and a later bootstrap
+run needs the file taken out first and put back after.
+
+**The check** takes `--agents-sudo`:
+
+```bash
+python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agents-sudo --agent <agent-name>
+```
+
+Each sudo line reads `ACCEPTED`, one line says that every `ok` after it is the
+agents user's access without sudo, every other check keeps its FAIL, and the
+last line is `== SUDO ACCEPTED: ...`, exit 5: every agent on the host is
+root-equivalent. It never ends PROTECTED. When the agents user has no sudo an
+agent can use - no file, a file sudo skipped, a grant that asks for a password -
+it is REFUSED, exit 2, with no verdict. A FAIL naming sudo from the check
+without the flag is never answered by adding the flag: the flag records your
+choice, and only you make it.
+
+**Taking it back.** As `<admin>`:
+
+```bash
+sudo sh -c 'rm /etc/sudoers.d/agent-fleet-agents-sudo && visudo -c'
+```
+
+The default form applies again: the check without `--agents-sudo` must exit 0,
+PROTECTED, and with it is REFUSED. Anything an agent changed with sudo while it
+had it stays changed; a FAIL line of that check names it.
 
 ## 1. The host
 
@@ -502,7 +595,8 @@ Repeat for every agent until each table is clean, `fleet status` exits 0,
 `fleet skills <agent-name>` exits 0 or reports `not configured` only for a
 person's step,
 and the privilege check ("The two users") exits 0 - or 4, UNPROTECTED, on a
-host with no administrator.
+host with no administrator, or 5, SUDO ACCEPTED, on one whose agents user you
+gave sudo ("Giving the agents user sudo").
 
 To see an agent's own screen, run `fleet attach <agent-name>` as the agents
 user: it opens the agent's Claude Code session in your terminal, and what you

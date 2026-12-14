@@ -9,7 +9,7 @@ SSH, and `../bootstrap-target.sh` installs every package the fleet needs.
 Placeholders: `<address>` (the machine's address on the person's network) and
 `<user>` (the login the person administers the machine with; the one the
 installer creates serves, and its sudo makes it the administrator - the agents
-run as a separate user without sudo, which the bootstrap creates).
+run as a separate user, which the bootstrap creates without sudo).
 
 ---
 

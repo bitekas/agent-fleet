@@ -278,8 +278,8 @@ systemctl status <unit name>
 ```
 
 On macOS, ONE sudo line installs the LaunchDaemon (root-owned, so the agent it
-watches can kill the process, which launchd restarts, but cannot bootout, disable or
-edit it):
+watches can kill the process, which launchd restarts, but without sudo cannot bootout,
+disable or edit it):
 
 ```bash
 sudo install -m 644 -o root -g wheel <plist file> /Library/LaunchDaemons/<label>.plist && sudo launchctl bootstrap system /Library/LaunchDaemons/<label>.plist
