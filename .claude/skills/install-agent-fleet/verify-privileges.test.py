@@ -49,23 +49,28 @@ What it proves:
      owns, a job with no UserName (root), a config ada owns FAIL; the session
      only as a LaunchAgent in ada's own domain, or not loaded at all, FAILs
      (UNPROTECTED with --no-admin, end to end through the script, and still
-     FAIL with --agents-sudo); an absent watchdog is n/a; launchctl giving no
+     FAIL with --sudo-by-choice); an absent watchdog is n/a; launchctl giving no
      answer is NO VERDICT. Every other scenario runs under
      FLEET_SERVICE_BACKEND=systemd, so this file reads the same on macOS.
-  8. --agents-sudo, the operator's chosen sudo, through ONE fake sudo in all
-     three forms. Without the flag that sudo FAILs exactly as in 2, exit 1,
-     nothing ACCEPTED. With it: each sudo fact is ACCEPTED (both, either one
-     alone, and the group beside them), the `==` line saying every ok line
-     below is the user's access without sudo is printed once, between the sudo
-     rows and the rest, every other check still runs, and the last line is
-     `== SUDO ACCEPTED: ...`, exit 5, never PROTECTED. A finding that is not a
-     sudo one keeps its FAIL under the flag (a writable unit file, an owned
-     checkout, a unit running as root: exit 1), and NO VERDICT still outranks
-     the acceptance (exit 3). With the flag and no sudo an agent can use - none
-     at all, sudo not installed, a sudo group that asks for a password, or a
-     `sudo -n -l` listing with no NOPASSWD rule - the run is REFUSED, exit 2,
-     prints no verdict line and asks polkit and systemd nothing. With
-     --no-admin the flag is a usage error, exit 2, and nothing is run.
+  8. --sudo-by-choice, the operator's chosen sudo, through ONE fake sudo in all
+     three forms; the fake answers -k as sudo does, ignoring a password typed
+     earlier (FAKE_SUDO_CACHED). Without the flag that sudo FAILs exactly as in
+     2, exit 1, nothing ACCEPTED, sudo asked without -k, one verdict line and no
+     rule line; a cached password FAILs too; and an abbreviation that worked
+     before the flag existed (--agen) still does. With it: each sudo fact, asked
+     with -k, is ACCEPTED (`true` alone, or with the listing and the group), the
+     `==` line saying every ok line below is the user's access without sudo is
+     printed once, between the sudo rows and the rest, every other check still
+     runs, and the one verdict line, the last, is `== SUDO ACCEPTED: ...`, exit
+     5, with no `== PROTECTED` anywhere. A finding that is not a sudo one keeps
+     its FAIL under the flag (a writable unit file, an owned checkout, a unit
+     running as root: exit 1), and NO VERDICT still outranks the acceptance
+     (exit 3). With the flag and no passwordless sudo to root - none at all, a
+     password typed minutes ago for a password-only rule, a sudo group that
+     asks for a password, a narrower NOPASSWD grant, a listed password-only
+     rule, sudo not installed - the run is REFUSED, exit 2, prints no verdict
+     line and asks polkit and systemd nothing. With --no-admin the flag is a
+     usage error, exit 2, and so is any prefix of it; neither runs anything.
 
 THE LAUNCHD PROTECTED CASE NEEDS ROOT-OWNED PLISTS, which a test that must not
 run as root cannot make. So that one case runs the launchd checks in this
@@ -96,7 +101,8 @@ not, the run is NO VERDICT. Section 8's refusals are an absence too (no
 ACCEPTED, no verdict), and a fake sudo that never answered yes would produce
 them for nothing: so the default-form run of the very sudo section 8 accepts
 must print both its rows as succeeding, and the accepted run's call log must
-show `sudo -n true` asked, or the run is NO VERDICT. The control asks only
+show the fake sudo asked about `true`, or the run is NO VERDICT; that it was
+asked with -k is the subject, checked as such. The control asks only
 that the fake's yes REACHED the script; the status the script gives it is the
 subject, a check of its own, so a default form that stopped failing sudo is a
 FAIL and never mistaken for a broken fake.
@@ -129,8 +135,12 @@ with open(E["FAKE_LOG"], "a") as f:
 if name == "id":
     print(E.get("FAKE_GROUPS", "ada") if args == ["-nG"] else "ada")
 elif name == "sudo":
+    # -k ignores a cached credential: FAKE_SUDO_CACHED=yes is a password typed
+    # minutes ago for a password-only rule, which answers yes only without -k.
+    cached = E.get("FAKE_SUDO_CACHED") == "yes" and "-k" not in args
+    args = [a for a in args if a != "-k"]
     if args == ["-n", "true"]:
-        if E.get("FAKE_SUDO_TRUE") == "yes":
+        if E.get("FAKE_SUDO_TRUE") == "yes" or cached:
             sys.exit(0)
         sys.stderr.write("sudo: a password is required\n")
         sys.exit(1)
@@ -138,7 +148,7 @@ elif name == "sudo":
         if E.get("FAKE_SUDO_LIST") == "rules":
             print("User ada may run the following commands on fakehost:\n    (root) NOPASSWD: /usr/bin/systemctl")
             sys.exit(0)
-        if E.get("FAKE_SUDO_LIST") == "pwrules":
+        if E.get("FAKE_SUDO_LIST") == "pwrules" or cached:
             # A sudo that lists a password-only rule without asking for the password.
             print("User ada may run the following commands on fakehost:\n    (ALL : ALL) ALL")
             sys.exit(0)
@@ -441,14 +451,22 @@ def scenarios(w):
 
 
 def verdicts(r):
-    """Every `== ` line but the banner: the run's verdict lines, and the --agents-sudo rule line."""
+    """Every `== ` line but the banner: the run's verdict lines, and the --sudo-by-choice rule line."""
     return [l for l in r.stdout.splitlines() if l.startswith("== ") and not l.startswith("== verify-privileges:")]
 
 
 def sudo_scenarios(w):
-    """Section 8 of the docstring: --agents-sudo."""
+    """Section 8 of the docstring: --sudo-by-choice."""
     wd, sess = "claude-agent-ada-stall-watchdog.service", "claude-agent-ada.service"
     sudo = dict(FAKE_SUDO_TRUE="yes", FAKE_SUDO_LIST="rules")
+
+    def one_verdict(r, start):
+        """The run's verdict lines, the rule line aside, are exactly one, its last line,
+        starting `start`: no `== PROTECTED` slipped in before it, and no rule line in a
+        run without the flag."""
+        rest = [l for l in verdicts(r) if not l.startswith("== with sudo")]
+        out = r.stdout.splitlines()
+        return len(rest) == 1 and rest[0].startswith(start) and out and out[-1] == rest[0]
 
     # The control is the instrument: this fake sudo's yes reaches the script, both rows,
     # whatever status the script gives them. That the default form gives FAIL is the
@@ -456,70 +474,96 @@ def sudo_scenarios(w):
     # never a NO VERDICT, which would send the reader to fix the fake.
     r, _ = w.run("--agent", "ada", **sudo)
     if not ("sudo -n true succeeds" in r.stdout and "sudo -n -l lists commands" in r.stdout):
-        noverdict.append("the fake sudo's yes never reached the script, so no --agents-sudo case proves anything")
+        noverdict.append("the fake sudo's yes never reached the script, so no --sudo-by-choice case proves anything")
     check(r.returncode == 1 and line(r, "FAIL", "sudo -n true succeeds") and line(r, "FAIL", "sudo -n -l lists")
-          and not line(r, "ACCEPTED") and "SUDO ACCEPTED" not in r.stdout,
-          f"no flag, sudo: FAIL as without --agents-sudo, exit 1, nothing ACCEPTED (got {r.returncode}: {tail(r)})")
+          and not line(r, "ACCEPTED") and one_verdict(r, "== FAIL") and "WITHOUT sudo" not in r.stdout,
+          f"no flag, sudo: FAIL as without --sudo-by-choice, exit 1, nothing ACCEPTED, no rule line "
+          f"(got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agent", "ada")
+    check(r.returncode == 0 and one_verdict(r, "== PROTECTED") and "WITHOUT sudo" not in r.stdout
+          and "-k" not in r.stdout,
+          f"no flag, no sudo: PROTECTED alone, no rule line, sudo asked without -k (got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agen", "ada")
+    check(r.returncode == 0 and one_verdict(r, "== PROTECTED"),
+          f"an abbreviation that worked before the flag existed still does: --agen ada, exit 0 "
+          f"(got {r.returncode}: {tail(r)})")
 
-    r, calls = w.run("--agent", "ada", "--agents-sudo", **sudo)
+    r, calls = w.run("--agent", "ada", "--sudo-by-choice", **sudo)
     out = r.stdout.splitlines()
     last = out[-1] if out else ""
-    check(r.returncode == 5 and last.startswith("== SUDO ACCEPTED: ") and "root-equivalent" in last
-          and "PROTECTED" not in last and not line(r, "FAIL") and "--agents-sudo" in out[0],
-          f"--agents-sudo, sudo: last line SUDO ACCEPTED, root-equivalent, exit 5, no FAIL (got {r.returncode}: "
-          f"{tail(r)})")
-    check(line(r, "ACCEPTED", "sudo -n true succeeds") and line(r, "ACCEPTED", "sudo -n -l lists"),
-          f"--agents-sudo: each sudo fact is an ACCEPTED line ({tail(r)})")
+    check(r.returncode == 5 and one_verdict(r, "== SUDO ACCEPTED: ") and "root-equivalent" in last
+          and "PROTECTED" not in last and not line(r, "FAIL") and "--sudo-by-choice" in out[0],
+          f"--sudo-by-choice, sudo: the one verdict line is SUDO ACCEPTED, root-equivalent, exit 5, no FAIL "
+          f"(got {r.returncode}: {tail(r)})")
+    check(line(r, "ACCEPTED", "sudo -n -k true succeeds") and line(r, "ACCEPTED", "sudo -n -k -l lists"),
+          f"--sudo-by-choice: each sudo fact, asked with -k, is an ACCEPTED line ({tail(r)})")
     rule = [i for i, l in enumerate(out) if l.startswith("== with sudo")]
     polkit = [i for i, l in enumerate(out) if l.startswith("ok ") and "polkit" in l]
     check(len(rule) == 1 and "WITHOUT sudo" in out[rule[0]] and r.stdout.count("WITHOUT sudo") == 1
           and polkit and out[rule[0] - 1].startswith("ok ") and "groups" in out[rule[0] - 1] and rule[0] < polkit[0],
-          f"--agents-sudo: the rule is said once, after the sudo rows and before the rest ({r.stdout[-900:]})")
+          f"--sudo-by-choice: the rule is said once, after the sudo rows and before the rest ({r.stdout[-900:]})")
     check(line(r, "ok", "fleet checkout", CHECKOUT) and line(r, "ok", "/etc/passwd") and line(r, "ok", "/etc/hosts")
           and line(r, "ok", "/etc/services") and len(polkit) == 2,
-          f"--agents-sudo: every other check still runs, as ok lines ({tail(r)})")
-    if not any(c[:3] == ["sudo", "-n", "true"] for c in calls):
-        noverdict.append("the --agents-sudo run never asked the fake sudo, so its acceptance was not measured")
+          f"--sudo-by-choice: every other check still runs, as ok lines ({tail(r)})")
+    # The instrument question is whether the run reached the fake sudo at all; whether
+    # it asked with -k is the subject, a check of its own.
+    if not any(c[0] == "sudo" and c[-1] == "true" for c in calls):
+        noverdict.append("the --sudo-by-choice run never asked the fake sudo, so its acceptance was not measured")
+    check(["sudo", "-n", "-k", "true"] in calls and ["sudo", "-n", "-k", "-l"] in calls
+          and ["sudo", "-n", "true"] not in calls,
+          f"--sudo-by-choice asks sudo with -k, so a password typed earlier counts for nothing ({calls})")
 
-    for env, what in ((dict(FAKE_SUDO_TRUE="yes"), "sudo -n true alone"),
-                      (dict(FAKE_SUDO_LIST="rules"), "a rule sudo -n -l lists, alone"),
+    for env, what in ((dict(FAKE_SUDO_TRUE="yes"), "sudo -n -k true alone"),
                       (dict(sudo, FAKE_GROUPS="ada sudo"), "both, and group sudo")):
-        r, _ = w.run("--agents-sudo", **env)
-        check(r.returncode == 5 and verdicts(r)[-1:] and verdicts(r)[-1].startswith("== SUDO ACCEPTED")
-              and not line(r, "FAIL") and ("group" not in what or line(r, "ACCEPTED", "group sudo")),
-              f"--agents-sudo, {what}: SUDO ACCEPTED, exit 5 (got {r.returncode}: {tail(r)})")
+        r, _ = w.run("--sudo-by-choice", **env)
+        check(r.returncode == 5 and one_verdict(r, "== SUDO ACCEPTED") and not line(r, "FAIL")
+              and ("group" not in what or line(r, "ACCEPTED", "group sudo")),
+              f"--sudo-by-choice, {what}: SUDO ACCEPTED, exit 5 (got {r.returncode}: {tail(r)})")
 
-    for kw, what, words in ((dict(), "no sudo at all", "sudo -n true is refused"),
+    # A cached password for a password-only rule: the default form sees a sudo it can use
+    # now and FAILs it; the chosen form asks with -k, sees none, and refuses.
+    r, _ = w.run(FAKE_SUDO_CACHED="yes")
+    check(r.returncode == 1 and line(r, "FAIL", "sudo -n true succeeds"),
+          f"no flag, a cached password: FAIL, exit 1 (got {r.returncode}: {tail(r)})")
+    for kw, what, words in ((dict(), "no sudo at all", "sudo -n -k true is refused"),
+                            (dict(FAKE_SUDO_CACHED="yes"), "a password typed minutes ago, for a password-only rule",
+                             "sudo -n -k true is refused"),
                             (dict(FAKE_GROUPS="ada sudo"), "only group sudo, which asks for a password",
                              "group sudo alone asks for a password"),
-                            (dict(FAKE_SUDO_LIST="pwrules"), "a listing with no NOPASSWD rule",
-                             "sudo -n -l lists no NOPASSWD rule"),
+                            (dict(FAKE_SUDO_LIST="rules"), "a narrower grant: one NOPASSWD command, no root",
+                             "narrower grant"),
+                            (dict(FAKE_SUDO_LIST="pwrules"), "a listing of a password-only rule", "narrower grant"),
                             (dict(no_sudo=True), "sudo not installed", "sudo is not installed")):
-        r, calls = w.run("--agent", "ada", "--agents-sudo", **kw)
+        r, calls = w.run("--agent", "ada", "--sudo-by-choice", **kw)
         # `id -nG` logged is the evidence the run reached the last sudo row: without it an
         # empty log would pass "nothing past the sudo rows asked" for nothing.
-        check(r.returncode == 2 and "REFUSED: --agents-sudo" in r.stdout and words in r.stdout
+        check(r.returncode == 2 and "REFUSED: --sudo-by-choice" in r.stdout and words in r.stdout
               and not verdicts(r) and "ACCEPTED:" not in r.stdout and ["id", "-nG"] in calls
               and not any(c[0] in ("pkcheck", "systemctl") for c in calls),
-              f"--agents-sudo, {what}: REFUSED, exit 2, no verdict line, nothing past the sudo rows asked "
+              f"--sudo-by-choice, {what}: REFUSED, exit 2, no verdict line, nothing past the sudo rows asked "
               f"(got {r.returncode}: {tail(r)}; {calls})")
 
-    r, calls = w.run("--agents-sudo", "--no-admin", **sudo)
+    r, calls = w.run("--sudo-by-choice", "--no-admin", **sudo)
     check(r.returncode == 2 and "not allowed with" in r.stderr and not calls,
-          f"--agents-sudo with --no-admin: usage, exit 2, nothing run (got {r.returncode}: {tail(r)}; {calls})")
+          f"--sudo-by-choice with --no-admin: usage, exit 2, nothing run (got {r.returncode}: {tail(r)}; {calls})")
+    for prefix in ("--sudo", "--sudo-by-choic", "--s"):
+        r, calls = w.run(prefix, **sudo)
+        check(r.returncode == 2 and "spelled out in full" in r.stderr and not calls,
+              f"{prefix}, a prefix argparse would take for the flag: usage, exit 2, nothing run "
+              f"(got {r.returncode}: {tail(r)}; {calls})")
 
     for what, kw, words in (("a writable watchdog unit file", dict(units=protected_units(**{wd: {"FragmentPath": str(w.writable)}})),
                              ("may write", str(w.writable))),
                             ("a fleet checkout ada owns", dict(checkout=w.own_checkout), ("owns", str(w.own_checkout))),
                             ("the session unit running as root", dict(units=protected_units(**{sess: {"User": ""}})),
                              ("runs as root",))):
-        r, _ = w.run("--agent", "ada", "--agents-sudo", **kw, **sudo)
-        check(r.returncode == 1 and line(r, "FAIL", *words) and line(r, "ACCEPTED", "sudo -n true")
-              and verdicts(r)[-1:] and verdicts(r)[-1].startswith("== FAIL"),
-              f"--agents-sudo, {what}: still FAIL, exit 1, beside the ACCEPTED sudo (got {r.returncode}: {tail(r)})")
-    r, _ = w.run("--agent", "ada", "--agents-sudo", FAKE_SYSTEMCTL="down", **sudo)
-    check(r.returncode == 3 and "== NO VERDICT" in r.stdout and "SUDO ACCEPTED" not in r.stdout,
-          f"--agents-sudo, systemctl not answering: NO VERDICT outranks the acceptance, exit 3 "
+        r, _ = w.run("--agent", "ada", "--sudo-by-choice", **kw, **sudo)
+        check(r.returncode == 1 and line(r, "FAIL", *words) and line(r, "ACCEPTED", "sudo -n -k true")
+              and one_verdict(r, "== FAIL"),
+              f"--sudo-by-choice, {what}: still FAIL, exit 1, beside the ACCEPTED sudo (got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agent", "ada", "--sudo-by-choice", FAKE_SYSTEMCTL="down", **sudo)
+    check(r.returncode == 3 and one_verdict(r, "== NO VERDICT") and "SUDO ACCEPTED" not in r.stdout,
+          f"--sudo-by-choice, systemctl not answering: NO VERDICT outranks the acceptance, exit 3 "
           f"(got {r.returncode}: {tail(r)})")
 
 
@@ -640,11 +684,11 @@ def launchd_scenarios(base, w):
         check(r.returncode == code and line(r, status, "com.agent-fleet.session.ada", "LaunchAgent")
               and line(r, "ok", "launchd: only root") and not any(c[0] == "pkcheck" for c in fake_calls),
               f"launchd end to end {' '.join(args)}: {status}, exit {code}, no polkit asked (got {r.returncode}: {tail(r)})")
-    r, _ = w.run("--agent", "ada", "--agents-sudo", FAKE_SUDO_TRUE="yes", PATH=f"{w.bin}:{os.path.dirname(sys.executable)}",
+    r, _ = w.run("--agent", "ada", "--sudo-by-choice", FAKE_SUDO_TRUE="yes", PATH=f"{w.bin}:{os.path.dirname(sys.executable)}",
                  **{k: v for k, v in env.items() if k != "FLEET_HOST_CONFIG"})
     check(r.returncode == 1 and line(r, "FAIL", "com.agent-fleet.session.ada", "LaunchAgent")
-          and line(r, "ACCEPTED", "sudo -n true") and line(r, "ok", "launchd: only root"),
-          f"launchd end to end --agents-sudo: the LaunchAgent session still FAILs beside the ACCEPTED sudo, exit 1 "
+          and line(r, "ACCEPTED", "sudo -n -k true") and line(r, "ok", "launchd: only root"),
+          f"launchd end to end --sudo-by-choice: the LaunchAgent session still FAILs beside the ACCEPTED sudo, exit 1 "
           f"(got {r.returncode}: {tail(r)})")
 
 

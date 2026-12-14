@@ -162,7 +162,7 @@ python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agent 
 `--no-admin` is the form with no administrator, where it reports UNPROTECTED
 instead of failing. It FAILs, too, when the agents user can change any file or
 directory of the fleet checkout, or a directory above it: the checkout is the
-code every agent runs. `--agents-sudo` is the form for an agents user you gave
+code every agent runs. `--sudo-by-choice` is the form for an agents user you gave
 sudo on purpose (below), where that sudo reads ACCEPTED and the verdict is
 SUDO ACCEPTED, exit 5, never PROTECTED.
 
@@ -179,20 +179,23 @@ one file naming that user, and changes nothing else. As `<admin>`, with
 
 ```bash
 printf '%s ALL=(ALL) NOPASSWD: ALL\n' '<user>' > ~/agent-fleet-agents-sudo
-sudo sh -c 'visudo -cf "$1" && install -m 440 "$1" /etc/sudoers.d/agent-fleet-agents-sudo && visudo -c' sh ~/agent-fleet-agents-sudo
+sudo sh -c 'mkdir -p /etc/sudoers.d && visudo -cf "$1" && install -m 440 "$1" /etc/sudoers.d/agent-fleet-agents-sudo && { visudo -c || { rm -f /etc/sudoers.d/agent-fleet-agents-sudo; exit 1; }; }' sh ~/agent-fleet-agents-sudo
 rm ~/agent-fleet-agents-sudo
 ```
 
 `visudo -cf` checks the file before it goes in, and nothing installs it unless
 that prints `parsed OK`, because a sudoers file that does not parse can stop
 `sudo` working for everyone, the administrator included; `visudo -c` then
-checks every sudoers file together and prints `parsed OK` for each. Its name
-holds no dot: sudo skips a file in `/etc/sudoers.d/` whose name has one, and the
-grant then silently does not exist. `NOPASSWD` is required, not a convenience:
-the agents user's password is locked on Linux, only the automatic login uses it
-on macOS, and nobody is there to type a password for an agent, so membership of
-`sudo`, `admin` or `wheel` alone gives a sudo that asks for one, which no agent
-can use.
+checks every sudoers file together and prints `parsed OK` for each, and when
+it does not, the new file comes out again. The file's name holds no dot: sudo
+skips a file in `/etc/sudoers.d/` whose name has one, and the grant then
+silently does not exist. `NOPASSWD` is required, not a convenience: the
+bootstrap leaves the agents user's password locked on Linux, only the
+automatic login uses it on macOS, and nobody is there to type a password for an
+agent, so membership of `sudo`, `admin` or `wheel` alone gives a sudo that asks
+for one, which no agent can use. The grant is to everything as root; a
+narrower one (a few commands) is not this option, because what it costs
+depends on each command, and the check below refuses it.
 
 **What it costs.** Every agent runs with every permission prompt off, so with
 this grant:
@@ -203,7 +206,9 @@ this grant:
 - any agent can change the fleet checkout every agent runs, and the identities
   `fleet upgrade` trusts;
 - any agent can read every other user's files and secrets on the machine: the
-  administrator's, every other agent's credentials, anything else stored there.
+  administrator's, every other agent's credentials, anything else stored there;
+- what an agent does with it outlives the grant: taking the grant back (below)
+  does not undo it.
 
 The fleet's protections against a hung or misbehaving session are then
 conventions the agents keep, not rules the machine enforces.
@@ -221,26 +226,29 @@ server or a machine with access to production.
 still installs each agent's system units by the printed root commands, owns the
 fleet checkout outside the agents root, and keeps the watchdog's config under
 `/etc/agent-fleet/`: an agent then changes those only through a deliberate
-`sudo`, never by a stray write, and taking the grant back leaves a protected
-host. `bootstrap-target.sh` still creates the agents user without sudo and
+`sudo`, never by a stray write, and the layout stays the one the default form
+checks. `bootstrap-target.sh` still creates the agents user without sudo and
 refuses one that has it (its `agents-sudo` or `agents-user` line reads
 UNSUPPORTED), so the grant comes after its `--install`, and a later bootstrap
-run needs the file taken out first and put back after.
+run needs the grant taken back first (below) and made again after.
 
-**The check** takes `--agents-sudo`:
+**The check** takes `--sudo-by-choice`:
 
 ```bash
-python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agents-sudo --agent <agent-name>
+python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --sudo-by-choice --agent <agent-name>
 ```
 
-Each sudo line reads `ACCEPTED`, one line says that every `ok` after it is the
-agents user's access without sudo, every other check keeps its FAIL, and the
-last line is `== SUDO ACCEPTED: ...`, exit 5: every agent on the host is
-root-equivalent. It never ends PROTECTED. When the agents user has no sudo an
-agent can use - no file, a file sudo skipped, a grant that asks for a password -
-it is REFUSED, exit 2, with no verdict. A FAIL naming sudo from the check
-without the flag is never answered by adding the flag: the flag records your
-choice, and only you make it.
+It asks sudo with `-k`, which ignores a password typed in the last minutes, so
+only the `NOPASSWD` grant passes. Each sudo line reads `ACCEPTED`, one line says
+that every `ok` after it is the agents user's access without sudo, every other
+check keeps its FAIL, and the last line is `== SUDO ACCEPTED: ...`, exit 5:
+every agent on the host is root-equivalent. It never ends PROTECTED. When the
+agents user has no passwordless sudo to root - no file, a file sudo skipped, a
+grant that asks for a password, a narrower grant - it is REFUSED, exit 2, with
+no verdict. The flag is spelled out in full, and it records your choice: a FAIL
+naming sudo from the check without it is never answered by adding it, and an
+agent that meets one asks you whether you gave the agents user sudo on purpose,
+because nothing on the host records that you did.
 
 **Taking it back.** As `<admin>`:
 
@@ -248,9 +256,15 @@ choice, and only you make it.
 sudo sh -c 'rm /etc/sudoers.d/agent-fleet-agents-sudo && visudo -c'
 ```
 
-The default form applies again: the check without `--agents-sudo` must exit 0,
-PROTECTED, and with it is REFUSED. Anything an agent changed with sudo while it
-had it stays changed; a FAIL line of that check names it.
+That removes the grant, not what an agent may have done with it. While it had
+sudo, any agent could have left itself another way back - a password and a
+sudoers rule of its own, a root cron job, a setuid program, a unit, a polkit
+rule - and the check, which reads a fixed list of things, sees none of them: a
+sudoers rule that asks for a password the agent set itself reads to it as no
+sudo at all. So the check without `--sudo-by-choice` exiting 0, PROTECTED (and
+with it, REFUSED), says the grant is gone and the fleet's layout is intact; it
+does not make the host one the agents could never control. A host that must be
+trusted again is rebuilt.
 
 ## 1. The host
 

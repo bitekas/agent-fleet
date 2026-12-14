@@ -1075,25 +1075,27 @@ too, and only the watchdog needs root.
     ```bash
     ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agent <agent-name>'                # system form
     ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --no-admin --agent <agent-name>'     # user form
-    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --agents-sudo --agent <agent-name>'  # system form, sudo the person chose
+    ssh <target> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py --sudo-by-choice --agent <agent-name>'  # system form, sudo the person chose
     ```
 
     Read only; one line per fact and a verdict line; its header says what each
     check is and what it does not claim. On a macOS target the same commands
     check the launchd jobs: the session and the watchdog as LaunchDaemons with
     `UserName` the agents user and plists it cannot change. Exit 0 PROTECTED is done. Exit 1 is a
-    FAIL line - sudo for the agents user (without `--agents-sudo`), a unit file, the watchdog's config,
+    FAIL line - sudo for the agents user (without `--sudo-by-choice`), a unit file, the watchdog's config,
     program or interpreter, the tmux its PATH reaches or a directory searched
     before it, anything in the fleet checkout or the identities `fleet upgrade`
     trusts that it can change, a session unit that is not a system unit or
     runs as anyone else - fixed before the agent counts as added, never
     reported past. A FAIL naming sudo is never answered by adding
-    `--agents-sudo`: the flag records the person's choice, and only the person
-    makes it. Exit 3 NO VERDICT names what it could not measure. Exit 4
-    UNPROTECTED is the user form's, and the report says so. Exit 5 SUDO
+    `--sudo-by-choice` on the check's say-so: the flag records the person's
+    choice, so where the person has not said, ask whether they gave the agents
+    user sudo on purpose. Exit 3 NO VERDICT names what it could not measure.
+    Exit 4 UNPROTECTED is the user form's, and the report says so. Exit 5 SUDO
     ACCEPTED is the chosen sudo's, and the report says so with what it costs;
-    there an exit 2 that prints REFUSED means the agents user has no sudo an
-    agent can use, the grant did not take, and is fixed like a FAIL.
+    an exit 2 that prints `REFUSED: --sudo-by-choice` means the agents user has
+    no passwordless sudo to root, the grant did not take, and is fixed like a
+    FAIL.
 
 ## 6. The test message
 

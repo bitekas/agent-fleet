@@ -23,7 +23,7 @@ What it proves:
            exit 0, and its ok line names the interpreter; an interpreter this
            user owns FAILs naming "the interpreter the watchdog runs" (exit 1;
            UNPROTECTED, exit 4, with --no-admin; still FAIL, exit 1, beside the
-           ACCEPTED sudo with --agents-sudo); an interpreter reached through
+           ACCEPTED sudo with --sudo-by-choice); an interpreter reached through
            a symlink in a directory this user owns FAILs (the link can be
            replaced), though its target is root's.
   launchd  (in process, as verify-privileges.test.py section 7 does: a stand-in
@@ -91,10 +91,10 @@ def systemd(base):
         r, _ = w.run("--agent", "ada", "--no-admin", units=units)
         check(r.returncode == 4 and vt.line(r, "UNPROTECTED", str(own), "the interpreter the watchdog runs"),
               f"systemd, --no-admin: the same interpreter is UNPROTECTED, exit 4 (got {r.returncode}: {vt.tail(r)})")
-        r, _ = w.run("--agent", "ada", "--agents-sudo", units=units, FAKE_SUDO_TRUE="yes")
+        r, _ = w.run("--agent", "ada", "--sudo-by-choice", units=units, FAKE_SUDO_TRUE="yes")
         check(r.returncode == 1 and vt.line(r, "FAIL", str(own), "the interpreter the watchdog runs")
-              and vt.line(r, "ACCEPTED", "sudo -n true"),
-              f"systemd, --agents-sudo: the same interpreter still FAILs beside the ACCEPTED sudo, exit 1 "
+              and vt.line(r, "ACCEPTED", "sudo -n -k true"),
+              f"systemd, --sudo-by-choice: the same interpreter still FAILs beside the ACCEPTED sudo, exit 1 "
               f"(got {r.returncode}: {vt.tail(r)})")
         links = base / "ada-bin"
         links.mkdir()

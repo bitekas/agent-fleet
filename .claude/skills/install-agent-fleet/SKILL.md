@@ -77,7 +77,7 @@ agents user sudo is the person's choice alone** (`SETUP.md`, "Giving the agents
 user sudo"): this skill never proposes it, and takes it only when the request
 or the person asks for it and then says yes to that section's cost and its
 "when it is not" list, shown whole. Every other step stays as written; step 4
-says where the grant goes, and step 8's check takes `--agents-sudo`.
+says where the grant goes, and step 8's check takes `--sudo-by-choice`.
 
 **This file and every skill it hands off to are READ BY PATH from `<clone>`.**
 In a skill read that way, a skill named as `/adding-an-agent` is
@@ -350,11 +350,12 @@ exiting 0 from here.
 target"): after `--install` exits 0, never before - the bootstrap refuses an
 agents user that already has sudo - on the person's OK to this step on its
 own, the administrator runs the grant block of `SETUP.md`, "Giving the agents
-user sudo", [admin], with `<user>` written out and, where its `sudo` asks for a
-password, `sudo -S -p ""` fed the way step 4's was. It prints `parsed OK` for
-the new file and then for every sudoers file, or installs nothing and the
-person hears why. `ssh <host> 'sudo -n true'` exiting 0 is the proof the grant
-took.
+user sudo", [admin], with its `<user>` written out as `<agents-user>` and,
+where its `sudo` asks for a password, `sudo -S -p ""` fed the way step 4's
+was. It prints `parsed OK` for the new file and then for every sudoers file;
+when either check fails it exits non-zero with no new file left in place, and
+the person hears which. `ssh <host> 'sudo -n -k true'` exiting 0 is the proof
+the grant took.
 
 **On macOS** the agents user is a standard account and the automatic-login
 account, in place of lingering, and both need its password (question 9). It
@@ -569,24 +570,26 @@ Fix anything else and run it again. `fleet check-all <agent-name>` comes with
 an agent: `/adding-an-agent` runs it for each agent it adds.
 
 Then the privilege check, as the agents user - `--no-admin` when step 2 found
-no administrator, `--agents-sudo` when the person chose to give the agents user
+no administrator, `--sudo-by-choice` when the person chose to give the agents user
 sudo (step 4), and an `--agent <agent-name>` for each agent step 7 linked:
 
 ```bash
-ssh <host> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py [--no-admin | --agents-sudo] [--agent <agent-name>]...'
+ssh <host> 'python3 <fleet>/.claude/skills/install-agent-fleet/verify-privileges.py [--no-admin | --sudo-by-choice] [--agent <agent-name>]...'
 ```
 
 It is read only and prints facts, never a secret; its header lists each check.
 Exit 0 is PROTECTED. Exit 1 is a FAIL line - the agents user can use sudo
-(without `--agents-sudo`), or change or stop what supervises it, or anything in
+(without `--sudo-by-choice`), or change or stop what supervises it, or anything in
 the fleet checkout - and the install does not go on until it is fixed. A FAIL
-naming sudo is never answered by adding `--agents-sudo`: that flag records the
-person's choice, made before it, never a way past the check. Exit 3 is NO
+naming sudo is never answered by adding `--sudo-by-choice` on the check's
+say-so: that flag records the person's choice, so where the person has not
+said, ask whether they gave the agents user sudo on purpose. Exit 3 is NO
 VERDICT and names what it could not measure. Exit 4 is the no-administrator
 form's UNPROTECTED, which the closing summary states. Exit 5 is SUDO ACCEPTED,
-the chosen sudo, which the closing summary states with its cost; under
-`--agents-sudo` an exit 2 that prints REFUSED means the grant did not take,
-and is fixed like a FAIL. On macOS it reads launchd instead of systemd: each
+the chosen sudo, which the closing summary states with its cost; an exit 2
+that prints `REFUSED: --sudo-by-choice` means the agents user has no
+passwordless sudo to root, the grant did not take, and is fixed like a FAIL.
+On macOS it reads launchd instead of systemd: each
 agent's session and watchdog must be loaded in the system domain from a plist
 in `/Library/LaunchDaemons` the agents user cannot change, with `UserName` the
 agents user, and the watchdog's config, program and interpreter out of the
@@ -700,7 +703,9 @@ named; the questions are here.
    the new shape applies at the agent's next restart. A step 7 re-render
    rewrites the watchdog's config from the example, so a value tuned in it is
    set again in the staged file first. With no administrator (user units) the
-   same steps run without root. Then `verify-privileges.py` as in step 8.
+   same steps run without root. Then `verify-privileges.py` as in step 8,
+   with `--sudo-by-choice` only on the person's word that they gave the agents
+   user sudo on purpose: the host records that choice nowhere, so ask.
 6. `fleet status`, `fleet skills <agent-name>`, and `fleet settings` in an
    agent's checkout of the project [target]: a newer fleet that refuses a
    manifest key names it, a selected skill the new release asks more of is
