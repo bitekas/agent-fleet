@@ -512,7 +512,10 @@ async function halfB(browsers) {
   ok('start --app-window: the reply says so', s.json?.app_window, true);
   const pages = (await run('shrt-b', rb, ['pages'])).json?.result || [];
   ok('start --app-window: ONE window, the app window on its data: start page', pages.length === 1 && /^data:text\/html/.test(pages[0].url), true);
-  const chrome = readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(d => cmdline(d)).find(a => a.some(x => x.startsWith('--app=data:')) && a.some(x => x.includes(join(rb, 'profile'))));
+  // With DBUS_SESSION_BUS_ADDRESS in its environment, Chromium's browser process rewrites
+  // /proc/<pid>/cmdline into one space-joined string, so its flags are matched on the joined
+  // command line, never element by element.
+  const chrome = readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(d => cmdline(d).join(' ')).find(a => /(^| )--app=data:/.test(a) && a.includes(join(rb, 'profile')));
   ok('...and Chromium was launched with --app', !!chrome, true);
   if (canSeeScreen) {
     await run('shrt-b', rb, ['goto', GREEN]);
