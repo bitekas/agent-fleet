@@ -20,7 +20,9 @@ same harness first shows each row green, so a red below is about the fault:
     its own beside it; FAIL with no needrestart configuration at all, without
     the ^claude-agent- entry (an installed agent unit and a future agent's both
     named), without the container entry, without the CI file (the runner unit
-    named), and on a drop-in that does not evaluate; PASS on conf.d alone with
+    named), and on a drop-in that does not evaluate, its fix naming the fleet's
+    file where that file is absent and a file of the install's own where it is
+    there; PASS on conf.d alone with
     needrestart not installed yet (the exemption written first);
     NO VERDICT on a catch-all entry that makes the control read deferred, and
     on a drop-in this user cannot read (skipped when run as root, who can).
@@ -246,7 +248,7 @@ def main():
         sys.exit(3)
     p = subprocess.run(["sh", BOOTSTRAP, "--print-restart-exemption"], capture_output=True, text=True, timeout=60,
                        stdin=subprocess.DEVNULL)
-    if p.returncode != 0 or not p.stdout.endswith("\n1;\n"):
+    if p.returncode != 0 or "$nrconf{override_rc}" not in p.stdout:
         print(f"NO VERDICT: {BOOTSTRAP} --print-restart-exemption printed no exemption "
               f"(exit {p.returncode}: {p.stderr.strip()[:200]}), so no host can be planted with it")
         sys.exit(3)
@@ -277,6 +279,11 @@ def main():
     red("the exemption without ^claude-agent-: FAIL naming the installed and the future agent unit",
         "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="qr(^claude-agent-)")),
         needle="claude-agent-ada.service")
+    red("the exemption without ^claude-agent-: FAIL telling the install to use a file of its own, never the fleet's",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="qr(^claude-agent-)")),
+        needle="in a file of this install's own beside agent-fleet.conf, never in it")
+    red("needrestart installed, no fleet exemption: FAIL telling the install to write the fleet's file",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=None), needle="write the fleet's exemption")
     red("the exemption without its container entry: FAIL naming the CI container",
         "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="override_cont")), needle="ci-box")
     red("without the install's own CI file beside it: FAIL naming the CI runner unit",

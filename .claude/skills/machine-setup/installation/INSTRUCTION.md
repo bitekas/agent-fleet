@@ -25,9 +25,10 @@ measured from the heaviest run the install's hosts carry, never guessed.
 ## 2. [admin] The restart exemption, then automatic updates
 
 `SKILL.md` section 1. The fleet's exemption,
-`/etc/needrestart/conf.d/agent-fleet.conf`, is already there on a host
-`install-agent-fleet`'s `bootstrap-target.sh` prepared; on any other host,
-write it first with the command there. When `restart_exemption.units` names a
+`/etc/needrestart/conf.d/agent-fleet.conf`, is written by
+`install-agent-fleet`'s `bootstrap-target.sh` on a host with an administrator;
+where the file is absent, write it first with the command there. When
+`restart_exemption.units` names a
 CI runner unit that `^actions\.runner\.` does not match, write this install's
 own file beside it, one `override_rc` line per such unit name prefix; the
 fleet's file already defers every container, `restart_exemption.containers`

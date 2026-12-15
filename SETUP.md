@@ -321,9 +321,9 @@ trusted again is rebuilt.
    personal-secrets directory instead (`/agent` section 3).
 
 6. On Linux, what keeps the host from breaking the agents: the
-   `machine-setup` skill, whose `installation/check` judges the host.
-   needrestart's restart exemption is already there on a host the bootstrap
-   prepared (step 1), which writes it before any package; elsewhere it is
+   `machine-setup` skill, whose `installation/check` judges the host. The
+   bootstrap (step 1) writes needrestart's restart exemption before any
+   package on a host with an administrator; where the file is absent, it is
    written first. [admin] Its section 1, automatic security updates with that
    exemption in place, is done before the first agent runs through a night:
    the upgrade window is when a missing exemption restarts the sessions. The

@@ -67,36 +67,47 @@ manager, `user@<uid>.service`.
 
 **The exemption is written before needrestart is installed**, or at once where
 the image already has it, so no upgrade ever runs without it.
-`install-agent-fleet`'s `bootstrap-target.sh` does that on every Linux host it
-prepares: its `--install` writes `/etc/needrestart/conf.d/agent-fleet.conf`
-before it installs any package, its `--check` lists the file `MISSING` until
-then, and a file there that differs is `UNSUPPORTED` and never overwritten.
-The file holds one entry per unit whose restart kills work, each `0` (never
-restart automatically): agent sessions and their stall watchdogs
+`install-agent-fleet`'s `bootstrap-target.sh` does that on every Linux host
+with an administrator that it prepares: its `--install` writes
+`/etc/needrestart/conf.d/agent-fleet.conf` before it installs any package, its
+`--check` lists the file `MISSING` until then, and a file there whose entries
+differ, comments and blank lines aside, is `UNSUPPORTED` and never
+overwritten. The file holds one entry per unit whose restart kills work, each
+`0` (never restart automatically): agent sessions and their stall watchdogs
 (`^claude-agent-`), the user managers and needrestart's re-exec of them,
 GitHub runners (`^actions\.runner\.`), and every container, a CI job in one
 included. Its text has one home, that script's `restart_exemption_conf`, which
-`--print-restart-exemption` prints. On a host the bootstrap did not prepare,
-write the same file from the fleet checkout:
+`--print-restart-exemption` prints. On a host with no administrator the
+bootstrap reads it `n/a`: nothing there may write `/etc/needrestart/conf.d`,
+the agents run as user units under `user@<uid>.service`, and needrestart's own
+`needrestart.conf` already defers that. On a host the bootstrap did not
+prepare, or prepared before it wrote this file, write it from the fleet
+checkout:
 
 ```bash
 sh <fleet>/.claude/skills/install-agent-fleet/bootstrap-target.sh --print-restart-exemption > ~/agent-fleet.conf &&
   sudo install -D -m 0644 ~/agent-fleet.conf /etc/needrestart/conf.d/agent-fleet.conf && rm ~/agent-fleet.conf
 ```
 
-That file is the fleet's, so it is never edited. This install's other CI
-runner units go in a file of its own beside it, which needrestart reads the
-same way; then needrestart and unattended upgrades are installed:
+That file is the fleet's, so it is never edited. Where this install runs CI
+runner units other than GitHub's, their entries go in a file of its own beside
+it, which needrestart reads the same way:
 
 ```bash
 sudo install -D -m 0644 /dev/stdin /etc/needrestart/conf.d/agent-fleet-ci.conf <<'CONF'
 $nrconf{override_rc}{qr(^<ci-runner-unit-prefix>)} = 0;
 1;
 CONF
+```
+
+Then needrestart and unattended upgrades are installed:
+
+```bash
 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart unattended-upgrades
 ```
 
-Each file is Perl and must end with `1;`, or it is not loaded. needrestart
+Each file is Perl, evaluated in sorted order after `needrestart.conf`'s own
+defaults; a file whose name does not end in `.conf` is never read. needrestart
 takes the first regex that matches, in sorted order, so every entry stays `0`.
 `NEEDRESTART_MODE=l` makes the install itself list instead of restart. The
 protected units keep the old library until a deliberate restart. Adding
@@ -466,11 +477,11 @@ sweeps `/tmp`.
 
 **Writes:** `config.json`, and `installation/.install-state.json` with one
 entry per host. On each host, as root: `/etc/needrestart/conf.d/agent-fleet.conf`
-only where `install-agent-fleet`'s `bootstrap-target.sh`, which writes it on
-every Linux host it prepares, did not (section 1), the install's own
-`/etc/needrestart/conf.d/agent-fleet-ci.conf` when it runs CI runner units the
-fleet's file does not cover, `/etc/systemd/system/tmp.mount.d/size.conf`, a
-swap file and its fstab line.
+only where it is absent - `install-agent-fleet`'s `bootstrap-target.sh` writes
+it on every Linux host with an administrator that it prepares (section 1) -
+the install's own `/etc/needrestart/conf.d/agent-fleet-ci.conf` when it runs
+CI runner units the fleet's file does not cover,
+`/etc/systemd/system/tmp.mount.d/size.conf`, a swap file and its fstab line.
 
 **Steps:** `installation/INSTRUCTION.md`; none of its steps is per agent, and
 its steps 2 to 5 are per host.

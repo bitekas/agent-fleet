@@ -108,7 +108,8 @@
 #                                --install; PLAYWRIGHT_VERSION below)
 #   restart exemption (Linux)    /etc/needrestart/conf.d/agent-fleet.conf, written FIRST,
 #                                before any package (the RESTART EXEMPTION property);
-#                                n/a on macOS, which has no needrestart
+#                                n/a on macOS, which has no needrestart, and on a host
+#                                with no administrator
 #   lingering (Linux)            `loginctl enable-linger <user>`
 #   automatic login (macOS)      `sysadminctl -autologin set`, with --agents-password-file
 #   Homebrew (macOS)             its documented installer, unattended (NONINTERACTIVE=1), as
@@ -170,25 +171,31 @@
 #     and leave the thing absent (a PATH the login shell does not have, a package
 #     with another binary name). Only the re-check is evidence.
 #
-#   * THE RESTART EXEMPTION IS WRITTEN FIRST, AND NEVER OVER A FILE THAT
-#     DIFFERS. After an upgrade, needrestart restarts every service still
-#     mapping an upgraded library; an agent's session unit or a CI runner
-#     restarted that way loses its turn in flight or cancels its job
-#     (machine-setup SKILL.md section 1). An image may already have
-#     needrestart, whose apt hook runs it after every package install or
-#     upgrade, this run's own apt-get included, so on Linux --install writes
-#     /etc/needrestart/conf.d/agent-fleet.conf before anything else.
-#     The file is this script's: its text is restart_exemption_conf below and
-#     nowhere else, and --print-restart-exemption prints it for a host this
-#     script did not prepare. An existing file is compared byte for byte, and
-#     one that differs - an operator's own lines, or another release's
-#     entries - is UNSUPPORTED and left as it is: overwriting it would drop
-#     entries someone relies on, silently. So a change to the text below
-#     makes every host written with the old text UNSUPPORTED until its file is
-#     replaced. The test records, at every package and account command,
-#     whether the file was already there, proves that record says `no` on a
-#     machine without the file, and runs machine-setup's own replay of
-#     needrestart's selection over the file written.
+#   * THE RESTART EXEMPTION IS WRITTEN FIRST, AND NEVER OVER OTHER ENTRIES.
+#     After an upgrade, needrestart restarts every service still mapping an
+#     upgraded library; an agent's session unit or a CI runner restarted that
+#     way loses its turn in flight or cancels its job (machine-setup SKILL.md
+#     section 1). An image may already have needrestart, whose apt hook runs
+#     it after every package install or upgrade, this run's own apt-get
+#     included, so on a Linux host with an administrator --install writes
+#     /etc/needrestart/conf.d/agent-fleet.conf before anything else. The file
+#     is this script's: its text is restart_exemption_conf below and nowhere
+#     else, and --print-restart-exemption prints it for a host this script did
+#     not prepare. An existing file is compared by its entries, comments and
+#     blank lines aside, so one written with another release's comments reads
+#     ok and is left as it is. One whose entries differ - an operator's own
+#     lines, or another release's entries - is UNSUPPORTED and left as it is:
+#     overwriting it would drop entries someone relies on, silently. So a
+#     change to the ENTRIES below makes every host written with the old ones
+#     UNSUPPORTED until its file is replaced; a comment-only change does not.
+#     A host with no administrator (its login has no sudo) reads n/a: nothing
+#     there may write /etc, and its agents run as user units under
+#     user@<uid>.service, which needrestart's own needrestart.conf defers
+#     (needrestart 3.11, Ubuntu 26.04, checked 2026-12-15). The test records,
+#     at every package and account command, whether the file was already
+#     there, proves that record says `no` on a machine without the file, and
+#     runs machine-setup's own replay of needrestart's selection over the file
+#     written.
 #
 #   * A TOOL COUNTS ONLY IF IT RUNS. On a Mac without the Command Line Tools,
 #     /usr/bin/git and /usr/bin/python3 exist and are stubs that fail and open an
@@ -262,7 +269,7 @@ NR_CONF="$ROOT/etc/needrestart/conf.d/agent-fleet.conf"
 # The fleet's needrestart restart exemption, the file --install writes as
 # NR_CONF (the RESTART EXEMPTION property). This text is its one home:
 # machine-setup SKILL.md section 1 explains each entry and prints it from here.
-# Perl, loaded by needrestart.conf; it must end with `1;` or it is not loaded.
+# Perl, which needrestart.conf evaluates with every other conf.d/*.conf file.
 restart_exemption_conf() {
   cat <<'CONF'
 # agent-fleet's needrestart exemption (machine-setup SKILL.md section 1), written whole by
@@ -595,17 +602,39 @@ probe_checkout() {
   else miss checkout-dir "$c does not exist: the administrator's, for the fleet checkout"; fi
 }
 
-# needrestart's restart exemption (Linux): NR_CONF holds the fleet's text, byte
-# for byte (the RESTART EXEMPTION property).
+# has_admin: this host has an administrator, by install-agent-fleet step 2's
+# rule - this run is root, or it names an agents user (step 4 names one only
+# with an administrator), or the login's groups include one the
+# distribution's sudoers lets run anything, or `sudo -n true` succeeds. A host
+# step 2 calls administered and this calls not would get system units and no
+# exemption, so the two rules are the same rule. The groups go first: they
+# settle most hosts without a sudo call, which sudo logs. Without an
+# administrator nothing here may write /etc, and nothing installs a system unit.
+has_admin() {
+  if [ -n "$IS_ROOT" ] || [ -n "$AGENTS_USER" ]; then return 0; fi
+  for g in $(id -nG "$WHO" 2>/dev/null); do case $g in sudo | admin | wheel) return 0 ;; esac; done
+  command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1
+}
+
+# exemption_entries: its input as needrestart evaluates it - comments, blank
+# lines and surrounding blanks dropped. No entry of the fleet's holds a `#`.
+exemption_entries() { sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d'; }
+
+# needrestart's restart exemption (Linux): NR_CONF holds the fleet's entries
+# (the RESTART EXEMPTION property).
 probe_restart_exemption() {
-  if [ ! -e "$NR_CONF" ]; then
+  if ! has_admin; then
+    na restart-exemption "$WHO has no sudo and this host no administrator, so nothing here may write /etc; the agents then run as user units under user@<uid>.service, which needrestart's own default configuration never restarts"
+  elif [ -d "${NR_CONF%/*}" ] && [ ! -x "${NR_CONF%/*}" ]; then
+    unknown restart-exemption "${NR_CONF%/*} is not searchable by $WHO; root can tell"
+  elif [ ! -e "$NR_CONF" ]; then
     miss restart-exemption "$NR_CONF is absent: after an upgrade needrestart would restart the agents' sessions, their user managers and GitHub runners; --install writes it before any package"
   elif [ ! -r "$NR_CONF" ]; then
     unknown restart-exemption "$NR_CONF is not readable by $WHO; root can tell"
-  elif restart_exemption_conf | cmp -s - "$NR_CONF"; then
-    pass "restart-exemption: $NR_CONF, the fleet's: needrestart restarts no agent session, user manager, GitHub runner or container"
+  elif [ "$(restart_exemption_conf | exemption_entries)" = "$(exemption_entries < "$NR_CONF")" ]; then
+    pass "restart-exemption: $NR_CONF holds the fleet's entries"
   else
-    unsup restart-exemption "$NR_CONF differs from the fleet's exemption, and --install never overwrites it: move this host's own entries to a file of their own in ${NR_CONF%/*}, then replace it with the output of --print-restart-exemption (machine-setup SKILL.md section 1)"
+    unsup restart-exemption "$NR_CONF holds other entries than the fleet's, and --install never overwrites it: move this host's own entries to a file of their own in ${NR_CONF%/*} whose name ends in .conf (agent-fleet-ci.conf), then replace this one with the output of --print-restart-exemption (machine-setup SKILL.md section 1)"
   fi
 }
 

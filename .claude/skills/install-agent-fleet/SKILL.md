@@ -336,19 +336,19 @@ refuses, naming the message. Always pass `--with-node`, because `fleet install` 
 `npm ci` in every Node sub-package of the fleet; add
 `--with-browser` only when question 3 selected `agent-revive`; with an
 administrator, add `--agents-user <agents-user>`, and `--agents-root
-<agents-root>` when the person named a root other than `~/agents`. On Linux it
-first writes needrestart's restart exemption (`machine-setup` section 1),
-before any package, so no upgrade, its own included, restarts an agent
-session; a file there that differs is UNSUPPORTED (exit 3), which the person
-resolves by that section. That makes the agents user with no sudo, its agents
-root, lingering and Claude Code its own, gives it the administrator's
-`authorized_keys`, so the person's key reaches `<host>` too, makes
-`/opt/agent-fleet`, the administrator's, for the fleet checkout (`--checkout
-<dir>` names another, never inside the agents root), and adds the
-administrator to the agents user's group, so it reads the agents root (mode
-750) at its next login. `--install` ends by checking again and exits by that
-check: step 5 starts only on its 0, and on `ssh -o BatchMode=yes <host> true`
-exiting 0 from here.
+<agents-root>` when the person named a root other than `~/agents`. That makes
+the agents user with no sudo, its agents root, lingering and Claude Code its
+own, gives it the administrator's `authorized_keys`, so the person's key
+reaches `<host>` too, makes `/opt/agent-fleet`, the administrator's, for the
+fleet checkout (`--checkout <dir>` names another, never inside the agents
+root), and adds the administrator to the agents user's group, so it reads the
+agents root (mode 750) at its next login. On Linux with an administrator,
+before any of that and before any package, it writes needrestart's restart
+exemption (`machine-setup` section 1), so no upgrade, its own included,
+restarts an agent session; a file there with other entries is UNSUPPORTED
+(exit 3), which the person resolves by that section. `--install` ends by
+checking again and exits by that check: step 5 starts only on its 0, and on
+`ssh -o BatchMode=yes <host> true` exiting 0 from here.
 
 **The agents user's sudo, only where the person chose it** ("Two users on the
 target"): after `--install` exits 0, never before - the bootstrap refuses an
