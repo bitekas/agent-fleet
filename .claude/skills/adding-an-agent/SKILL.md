@@ -678,8 +678,10 @@ too, and only the watchdog needs root.
    and the Mac restarted to log it in; System Settings, Users & Groups,
    *Automatically log in as*, does the same by hand.
 2. **The daemon unit templates** are user units, no root:
-   `~/.local/bin/fleet install --agents-root <agents-root> --units all` renders
-   the scheduler template and one per working transport. Run it after this
+   `~/.local/bin/fleet install --agents-root <agents-root> --part agents --units all`
+   renders the scheduler template and one per working transport; on a host
+   with no administrator, whose one user owns the checkout too, it runs
+   without `--part agents` (`SETUP.md` section 3). Run it after this
    agent's checkout exists (section 3 step 2): the render names the project
    directory from the agent homes' checkouts, so on a host with no agent home
    yet it stops at exit 3 (`found none`), and on a host that already has agents
