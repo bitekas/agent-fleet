@@ -316,6 +316,14 @@ trusted again is rebuilt.
    chat bot token, a service account issued in its name - go in its
    personal-secrets directory instead (`/agent` section 3).
 
+6. On Linux, what keeps the host from breaking the agents: `HOST.md`.
+   [admin] Its section 1, automatic security updates with the restart
+   exemption written first, is done before the first agent runs through a
+   night: the upgrade window is when a missing exemption restarts the
+   sessions. The rest - the environment a unit runs in, the per-user state the
+   agents share, `/tmp`, memory and swap, CI runners on the same host, moving
+   a fleet to another host - before the agents' work needs it.
+
 ### A macOS host
 
 Every step of this document applies, with these differences.

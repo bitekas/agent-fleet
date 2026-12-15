@@ -238,6 +238,8 @@ lists every difference and why.
 ## Documents
 
 - `SETUP.md` - from an empty host to running agents.
+- `HOST.md` - what keeps a Linux host from breaking the agents: automatic
+  updates, `/tmp`, memory, CI on the same host, moving to another host.
 - `CONVENTIONS.md` - the conventions slot and the house rules, with their
   defaults.
 - `CONTRIBUTING.md` - hooks, branches, commit identity, landing, tags, outside
