@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""[" -f "${BASH_SOURCE:-$0}" ] || { echo "a Python script: run it with python3" >&2; exit 126; }; exec python3 "${BASH_SOURCE:-$0}" "$@" || exit # sh/bash: hand off to python3 before reading the docstring
+Is THIS host set up the way machine-setup says, against the values the install
+declares, and is the host's record current?
+
+    python3 check
+
+Prints one row per leg, then the verdict as its LAST line, and exits:
+
+    0  set up and current      -> proceed
+    1  NO VERDICT or STALE     -> a leg could not be judged (the row names the
+                                  command that can), or every leg passes and
+                                  this host has no current record: re-run
+                                  installation/INSTRUCTION.md's record step
+    2  not set up              -> a leg FAILS; follow installation/INSTRUCTION.md
+
+Rows: PASS, FAIL, NO VERDICT, and ADVISORY. An ADVISORY row (test-tools,
+reboot-pending) never changes the exit: a missing test tool or a reboot that
+is due is something an operator decides about, not a host set up wrong.
+
+IT READS AND NEVER WRITES. Nothing here needs root: needrestart's and apt's
+configuration are world-readable, statvfs, /proc/meminfo, loginctl and
+`systemctl is-enabled` answer any user. The one row another user cannot judge
+is tmp-sweep, whose timer lives in the agents user's own manager: run by
+anyone else it is NO VERDICT and names the command to run as that user. A file
+this user cannot read is NO VERDICT naming the `sudo` form, never a pass.
+
+THE SPECIFIC FILES ARE READ FROM THE INSTALL CONTEXT, THROUGH fleetlib.
+config.json and installation/.install-state.json live in
+fleetlib.paths.skill_context('machine-setup'). When no install context
+resolves, nothing was looked at and the line says NO VERDICT. The fleet root
+comes from realpath(__file__): through an agent's personal skill link, abspath
+would name the link's directory.
+
+THIS FILE IS THE HOST'S INVENTORY. config.json holds what the install DECLARES
+its hosts need (thresholds, CI unit names); what a host HAS is read here, every
+run, and written down nowhere.
+
+THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
+
+  restart-exemption  needrestart's own override selection, replayed in Perl over
+      the host's config exactly as needrestart applies it: the FIRST key matching
+      in `sort keys` order decides a service, the first in `keys` order a
+      container, and no match means restart. It reads
+      /etc/needrestart/needrestart.conf, whose last lines evaluate conf.d/*.conf;
+      with needrestart not installed yet, it evaluates conf.d/*.conf alone, which
+      is the state section 1 asks for (the exemption written FIRST). Names
+      judged: every claude-agent-*.service unit file on the host, a future
+      agent's two units (the exemption must already cover an agent that does not
+      exist yet), user@<uid>.service of the agents user, needrestart's
+      `systemd-user` key, and the install's restart_exemption.units and
+      .containers. CONTROL: a unit no exemption should name,
+      machine-setup-control.service, must read RESTARTED. A control that reads
+      deferred means everything reads deferred (a catch-all entry, or a replay
+      that cannot say RESTARTED), so the row issues NO VERDICT, never a pass:
+      without the control a broken replay is green for every name. A file that
+      does not load fails the row: needrestart dies on it too ("Error parsing").
+  automatic-updates  `apt-config dump` shows APT::Periodic::Update-Package-Lists
+      and ::Unattended-Upgrade both on, `unattended-upgrade --help` RUNS (a
+      package database entry says nothing about a binary that will not start),
+      and apt-daily.timer and apt-daily-upgrade.timer are enabled.
+  automatic-reboot   Unattended-Upgrade::Automatic-Reboot is not true: a reboot
+      ends every agent session, so it is the operator's to schedule.
+  tmp-limits         statvfs(/tmp) totals - size and inode count - against
+      tmp.min_size_gib and tmp.min_inodes. Totals, not free space: the row is
+      about the limits the host was set up with, and free space is a moment.
+      A filesystem reporting 0 inodes has no fixed inode limit, which passes
+      that half.
+  tmp-sweep          tmp_sweep.timer is enabled and active in the agents user's
+      manager; its service's last start is printed. An absent timer fails.
+  swap               SwapTotal in /proc/meminfo against swap.min_gib.
+  lingering          `loginctl show-user <agents user> -p Linger` reads yes. The
+      agents user is the owner of the agents root in the fleet's host settings,
+      discovered every run. "Failed to look up user" or "not logged in or
+      lingering" both mean no lingering.
+  test-tools         ADVISORY. xwd, xinput, xprop and convert are EXECUTED: an
+      X tool with no display exits non-zero after it has started, so "present"
+      means the program ran, and only a failure to execute it (ENOENT, EACCES)
+      reads as missing.
+  reboot-pending     ADVISORY. /var/run/reboot-required is OPENED, and the
+      packages in reboot-required.pkgs are printed.
+
+THE TEST SEAM. MACHINE_SETUP_SYSROOT, when set, is prefixed to every system
+FILE this check reads (needrestart's config, /tmp for statvfs, /proc/meminfo,
+/proc/mounts, /var/run/reboot-required*), so check.test.py can plant a host
+with a fixture tree; commands are faked through PATH. Nothing sets it in
+production, and with it unset every path is the real one.
+"""
+
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SKILL = os.path.dirname(HERE)
+FLEET_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
+SKILL_NAME = "machine-setup"
+SYSROOT = os.environ.get("MACHINE_SETUP_SYSROOT", "")
+CONTROL_UNIT = "machine-setup-control.service"
+FUTURE_AGENT = "claude-agent-machine-setup-probe"
+TEST_TOOLS = (("xwd", ["-version"], "x11-apps"), ("xinput", ["--version"], "xinput"),
+              ("xprop", ["-version"], "x11-utils"), ("convert", ["-version"], "imagemagick"))
+GIB = 1024 ** 3
+
+# needrestart's selection, replayed. Arguments: needrestart.conf, conf.d, then
+# names as unit:<name> or cont:<name>. Prints LOADED <rc> <cont>, then one line
+# per name: kind, name, deferred|RESTARTED, the deciding key or -. Exit 3: a
+# file could not be read; exit 4: a file did not evaluate.
+REPLAY = r"""
+use strict; use warnings;
+our (%nrconf, $LOGPREF); $LOGPREF = '[machine-setup]'; $nrconf{verbosity} = 0;
+$nrconf{override_rc} = {}; $nrconf{override_cont} = {};
+my ($main, $confd, @names) = @ARGV;
+sub load { my $f = shift; open(my $fh, '<', $f) or do { print "UNREADABLE\t$f\t$!\n"; exit 3 };
+  local $/; my $s = <$fh>; close $fh; eval $s; if ($@) { my $e = "$@"; $e =~ s/\s+/ /g; print "BROKEN\t$f\t$e\n"; exit 4 } }
+if (-e $main) { load($main) } else {
+  opendir(my $dh, $confd) or do { print "UNREADABLE\t$confd\t$!\n"; exit 3 };
+  load($_) for sort map { "$confd/$_" } grep { /\.conf$/ } readdir $dh }
+my @rc = sort keys %{ $nrconf{override_rc} || {} };
+my @cont = keys %{ $nrconf{override_cont} || {} };
+print "LOADED\t", scalar(@rc), "\t", scalar(@cont), "\n";
+for my $n (@names) {
+  my ($kind, $name) = $n =~ /^(unit|cont):(.*)$/s or next;
+  my ($map, @keys) = $kind eq 'cont' ? ($nrconf{override_cont}, @cont) : ($nrconf{override_rc}, @rc);
+  my ($hit) = grep { $name =~ $_ } @keys;
+  print join("\t", $kind, $name, (defined $hit && !$map->{$hit}) ? 'deferred' : 'RESTARTED',
+             defined $hit ? $hit : '-'), "\n";
+}
+"""
+
+
+def out(code, msg):
+    print(msg)
+    sys.exit(code)
+
+
+def sys_path(path):
+    return SYSROOT.rstrip("/") + path if SYSROOT else path
+
+
+def run(cmd, timeout=60, env=None):
+    """(returncode, stdout, stderr), or None when the program could not be executed."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=env)
+        return p.returncode, p.stdout, p.stderr
+    except (FileNotFoundError, PermissionError):
+        return None
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timed out after {timeout}s"
+
+
+def declared_version():
+    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
+        m = re.search(r"^version:\s*(\d+)\s*$", f.read(4096), re.M)
+    return int(m.group(1)) if m else 0
+
+
+def number(cfg, section, key, integer=False):
+    v = (cfg.get(section) or {}).get(key) if isinstance(cfg.get(section), dict) else None
+    ok = isinstance(v, int) if integer else isinstance(v, (int, float))
+    if isinstance(v, bool) or not ok or v < 0:
+        raise ValueError(f"{section}.{key} must be a non-negative {'integer' if integer else 'number'}")
+    return v
+
+
+def load_config(path):
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if not isinstance(cfg, dict):
+        raise ValueError("not a JSON object")
+    ex = cfg.get("restart_exemption")
+    if not isinstance(ex, dict):
+        raise ValueError("restart_exemption must be an object")
+    for k in ("units", "containers"):
+        if not isinstance(ex.get(k), list) or not all(isinstance(x, str) and x for x in ex[k]):
+            raise ValueError(f"restart_exemption.{k} must be a list of names")
+    number(cfg, "tmp", "min_size_gib")
+    number(cfg, "tmp", "min_inodes", integer=True)
+    number(cfg, "swap", "min_gib")
+    timer = (cfg.get("tmp_sweep") or {}).get("timer") if isinstance(cfg.get("tmp_sweep"), dict) else None
+    if not (isinstance(timer, str) and timer.endswith(".timer") and "/" not in timer):
+        raise ValueError("tmp_sweep.timer must be a unit name ending in .timer")
+    return cfg
+
+
+def agents_user():
+    """(name, uid) of the agents user - the owner of the agents root - or (None, reason)."""
+    try:
+        from fleetlib import paths
+        root = os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))
+        uid = os.stat(root).st_uid
+        return pwd.getpwuid(uid).pw_name, uid
+    except Exception as e:  # noqa: BLE001 - every way of not knowing is one answer
+        return None, f"{type(e).__name__}: {e}"
+
+
+# ---- the legs ---------------------------------------------------------------
+
+def row_restart_exemption(cfg, user):
+    main = sys_path("/etc/needrestart/needrestart.conf")
+    confd = sys_path("/etc/needrestart/conf.d")
+    has_main = os.path.exists(main)
+    confs = sorted(f for f in (os.listdir(confd) if os.path.isdir(confd) else []) if f.endswith(".conf"))
+    if not has_main and not confs:
+        return "FAIL", (f"no needrestart configuration at all ({main} absent, no {confd}/*.conf): "
+                        "write the exemption (SKILL.md section 1) before needrestart is installed")
+    # needrestart.conf reads conf.d/*.conf with <>, which SKIPS a file it cannot
+    # open; so would the replay, reporting "not exempt" for a root-only file that
+    # needrestart (running as root) does load. Open each one first instead.
+    for f in [main] * has_main + [os.path.join(confd, c) for c in confs]:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                fh.read(1)
+        except OSError as e:
+            return "NO VERDICT", f"{f} is not readable by this user ({e.strerror}): run `sudo python3 {__file__}`"
+    units = []
+    r = run(["systemctl", "list-unit-files", "--no-legend", "--plain", "claude-agent-*.service"])
+    if r is None:
+        return "NO VERDICT", "systemctl is not on PATH, so the agent units on this host cannot be listed"
+    units += [ln.split()[0] for ln in r[1].splitlines() if ln.split() and ln.split()[0].endswith(".service")]
+    units += [f"{FUTURE_AGENT}.service", f"{FUTURE_AGENT}-stall-watchdog.service", "systemd-user"]
+    if user[0]:
+        units.append(f"user@{user[1]}.service")
+    units += cfg["restart_exemption"]["units"]
+    names = [f"unit:{u}" for u in dict.fromkeys(units)] + [f"cont:{c}" for c in cfg["restart_exemption"]["containers"]]
+    r = run(["perl", "-e", REPLAY, main, confd, f"unit:{CONTROL_UNIT}", *names])
+    if r is None:
+        return "NO VERDICT", "perl cannot be executed here, and needrestart is Perl: install perl, then re-run"
+    rc, stdout, stderr = r
+    lines = [ln.split("\t") for ln in stdout.splitlines() if ln]
+    if rc == 3 and lines and lines[0][0] == "UNREADABLE":
+        return "NO VERDICT", f"{lines[0][1]} is not readable by this user ({lines[0][2]}): run `sudo python3 {__file__}`"
+    if rc == 4 and lines and lines[0][0] == "BROKEN":
+        return "FAIL", f"{lines[0][1]} does not load, and needrestart refuses to run with it: {lines[0][2][:200]}"
+    if rc != 0 or not lines or lines[0][0] != "LOADED":
+        return "NO VERDICT", f"the replay did not run (exit {rc}): {(stderr or stdout).strip()[:200]}"
+    verdicts = {(ln[0], ln[1]): ln[2] for ln in lines[1:] if len(ln) >= 3}
+    if verdicts.get(("unit", CONTROL_UNIT)) != "RESTARTED":
+        return "NO VERDICT", (f"the control {CONTROL_UNIT} reads deferred, so the replay cannot tell an "
+                              "exempt unit from any other: look for a catch-all entry in override_rc")
+    restarted = [n for (k, n), v in verdicts.items() if v == "RESTARTED" and n != CONTROL_UNIT]
+    where = main if has_main else f"{confd}/*.conf (needrestart not installed yet)"
+    if restarted:
+        return "FAIL", (f"needrestart would restart {', '.join(restarted)}: add an override_rc / "
+                        f"override_cont entry of 0 for each (SKILL.md section 1); read from {where}")
+    if not user[0]:
+        return "NO VERDICT", (f"{len(verdicts) - 1} names read deferred, but the agents user is unknown "
+                              f"({user[1]}), so its manager was not judged")
+    return "PASS", (f"{len(verdicts) - 1} names read deferred, the control reads RESTARTED; "
+                    f"read from {where}")
+
+
+def apt_config():
+    r = run(["apt-config", "dump"])
+    if r is None or r[0] != 0:
+        return None
+    conf = {}
+    for ln in r[1].splitlines():
+        m = re.match(r'^(\S+)\s+"(.*)";$', ln)
+        if m:
+            conf[m.group(1)] = m.group(2)
+    return conf
+
+
+def on(value):
+    return value is not None and (value.strip().lower() == "always" or
+                                  (value.strip().isdigit() and int(value) > 0))
+
+
+def row_automatic_updates(conf):
+    if conf is None:
+        return "NO VERDICT", "`apt-config dump` did not run: this row judges an apt host"
+    off = [k for k in ("APT::Periodic::Update-Package-Lists", "APT::Periodic::Unattended-Upgrade")
+           if not on(conf.get(k))]
+    r = run(["unattended-upgrade", "--help"])
+    problems = [f"{k} is {conf.get(k)!r}" for k in off]
+    if r is None or r[0] != 0:
+        problems.append("unattended-upgrade does not run (install unattended-upgrades)")
+    r = run(["systemctl", "is-enabled", "apt-daily.timer", "apt-daily-upgrade.timer"])
+    states = r[1].split() if r else []
+    if r is None or states != ["enabled", "enabled"]:
+        problems.append(f"apt-daily.timer, apt-daily-upgrade.timer: {' '.join(states) or 'not readable'}")
+    if problems:
+        return "FAIL", "; ".join(problems)
+    return "PASS", "unattended upgrades on, both apt timers enabled"
+
+
+def row_automatic_reboot(conf):
+    if conf is None:
+        return "NO VERDICT", "`apt-config dump` did not run: this row judges an apt host"
+    v = conf.get("Unattended-Upgrade::Automatic-Reboot")
+    if v is not None and v.strip().lower() in ("true", "1", "yes", "on"):
+        return "FAIL", f"Unattended-Upgrade::Automatic-Reboot is {v!r}: a reboot ends every session"
+    return "PASS", f"off ({'unset, so false' if v is None else repr(v)})"
+
+
+def row_tmp_limits(cfg):
+    path = sys_path("/tmp")
+    try:
+        st = os.statvfs(path)
+    except OSError as e:
+        return "NO VERDICT", f"statvfs({path}) failed: {e.strerror}"
+    size, inodes = st.f_blocks * st.f_frsize, st.f_files
+    want_size, want_inodes = cfg["tmp"]["min_size_gib"], cfg["tmp"]["min_inodes"]
+    fstype = "?"
+    try:
+        with open(sys_path("/proc/mounts"), encoding="utf-8") as f:
+            for ln in f:
+                p = ln.split()
+                if len(p) > 2 and p[1] == "/tmp":
+                    fstype = p[2]
+    except OSError:
+        pass
+    problems = []
+    if size < want_size * GIB:
+        problems.append(f"size {size / GIB:.1f} GiB < tmp.min_size_gib {want_size}")
+    if inodes and inodes < want_inodes:
+        problems.append(f"{inodes} inodes < tmp.min_inodes {want_inodes}")
+    detail = f"{fstype}, {size / GIB:.1f} GiB, {inodes or 'no fixed limit of'} inodes"
+    return ("FAIL", f"{'; '.join(problems)} ({detail})") if problems else ("PASS", detail)
+
+
+def row_tmp_sweep(cfg, user):
+    timer = cfg["tmp_sweep"]["timer"]
+    if not user[0]:
+        return "NO VERDICT", f"the agents user is unknown ({user[1]}), so its timer cannot be judged"
+    name, uid = user
+    cmd = f"XDG_RUNTIME_DIR=/run/user/{uid} systemctl --user is-enabled {timer}"
+    if os.geteuid() != uid:
+        return "NO VERDICT", f"{timer} lives in {name}'s own manager: run as {name}: `{cmd}`"
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    r = run(["systemctl", "--user", "is-enabled", timer], env=env)
+    a = run(["systemctl", "--user", "is-active", timer], env=env)
+    if r is None or a is None:
+        return "NO VERDICT", "systemctl is not on PATH"
+    enabled, active = r[1].strip() or r[2].strip(), a[1].strip()
+    if enabled != "enabled" or active != "active":
+        return "FAIL", f"{timer}: {enabled or 'not found'}, {active or 'inactive'} (SKILL.md section 5)"
+    service = timer[: -len(".timer")] + ".service"
+    s = run(["systemctl", "--user", "show", service, "-p", "ExecMainStartTimestamp", "--value"], env=env)
+    last = (s[1].strip() if s else "") or "never started"
+    return "PASS", f"{timer} enabled and waiting; {service} last started: {last}"
+
+
+def row_swap(cfg):
+    path = sys_path("/proc/meminfo")
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = re.search(r"^SwapTotal:\s+(\d+)\s+kB", f.read(), re.M)
+    except OSError as e:
+        return "NO VERDICT", f"{path}: {e.strerror}"
+    if not m:
+        return "NO VERDICT", f"{path} carries no SwapTotal line"
+    have = int(m.group(1)) * 1024
+    want = cfg["swap"]["min_gib"]
+    detail = f"{have / GIB:.1f} GiB of swap"
+    if have < want * GIB:
+        return "FAIL", f"{detail} < swap.min_gib {want} (SKILL.md section 6)"
+    return "PASS", detail
+
+
+def row_lingering(user):
+    if not user[0]:
+        return "NO VERDICT", f"the agents user is unknown ({user[1]})"
+    r = run(["loginctl", "show-user", user[0], "-p", "Linger", "--value"])
+    if r is None:
+        return "NO VERDICT", "loginctl is not on PATH"
+    value = r[1].strip()
+    if r[0] == 0 and value == "yes":
+        return "PASS", f"on for {user[0]}"
+    if r[0] == 0 and value:
+        return "FAIL", f"Linger={value} for {user[0]}: `loginctl enable-linger {user[0]}` (SETUP.md section 1, step 3)"
+    return "FAIL", f"{user[0]} has no lingering user record ({(r[2] or r[1]).strip()[:120]}): `loginctl enable-linger {user[0]}`"
+
+
+def row_test_tools():
+    missing = [f"{tool} ({pkg})" for tool, args, pkg in TEST_TOOLS if run([tool, *args], timeout=20) is None]
+    if missing:
+        return "ADVISORY", f"missing {', '.join(missing)}: the fleet's own tests end NO VERDICT without them"
+    return "PASS", "xwd, xinput, xprop and convert all run"
+
+
+def row_reboot_pending():
+    path = sys_path("/var/run/reboot-required")
+    try:
+        with open(path, encoding="utf-8"):
+            pass
+    except FileNotFoundError:
+        return "PASS", "no reboot due"
+    except OSError as e:
+        return "ADVISORY", f"{path} exists but cannot be read ({e.strerror}): a reboot may be due"
+    try:
+        with open(path + ".pkgs", encoding="utf-8") as f:
+            pkgs = sorted({ln.strip() for ln in f if ln.strip()})
+    except OSError:
+        pkgs = []
+    return "ADVISORY", f"a reboot is due{' for ' + ', '.join(pkgs) if pkgs else ''}: schedule it (SKILL.md section 1)"
+
+
+def main():
+    sys.dont_write_bytecode = True
+    if not sys.platform.startswith("linux"):
+        out(1, f"NO VERDICT: machine-setup judges a Linux host, and this is {sys.platform}: "
+               "leave machine-setup out of the manifest's skills on this host")
+    want = declared_version()
+    sys.path.insert(0, os.path.join(FLEET_ROOT, "lib"))
+    try:
+        from fleetlib import paths
+        context = str(paths.skill_context(SKILL_NAME))
+    except Exception as e:  # noqa: BLE001 - every fleetlib refusal is one verdict
+        out(1, f"NO VERDICT: no install context for this skill ({type(e).__name__}: {e}). "
+               f"Nothing was looked at, so this says nothing about this host.")
+    cfg_path = os.path.join(context, "config.json")
+    state_path = os.path.join(context, "installation", ".install-state.json")
+    if not os.path.exists(cfg_path):
+        out(2, f"NOT INSTALLED: no {cfg_path}. Run: `install -m 644 "
+               f"{os.path.join(SKILL, 'config.example.json')} {cfg_path}`, then fill it in.")
+    try:
+        cfg = load_config(cfg_path)
+    except Exception as e:  # noqa: BLE001
+        out(2, f"NOT INSTALLED: {cfg_path}: {type(e).__name__}: {e}")
+
+    user = agents_user()
+    conf = apt_config()
+    rows = [("restart-exemption", row_restart_exemption(cfg, user)),
+            ("automatic-updates", row_automatic_updates(conf)),
+            ("automatic-reboot", row_automatic_reboot(conf)),
+            ("tmp-limits", row_tmp_limits(cfg)),
+            ("tmp-sweep", row_tmp_sweep(cfg, user)),
+            ("swap", row_swap(cfg)),
+            ("lingering", row_lingering(user)),
+            ("test-tools", row_test_tools()),
+            ("reboot-pending", row_reboot_pending())]
+    for name, (state, detail) in rows:
+        print(f"{state:<11} {name:<18} {detail}")
+
+    host = socket.gethostname()
+    failed = [n for n, (s, _) in rows if s == "FAIL"]
+    unjudged = [n for n, (s, _) in rows if s == "NO VERDICT"]
+    advisory = [n for n, (s, _) in rows if s == "ADVISORY"]
+    note = f"; advisory: {', '.join(advisory)}" if advisory else ""
+    if failed:
+        out(2, f"NOT INSTALLED: {host} fails {', '.join(failed)}"
+               + (f"; not judged: {', '.join(unjudged)}" if unjudged else "") + note)
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            record = (json.load(f).get("hosts") or {}).get(host)
+        have = int(record["version"]) if isinstance(record, dict) else None
+    except FileNotFoundError:
+        have = None
+    except Exception as e:  # noqa: BLE001
+        out(1, f"STALE: {state_path} unreadable ({type(e).__name__}: {e}); redo the record step")
+    if have is None:
+        out(1, f"STALE: every judged leg passes on {host}, but {state_path} records no version for it "
+               f"(SKILL.md declares {want}): run installation/INSTRUCTION.md's record step"
+               + (f"; not judged: {', '.join(unjudged)}" if unjudged else "") + note)
+    if have != want:
+        out(1, f"STALE: {host} recorded version {have}, SKILL.md declares {want}: re-run "
+               f"installation/INSTRUCTION.md" + note)
+    if unjudged:
+        out(1, f"NO VERDICT: {host} passes every judged leg at version {want}, but "
+               f"{', '.join(unjudged)} could not be judged here (each row names how)" + note)
+    out(0, f"OK: {host} is set up and current (version {want}){note}")
+
+
+if __name__ == "__main__":
+    main()

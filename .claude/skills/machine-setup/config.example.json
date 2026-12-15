@@ -1,0 +1,40 @@
+{
+  "_comment": [
+    "machine-setup: what this install declares its fleet hosts need. installation/check judges a host",
+    "against these values and reads everything else from the machine itself: nothing here describes one",
+    "machine. Copy to the install context (`fleet where machine-setup config.json`) with install -m 644",
+    "and replace every value. JSON has no comments, so every key starting with _ is documentation the",
+    "check skips."
+  ],
+  "restart_exemption": {
+    "_comment": [
+      "Names needrestart must never restart automatically on this install's hosts, beyond the ones the",
+      "check derives itself (every claude-agent-*.service installed on the host, a future agent's two",
+      "units, and the agents user's manager). units: each CI runner unit, by its full unit name.",
+      "containers: each container a CI job runs in, by the name needrestart reports it under. Either",
+      "list may be empty when the install runs no CI on its hosts."
+    ],
+    "units": ["actions.runner.example-org-example-repo.example-runner.service"],
+    "containers": ["example-ci-container"]
+  },
+  "tmp": {
+    "_comment": [
+      "The /tmp this install's hosts need: its size in GiB and its inode count, measured from the peak",
+      "the agents, their builds and any CI on the host reach together, never guessed. The check compares",
+      "the mounted /tmp's totals with them."
+    ],
+    "min_size_gib": 1234,
+    "min_inodes": 1234567
+  },
+  "swap": {
+    "_comment": "The swap total in GiB the heaviest measured run needs beside the agent sessions.",
+    "min_gib": 1234
+  },
+  "tmp_sweep": {
+    "_comment": [
+      "The agents user's systemd user timer that sweeps /tmp (SKILL.md section 5), by its full unit",
+      "name. Its service is the timer's name with .service for .timer."
+    ],
+    "timer": "example-tmp-sweep.timer"
+  }
+}

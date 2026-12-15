@@ -1,11 +1,30 @@
-# The host: what keeps it from breaking the agents
+---
+name: machine-setup
+version: 1
+description: >
+  Set up, check or move a Linux HOST that runs an agent fleet: the traps such
+  a host sets for agent sessions, their daemons and the CI runners beside them,
+  each with its symptom, cause, set-up and check - automatic security updates
+  with the needrestart exemption written first, the environment a unit runs in
+  versus an agent's shell, the per-user state agents share, /tmp bytes, inodes
+  and its sweep, memory and swap, CI runners on an agent host, and moving a
+  fleet to another host. Its installation/check judges a host read-only against
+  the values the install declares. Load when preparing or auditing a host,
+  after an agent session restarted by itself, a full /tmp or an OOM kill, and
+  before moving agents to another machine; not for ordinary work in a
+  repository.
+requires_install: true
+---
+
+# machine-setup
 
 A Linux fleet host runs every agent as a long-lived session under its own system
 unit, each agent's daemons as user units of the agents user, and often builds,
 test runs and CI runners beside them. Each section below is a trap such a host
 sets: what you see, why, what to set up, and the check that proves it.
-`SETUP.md` section 1 is the order a host is set up in, and its step 6 points
-here. `[admin]` marks a step that needs root.
+`SETUP.md` section 1 is the order a host is set up in; its step 6 is this skill.
+`installation/check` judges a host against the values the install declares in
+this skill's `config.json` (section 9). `[admin]` marks a step that needs root.
 
 Covered elsewhere, and not restated:
 
@@ -77,6 +96,10 @@ that restart kills work, name the package in
 **Check**: needrestart's own override selection, replayed over the installed
 config. Each protected unit reads `deferred` and the control `RESTARTED`. A
 control that reads `deferred` means the replay is broken: no verdict.
+`installation/check` runs this replay for every agent unit installed on the
+host, a future agent's units, the agents user's manager, and the CI runner
+units and containers the install names (`restart_exemption.units`,
+`restart_exemption.containers`); by hand:
 
 ```bash
 perl -e 'our(%nrconf,$LOGPREF); eval do{local(@ARGV,$/)="/etc/needrestart/needrestart.conf";<>}; die $@ if $@; for $u (@ARGV){($k)=grep{$u=~$_} sort keys %{$nrconf{override_rc}}; print "$u: ", (defined $k && !$nrconf{override_rc}{$k} ? "deferred" : "RESTARTED"), "\n"}' \
@@ -183,7 +206,8 @@ inodes. Its pages live in RAM and swap, so a full `/tmp` is memory the builds
 cannot have, and it is empty after every boot.
 
 **Set up** [admin]: both limits sized for the scratch the fleet measurably
-uses, with RAM plus swap behind the size, in a drop-in for `tmp.mount`:
+uses (`tmp.min_size_gib`, `tmp.min_inodes`), with RAM plus swap behind the
+size, in a drop-in for `tmp.mount`:
 
 ```bash
 sudo install -D -m 0644 /dev/stdin /etc/systemd/system/tmp.mount.d/size.conf <<'CONF'
@@ -224,7 +248,8 @@ can select them safely.
   `/tmp` is the tmpfs it expects, selects only the user's own entries
   (`find -user`), never crosses a mount (`-xdev`) or follows a symlink, and
   defaults to a dry run.
-- It runs from a user timer with an explicit zone and `Persistent=true`
+- It runs from a user timer (`tmp_sweep.timer`) with an explicit zone and
+  `Persistent=true`
   (`OnCalendar=*-*-* 05:00:00 <zone>`): cron cannot follow a zone's clock change
   and drops a firing missed while the host was off.
 - The script and its units live in a repository of their own, never in a
@@ -253,7 +278,8 @@ average. A tmpfs counts against the memory of the cgroup that writes it.
 **Set up** [admin]:
 
 - Swap sized for the measured peak of the heaviest run plus the sessions,
-  never a rule of thumb (`fallocate`, `mkswap`, `swapon`, and an fstab line).
+  never a rule of thumb (`swap.min_gib`; `fallocate`, `mkswap`, `swapon`, and
+  an fstab line).
 - The build entry point turns a resident daemon off (`org.gradle.daemon=false`)
   rather than each caller remembering to.
 - A ceiling on CI that leaves the agents headroom (section 7), and a pids limit
@@ -382,3 +408,44 @@ fresh from the example: keep the old file and restore its tuned keys.
 ls <home>/state/daemons/*.log.cursor            # none, before the first start
 rsync -aHAX --numeric-ids -c -n -i <old>/ <new>/ | grep -cv '^\.d\.\.t'   # 0
 ```
+
+## 9. Checking a host
+
+```bash
+python3 <fleet>/.claude/skills/machine-setup/installation/check
+```
+
+It reads; it changes nothing on the host. It prints one row per leg, then its
+verdict as the last line, and exits as every fleet check does: `0` set up and
+current, `1` a leg it could not judge or a host with no current record (the
+line says which), `2` a leg that fails. `fleet check-all` runs it with the rest.
+
+| Row | Judges | Needs root |
+|---|---|---|
+| `restart-exemption` | section 1's replay, with its control | no: needrestart's config is world-readable; an unreadable one is NO VERDICT naming the `sudo` form |
+| `automatic-updates` | unattended upgrades on, both apt timers enabled | no |
+| `automatic-reboot` | `Unattended-Upgrade::Automatic-Reboot` not `true` | no |
+| `tmp-limits` | `/tmp`'s size and inode count against `tmp.min_size_gib`, `tmp.min_inodes` | no |
+| `tmp-sweep` | `tmp_sweep.timer` enabled and waiting in the agents user's manager | run as the agents user; another user's run is NO VERDICT naming the command |
+| `swap` | swap total against `swap.min_gib` | no |
+| `lingering` | lingering on for the agents user, the owner of the agents root | no |
+| `test-tools` | advisory: `xwd`, `xinput`, `xprop`, `convert`, which the fleet's own tests need (`SETUP.md` section 1, step 2) | no |
+| `reboot-pending` | advisory: `/var/run/reboot-required` and the packages it names | no |
+
+An advisory row never changes the exit. The check is the host's inventory: it
+reads every value from the machine each time, and nothing in this skill's
+files records what one host has.
+
+## Install
+
+**Asks for:** the `/tmp` size and inode count and the swap this install's hosts
+need, measured from the heaviest run; the CI runner units and containers on
+its hosts that needrestart must never restart; the name of the user timer that
+sweeps `/tmp`.
+
+**Writes:** `config.json`, and `installation/.install-state.json` with one
+entry per host. On each host, as root: `/etc/needrestart/conf.d/agent-fleet.conf`,
+`/etc/systemd/system/tmp.mount.d/size.conf`, a swap file and its fstab line.
+
+**Steps:** `installation/INSTRUCTION.md`; none of its steps is per agent, and
+its steps 2 to 5 are per host.

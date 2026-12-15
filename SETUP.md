@@ -320,7 +320,8 @@ trusted again is rebuilt.
    chat bot token, a service account issued in its name - go in its
    personal-secrets directory instead (`/agent` section 3).
 
-6. On Linux, what keeps the host from breaking the agents: `HOST.md`.
+6. On Linux, what keeps the host from breaking the agents: the
+   `machine-setup` skill, whose `installation/check` judges the host.
    [admin] Its section 1, automatic security updates with the restart
    exemption written first, is done before the first agent runs through a
    night: the upgrade window is when a missing exemption restarts the
@@ -760,6 +761,9 @@ carries outside its `_comment` keys, one line per skill.
       `credential.key_path`, `api.sheets_base`, `api.drive_base`,
       `scopes.sheets`, `scopes.drive`
 - [ ] `knowledge-base` - `store.root`
+- [ ] `machine-setup` - `restart_exemption.units`,
+      `restart_exemption.containers`, `tmp.min_size_gib`, `tmp.min_inodes`,
+      `swap.min_gib`, `tmp_sweep.timer`
 - [ ] `notion-workspace` - `workspace.name`, `workspace.id`,
       `mcp.connector_name`, `mcp.acts_as.name`, `mcp.acts_as.email`,
       `mcp.acts_as.user_id`, `bot.name`, `bot.user_id`, `bot.owner_user_id`,

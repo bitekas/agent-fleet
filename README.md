@@ -172,7 +172,8 @@ it is.
   install the fleet on a target machine, adopt a project as its install, and
   upgrade it later), `adding-an-agent`, `safe-box` (a one-time form on
   127.0.0.1 that takes a secret from a person into a file, outside the
-  session).
+  session), `machine-setup` (what keeps a Linux host from breaking the agents
+  on it, and a check that judges a host against what the install declares).
 - **Agent rules and writing:** `agent`, `talking-to-humans`, `knowledge-base`,
   `claude-skill`.
 - **Keeping a session running and reachable:** `scheduled-tasks`,
@@ -238,8 +239,6 @@ lists every difference and why.
 ## Documents
 
 - `SETUP.md` - from an empty host to running agents.
-- `HOST.md` - what keeps a Linux host from breaking the agents: automatic
-  updates, `/tmp`, memory, CI on the same host, moving to another host.
 - `CONVENTIONS.md` - the conventions slot and the house rules, with their
   defaults.
 - `CONTRIBUTING.md` - hooks, branches, commit identity, landing, tags, outside
