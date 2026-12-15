@@ -410,10 +410,10 @@ def row_reboot_pending():
 
 def main():
     sys.dont_write_bytecode = True
-    if not sys.platform.startswith("linux"):
-        out(1, f"NO VERDICT: machine-setup judges a Linux host, and this is {sys.platform}: "
-               "leave machine-setup out of the manifest's skills on this host")
     want = declared_version()
+    # The install context first, the platform second: a check is judged on
+    # reaching its library (bin/installation-checks.test.py) on every system,
+    # and off Linux this one still names the install it was asked about.
     sys.path.insert(0, os.path.join(FLEET_ROOT, "lib"))
     try:
         from fleetlib import paths
@@ -421,6 +421,9 @@ def main():
     except Exception as e:  # noqa: BLE001 - every fleetlib refusal is one verdict
         out(1, f"NO VERDICT: no install context for this skill ({type(e).__name__}: {e}). "
                f"Nothing was looked at, so this says nothing about this host.")
+    if not sys.platform.startswith("linux"):
+        out(1, f"NO VERDICT: machine-setup judges a Linux host, and this is {sys.platform}: "
+               "leave machine-setup out of the manifest's skills on this host")
     cfg_path = os.path.join(context, "config.json")
     state_path = os.path.join(context, "installation", ".install-state.json")
     if not os.path.exists(cfg_path):

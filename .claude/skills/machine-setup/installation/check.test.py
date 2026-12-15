@@ -218,7 +218,7 @@ def row_is(rows, name, state):
 def main():
     if not sys.platform.startswith("linux"):
         p = subprocess.run([sys.executable, CHECK], capture_output=True, text=True, timeout=60,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, env={**os.environ, "FLEET_CONTEXT_ROOT": FIXTURE})
         check("off Linux the check is NO VERDICT, exit 1, saying it judges a Linux host",
               p.returncode == 1 and p.stdout.strip().startswith("NO VERDICT") and "Linux" in p.stdout,
               f"rc={p.returncode} out={p.stdout!r}")
