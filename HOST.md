@@ -107,6 +107,10 @@ and measures the wrong thing.
   manager's `node` is not on it: the command exits 127.
 - A unit runs under the C locale, where a bracket set of multibyte characters
   matches single bytes, so one glyph in a pattern answers for another.
+- With `DBUS_SESSION_BUS_ADDRESS` in its environment, Chromium's browser
+  process rewrites `/proc/<pid>/cmdline` into one space-joined string, so a
+  check that finds it by an argv element finds it in one environment and not
+  in the other: match the joined command line.
 - Coreutils can be uutils (Ubuntu 25.10 and newer; `readlink -f /usr/bin/mkdir`
   says), whose `mkdir` was measured on 2026-09-10 not to be an atomic
   test-and-set: a lock is `flock` or a `set -C` redirect, never `mkdir`.

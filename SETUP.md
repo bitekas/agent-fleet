@@ -278,7 +278,11 @@ trusted again is rebuilt.
 2. Packages: git, tmux, Python 3.11 or newer (the fleet is tested on 3.14),
    Node 22 with npm, and Claude Code, with `claude` on `<user>`'s login PATH;
    and `gh`, signed in, for `fleet upgrade`, which reads a tag's CI result
-   through it.
+   through it. On a host whose agents run the fleet's own tests, also the test
+   packages `CONTRIBUTING.md` section 5 lists: the host install's browser
+   packages lack `xinput`, `xprop` (package `x11-utils`), `xwd` (`x11-apps`)
+   and `convert` (`imagemagick`), and without them the sign-in driver's share
+   test ends half A and its address-bar check NO VERDICT (exit 3).
 3. Lingering, so the agents' user units run with nobody logged in. As `<user>`:
 
    ```bash
