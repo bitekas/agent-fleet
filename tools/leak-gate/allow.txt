@@ -18,3 +18,5 @@
 .claude/skills/slack-communication/watch.test.py:d8237beea99913afd1246377d308b7f219a693ad23d13ead6a575185fb0c9908
 .claude/skills/slack-communication/watch.test.py:ba1823bd0f558018ac3ed08c990bd8ac097383fe6797531500453bf0d3da2f4d
 .claude/skills/slack-communication/watch.test.py:77d1a4b3af971af3d3905a8cabf7e492b9aa5ccab471c6ae8b8a8838d9716fd5
+# install-agent-fleet: a systemd user manager's unit name, user@<uid>.service, which the email pattern reads as an address.
+.claude/skills/install-agent-fleet/bootstrap-target.test.py:befad7434672e6aafb891ebdccaf7702ef8d4356f6dc1f58c537d575969a2887

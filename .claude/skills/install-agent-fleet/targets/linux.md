@@ -4,7 +4,8 @@ Claude walks the person through making a Linux machine reachable over SSH from
 the local machine - starting, when it is fresh or factory-reset, from installing
 the system. That is the whole of this guide: once `ssh` answers with the
 person's key, the common steps of this skill's `SKILL.md` drive the machine over
-SSH, and `../bootstrap-target.sh` installs every package the fleet needs.
+SSH, and `../bootstrap-target.sh` writes needrestart's restart exemption,
+then installs every package the fleet needs.
 
 Placeholders: `<address>` (the machine's address on the person's network) and
 `<user>` (the login the person administers the machine with; the one the

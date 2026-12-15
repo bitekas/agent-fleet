@@ -251,8 +251,13 @@ def row_restart_exemption(cfg, user):
     restarted = [n for (k, n), v in verdicts.items() if v == "RESTARTED" and n != CONTROL_UNIT]
     where = main if has_main else f"{confd}/*.conf (needrestart not installed yet)"
     if restarted:
-        return "FAIL", (f"needrestart would restart {', '.join(restarted)}: add an override_rc / "
-                        f"override_cont entry of 0 for each (SKILL.md section 1); read from {where}")
+        if "agent-fleet.conf" not in confs:
+            fix = (f"write the fleet's exemption, {confd}/agent-fleet.conf, by SKILL.md section 1; entries of "
+                   "this install's own go in a file of its own beside it")
+        else:
+            fix = ("add an override_rc / override_cont entry of 0 for each, in a file of this install's own "
+                   "beside agent-fleet.conf, never in it (SKILL.md section 1)")
+        return "FAIL", f"needrestart would restart {', '.join(restarted)}: {fix}; read from {where}"
     if not user[0]:
         return "NO VERDICT", (f"{len(verdicts) - 1} names read deferred, but the agents user is unknown "
                               f"({user[1]}), so its manager was not judged")

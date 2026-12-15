@@ -14,11 +14,16 @@ or written.
 WHAT THIS PINS - every row of the check goes red on a planted fault, and the
 same harness first shows each row green, so a red below is about the fault:
 
-  - restart-exemption: PASS on a drop-in carrying the documented entries; FAIL
-    with no needrestart configuration at all, without the ^claude-agent- entry
-    (an installed agent unit and a future agent's both named), without the CI
-    container's entry, and on a drop-in that does not evaluate; PASS on conf.d
-    alone with needrestart not installed yet (the exemption written first);
+  - restart-exemption: PASS on the layout SKILL.md section 1 gives - the
+    exemption install-agent-fleet's bootstrap-target.sh writes, read from its
+    --print-restart-exemption, and the install's CI runner entry in a file of
+    its own beside it; FAIL with no needrestart configuration at all, without
+    the ^claude-agent- entry (an installed agent unit and a future agent's both
+    named), without the container entry, without the CI file (the runner unit
+    named), and on a drop-in that does not evaluate, its fix naming the fleet's
+    file where that file is absent and a file of the install's own where it is
+    there; PASS on conf.d alone with
+    needrestart not installed yet (the exemption written first);
     NO VERDICT on a catch-all entry that makes the control read deferred, and
     on a drop-in this user cannot read (skipped when run as root, who can).
   - automatic-updates: FAIL with Unattended-Upgrade "0", with an
@@ -47,7 +52,8 @@ which SKILL.md section 1 says how to confirm by hand.
 
 EXIT: 0 every case as expected, 1 a case failed (each named), 3 NO VERDICT -
 the baseline green case did not come out green, so no red below it means
-anything.
+anything, or the installer's exemption could not be read or cut as a case
+needs.
 """
 
 import json
@@ -69,13 +75,11 @@ REAL_PERL = shutil.which("perl")
 T = os.path.realpath(tempfile.mkdtemp(prefix="machine-setup-check-test-"))
 results = {"ok": 0, "fail": 0}
 
-DROPIN = """$nrconf{override_rc}{qr(^claude-agent-)} = 0;
-$nrconf{override_rc}{qr(^user@\\d+\\.service$)} = 0;
-$nrconf{override_rc}{qr(^systemd-user$)} = 0;
-$nrconf{override_rc}{qr(^ci-runner-)} = 0;
-$nrconf{override_cont}{qr(^ci-box$)} = 0;
-1;
-"""
+# The exemption's one home is the installer: main() reads its text into
+# FLEET_CONF. The install's own CI runner entry goes in a file beside it.
+BOOTSTRAP = os.path.join(FLEET, ".claude", "skills", "install-agent-fleet", "bootstrap-target.sh")
+FLEET_CONF = []
+CI_CONF = "$nrconf{override_rc}{qr(^ci-runner-)} = 0;\n1;\n"
 APT_ON = """APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 Unattended-Upgrade::Allowed-Origins:: "Example:stable-security";"""
@@ -124,12 +128,28 @@ esac""",
     return d
 
 
-def sysroot(dropin=DROPIN, main=True, swap_kb=8 * 1024 * 1024, reboot=None, extra_conf=None):
+def fleet_conf(drop=None):
+    """The installer's exemption, or that text without the one line holding <drop>."""
+    lines = FLEET_CONF[0].splitlines(keepends=True)
+    kept = [ln for ln in lines if drop is None or drop not in ln]
+    if len(kept) != len(lines) - (drop is not None):
+        print(f"NO VERDICT: the installer's exemption has no single line holding {drop!r}, so that case cannot be "
+              "planted")
+        sys.exit(3)
+    return "".join(kept)
+
+
+def sysroot(dropin=True, ci=CI_CONF, main=True, swap_kb=8 * 1024 * 1024, reboot=None, extra_conf=None):
+    """A planted host; dropin=True is the installer's exemption, None none."""
     root = tempfile.mkdtemp(dir=T, prefix="root-")
     confd = os.path.join(root, "etc", "needrestart", "conf.d")
     os.makedirs(confd)
+    if dropin is True:
+        dropin = fleet_conf()
     if dropin is not None:
         write(os.path.join(confd, "agent-fleet.conf"), dropin)
+    if ci is not None:
+        write(os.path.join(confd, "agent-fleet-ci.conf"), ci)
     if extra_conf:
         write(os.path.join(confd, "zz-extra.conf"), extra_conf)
     if main:
@@ -226,6 +246,13 @@ def main():
     if not REAL_PERL:
         print("NO VERDICT: no perl on this machine; the replay this test drives is Perl")
         sys.exit(3)
+    p = subprocess.run(["sh", BOOTSTRAP, "--print-restart-exemption"], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    if p.returncode != 0 or "$nrconf{override_rc}" not in p.stdout:
+        print(f"NO VERDICT: {BOOTSTRAP} --print-restart-exemption printed no exemption "
+              f"(exit {p.returncode}: {p.stderr.strip()[:200]}), so no host can be planted with it")
+        sys.exit(3)
+    FLEET_CONF[:] = [p.stdout]
 
     BIN = fakebin()
     # ---- the baseline: every row green, this host recorded -> exit 0 ----------
@@ -247,13 +274,20 @@ def main():
 
     # ---- restart-exemption ---------------------------------------------------
     red("no needrestart configuration at all: restart-exemption FAIL, exit 2",
-        "restart-exemption", "FAIL", 2, root=sysroot(dropin=None, main=False), needle="no needrestart configuration")
-    red("a drop-in without ^claude-agent-: FAIL naming the installed and the future agent unit",
-        "restart-exemption", "FAIL", 2, root=sysroot(dropin=DROPIN.replace("$nrconf{override_rc}{qr(^claude-agent-)} = 0;\n", "")),
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=None, ci=None, main=False),
+        needle="no needrestart configuration")
+    red("the exemption without ^claude-agent-: FAIL naming the installed and the future agent unit",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="qr(^claude-agent-)")),
         needle="claude-agent-ada.service")
-    red("a drop-in without the CI container's entry: FAIL naming the container",
-        "restart-exemption", "FAIL", 2, root=sysroot(dropin=DROPIN.replace("$nrconf{override_cont}{qr(^ci-box$)} = 0;\n", "")),
-        needle="ci-box")
+    red("the exemption without ^claude-agent-: FAIL telling the install to use a file of its own, never the fleet's",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="qr(^claude-agent-)")),
+        needle="in a file of this install's own beside agent-fleet.conf, never in it")
+    red("needrestart installed, no fleet exemption: FAIL telling the install to write the fleet's file",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=None), needle="write the fleet's exemption")
+    red("the exemption without its container entry: FAIL naming the CI container",
+        "restart-exemption", "FAIL", 2, root=sysroot(dropin=fleet_conf(drop="override_cont")), needle="ci-box")
+    red("without the install's own CI file beside it: FAIL naming the CI runner unit",
+        "restart-exemption", "FAIL", 2, root=sysroot(ci=None), needle="ci-runner-1.service")
     red("a drop-in that does not evaluate: FAIL, it does not load",
         "restart-exemption", "FAIL", 2, root=sysroot(dropin="this is not perl {{{\n1;\n"), needle="does not load")
     red("needrestart not installed yet, the exemption in conf.d: PASS, saying so",

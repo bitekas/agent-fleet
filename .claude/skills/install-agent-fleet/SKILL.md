@@ -342,9 +342,13 @@ own, gives it the administrator's `authorized_keys`, so the person's key
 reaches `<host>` too, makes `/opt/agent-fleet`, the administrator's, for the
 fleet checkout (`--checkout <dir>` names another, never inside the agents
 root), and adds the administrator to the agents user's group, so it reads the
-agents root (mode 750) at its next login. `--install` ends by checking again and exits by that
-check: step 5 starts only on its 0, and on `ssh -o BatchMode=yes <host> true`
-exiting 0 from here.
+agents root (mode 750) at its next login. On Linux with an administrator,
+before any of that and before any package, it writes needrestart's restart
+exemption (`machine-setup` section 1), so no upgrade, its own included,
+restarts an agent session; a file there with other entries is UNSUPPORTED
+(exit 3), which the person resolves by that section. `--install` ends by
+checking again and exits by that check: step 5 starts only on its 0, and on
+`ssh -o BatchMode=yes <host> true` exiting 0 from here.
 
 **The agents user's sudo, only where the person chose it** ("Two users on the
 target"): after `--install` exits 0, never before - the bootstrap refuses an
