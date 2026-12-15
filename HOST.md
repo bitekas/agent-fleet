@@ -9,14 +9,16 @@ here. `[admin]` marks a step that needs root.
 
 Covered elsewhere, and not restated:
 
-- lingering, so the daemons run with nobody logged in: `SETUP.md` section 1, step 3;
+- lingering, so the daemons run with nobody logged in: `SETUP.md` section 1,
+  step 3;
 - who holds sudo, and why the agents user has none: `SETUP.md`, "The two users";
 - the session unit's start timeout, update pre-sleep and ready-wait before the
   boot message: `templates/claude-agent.service.example`;
 - a session hung on a prompt nobody answers: `/stall-watchdog`;
 - a long-lived process an agent starts dies with the agent's unit, so it runs
   as a transient user service: `device-emulators`, "The route";
-- a daemon log is never edited, moved or truncated: `systemd/README.md`, "Refresh";
+- a daemon log is never edited, moved or truncated: `systemd/README.md`,
+  "Refresh";
 - the `kvm` group for emulators: `device-emulators`' installation;
 - the host's size: `install-agent-fleet`'s `targets/linux.md`, section 4;
 - Claude Code's `rm` guard, and signalling a process group:
@@ -39,9 +41,9 @@ shows a clean `Stopping`/`Started`, no crash, seconds after a library's
 an upgraded library. A session unit and its stall watchdog are ordinary
 services to it, and the restart kills the session's subagents, background
 commands and the turn in flight. A CI runner restarted mid-job cancels the job.
-A process inside a container maps to its container, which needrestart restarts
-whole. It never restarts a user unit (`agent-sched@<agent-name>`,
-`agent-slack-watch@<agent-name>`) itself; it reaches them only through their
+A process inside a container maps to its container, which needrestart can
+restart whole. It never restarts a user unit (`agent-sched@<agent-name>`,
+`agent-<watch-job>@<agent-name>`) itself; it reaches them only through their
 manager, `user@<uid>.service`.
 
 **Write the exemption before installing needrestart**, or at once where the
@@ -114,8 +116,9 @@ on by absolute path, and asserts the implementation it assumes
 (`/usr/bin/find --version`). A version-managed toolchain reaches a unit through
 `bash -lc` or an explicit `PATH`.
 
-**Check**: run the command the way its unit does, and once more with the
-dependency it pins removed, which must fail:
+**Check**: run the command in the unit's environment. A run that passes there
+proves something only once the same run has failed with the pinned dependency
+taken away, such as the toolchain's directory left off `PATH`:
 
 ```bash
 env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME="$HOME" <command>
@@ -141,11 +144,11 @@ its worktrees.
 
 - Each agent's commit identity comes from its unit's environment [admin]: a
   drop-in `/etc/systemd/system/claude-agent-<agent-name>.service.d/git-identity.conf`
-  whose `[Service]` section sets, by `Environment=` lines, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
-  `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, then `daemon-reload`; it
-  applies from the session's next start. `git config user.name` in any worktree
-  of a shared clone rewrites the clone's `.git/config`, and with it every
-  worktree's author.
+  whose `[Service]` section sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+  `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` by `Environment=` lines,
+  then `daemon-reload`; it applies from the session's next start.
+  `git config user.name` in any worktree of a shared clone rewrites the
+  clone's `.git/config`, and with it every worktree's author.
 - A CLI whose login is per-user state runs with a config directory of its own
   for the call and an explicit credential: `CLOUDSDK_CONFIG="$(mktemp -d)"` for
   gcloud, an empty `XDG_CONFIG_HOME` for a tool that keeps its login there. An
@@ -188,8 +191,9 @@ CONF
 `nr_inodes` does not grow with `size`: a large `/tmp` needs it raised in the
 same change. The drop-in applies at the next boot, or at once with
 `sudo systemctl daemon-reload` and
-`sudo mount -o remount,size=<size>,nr_inodes=<inodes> /tmp`. Nothing worth keeping stays in a tmpfs `/tmp`: a task copies its
-artifacts to a persistent home before it ends.
+`sudo mount -o remount,size=<size>,nr_inodes=<inodes> /tmp`. Nothing worth
+keeping stays in a tmpfs `/tmp`: a task copies its artifacts to a persistent
+home before it ends.
 
 **Check**:
 
