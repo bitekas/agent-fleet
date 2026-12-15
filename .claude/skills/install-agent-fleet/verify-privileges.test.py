@@ -479,10 +479,14 @@ def sudo_scenarios(w):
           and not line(r, "ACCEPTED") and one_verdict(r, "== FAIL") and "WITHOUT sudo" not in r.stdout,
           f"no flag, sudo: FAIL as without --sudo-by-choice, exit 1, nothing ACCEPTED, no rule line "
           f"(got {r.returncode}: {tail(r)})")
-    r, _ = w.run("--agent", "ada")
+    # Read from the calls the fake sudo logged, never from stdout, where every path
+    # under the random temp directory can hold "-k".
+    r, calls = w.run("--agent", "ada")
+    asked = [c for c in calls if c[:1] == ["sudo"]]
     check(r.returncode == 0 and one_verdict(r, "== PROTECTED") and "WITHOUT sudo" not in r.stdout
-          and "-k" not in r.stdout,
-          f"no flag, no sudo: PROTECTED alone, no rule line, sudo asked without -k (got {r.returncode}: {tail(r)})")
+          and asked and not any("-k" in c for c in asked),
+          f"no flag, no sudo: PROTECTED alone, no rule line, sudo asked without -k "
+          f"(got {r.returncode}: {tail(r)}; sudo calls {asked})")
     r, _ = w.run("--agen", "ada")
     check(r.returncode == 0 and one_verdict(r, "== PROTECTED"),
           f"an abbreviation that worked before the flag existed still does: --agen ada, exit 0 "
