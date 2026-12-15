@@ -68,7 +68,11 @@ THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
       that half.
   tmp-sweep          tmp_sweep.timer is enabled and active in the agents user's
       manager; its service's last start is printed. An absent timer fails.
-  swap               SwapTotal in /proc/meminfo against swap.min_gib.
+  swap               SwapTotal in /proc/meminfo against swap.min_gib, less
+      SWAP_HEADER_SLACK: a swap area's first page is its header, so a file made
+      at exactly the declared size reads one page under it. Without the slack a
+      host set up exactly as declared fails by 4 KiB (measured on a 200 GiB
+      swap file, 2026-12-15).
   lingering          `loginctl show-user <agents user> -p Linger` reads yes. The
       agents user is the owner of the agents root in the fleet's host settings,
       discovered every run. "Failed to look up user" or "not logged in or
@@ -105,6 +109,7 @@ FUTURE_AGENT = "claude-agent-machine-setup-probe"
 TEST_TOOLS = (("xwd", ["-version"], "x11-apps"), ("xinput", ["--version"], "xinput"),
               ("xprop", ["-version"], "x11-utils"), ("convert", ["-version"], "imagemagick"))
 GIB = 1024 ** 3
+SWAP_HEADER_SLACK = 1024 * 1024   # one header page per swap area, up to 16 areas of 64 KiB pages
 
 # needrestart's selection, replayed. Arguments: needrestart.conf, conf.d, then
 # names as unit:<name> or cont:<name>. Prints LOADED <rc> <cont>, then one line
@@ -359,8 +364,8 @@ def row_swap(cfg):
         return "NO VERDICT", f"{path} carries no SwapTotal line"
     have = int(m.group(1)) * 1024
     want = cfg["swap"]["min_gib"]
-    detail = f"{have / GIB:.1f} GiB of swap"
-    if have < want * GIB:
+    detail = f"{have / GIB:.2f} GiB of swap"
+    if have + SWAP_HEADER_SLACK < want * GIB:
         return "FAIL", f"{detail} < swap.min_gib {want} (SKILL.md section 6)"
     return "PASS", detail
 

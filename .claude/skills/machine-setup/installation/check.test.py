@@ -29,7 +29,8 @@ same harness first shows each row green, so a red below is about the fault:
     /tmp, and with tmp.min_inodes above its inode total.
   - tmp-sweep: FAIL with the timer disabled; NO VERDICT when the agents root
     belongs to another user (the check cannot read that user's manager).
-  - swap: FAIL below swap.min_gib; NO VERDICT on a meminfo with no SwapTotal.
+  - swap: FAIL below swap.min_gib; PASS one header page under it (a swap file
+    made at exactly the declared size); NO VERDICT on a meminfo with no SwapTotal.
   - lingering: FAIL with Linger=no, and for a user logind does not know.
   - test-tools and reboot-pending: ADVISORY on a missing xwd and on a pending
     reboot, and the exit stays 0: an advisory row never changes the verdict.
@@ -308,6 +309,8 @@ def main():
 
     # ---- swap ------------------------------------------------------------------
     red("swap below swap.min_gib: FAIL", "swap", "FAIL", 2, root=sysroot(swap_kb=1024 * 1024), needle="swap.min_gib")
+    red("swap one header page under swap.min_gib: PASS, a file made at the declared size",
+        "swap", "PASS", 0, root=sysroot(swap_kb=4 * 1024 * 1024 - 4), needle="GiB of swap")
     red("a meminfo with no SwapTotal: swap NO VERDICT", "swap", "NO VERDICT", 1, root=sysroot(swap_kb=None),
         needle="SwapTotal")
 
