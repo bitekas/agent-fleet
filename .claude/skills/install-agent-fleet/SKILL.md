@@ -706,7 +706,12 @@ named; the questions are here.
    same steps run without root. Then `verify-privileges.py` as in step 8,
    with `--sudo-by-choice` only on the person's word that they gave the agents
    user sudo on purpose: the host records that choice nowhere, so ask.
-6. `fleet status`, `fleet skills <agent-name>`, and `fleet settings` in an
+6. The agents part of `fleet install` [target]: `<fleet>/bin/fleet install
+   --agents-root <agents-root> --part agents`, or with no administrator
+   `fleet install --agents-root <agents-root>`. It puts in `~/.local/bin`
+   what the release installs there, and removes a link there to a command the
+   checkout does not have, which `fleet status` reports as drift until then.
+   Then `fleet status`, `fleet skills <agent-name>`, and `fleet settings` in an
    agent's checkout of the project [target]: a newer fleet that refuses a
    manifest key names it, a selected skill the new release asks more of is
    `not configured`, its Install section saying what, and a charter pointer

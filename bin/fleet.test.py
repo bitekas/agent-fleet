@@ -906,28 +906,29 @@ def install_on_a_fresh_host_then_a_repeat_changes_nothing():
 
 @case
 def install_removes_a_link_to_a_command_the_fleet_does_not_have():
-    # The links install removes from ~/.local/bin: gone-cmd, a link of the form
-    # install makes, to this tree's bin/gone-cmd, a file the tree does not have (it
-    # dangles, as on a host whose checkout was upgraded past the command), and
-    # old-cmd, the same form into another fleet tree that has the file. Each entry
-    # install keeps is kept by ONE condition of the form alone: fleet-dev by the name
-    # (a fleet tree's bin/fleet under another name), fleetlib by bin/ (a tree's
-    # lib/fleetlib under its own name), tool by the fleet tree (bin/tool of a
-    # directory holding bin/fleet but no lib/fleetlib); my-tool is a file. Dropping
+    # The links install removes from ~/.local/bin: gone-cmd, a link named <name> to
+    # the checkout's bin/<name> for a file the checkout does not have (it dangles,
+    # as on a host whose checkout was upgraded past the command), and rel-cmd, the
+    # same written as a relative path. Each entry install keeps is kept by ONE
+    # condition alone: fleet-dev by the name (the checkout's bin/fleet under another
+    # name), fleetlib by bin/ (the checkout's lib/fleetlib under its own name),
+    # old-cmd by the checkout (another fleet tree's bin/old-cmd, which a person may
+    # link on purpose), and gitleaks, the same form as gone-cmd, by being a name
+    # install writes there: its installer replaces the link with the binary, which a
+    # removal planned from the link would then delete. my-tool is a file. Dropping
     # any one condition removes its entry.
     w = World(host=False, readonly=False)
-    lb, other, elsewhere = w.home / ".local/bin", w.worktree("other", "v1.0.0"), w.root / "elsewhere"
+    lb, other = w.home / ".local/bin", w.worktree("other", "v1.0.0")
     write(other / "bin/old-cmd", "#!/bin/sh\n", 0o755)
-    write(elsewhere / "bin/fleet", "#!/bin/sh\n", 0o755)
-    write(elsewhere / "bin/tool", "#!/bin/sh\n", 0o755)
     lb.mkdir(parents=True)
-    stale = {"gone-cmd": w.fleet / "bin/gone-cmd", "old-cmd": other / "bin/old-cmd"}
-    kept = {"fleet-dev": w.fleet / "bin/fleet", "fleetlib": w.fleet / "lib/fleetlib", "tool": elsewhere / "bin/tool"}
-    for name, target in {**stale, **kept}.items():
+    stale = {"gone-cmd": w.fleet / "bin/gone-cmd", "rel-cmd": Path(os.path.relpath(w.fleet / "bin/rel-cmd", lb))}
+    kept = {"fleet-dev": w.fleet / "bin/fleet", "fleetlib": w.fleet / "lib/fleetlib", "old-cmd": other / "bin/old-cmd"}
+    for name, target in {**stale, **kept, "gitleaks": w.fleet / "bin/gitleaks"}.items():
         os.symlink(target, lb / name)
     write(lb / "my-tool", "#!/bin/sh\n", 0o755)
-    assert os.path.islink(lb / "gone-cmd") and not os.path.exists(lb / "gone-cmd"), \
-        "control: gone-cmd dangles, as a link to a command the host checkout does not have does"
+    for name in ("gone-cmd", "rel-cmd", "gitleaks"):
+        assert os.path.islink(lb / name) and not os.path.exists(lb / name), f"control: {name} dangles"
+    assert os.path.realpath(lb / "rel-cmd") == str(w.fleet / "bin/rel-cmd"), "control: rel-cmd names the checkout's bin/"
     assert (other / "bin/old-cmd").is_file() and (w.fleet / "bin/fleet").is_file() and (w.fleet / "lib/fleetlib").is_dir()
     keep = {n: os.readlink(lb / n) for n in kept}
     # REFUSE BEFORE THE FIRST WRITE: an install refused by a check made after the
@@ -940,9 +941,11 @@ def install_removes_a_link_to_a_command_the_fleet_does_not_have():
     ok(r)
     for name, target in stale.items():
         assert f"unlinked {lb / name} (was -> {target}): the fleet has no {name} command" in r.stdout, r.stdout
-    assert sorted(os.listdir(lb)) == ["fleet", "fleet-dev", "fleetlib", "gitleaks", "my-tool", "tool"], \
+    assert sorted(os.listdir(lb)) == ["fleet", "fleet-dev", "fleetlib", "gitleaks", "my-tool", "old-cmd"], \
         sorted(os.listdir(lb))
     assert {n: os.readlink(lb / n) for n in kept} == keep
+    assert not os.path.islink(lb / "gitleaks") and subprocess.run(
+        [lb / "gitleaks", "version"], capture_output=True, text=True).stdout.strip() == "8.30.1"
     r = w.fleet_cmd("install", "--agents-root", w.agents)
     ok(r)
     assert r.stdout.strip() == "nothing changed", r.stdout
@@ -1844,6 +1847,33 @@ DRIFTS = [
         ActiveState="failed", Result="exit-code", ExecMainStatus="3"), w.save()),
      "agent-daemons-refresh.service: last run failed (exit-code, exit code 3)"),
 ]
+
+
+@case
+def status_leaves_the_users_links_alone_and_says_when_it_cannot_read_local_bin():
+    # The drift row above is for a link install would remove, nothing else: the
+    # checkout's bin/fleet under another name, a name install writes (gitleaks) and
+    # a link into another fleet tree are the user's. A ~/.local/bin that cannot be
+    # listed is an ok row saying nothing was looked for there, never a fault.
+    w = status_world()
+    lb, other = w.home / ".local/bin", w.worktree("other", "v1.0.0")
+    lb.mkdir(parents=True)
+    for name, target in (("fleet-dev", w.fleet / "bin/fleet"), ("gitleaks", w.fleet / "bin/gitleaks"),
+                         ("old-cmd", other / "bin/old-cmd")):
+        os.symlink(target, lb / name)
+    r = w.fleet_cmd("status")
+    ok(r)
+    assert not drift_lines(r) and "local/bin" not in r.stdout, r.stdout
+    os.symlink(w.fleet / "bin/gone-cmd", lb / "gone-cmd")
+    lb.chmod(0o300)
+    try:
+        r = w.fleet_cmd("status")
+    finally:
+        lb.chmod(0o755)
+    ok(r)
+    assert (f"ok     {lb} cannot be read (Permission denied), so a link there to a command the fleet does "
+            "not have is not looked for") in r.stdout, r.stdout
+    assert len(drift_lines(w.fleet_cmd("status"))) == 1, "control: readable again, gone-cmd is the one drift"
 
 
 @case
@@ -3681,6 +3711,10 @@ def install_part_agents_writes_only_the_agents_users_files():
                 f"may write {w.agents}, so it can replace fleet")
     finally:
         undo()
+    # A link to a command the checkout does not have is the agents part's to remove.
+    stale = w.home / ".local/bin/gone-cmd"
+    stale.parent.mkdir(parents=True)
+    os.symlink(opt / "bin/gone-cmd", stale)
     undo = lock_down(w, opt, [opt.parent, w.root, SCRATCH])
     try:
         before = snap(opt)
@@ -3688,6 +3722,7 @@ def install_part_agents_writes_only_the_agents_users_files():
         ok(r)
         assert json.loads(w.host_json.read_text())["fleet_checkout"] == str(opt), r.stdout
         assert os.readlink(w.home / ".local/bin/fleet") == str(opt / "bin/fleet")
+        assert not os.path.lexists(stale) and f"unlinked {stale} (was -> {opt}/bin/gone-cmd)" in r.stdout, r.stdout
         assert (w.home / ".local/bin/gitleaks").is_file(), "gitleaks is the agents user's"
         same(before, snap(opt), "the checkout")
         assert not w.calls("npm"), "npm ci is the checkout part's"
@@ -3705,12 +3740,16 @@ def install_part_agents_writes_only_the_agents_users_files():
 @case
 def install_part_checkout_does_the_owners_part_only():
     w = World(host=False, readonly=False)
+    stale = w.home / ".local/bin/gone-cmd"
+    stale.parent.mkdir(parents=True)
+    os.symlink(w.fleet / "bin/gone-cmd", stale)
     r = w.fleet_cmd("install", "--agents-root", w.agents, "--part", "checkout")
     ok(r)
     assert git(w.fleet, "config", "--get", "core.hooksPath") == ".githooks"
     assert writable_tracked(w.fleet) == [], "the checkout is read-only"
     assert not os.path.lexists(w.home / ".local/bin/fleet") and not w.calls("curl"), \
         "links and gitleaks are the agents part's"
+    assert os.path.islink(stale), "removing a link to a command the checkout does not have is the agents part's"
     assert json.loads(w.host_json.read_text())["fleet_checkout"] == str(w.fleet), \
         "the owner's own host settings, for fleet upgrade and status"
 

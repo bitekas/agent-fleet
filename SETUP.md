@@ -434,7 +434,7 @@ host settings file (`~/.config/agent-fleet/host.json`: agents root, fleet
 checkout, claims directory), enables the commit hooks on the checkout, makes
 its tracked files and directories read-only, installs each skill's Node
 sub-package, fetches gitleaks at the pinned version into `~/.local/bin`, links
-`~/.local/bin/fleet`, removes any other link there to a fleet tree's
+`~/.local/bin/fleet`, removes any other link there to the checkout's
 `bin/<the link's own name>` (a command the fleet does not have), and renders
 the user units `--units` names: `refresh` the refresh timer, which it enables; `all`
 also the daemons' unit templates, which need an agent home holding its checkout

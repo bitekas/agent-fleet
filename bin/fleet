@@ -78,15 +78,19 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     else; an entry that is not a symlink into a fleet tree is never removed
     and never replaced - `link` refuses instead.
 
-  * INSTALL OWNS ONE FORM OF LINK IN ~/.local/bin: a link named <name> to a
-    fleet tree's bin/<name>. It makes that link for each of LINKED_COMMANDS,
-    and removes every other link of that form, because each names a command
-    this fleet does not have: left there, it dangles once the host checkout
-    lacks the file, or runs another tree's copy of a command nothing here
-    documents. Anything else in ~/.local/bin - a file, a link to anywhere
-    else, a link into a fleet tree under another name - is the user's, and is
-    never touched. `status` reports a link install would remove as drift, for
-    a host upgraded since its agents part last ran.
+  * INSTALL OWNS THE NAMES IT WRITES IN ~/.local/bin, AND LINKS INTO THE
+    CHECKOUT'S bin/. It makes each of LINKED_COMMANDS a link to the checkout's
+    bin/<name>, whatever was linked there, and installs gitleaks there. A link
+    named <name> to the checkout's bin/<name> for any other name is one an
+    install of another release made, for a command this release does not have:
+    install removes it, because it dangles once the checkout lacks the file.
+    Everything else in ~/.local/bin is the user's and is never touched - a file,
+    a link to anywhere else, a link into the checkout under another name, and a
+    link into ANOTHER fleet tree, which may be a newer clone's command the user
+    linked on purpose. The removal is planned with the other links, before the
+    first write, and made after them. `status` reports a link install would
+    remove as drift: `fleet upgrade` runs as the checkout's owner, which with
+    an administrator is not the user whose ~/.local/bin holds the link.
 
   * WHO OWNS THE CHECKOUT INSTALLS IT, AND ONLY THAT USER UPGRADES IT. With an
     administrator, the administrator owns the fleet checkout, outside the
@@ -491,29 +495,33 @@ def is_fleet_link(entry):
     return os.path.islink(entry) and fleet_tree_of(link_target(entry)) is not None
 
 
-# The commands install links into ~/.local/bin, each to the tree's bin/<name>
-# (INSTALL OWNS ONE FORM OF LINK IN ~/.local/bin).
+# What install puts in ~/.local/bin: for each of LINKED_COMMANDS a link to the
+# tree's bin/<name>, and the pinned gitleaks, a file (INSTALL OWNS THE NAMES
+# IT WRITES IN ~/.local/bin, AND LINKS INTO THE CHECKOUT'S bin/).
 LINKED_COMMANDS = ("fleet",)
+GITLEAKS = "gitleaks"
 
 
 def local_bin_dir():
     return Path.home() / ".local" / "bin"
 
 
-def stale_command_links(local_bin):
-    """(link, its target as written) for each link in `local_bin` to a fleet
-    tree's bin/<the link's own name> whose name LINKED_COMMANDS does not hold:
-    the form of link install makes, for a command install does not link."""
+def stale_command_links(local_bin, tree):
+    """(link, its target as written) for each link in `local_bin` named <name>
+    to `tree`'s bin/<name>, for a name install does not write there. Raises
+    OSError when `local_bin` is there and cannot be listed. Paths are compared
+    through os.path.realpath, which never raises: a target under a directory
+    this user cannot search is simply not `tree`'s."""
     try:
         entries = sorted(local_bin.iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return []
-    out = []
+    out, bin_dir = [], os.path.realpath(Path(tree) / "bin")
     for entry in entries:
-        if entry.name in LINKED_COMMANDS or not entry.is_symlink():
+        if entry.name in (*LINKED_COMMANDS, GITLEAKS) or not os.path.islink(entry):
             continue
-        target = Path(link_target(entry))
-        if target.name == entry.name and target.parent.name == "bin" and is_fleet_tree(target.parent.parent):
+        target = link_target(entry)
+        if os.path.basename(target) == entry.name and os.path.realpath(os.path.dirname(target)) == bin_dir:
             out.append((entry, os.readlink(entry)))
     return out
 
@@ -1001,7 +1009,7 @@ def ensure_gitleaks(tree):
     if not script.is_file():
         fault(f"{script} is missing")
     dest = local_bin_dir()
-    exe = dest / "gitleaks"
+    exe = dest / GITLEAKS
     before = sha256_file(exe) if exe.is_file() else None
     run(["bash", script, dest], what="install-gitleaks.sh")
     if (sha256_file(exe) if exe.is_file() else None) != before:
@@ -1114,7 +1122,10 @@ def cmd_install(a):
     for path, _ in links:
         if os.path.lexists(path) and not path.is_symlink():
             refuse(f"{path} exists and is not a symlink; move it away first")
-    stale = stale_command_links(local_bin) if agents_part else []
+    try:
+        stale = stale_command_links(local_bin, tree) if agents_part else []
+    except OSError:
+        stale = []  # ~/.local/bin cannot be listed, only written: status says nothing was looked for there
     if a.label_prefix is not None and not paths.HOST_OPTIONAL["launchd_prefix"][1].fullmatch(a.label_prefix):
         refuse(f"--label-prefix {a.label_prefix}: not a reverse-DNS prefix like com.agent-fleet")
     fp = os.environ.get("FLEET_PYTHON")
@@ -1456,7 +1467,13 @@ def cmd_status(a):
     row(not loose, "host checkout read-only" if not loose else f"host checkout has {len(loose)} writable tracked path(s)")
     hooks = git(hc, "config", "--get", "core.hooksPath", check=False).stdout.strip()
     row(hooks == ".githooks", f"host checkout core.hooksPath={hooks or '<unset>'}")
-    for path, target in stale_command_links(local_bin_dir()):
+    try:
+        stale = stale_command_links(local_bin_dir(), hc)
+    except OSError as exc:
+        stale = []
+        row(True, f"{local_bin_dir()} cannot be read ({exc.strerror or exc}), so a link there to a command the "
+                  "fleet does not have is not looked for")
+    for path, target in stale:
         row(False, f"{path} -> {target}: the fleet has no {path.name} command; the agents part of "
                    "`fleet install` removes the link")
     for good, text in refresh_rows(expected=bool(agents)):

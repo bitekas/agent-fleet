@@ -550,7 +550,8 @@ EOF
   check "P2 install: identities.json trusts the install's upstream identity" grep -q "$IDENT_EMAIL" "$H/.config/agent-fleet/identities.json"
   check "P2 install: the claims directory is mode 700" [ "$(stat -f %Lp "$A/claims")" = 700 ]
   check "P2 install: fleet linked into the test home's ~/.local/bin" [ "$(readlink "$H/.local/bin/fleet")" = "$F/bin/fleet" ]
-  check "P2 install: the link to bin/old-cmd, a command the fleet does not have, is removed" [ ! -L "$H/.local/bin/old-cmd" ]
+  check "P2 install: the link to bin/old-cmd, a command the fleet does not have, is removed, and said so" \
+    eval "[ ! -L '$H/.local/bin/old-cmd' ] && echo \"\$out\" | grep -qF 'unlinked $H/.local/bin/old-cmd (was -> $F/bin/old-cmd)'"
   check "P2 install: the pinned gitleaks in the test home" eval "'$H/.local/bin/gitleaks' version | grep -q 8.30.1"
   check "P2 install: the refresh plist lints" /usr/bin/plutil -lint "$H/Library/LaunchAgents/$P.daemons-refresh.plist"
   check "P2 install: launchd holds the refresh job" eval "! notfound '$P.daemons-refresh'"
