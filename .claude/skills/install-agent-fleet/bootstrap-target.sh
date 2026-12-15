@@ -106,6 +106,9 @@
 #                                novnc websockify), then Playwright's chromium libraries
 #                                (`npx playwright@<version> install-deps chromium`, every
 #                                --install; PLAYWRIGHT_VERSION below)
+#   restart exemption (Linux)    /etc/needrestart/conf.d/agent-fleet.conf, written FIRST,
+#                                before any package (the RESTART EXEMPTION property);
+#                                n/a on macOS, which has no needrestart
 #   lingering (Linux)            `loginctl enable-linger <user>`
 #   automatic login (macOS)      `sysadminctl -autologin set`, with --agents-password-file
 #   Homebrew (macOS)             its documented installer, unattended (NONINTERACTIVE=1), as
@@ -123,6 +126,10 @@
 #   --install  installs what the check finds MISSING, then checks again and
 #              exits by THAT result: a 0 means the machine now has everything,
 #              not that the installers exited 0.
+#   --print-restart-exemption
+#              prints the needrestart exemption --install writes and exits 0:
+#              no root, no write. machine-setup SKILL.md section 1 writes the
+#              same file with it on a host this script did not prepare.
 #
 # Exit codes: 0 nothing missing; 1 something missing (--check), or an install
 # step failed (--install: the step named, nothing after it run); 2 usage,
@@ -162,6 +169,26 @@
 #   * --install ENDS WITH A SECOND CHECK AND EXITS BY IT. An installer can exit 0
 #     and leave the thing absent (a PATH the login shell does not have, a package
 #     with another binary name). Only the re-check is evidence.
+#
+#   * THE RESTART EXEMPTION IS WRITTEN FIRST, AND NEVER OVER A FILE THAT
+#     DIFFERS. After an upgrade, needrestart restarts every service still
+#     mapping an upgraded library; an agent's session unit or a CI runner
+#     restarted that way loses its turn in flight or cancels its job
+#     (machine-setup SKILL.md section 1). An image may already have
+#     needrestart, whose apt hook runs it after every package install or
+#     upgrade, this run's own apt-get included, so on Linux --install writes
+#     /etc/needrestart/conf.d/agent-fleet.conf before anything else.
+#     The file is this script's: its text is restart_exemption_conf below and
+#     nowhere else, and --print-restart-exemption prints it for a host this
+#     script did not prepare. An existing file is compared byte for byte, and
+#     one that differs - an operator's own lines, or another release's
+#     entries - is UNSUPPORTED and left as it is: overwriting it would drop
+#     entries someone relies on, silently. So a change to the text below
+#     makes every host written with the old text UNSUPPORTED until its file is
+#     replaced. The test records, at every package and account command,
+#     whether the file was already there, proves that record says `no` on a
+#     machine without the file, and runs machine-setup's own replay of
+#     needrestart's selection over the file written.
 #
 #   * A TOOL COUNTS ONLY IF IT RUNS. On a Mac without the Command Line Tools,
 #     /usr/bin/git and /usr/bin/python3 exist and are stubs that fail and open an
@@ -230,16 +257,35 @@ BROWSER_PKGS="jq xvfb x11vnc novnc websockify"
 # The sign-in driver's Playwright (its package-lock.json); bootstrap-target.test.py fails when they differ.
 PLAYWRIGHT_VERSION="1.63.0"
 SUDOERS="$ROOT/etc/sudoers.d/agent-fleet-bootstrap"
+NR_CONF="$ROOT/etc/needrestart/conf.d/agent-fleet.conf"
+
+# The fleet's needrestart restart exemption, the file --install writes as
+# NR_CONF (the RESTART EXEMPTION property). This text is its one home:
+# machine-setup SKILL.md section 1 explains each entry and prints it from here.
+# Perl, loaded by needrestart.conf; it must end with `1;` or it is not loaded.
+restart_exemption_conf() {
+  cat <<'CONF'
+# agent-fleet's needrestart exemption (machine-setup SKILL.md section 1), written whole by
+# install-agent-fleet's bootstrap-target.sh, which refuses this file once it differs: this
+# host's own entries, such as its other CI runner units, go in a file of their own beside it.
+$nrconf{override_rc}{qr(^claude-agent-)} = 0;       # sessions and stall watchdogs
+$nrconf{override_rc}{qr(^user@\d+\.service$)} = 0;  # user managers: the daemons are their units
+$nrconf{override_rc}{qr(^systemd-user$)} = 0;       # needrestart's re-exec of the user managers
+$nrconf{override_rc}{qr(^actions\.runner\.)} = 0;   # GitHub runners
+$nrconf{override_cont}{qr(.)} = 0;                  # every container, a CI job in one included
+1;
+CONF
+}
 
 usage() {
-  echo "usage: sh bootstrap-target.sh (--check | --install --read-back <read-back file>) [--with-node] [--with-browser] [--agents-user <name> [--agents-root <dir>] [--checkout <dir>]] [--agents-password-file <file>]" >&2
+  echo "usage: sh bootstrap-target.sh (--check | --install --read-back <read-back file> | --print-restart-exemption) [--with-node] [--with-browser] [--agents-user <name> [--agents-root <dir>] [--checkout <dir>]] [--agents-password-file <file>]" >&2
   exit "${1:-2}"
 }
 
 MODE="" READ_BACK="" WITH_NODE="" WITH_BROWSER="" AGENTS_USER="" AGENTS_ROOT="" CHECKOUT="" PWFILE=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --check | --install) [ -z "$MODE" ] || usage; MODE=${1#--} ;;
+    --check | --install | --print-restart-exemption) [ -z "$MODE" ] || usage; MODE=${1#--} ;;
     --read-back) [ $# -ge 2 ] || usage; READ_BACK=$2; shift ;;
     --with-node) WITH_NODE=1 ;;
     --with-browser) WITH_BROWSER=1; WITH_NODE=1 ;;
@@ -253,6 +299,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$MODE" ] || usage
+if [ "$MODE" = print-restart-exemption ]; then restart_exemption_conf; exit 0; fi
 # --install only with the step-2 read-back in a file (LOAD-BEARING, the first property).
 READ_BACK_HEAD="Read back before install"
 read_back_refused() {
@@ -548,8 +595,23 @@ probe_checkout() {
   else miss checkout-dir "$c does not exist: the administrator's, for the fleet checkout"; fi
 }
 
+# needrestart's restart exemption (Linux): NR_CONF holds the fleet's text, byte
+# for byte (the RESTART EXEMPTION property).
+probe_restart_exemption() {
+  if [ ! -e "$NR_CONF" ]; then
+    miss restart-exemption "$NR_CONF is absent: after an upgrade needrestart would restart the agents' sessions, their user managers and GitHub runners; --install writes it before any package"
+  elif [ ! -r "$NR_CONF" ]; then
+    unknown restart-exemption "$NR_CONF is not readable by $WHO; root can tell"
+  elif restart_exemption_conf | cmp -s - "$NR_CONF"; then
+    pass "restart-exemption: $NR_CONF, the fleet's: needrestart restarts no agent session, user manager, GitHub runner or container"
+  else
+    unsup restart-exemption "$NR_CONF differs from the fleet's exemption, and --install never overwrites it: move this host's own entries to a file of their own in ${NR_CONF%/*}, then replace it with the output of --print-restart-exemption (machine-setup SKILL.md section 1)"
+  fi
+}
+
 probe_linux() {
   pass "system: $PRETTY, apt; agents' user $ME"
+  probe_restart_exemption
   tool git --version
   tool tmux -V
   tool curl --version
@@ -582,6 +644,7 @@ probe_linux() {
 
 probe_macos() {
   pass "system: $PRETTY, Homebrew; agents' user $ME"
+  na restart-exemption "needrestart is a Debian and Ubuntu tool, absent from macOS, so there is nothing to exempt"
   [ -z "$AGENTS_USER" ] || probe_agents
   # Homebrew refuses to run as root, and --install runs as root: ask it as the agents' user.
   if [ -x "$BREW" ] && _out=$(as_user "$BREW" --version 2>&1); then
@@ -641,7 +704,19 @@ fetch() { # fetch <file> <url>: download an installer to WORK/<file>, readable b
   chmod 644 "$WORK/$1"
 }
 
+# write_restart_exemption: NR_CONF, whole, through a temporary file that
+# needrestart's conf.d/*.conf glob never loads, so no needrestart run that
+# starts meanwhile reads half of it.
+write_restart_exemption() {
+  echo "+ write needrestart's restart exemption, before any package: $NR_CONF"
+  _new="${NR_CONF%/*}/.agent-fleet.conf.new"
+  ( umask 022 && mkdir -p "${NR_CONF%/*}" && restart_exemption_conf > "$_new" ) && mv -f "$_new" "$NR_CONF" \
+    || { rm -f "$_new"; echo "FAILED: writing $NR_CONF; nothing after it ran" >&2; exit 1; }
+}
+
 install_linux() {
+  # First, before any package, this run's own apt-get included (the RESTART EXEMPTION property).
+  ! is_missing restart-exemption || write_restart_exemption
   pkgs=""
   for i in $missing; do
     case $i in
@@ -786,7 +861,7 @@ if [ "$rc" -eq 0 ] && [ -z "$WITH_BROWSER" ]; then keep_read_back; echo "== noth
 
 needs_root=$WITH_BROWSER
 for i in $missing; do
-  case $i in git | tmux | curl | python3 | node | browser | linger | agents-*) [ "$OS" = Linux ] && needs_root=1 ;; brew) needs_root=1 ;; esac
+  case $i in restart-exemption | git | tmux | curl | python3 | node | browser | linger | agents-*) [ "$OS" = Linux ] && needs_root=1 ;; brew) needs_root=1 ;; esac
   case $i in agents-* | admin-group | checkout-dir | ssh-access | autologin) [ "$OS" = Darwin ] && needs_root=1 ;; esac
 done
 if [ -n "$needs_root" ] && [ -z "$IS_ROOT" ]; then

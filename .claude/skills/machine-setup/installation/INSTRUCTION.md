@@ -24,11 +24,15 @@ measured from the heaviest run the install's hosts carry, never guessed.
 
 ## 2. [admin] The restart exemption, then automatic updates
 
-`SKILL.md` section 1: write the exemption first, with one more `override_rc`
-line per CI runner unit name prefix this install's `restart_exemption.units`
-holds and an `override_cont` entry covering its `restart_exemption.containers`;
-then install `needrestart` and `unattended-upgrades` with the command there.
-Automatic reboot stays at its default, off.
+`SKILL.md` section 1. The fleet's exemption,
+`/etc/needrestart/conf.d/agent-fleet.conf`, is already there on a host
+`install-agent-fleet`'s `bootstrap-target.sh` prepared; on any other host,
+write it first with the command there. When `restart_exemption.units` names a
+CI runner unit that `^actions\.runner\.` does not match, write this install's
+own file beside it, one `override_rc` line per such unit name prefix; the
+fleet's file already defers every container, `restart_exemption.containers`
+included. Then install `needrestart` and `unattended-upgrades` with the
+command there. Automatic reboot stays at its default, off.
 
 ## 3. [admin] /tmp
 

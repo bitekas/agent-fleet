@@ -65,29 +65,45 @@ restart whole. It never restarts a user unit (`agent-sched@<agent-name>`,
 `agent-<watch-job>@<agent-name>`) itself; it reaches them only through their
 manager, `user@<uid>.service`.
 
-**Write the exemption before installing needrestart**, or at once where the
-image already has it, so no upgrade ever runs without it. One entry per unit
-whose restart kills work, each `0` (never restart automatically):
+**The exemption is written before needrestart is installed**, or at once where
+the image already has it, so no upgrade ever runs without it.
+`install-agent-fleet`'s `bootstrap-target.sh` does that on every Linux host it
+prepares: its `--install` writes `/etc/needrestart/conf.d/agent-fleet.conf`
+before it installs any package, its `--check` lists the file `MISSING` until
+then, and a file there that differs is `UNSUPPORTED` and never overwritten.
+The file holds one entry per unit whose restart kills work, each `0` (never
+restart automatically): agent sessions and their stall watchdogs
+(`^claude-agent-`), the user managers and needrestart's re-exec of them,
+GitHub runners (`^actions\.runner\.`), and every container, a CI job in one
+included. Its text has one home, that script's `restart_exemption_conf`, which
+`--print-restart-exemption` prints. On a host the bootstrap did not prepare,
+write the same file from the fleet checkout:
 
 ```bash
-sudo install -D -m 0644 /dev/stdin /etc/needrestart/conf.d/agent-fleet.conf <<'CONF'
-$nrconf{override_rc}{qr(^claude-agent-)} = 0;       # sessions and stall watchdogs
-$nrconf{override_rc}{qr(^user@\d+\.service$)} = 0;  # user managers: the daemons are their units
-$nrconf{override_rc}{qr(^systemd-user$)} = 0;       # needrestart's re-exec of the user managers
-$nrconf{override_rc}{qr(^actions\.runner\.)} = 0;   # GitHub runners; add your other CI runner units
-$nrconf{override_cont}{qr(.)} = 0;                  # every container, a CI job in one included
+sh <fleet>/.claude/skills/install-agent-fleet/bootstrap-target.sh --print-restart-exemption > ~/agent-fleet.conf &&
+  sudo install -D -m 0644 ~/agent-fleet.conf /etc/needrestart/conf.d/agent-fleet.conf && rm ~/agent-fleet.conf
+```
+
+That file is the fleet's, so it is never edited. This install's other CI
+runner units go in a file of its own beside it, which needrestart reads the
+same way; then needrestart and unattended upgrades are installed:
+
+```bash
+sudo install -D -m 0644 /dev/stdin /etc/needrestart/conf.d/agent-fleet-ci.conf <<'CONF'
+$nrconf{override_rc}{qr(^<ci-runner-unit-prefix>)} = 0;
 1;
 CONF
 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart unattended-upgrades
 ```
 
-The file is Perl and must end with `1;`, or it is not loaded. needrestart takes
-the first regex that matches, in sorted order, so every entry stays `0`.
+Each file is Perl and must end with `1;`, or it is not loaded. needrestart
+takes the first regex that matches, in sorted order, so every entry stays `0`.
 `NEEDRESTART_MODE=l` makes the install itself list instead of restart. The
 protected units keep the old library until a deliberate restart. Adding
-`$nrconf{restart} = 'l';` is the stricter form: needrestart then restarts
-nothing on its own, and no daemon takes a library fix until a deliberate
-`sudo needrestart -r a`, which still honours the overrides, or a reboot. A
+`$nrconf{restart} = 'l';` to the install's own file is the stricter form:
+needrestart then restarts nothing on its own, and no daemon takes a library
+fix until a deliberate `sudo needrestart -r a`, which still honours the
+overrides, or a reboot. A
 package's own maintainer script can restart its daemon on upgrade outside
 needrestart (`grep -n restart /var/lib/dpkg/info/<package>.postinst`); where
 that restart kills work, name the package in
@@ -338,8 +354,9 @@ processes running.
   `ProtectClock=` (its device allow-list blocks `/dev/ptmx`, so tmux cannot
   open a terminal), and not `PrivateDevices=`, which still binds the host's
   `/dev/shm` and so buys nothing.
-- The runner's unit in the needrestart exemption, and a CI container in its
-  `override_cont` (section 1).
+- The runner's unit in the needrestart exemption (section 1): a GitHub
+  runner's and every container are in the fleet's file, any other runner unit
+  goes in the install's own file beside it.
 - Each runner registered on one host only: a runner registered on two hosts
   takes jobs on both.
 
@@ -448,8 +465,12 @@ its hosts that needrestart must never restart; the name of the user timer that
 sweeps `/tmp`.
 
 **Writes:** `config.json`, and `installation/.install-state.json` with one
-entry per host. On each host, as root: `/etc/needrestart/conf.d/agent-fleet.conf`,
-`/etc/systemd/system/tmp.mount.d/size.conf`, a swap file and its fstab line.
+entry per host. On each host, as root: `/etc/needrestart/conf.d/agent-fleet.conf`
+only where `install-agent-fleet`'s `bootstrap-target.sh`, which writes it on
+every Linux host it prepares, did not (section 1), the install's own
+`/etc/needrestart/conf.d/agent-fleet-ci.conf` when it runs CI runner units the
+fleet's file does not cover, `/etc/systemd/system/tmp.mount.d/size.conf`, a
+swap file and its fstab line.
 
 **Steps:** `installation/INSTRUCTION.md`; none of its steps is per agent, and
 its steps 2 to 5 are per host.

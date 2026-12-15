@@ -81,6 +81,20 @@ What it proves, per OS (Ubuntu with apt, macOS on Apple Silicon):
      Mac without Homebrew installs Homebrew and its formulas as alan (item 4). The fake directory
      records (dscl, dseditgroup, sysadminctl, createhomedir, fdesetup, defaults)
      live in the fake root: etc/passwd and etc/fake-dsgroups/<group>.
+ 11. needrestart's restart exemption, /etc/needrestart/conf.d/agent-fleet.conf
+     under the fake root: --check lists it MISSING and writes nothing;
+     --install writes it BEFORE every package and account command (each fake
+     apt-get, npx, useradd, usermod and loginctl records whether the file was
+     already there), as the first `+` line of its output, mode 644, ending
+     `1;`; machine-setup SKILL.md section 1's own replay of needrestart's
+     selection, its `perl -e` line read from that file and pointed at the file
+     written, reads every protected unit name deferred and the control
+     cron.service RESTARTED; a second --install leaves it as it was (same
+     inode, bytes and mtime), as does an --install on a machine that already
+     has it; a file that differs is UNSUPPORTED (exit 3) and left untouched;
+     one this user cannot read is unknown, not UNSUPPORTED;
+     --print-restart-exemption prints the bytes --install writes and runs and
+     writes nothing; on macOS the item is n/a and nothing is written.
 
 The fake passwd, groups and sudo rules live in the fake root
 (etc/passwd, etc/fake-groups/<user>, etc/fake-sudo-rules/<user>), read by the
@@ -94,14 +108,22 @@ and the same call log must show changes and calls after a successful --install
 of the same machine (for the read-back refusals, the ubuntu machine's install
 right after them, with a valid file). The "stub never run" check has its pair: the same stub is
 recorded where it must run. The claude login-PATH finding has its pair: the
-same fake claude is found with Ubuntu's ~/.profile. If a control does not fire,
-the run is NO VERDICT (exit 3), never a pass.
+same fake claude is found with Ubuntu's ~/.profile. "The exemption was there
+before every package" is an absence of `no` records, so its pair runs the fake
+apt-get on a machine without the file, where it must record `no`, then with it,
+where it must record `yes`: without that, a record that always said `yes` would
+pass. The replay's
+pair is its control unit: cron.service, which no entry names, must read
+RESTARTED, or a replay that defers everything would pass; and the replay is
+run only once its config path is proven replaced, so it never reads the real
+/etc. If a control does not fire, the run is NO VERDICT (exit 3), never a pass.
 
 Exit codes: 0 pass; 1 a check failed; 3 NO VERDICT.
 """
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -112,7 +134,13 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 SCRIPT = HERE / "bootstrap-target.sh"
 SH = shutil.which("sh")
-REAL = ["sed", "tr", "cut", "cat", "cp", "chmod", "chown", "ls", "rm", "mkdir", "mktemp", "env", "bash", "sh"]
+PERL = shutil.which("perl")
+REAL = ["sed", "tr", "cut", "cat", "cp", "chmod", "chown", "ls", "rm", "mkdir", "mktemp", "env", "bash", "sh",
+        "cmp", "mv"]
+# needrestart's restart exemption, under the fake root; EXEMPTION is filled in
+# main() from --print-restart-exemption, to plant it on a machine that has it.
+NR_CONF = "etc/needrestart/conf.d/agent-fleet.conf"
+EXEMPTION = []
 PROFILE_UBUNTU = 'if [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n'
 CANARY = "canary-sudo-password-7f3a"
 failures, noverdict = [], []
@@ -149,6 +177,9 @@ def passwd(user):
         pass
     return None
 log([name] + args)
+if name in ("apt-get", "npx", "useradd", "usermod", "loginctl"):
+    # Whether needrestart's exemption was there when this package or account command ran.
+    log(["exemption-before", name, "yes" if os.path.isfile(os.path.join(ROOT, "NR_CONF_PATH")) else "no"])
 if name == "uname":
     print(E.get("FAKE_UNAME_S", "Linux") if args == ["-s"] else E.get("FAKE_UNAME_M", "x86_64"))
 elif name == "id":
@@ -345,7 +376,7 @@ class Machine:
     """One fake machine; the agents' user is `ada`."""
 
     def __init__(self, base, name, os_release=None, uname=("Linux", "x86_64"), py=None, tools=(),
-                 linger=False, claude=False, profile=PROFILE_UBUNTU, dpkg=(), apt=True):
+                 linger=False, claude=False, profile=PROFILE_UBUNTU, dpkg=(), apt=True, exemption=False):
         self.dir = base / name
         self.root, self.bin, self.home, self.tmp = (self.dir / d for d in ("root", "bin", "home", "tmp"))
         for d in (self.root / "etc", self.root / "usr/bin", self.root / "var/lib/systemd/linger",
@@ -353,7 +384,7 @@ class Machine:
                   self.dir / "real"):
             d.mkdir(parents=True, exist_ok=True)
         self.log = self.dir / "calls.jsonl"
-        fake = FAKE.replace("PYTHON", sys.executable)
+        fake = FAKE.replace("PYTHON", sys.executable).replace("NR_CONF_PATH", NR_CONF)
         for n in ["uname", "id", "sudo", "visudo", "dpkg-query", "loginctl", "npx", "brew-template",
                   "xcode-select", "getent", "useradd", "usermod", "dscl", "dseditgroup", "sysadminctl",
                   "createhomedir", "fdesetup", "defaults"] + (["apt-get"] if apt else []) + list(tools):
@@ -373,6 +404,8 @@ class Machine:
             (self.home / ".profile").write_text(profile)
         for p in dpkg:
             (self.root / "var/lib/fake-dpkg" / p).touch()
+        if exemption:
+            plant_exemption(self, EXEMPTION[0])
         self.uname = uname
 
     @staticmethod
@@ -390,7 +423,7 @@ class Machine:
                     out[str(Path(dirpath) / f)] = (st.st_mode, st.st_size, st.st_mtime_ns)
         return out
 
-    def run(self, *args, root=False, sudo_user="ada", stdin="", path_tail="", **env):
+    def run(self, *args, root=False, sudo_user="ada", stdin="", path_tail="", script=SCRIPT, **env):
         """As ada, or with root=True as root under sudo (SUDO_USER=sudo_user; None leaves it unset)."""
         if self.log.exists():
             self.log.unlink()
@@ -403,7 +436,7 @@ class Machine:
             if sudo_user:
                 e["SUDO_USER"] = sudo_user
         e.update({k: v for k, v in env.items() if v is not None})
-        r = subprocess.run([SH, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, env=e,
+        r = subprocess.run([SH, str(script), *args], input=stdin, capture_output=True, text=True, env=e,
                            timeout=120)
         calls = [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
         return r, calls
@@ -448,6 +481,157 @@ def playwright_version():
 
 def tail(r):
     return (r.stderr or r.stdout).strip()[-300:]
+
+
+def identity(path):
+    """(inode, mtime, bytes) of a file, or None: what a rewrite would change."""
+    try:
+        st = path.stat()
+        return st.st_ino, st.st_mtime_ns, path.read_bytes()
+    except OSError:
+        return None
+
+
+def plant_exemption(m, text):
+    path = m.root / NR_CONF
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o644)
+
+
+SETUP_SKILL = HERE.parent / "machine-setup" / "SKILL.md"
+NR_MAIN = '"/etc/needrestart/needrestart.conf"'
+# Every name the exemption must cover, and a unit no entry names.
+PROTECTED = ("claude-agent-ada.service", "claude-agent-ada-stall-watchdog.service",
+             "user@1000.service",
+             "systemd-user", "actions.runner.example-org-example-repo.example-runner.service")
+CONTROL_UNIT = "cron.service"
+
+
+def section1_replay():
+    """The `perl -e` replay of needrestart's selection that machine-setup
+    SKILL.md section 1 gives, verbatim, or None (NO VERDICT recorded)."""
+    try:
+        text = SETUP_SKILL.read_text(encoding="utf-8")
+    except OSError as exc:
+        noverdict.append(f"machine-setup's SKILL.md is unreadable ({exc}), so its replay cannot be run")
+        return None
+    sec = re.search(r"^## 1\. .*?(?=^## 2\. )", text, re.S | re.M)
+    found = re.findall(r"^perl -e '([^']*)'", sec.group(0), re.M) if sec else []
+    if len(found) != 1 or found[0].count(NR_MAIN) != 1:
+        noverdict.append(f"machine-setup SKILL.md section 1 does not hold exactly one `perl -e '...'` replay reading "
+                         f"{NR_MAIN} once ({len(found)} found), so the file written cannot be replayed")
+        return None
+    return found[0]
+
+
+def replay(src, conf):
+    """{name: deferred|RESTARTED} for PROTECTED and CONTROL_UNIT, from the replay
+    pointed at <conf> instead of needrestart.conf; None when it did not run."""
+    if not PERL or any(ch in str(conf) for ch in '"$@\\'):
+        noverdict.append(f"no perl here, or a path the replay cannot quote ({conf}): the replay did not run")
+        return None
+    code = src.replace(NR_MAIN, f'"{conf}"')
+    if "/etc/" in code.replace(str(conf), ""):
+        noverdict.append("the replay still names a path under the real /etc after its config was replaced; not run")
+        return None
+    r = subprocess.run([PERL, "-e", code, *PROTECTED, CONTROL_UNIT], capture_output=True, text=True, timeout=60)
+    out = dict(ln.split(": ", 1) for ln in r.stdout.splitlines() if ": " in ln)
+    if r.returncode != 0 or set(out) != set(PROTECTED) | {CONTROL_UNIT}:
+        noverdict.append(f"the replay did not judge every name (exit {r.returncode}: {(r.stderr or r.stdout)[-200:]})")
+        return None
+    return out
+
+
+def restart_exemption(base):
+    # The order: a machine with packages, browser libraries and the agents user to install.
+    m = split_machine(base, "exemption-order")
+    conf = m.root / NR_CONF
+    before = m.snapshot()
+    r, calls = m.run("--check", "--agents-user", "ada", "--with-browser", FAKE_ID_UN="alan")
+    check(r.returncode == 1 and "MISSING     restart-exemption:" in r.stdout and m.snapshot() == before,
+          f"--check lists the restart exemption MISSING and writes nothing (got {r.returncode}: {tail(r)})")
+    r, calls = m.run("--install", *RB, "--agents-user", "ada", "--with-browser", root=True, sudo_user="alan")
+    seen = [c[1:] for c in calls if c[0] == "exemption-before"]
+    want = {"apt-get", "npx", "useradd", "usermod", "loginctl"}
+    check(r.returncode == 0 and want <= {n for n, _ in seen} and all(s == "yes" for _, s in seen),
+          f"--install writes the exemption before every package and account command it runs "
+          f"(got {r.returncode}, {seen}: {tail(r)})")
+    plus = [ln for ln in r.stdout.splitlines() if ln.startswith("+ ")]
+    check(plus[:1] == [f"+ write needrestart's restart exemption, before any package: {conf}"],
+          f"...and its write is the install's first step ({plus[:2]})")
+    written = conf.read_bytes() if conf.is_file() else b""
+    check(conf.is_file() and stat.S_IMODE(conf.stat().st_mode) == 0o644,
+          "the exemption is written mode 644: needrestart's config is world-readable, and machine-setup's check "
+          "reads it without root")
+    check(written.decode(errors="replace").rstrip("\n").splitlines()[-1:] == ["1;"],
+          f"the exemption ends with `1;`, without which it is not loaded ({written[-40:]!r})")
+    check(written == EXEMPTION[0].encode() and "ok          restart-exemption:" in r.stdout,
+          "the file written is --print-restart-exemption's text, and the install's second check reads it ok")
+    check(not list(conf.parent.glob(".*")), f"no temporary file is left beside it ({list(conf.parent.glob('.*'))})")
+
+    # Its pair: the record itself must say `no` with the file absent and `yes`
+    # with it there, or "every record says yes" above proves nothing.
+    c = Machine(base, "exemption-record-control", os_release=UBUNTU)
+    probe = c.dir / "apt-get-once.sh"
+    probe.write_text("apt-get --version\n")
+    _, absent = c.run(script=probe)
+    plant_exemption(c, EXEMPTION[0])
+    _, present = c.run(script=probe)
+    if ["exemption-before", "apt-get", "no"] not in absent or ["exemption-before", "apt-get", "yes"] not in present:
+        noverdict.append(f"the fake apt-get did not record the exemption absent, then present ({absent}, {present}), "
+                         "so 'written before every package' proves nothing")
+
+    # machine-setup SKILL.md section 1's replay over the file written. With no
+    # file there is nothing to replay: the checks above have already failed.
+    src = section1_replay()
+    verdicts = replay(src, conf) if src and conf.is_file() else None
+    if verdicts is not None:
+        if verdicts[CONTROL_UNIT] != "RESTARTED":
+            noverdict.append(f"the replay's control {CONTROL_UNIT} reads {verdicts[CONTROL_UNIT]}, so it cannot "
+                             "tell an exempt unit from any other")
+        for name in PROTECTED:
+            check(verdicts[name] == "deferred", f"section 1's replay over the file written: {name} reads deferred "
+                                                f"(got {verdicts[name]})")
+
+    # Idempotence: a second --install leaves the file as it is.
+    st = identity(conf)
+    r, calls = m.run("--install", *RB, "--agents-user", "ada", "--with-browser", root=True, sudo_user="alan")
+    check(r.returncode == 0 and "+ write needrestart" not in r.stdout and st is not None and identity(conf) == st,
+          f"a second --install leaves the exemption as it was: same inode, bytes and mtime (got {r.returncode})")
+    # A machine that already has it: --install keeps it and installs the rest.
+    m = Machine(base, "exemption-present", os_release=UBUNTU, exemption=True)
+    conf = m.root / NR_CONF
+    st = identity(conf)
+    r, calls = m.run("--install", *RB, root=True)
+    check(r.returncode == 0 and "+ write needrestart" not in r.stdout and ["apt-get", "update"] in calls
+          and identity(conf) == st,
+          f"--install on a machine that has the exemption installs the rest and leaves it untouched "
+          f"(got {r.returncode}: {tail(r)})")
+
+    # A file that differs - an operator's own line - is refused, never overwritten.
+    m = Machine(base, "exemption-differs", os_release=UBUNTU)
+    plant_exemption(m, EXEMPTION[0].replace("1;\n", "$nrconf{override_rc}{qr(^my-ci-)} = 0;\n1;\n"))
+    before = m.snapshot()
+    r, calls = m.run("--install", *RB, root=True)
+    check(r.returncode == 3 and "UNSUPPORTED restart-exemption:" in r.stdout and "--print-restart-exemption" in r.stdout
+          and not changing(calls) and m.snapshot() == before,
+          f"an exemption that differs is UNSUPPORTED (exit 3), naming --print-restart-exemption, and --install "
+          f"changes nothing, that file included (got {r.returncode}: {tail(r)})")
+    if os.geteuid() != 0:
+        (m.root / NR_CONF).chmod(0)
+        r, _ = m.run("--check")
+        check("unknown     restart-exemption:" in r.stdout and "UNSUPPORTED restart-exemption" not in r.stdout,
+              f"an exemption this user cannot read is unknown, never UNSUPPORTED ({tail(r)})")
+        (m.root / NR_CONF).chmod(0o644)
+    else:
+        print("skip  the unreadable-exemption case: root reads every file")
+
+    # --print-restart-exemption: the text, and nothing else happens.
+    before = m.snapshot()
+    r, calls = m.run("--print-restart-exemption")
+    check(r.returncode == 0 and r.stdout == EXEMPTION[0] and not calls and m.snapshot() == before,
+          f"--print-restart-exemption prints the text, runs nothing and writes nothing (got {r.returncode})")
 
 
 UBUNTU = 'PRETTY_NAME="Ubuntu 26.04.1 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="26.04"\n'
@@ -534,7 +718,7 @@ def ubuntu(base):
           "ubuntu --install: every sudo it calls is sudo -u ada -H, which never prompts")
     check(CANARY not in r.stdout + r.stderr and not any(CANARY in json.dumps(c) for c in calls),
           "a line on stdin reaches neither the output nor any command: the script reads no stdin")
-    check("== check: 7 ok, 0 missing, 0 unsupported" in r.stdout, "ubuntu --install's second check finds nothing missing")
+    check("== check: 8 ok, 0 missing, 0 unsupported" in r.stdout, "ubuntu --install's second check finds nothing missing")
     check(list(m.tmp.iterdir()) == [], f"ubuntu --install leaves no work directory ({list(m.tmp.iterdir())})")
     r, calls = m.run("--install", *RB)
     check(r.returncode == 0 and "nothing to install" in r.stdout and not changing(calls),
@@ -542,7 +726,7 @@ def ubuntu(base):
 
     # Claude Code found by the current shell but not by a login shell.
     m = Machine(base, "ubuntu-claude-path", os_release=UBUNTU, py="3.14.4", tools=("git", "tmux", "curl"),
-                linger=True, claude=True, profile="")
+                linger=True, claude=True, profile="", exemption=True)
     r, _ = m.run("--check")
     check(r.returncode == 1 and "MISSING     claude-path:" in r.stdout,
           "a claude only in ~/.local/bin, which ~/.profile does not add, is MISSING claude-path")
@@ -573,7 +757,7 @@ def ubuntu(base):
 
     # A failed download fails its step; nothing after it runs.
     m = Machine(base, "ubuntu-download-fails", os_release=UBUNTU, py="3.14.4", tools=("git", "tmux", "curl"),
-                linger=True)
+                linger=True, exemption=True)
     r, calls = m.run("--install", *RB, FAKE_CURL_FAIL="1")
     check(r.returncode == 1 and "FAILED: curl -fsSL -o" in r.stderr and not (m.home / ".local/bin/claude").exists()
           and not has(calls, "bash"), f"a failed installer download exits 1 naming the step, and no installer "
@@ -923,6 +1107,9 @@ def macos(base):
     check(all(c[:4] == ["sudo", "-u", "ada", "-H"] for c in calls if c[0] == "sudo"),
           "macos --install: every sudo it calls is sudo -u ada -H")
     check("0 missing, 0 unsupported" in r.stdout, "macos --install's second check finds nothing missing")
+    check("n/a         restart-exemption: needrestart is a Debian and Ubuntu tool" in r.stdout
+          and "+ write needrestart" not in r.stdout and not (m.root / "etc/needrestart").exists(),
+          "macos: the restart exemption is n/a, saying why, and --install writes nothing under /etc/needrestart")
 
 
 def main():
@@ -930,11 +1117,17 @@ def main():
     if missing or not SH:
         print(f"NO VERDICT: real utilities missing on this machine: {missing or ['sh']}")
         return 3
+    p = subprocess.run([SH, str(SCRIPT), "--print-restart-exemption"], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0 or not p.stdout.endswith("\n1;\n"):
+        print(f"NO VERDICT: --print-restart-exemption printed no exemption (exit {p.returncode}: {p.stderr[-200:]})")
+        return 3
+    EXEMPTION[:] = [p.stdout]
     with tempfile.TemporaryDirectory(prefix="bootstrap-test-") as tmp:
         base = Path(tmp)
         (base / "read-back.txt").write_text(READ_BACK)
         RB[:] = ["--read-back", str(base / "read-back.txt")]
         ubuntu(base)
+        restart_exemption(base)
         split(base)
         unsupported(base)
         macos(base)

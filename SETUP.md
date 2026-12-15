@@ -322,12 +322,14 @@ trusted again is rebuilt.
 
 6. On Linux, what keeps the host from breaking the agents: the
    `machine-setup` skill, whose `installation/check` judges the host.
-   [admin] Its section 1, automatic security updates with the restart
-   exemption written first, is done before the first agent runs through a
-   night: the upgrade window is when a missing exemption restarts the
-   sessions. The rest - the environment a unit runs in, the per-user state the
-   agents share, `/tmp`, memory and swap, CI runners on the same host, moving
-   a fleet to another host - before the agents' work needs it.
+   needrestart's restart exemption is already there on a host the bootstrap
+   prepared (step 1), which writes it before any package; elsewhere it is
+   written first. [admin] Its section 1, automatic security updates with that
+   exemption in place, is done before the first agent runs through a night:
+   the upgrade window is when a missing exemption restarts the sessions. The
+   rest - the environment a unit runs in, the per-user state the agents
+   share, `/tmp`, memory and swap, CI runners on the same host, moving a
+   fleet to another host - before the agents' work needs it.
 
 ### A macOS host
 

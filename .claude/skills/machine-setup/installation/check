@@ -252,7 +252,8 @@ def row_restart_exemption(cfg, user):
     where = main if has_main else f"{confd}/*.conf (needrestart not installed yet)"
     if restarted:
         return "FAIL", (f"needrestart would restart {', '.join(restarted)}: add an override_rc / "
-                        f"override_cont entry of 0 for each (SKILL.md section 1); read from {where}")
+                        f"override_cont entry of 0 for each, in a file of this install's own beside "
+                        f"agent-fleet.conf, never in it (SKILL.md section 1); read from {where}")
     if not user[0]:
         return "NO VERDICT", (f"{len(verdicts) - 1} names read deferred, but the agents user is unknown "
                               f"({user[1]}), so its manager was not judged")
