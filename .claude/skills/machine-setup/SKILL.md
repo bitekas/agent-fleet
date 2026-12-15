@@ -402,11 +402,15 @@ once; packages the old host had are missing.
 `/adding-an-agent` run over a moved home writes the stall watchdog's config
 fresh from the example: keep the old file and restore its tuned keys.
 
-**Check**:
+**Check**, and on the new host each moved agent's skill checks before it
+starts: a package the old host had and the new one lacks fails nothing loudly
+(a Slack watcher without `websockets` runs polling, logging `socket off`),
+and the check of the skill that needs the package names it:
 
 ```bash
 ls <home>/state/daemons/*.log.cursor            # none, before the first start
 rsync -aHAX --numeric-ids -c -n -i <old>/ <new>/ | grep -cv '^\.d\.\.t'   # 0
+fleet check-all <agent-name>                    # every row clean
 ```
 
 ## 9. Checking a host
