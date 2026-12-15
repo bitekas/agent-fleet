@@ -434,9 +434,9 @@ host settings file (`~/.config/agent-fleet/host.json`: agents root, fleet
 checkout, claims directory), enables the commit hooks on the checkout, makes
 its tracked files and directories read-only, installs each skill's Node
 sub-package, fetches gitleaks at the pinned version into `~/.local/bin`, links
-`~/.local/bin/fleet` and `~/.local/bin/claude-attach` (`fleet attach` under the
-name an install's configs may carry), and renders the user
-units `--units` names: `refresh` the refresh timer, which it enables; `all`
+`~/.local/bin/fleet`, removes any other link there to a fleet tree's
+`bin/<the link's own name>` (a command the fleet does not have), and renders
+the user units `--units` names: `refresh` the refresh timer, which it enables; `all`
 also the daemons' unit templates, which need an agent home holding its checkout
 of the install repository, so `/adding-an-agent` runs it with the first agent
 (step 7); `none` nothing. It never writes under /etc, it refuses to run from a
@@ -666,6 +666,11 @@ watchdog's unit example or `config.example.json`; on macOS
 or watchdog by `/adding-an-agent` section 5 step 6 or 7 and install it with the
 root command that prints. A unit installed again restarts nothing; its new
 shape applies at the next restart.
+`fleet status`, run as the agents user, reports a link in its `~/.local/bin`
+to a command the upgraded checkout does not have as drift; the agents user's
+`fleet install --agents-root <agents-root> --part agents` (with no
+administrator, the one user's `fleet install --agents-root <agents-root>`)
+removes it.
 For a MAJOR tag, try one agent first: `fleet link <agent-name> --from <a worktree
 at the tag>` and `fleet pin-daemons <agent-name> --from <same>`, then upgrade
 the host and return that agent with `fleet link <agent-name>` and

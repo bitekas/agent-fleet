@@ -221,7 +221,7 @@ r_snapshot() {  # the sections baseline and verify print, compared by the local 
   echo "== launchdaemons"; stat -f '%N %z %m %Sp' /Library/LaunchDaemons /Library/LaunchDaemons/* 2>&1
   echo "== runners"; /bin/launchctl list | awk '$3 ~ /^actions\.runner\./ {print $1, $3}'; pgrep -fl Runner.Listener
   echo "== residue"; ls -d "$REAL_HOME/.config/agent-fleet" "$REAL_HOME/.local/state/agent-fleet" \
-    "$REAL_HOME/.local/bin/fleet" "$REAL_HOME/.local/bin/claude-attach" "$REAL_HOME/.local/bin/gitleaks" \
+    "$REAL_HOME/.local/bin/fleet" "$REAL_HOME/.local/bin/gitleaks" \
     "$REAL_HOME"/Library/LaunchAgents/com.agent-fleet* /Library/LaunchDaemons/com.agent-fleet* 2>&1 | sed 's/^ls: //'
   echo "== tmp_mine"; find /private/tmp -maxdepth 1 -user "$U" -print 2>/dev/null | sort
   echo "== user_tmp"; ls -A "$(getconf DARWIN_USER_TEMP_DIR)" 2>/dev/null | grep -E '^(fleet|wdl\.|wds\.|fas-|tmux-|agent-fleet)' | sort
@@ -536,6 +536,11 @@ m = json.load(open(p))
 m["fleet"]["repo"] = "https://github.com/example/agent-fleet.git"   # upgrade reads <owner>/<repo> from it
 open(p, "w").write(json.dumps(m, indent=2) + "\n")
 EOF
+  # A link of the form install makes, to a command the tree does not have, as an
+  # upgraded host keeps one: install removes it.
+  ln -sf "$F/bin/old-cmd" "$H/.local/bin/old-cmd"
+  check "P2 control: a dangling link to the tree's bin/old-cmd is in place" \
+    eval "[ -L '$H/.local/bin/old-cmd' ] && [ ! -e '$H/.local/bin/old-cmd' ]"
   echo "-- fleet install --agents-root <A> --units all --label-prefix $P"
   out="$(t "$F/bin/fleet" install --agents-root "$A" --units all --label-prefix "$P" 2>&1)"; rc=$?
   echo "$out" | show
@@ -545,7 +550,7 @@ EOF
   check "P2 install: identities.json trusts the install's upstream identity" grep -q "$IDENT_EMAIL" "$H/.config/agent-fleet/identities.json"
   check "P2 install: the claims directory is mode 700" [ "$(stat -f %Lp "$A/claims")" = 700 ]
   check "P2 install: fleet linked into the test home's ~/.local/bin" [ "$(readlink "$H/.local/bin/fleet")" = "$F/bin/fleet" ]
-  check "P2 install: claude-attach linked too" [ "$(readlink "$H/.local/bin/claude-attach")" = "$F/bin/claude-attach" ]
+  check "P2 install: the link to bin/old-cmd, a command the fleet does not have, is removed" [ ! -L "$H/.local/bin/old-cmd" ]
   check "P2 install: the pinned gitleaks in the test home" eval "'$H/.local/bin/gitleaks' version | grep -q 8.30.1"
   check "P2 install: the refresh plist lints" /usr/bin/plutil -lint "$H/Library/LaunchAgents/$P.daemons-refresh.plist"
   check "P2 install: launchd holds the refresh job" eval "! notfound '$P.daemons-refresh'"
@@ -793,8 +798,8 @@ EOF
   check "P5 boot: the fake ran (not the real claude), with the job's config dir, no bytecode" \
     eval "grep -q 'self=$H/fakebin/claude .* config=$A/$AG/.claude nobytecode=1' '$flog'"
   check "P5 boot: claude --update went to the fake" grep -q '^update ' "$flog"
-  out="$(t "$H/.local/bin/claude-attach" 2>&1)"; rc=$?; echo "$out" | show
-  check "P5 claude-attach (fleet attach): the roster lists $AG and since when (exit 2, the usage path)" \
+  out="$(t "$H/.local/bin/fleet" attach 2>&1)"; rc=$?; echo "$out" | show
+  check "P5 fleet attach: the roster lists $AG and since when (exit 2, the usage path)" \
     eval "[ $rc -eq 2 ] && echo \"\$out\" | grep -q '^  $AG  since '"
 
   echo "-- the session is killed: the supervisor exits 1 and launchd starts a new one"

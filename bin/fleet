@@ -78,6 +78,16 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     else; an entry that is not a symlink into a fleet tree is never removed
     and never replaced - `link` refuses instead.
 
+  * INSTALL OWNS ONE FORM OF LINK IN ~/.local/bin: a link named <name> to a
+    fleet tree's bin/<name>. It makes that link for each of LINKED_COMMANDS,
+    and removes every other link of that form, because each names a command
+    this fleet does not have: left there, it dangles once the host checkout
+    lacks the file, or runs another tree's copy of a command nothing here
+    documents. Anything else in ~/.local/bin - a file, a link to anywhere
+    else, a link into a fleet tree under another name - is the user's, and is
+    never touched. `status` reports a link install would remove as drift, for
+    a host upgraded since its agents part last ran.
+
   * WHO OWNS THE CHECKOUT INSTALLS IT, AND ONLY THAT USER UPGRADES IT. With an
     administrator, the administrator owns the fleet checkout, outside the
     agents root, and the agents user only reads it: a user that could change
@@ -479,6 +489,33 @@ def link_target(entry):
 
 def is_fleet_link(entry):
     return os.path.islink(entry) and fleet_tree_of(link_target(entry)) is not None
+
+
+# The commands install links into ~/.local/bin, each to the tree's bin/<name>
+# (INSTALL OWNS ONE FORM OF LINK IN ~/.local/bin).
+LINKED_COMMANDS = ("fleet",)
+
+
+def local_bin_dir():
+    return Path.home() / ".local" / "bin"
+
+
+def stale_command_links(local_bin):
+    """(link, its target as written) for each link in `local_bin` to a fleet
+    tree's bin/<the link's own name> whose name LINKED_COMMANDS does not hold:
+    the form of link install makes, for a command install does not link."""
+    try:
+        entries = sorted(local_bin.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    out = []
+    for entry in entries:
+        if entry.name in LINKED_COMMANDS or not entry.is_symlink():
+            continue
+        target = Path(link_target(entry))
+        if target.name == entry.name and target.parent.name == "bin" and is_fleet_tree(target.parent.parent):
+            out.append((entry, os.readlink(entry)))
+    return out
 
 
 def a_fleet_tree(arg, flag):
@@ -963,7 +1000,7 @@ def ensure_gitleaks(tree):
     script = Path(tree) / "tools" / "leak-gate" / "install-gitleaks.sh"
     if not script.is_file():
         fault(f"{script} is missing")
-    dest = Path.home() / ".local" / "bin"
+    dest = local_bin_dir()
     exe = dest / "gitleaks"
     before = sha256_file(exe) if exe.is_file() else None
     run(["bash", script, dest], what="install-gitleaks.sh")
@@ -1072,12 +1109,12 @@ def cmd_install(a):
                             or stat.S_IMODE(os.stat(claims).st_mode) != 0o700):
         refuse(f"{claims} is there and is not a real directory of mode 700; make it one (chmod 700 {claims}), "
                "or move it away and `fleet install` creates it")
-    local_bin = Path.home() / ".local" / "bin"
-    links = [(local_bin / n, tree / "bin" / n) for n in ("fleet", "claude-attach")
-             if agents_part and (tree / "bin" / n).is_file()]
+    local_bin = local_bin_dir()
+    links = [(local_bin / n, tree / "bin" / n) for n in LINKED_COMMANDS] if agents_part else []
     for path, _ in links:
         if os.path.lexists(path) and not path.is_symlink():
             refuse(f"{path} exists and is not a symlink; move it away first")
+    stale = stale_command_links(local_bin) if agents_part else []
     if a.label_prefix is not None and not paths.HOST_OPTIONAL["launchd_prefix"][1].fullmatch(a.label_prefix):
         refuse(f"--label-prefix {a.label_prefix}: not a reverse-DNS prefix like com.agent-fleet")
     fp = os.environ.get("FLEET_PYTHON")
@@ -1132,6 +1169,9 @@ def cmd_install(a):
             path.parent.mkdir(parents=True, exist_ok=True)
             link_replace(path, target)
             changed(f"linked {path} -> {target}")
+    for path, target in stale:
+        os.unlink(path)
+        changed(f"unlinked {path} (was -> {target}): the fleet has no {path.name} command")
     if rendered:
         apply_units(rendered)
     return OK
@@ -1416,6 +1456,9 @@ def cmd_status(a):
     row(not loose, "host checkout read-only" if not loose else f"host checkout has {len(loose)} writable tracked path(s)")
     hooks = git(hc, "config", "--get", "core.hooksPath", check=False).stdout.strip()
     row(hooks == ".githooks", f"host checkout core.hooksPath={hooks or '<unset>'}")
+    for path, target in stale_command_links(local_bin_dir()):
+        row(False, f"{path} -> {target}: the fleet has no {path.name} command; the agents part of "
+                   "`fleet install` removes the link")
     for good, text in refresh_rows(expected=bool(agents)):
         row(good, text)
     host_v = version(tag or tag_of(hc, exact=False))

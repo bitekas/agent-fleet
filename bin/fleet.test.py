@@ -487,7 +487,6 @@ def skill(tree, name, extra=(), body="", install=""):
 
 def populate(o):
     write(o / "bin/fleet", SUBJECT.read_bytes(), 0o755)
-    write(o / "bin/claude-attach", (REPO / "bin/claude-attach").read_bytes(), 0o755)
     for p in sorted(LIB.glob("*.py")):
         if not p.name.endswith(".test.py"):
             write(o / "lib/fleetlib" / p.name, p.read_bytes())
@@ -894,14 +893,59 @@ def install_on_a_fresh_host_then_a_repeat_changes_nothing():
     assert subprocess.run([gl, "version"], capture_output=True, text=True).stdout.strip() == "8.30.1"
     assert [c["argv"][-1] for c in w.calls("curl")] == [
         "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"]
-    for n in ("fleet", "claude-attach"):
-        assert os.readlink(w.home / ".local/bin" / n) == str(w.fleet / "bin" / n), n
+    # What install puts in ~/.local/bin, and nothing else: the fleet link and gitleaks.
+    assert sorted(os.listdir(w.home / ".local/bin")) == ["fleet", "gitleaks"], os.listdir(w.home / ".local/bin")
+    assert os.readlink(w.home / ".local/bin/fleet") == str(w.fleet / "bin/fleet")
     assert not w.calls("systemctl"), "--units none renders nothing"
     r = w.fleet_cmd("install", "--agents-root", w.agents, FLEET_HOST_CONFIG=None)
     ok(r)
     assert r.stdout.strip() == "nothing changed", r.stdout
     assert not w.calls("npm") and not w.calls("systemctl") and len(w.calls("curl")) == 1
     assert sub.is_dir()
+
+
+@case
+def install_removes_a_link_to_a_command_the_fleet_does_not_have():
+    # The links install removes from ~/.local/bin: gone-cmd, a link of the form
+    # install makes, to this tree's bin/gone-cmd, a file the tree does not have (it
+    # dangles, as on a host whose checkout was upgraded past the command), and
+    # old-cmd, the same form into another fleet tree that has the file. Each entry
+    # install keeps is kept by ONE condition of the form alone: fleet-dev by the name
+    # (a fleet tree's bin/fleet under another name), fleetlib by bin/ (a tree's
+    # lib/fleetlib under its own name), tool by the fleet tree (bin/tool of a
+    # directory holding bin/fleet but no lib/fleetlib); my-tool is a file. Dropping
+    # any one condition removes its entry.
+    w = World(host=False, readonly=False)
+    lb, other, elsewhere = w.home / ".local/bin", w.worktree("other", "v1.0.0"), w.root / "elsewhere"
+    write(other / "bin/old-cmd", "#!/bin/sh\n", 0o755)
+    write(elsewhere / "bin/fleet", "#!/bin/sh\n", 0o755)
+    write(elsewhere / "bin/tool", "#!/bin/sh\n", 0o755)
+    lb.mkdir(parents=True)
+    stale = {"gone-cmd": w.fleet / "bin/gone-cmd", "old-cmd": other / "bin/old-cmd"}
+    kept = {"fleet-dev": w.fleet / "bin/fleet", "fleetlib": w.fleet / "lib/fleetlib", "tool": elsewhere / "bin/tool"}
+    for name, target in {**stale, **kept}.items():
+        os.symlink(target, lb / name)
+    write(lb / "my-tool", "#!/bin/sh\n", 0o755)
+    assert os.path.islink(lb / "gone-cmd") and not os.path.exists(lb / "gone-cmd"), \
+        "control: gone-cmd dangles, as a link to a command the host checkout does not have does"
+    assert (other / "bin/old-cmd").is_file() and (w.fleet / "bin/fleet").is_file() and (w.fleet / "lib/fleetlib").is_dir()
+    keep = {n: os.readlink(lb / n) for n in kept}
+    # REFUSE BEFORE THE FIRST WRITE: an install refused by a check made after the
+    # stale links are found leaves both of them.
+    before = snap(w.home)
+    refused(w.fleet_cmd("install", "--agents-root", w.agents, "--label-prefix", "not a prefix"),
+            "not a reverse-DNS prefix")
+    same(before, snap(w.home))
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r)
+    for name, target in stale.items():
+        assert f"unlinked {lb / name} (was -> {target}): the fleet has no {name} command" in r.stdout, r.stdout
+    assert sorted(os.listdir(lb)) == ["fleet", "fleet-dev", "fleetlib", "gitleaks", "my-tool", "tool"], \
+        sorted(os.listdir(lb))
+    assert {n: os.readlink(lb / n) for n in kept} == keep
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r)
+    assert r.stdout.strip() == "nothing changed", r.stdout
 
 
 @case
@@ -1757,6 +1801,11 @@ DRIFTS = [
     ("host checkout writable", lambda w: (w.fleet / "README.md").chmod(0o644), "writable tracked path"),
     ("hooks path unset", lambda w: git(w.fleet, "config", "--unset", "core.hooksPath"), "core.hooksPath=<unset>"),
     ("link missing", lambda w: (w.agents / "ada/.claude/skills/demo-skill").unlink(), "demo-skill is not linked"),
+    # A host whose checkout was upgraded past a command, before its agents part ran again.
+    ("link to a command the fleet does not have", lambda w: (
+        (w.home / ".local/bin").mkdir(parents=True),
+        os.symlink(w.fleet / "bin/gone-cmd", w.home / ".local/bin/gone-cmd")),
+     "the fleet has no gone-cmd command; the agents part of `fleet install` removes the link"),
     ("link into another tree", _canary, "demo-skill -> "),
     ("extra fleet link", lambda w: os.symlink(w.fleet / ".claude/skills/discord-communication",
                                               w.agents / "ada/.claude/skills/discord-communication"),
@@ -1919,13 +1968,13 @@ def attach_world():
     return w
 
 
-def on_tty(w, *args, argv=None, timeout=60, stdin_tty=True, stdout_tty=True, **extra):
-    """Run `fleet <args>` (or `argv`) with stdin and stdout on a pseudo-terminal and
+def on_tty(w, *args, timeout=60, stdin_tty=True, stdout_tty=True, **extra):
+    """Run `fleet <args>` with stdin and stdout on a pseudo-terminal and
     stderr on a pipe, as a person's terminal runs it: attach refuses without one.
     stdin_tty=False puts stdin on /dev/null, stdout_tty=False puts stdout on a pipe
     (read after the exit). The slave end stays open until the end (see ask())."""
     master, slave = pty.openpty()
-    cmd = argv or [PY, str(w.fleet / "bin" / "fleet"), *map(str, args)]
+    cmd = [PY, str(w.fleet / "bin" / "fleet"), *map(str, args)]
     p = subprocess.Popen(cmd, cwd=w.root, env=w.env(**extra), stdin=slave if stdin_tty else subprocess.DEVNULL,
                          stdout=slave if stdout_tty else subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True)
     out, deadline = b"", time.monotonic() + timeout
@@ -2125,25 +2174,6 @@ def attach_under_launchd_reads_the_session_jobs_own_tmux_tmpdir():
     assert f"launchctl print system/{label}" in r.stderr and len(attaches(w)) == 1, r.stderr
     assert not w.calls("systemctl"), "nothing reaches systemctl under launchd"
     assert not lcalls(w), f"attach only reads launchd (print): {lcalls(w)}"
-
-
-@case
-def claude_attach_is_fleet_attach_run_from_its_real_directory():
-    # claude-attach is the name an install's configs may carry. Run through a link in
-    # another directory, as ~/.local/bin/claude-attach is, it must run the fleet command
-    # beside its REAL path: a decoy `fleet` beside the link, and first on PATH, marks a
-    # file if either of the wrong ones runs.
-    w = attach_world()
-    local_bin, marker = w.root / "local-bin", w.root / "decoy-ran"
-    local_bin.mkdir()
-    os.symlink(w.fleet / "bin/claude-attach", local_bin / "claude-attach")
-    write(local_bin / "fleet", f"#!/bin/sh\ntouch '{marker}'\n", 0o755)
-    r = on_tty(w, argv=[str(local_bin / "claude-attach"), "ada", "-r"], PATH=f"{local_bin}:{w.env()['PATH']}")
-    ok(r)
-    assert [c["argv"] for c in attaches(w)] == [["-S", socket_of(w.ada_dir), "attach", "-r", "-t", f"={w.session}"]] \
-        and not marker.exists(), f"{attaches(w)} decoy ran: {marker.exists()}"
-    subprocess.run(["fleet"], check=True, stdin=subprocess.DEVNULL, timeout=60, env={**w.env(), "PATH": f"{local_bin}:{w.env()['PATH']}"})
-    assert marker.exists(), "control: the decoy is the `fleet` PATH finds, and marks its file when it runs"
 
 
 # ------------------------------------------------------------------ resolvers
