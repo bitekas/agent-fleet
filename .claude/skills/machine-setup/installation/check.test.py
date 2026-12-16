@@ -47,7 +47,9 @@ same harness first shows each row green, so a red below is about the fault:
     CPUs, with the declared container not running here (saying it judged
     nothing), and with a declared name that is a prefix of the running one;
     ADVISORY, exit 0, with the declared name absent while another container
-    runs undeclared; NO VERDICT with an empty online CPU list, with the
+    runs undeclared, and with a second container running undeclared beside
+    the declared one (which together over-commit the host's RAM, so a PASS
+    there would hide them); NO VERDICT with an empty online CPU list, with the
     container's monitor but no
     lxc.payload.<name> (the layout control), with a limit file missing, and on
     a host with no cgroup v2. Each of the row's guards was removed in turn and
@@ -437,6 +439,9 @@ def main():
         "ci-ceilings", "ADVISORY", 0,
         inst=install(base_config(restart_exemption={"units": ["ci-runner-1.service"], "containers": ["ci-bx"]})),
         needle="ci-bx does not run here, and ci-box runs undeclared")
+    red("a second container running undeclared beside the declared one: ADVISORY naming it, exit 0",
+        "ci-ceilings", "ADVISORY", 0, root=sysroot(more={"ci-two": {}}),
+        needle="ci-two runs undeclared: its ceilings are judged neither alone nor together")
     red("an empty online CPU list: ci-ceilings NO VERDICT, never a CPU judgment against zero CPUs",
         "ci-ceilings", "NO VERDICT", 2, root=sysroot(online=""), needle="online CPU list is empty")
     red("a limit file missing: ci-ceilings NO VERDICT naming the directory", "ci-ceilings", "NO VERDICT", 1,

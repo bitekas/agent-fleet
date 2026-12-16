@@ -96,7 +96,11 @@ THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
       hosts run other containers; with none running here the row passes saying
       it judged nothing. ADVISORY when a declared container is absent while an
       undeclared lxc.payload.<name> runs: a misspelt name, or one without its
-      Incus project prefix, would otherwise read as a container on another host. CONTROL against a layout this row cannot read: a top-level
+      Incus project prefix, would otherwise read as a container on another host.
+      ADVISORY too whenever an undeclared lxc.payload.<name> runs beside the
+      declared ones: it is judged neither alone nor together with them, so a
+      second CI container left out of the config would let the pair over-commit
+      the host under a PASS. CONTROL against a layout this row cannot read: a top-level
       cgroup directory named <name> or *.<name> while lxc.payload.<name> is
       absent (lxc.monitor.<name> runs beside every running payload) makes the
       row NO VERDICT, never a pass, because a container whose limits live
@@ -527,6 +531,13 @@ def row_ci_ceilings(cfg):
                             + f"{', '.join(absent)} does not run here, and {', '.join(undeclared)} runs undeclared: "
                             "if it is the same container, restart_exemption.containers names it as its cgroup "
                             "lxc.payload.<name> does")
+    if undeclared:
+        # A second CI container left out of the config is judged neither alone nor
+        # together with the declared ones, so a pair that over-commits the host
+        # would otherwise read PASS.
+        return "ADVISORY", ((("; ".join(judged) + "; ") if judged else "")
+                            + f"{', '.join(undeclared)} runs undeclared: its ceilings are judged neither alone nor "
+                            "together with the declared containers; name it in restart_exemption.containers" + gone)
     if not judged:
         return "PASS", f"nothing to judge: {', '.join(absent)} does not run on this host (no {cg}/lxc.payload.<name>)"
     return "PASS", "; ".join(judged) + gone
