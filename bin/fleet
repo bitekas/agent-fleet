@@ -287,7 +287,7 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"   # every Python this command starts
 sys.path.insert(0, str(FLEET_ROOT / "lib"))
 try:
     import fleetlib
-    from fleetlib import manifest, paths, services
+    from fleetlib import configkeys, manifest, paths, services
     from fleetlib.skills import InstallSectionError, install_section
 except ImportError as _exc:
     print(f"fleet: cannot import fleetlib from {FLEET_ROOT / 'lib'}: {_exc}", file=sys.stderr)
@@ -2188,12 +2188,15 @@ def install_state(name, sec, root, home, env):
 def unedited_example(config, example):
     """Whether a parsed config.json is the skill's config.example.json copied and
     not filled in: equal once every `_`-prefixed key is stripped from both at any
-    depth (a copy whose comments were deleted by hand is still the example).
-    Present and parsing is not configured: the example is what `cp` makes."""
+    depth (a copy whose comments were deleted by hand is still the example), and
+    once each `_optional` group the config leaves out is cut from the example too
+    (configkeys.trimmed: a copy with only those keys deleted, as the example's
+    comments allow, is still the example). Present and parsing is not
+    configured: the example is what `cp` makes."""
     try:
         return example.is_file() and (manifest.strip_comments(config)
-                                      == manifest.strip_comments(json.loads(example.read_text(encoding="utf-8"))))
-    except (OSError, ValueError):   # an example that does not parse cannot be copied unedited
+                                      == configkeys.trimmed(json.loads(example.read_text(encoding="utf-8")), config))
+    except (OSError, ValueError, fleetlib.FleetError):   # an example that does not parse cannot be copied unedited
         return False
 
 

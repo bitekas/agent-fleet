@@ -267,7 +267,7 @@ the second is the one that is not obvious:
 
 **Every worktree lives in a declared workspaces directory**: your own agent
 home's `workspaces` directory (`/agent` section 3), or `repo.worktrees_dir` for a
-session working from the shared checkout. An install with no shared checkout
+session working from a shared checkout. An install with no shared checkout
 leaves `repo.root` and `repo.worktrees_dir` out of its `config.json`, and every
 worktree is in an agent's own workspaces directory. Not beside the repo, not in
 `/tmp`, not under `.claude/worktrees/`. Two reasons, and both are why it is a

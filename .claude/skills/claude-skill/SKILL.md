@@ -244,8 +244,9 @@ format). Form A reads as nothing to install. For a form-B skill with no
 `installation/check`, the backticked `CONTEXT.md` and `config.json` in Writes
 are the files whose presence is its install state, so a name taken out of its
 backticks, or a field marker reworded, changes what the command reports. A
-`config.json` still equal to its `config.example.json`, comments aside, reads
-as not configured: it holds the placeholders, not the install's values. `fleet
+`config.json` still equal to its `config.example.json`, comments aside and
+less any `_optional` group it leaves out, reads as not configured: it holds the
+placeholders, not the install's values. `fleet
 skills --select` prints the section verbatim for each skill it adds: it is what
 an installer reads first.
 
@@ -266,14 +267,18 @@ copying the example. **The example is the install instructions in
 machine-readable form**, and it is what makes the repo adoptable rather than
 merely admirable.
 
-**Where a test holds an install's `config.json` to the example's key set, the
-example marks what an install may leave out with `_optional`**, the one
+**An example marks what an install may leave out with `_optional`**, the one
 `_`-prefixed key something reads: `"_optional": true` in a block lets an install
 leave the whole block out, and `"_optional": ["a", "b"]` lets it leave out those
 keys of the block. Either is one group, left out whole or carried complete, and
-the block's `_comment` says what having it or not means. Every key it does not
-mark is required. The reader is `fleetlib.configkeys`; a test that compares key
-sets calls it and never re-implements it.
+the block's `_comment` says what having it or not means. The reader is
+`fleetlib.configkeys`: a Python test that holds an install's `config.json` to
+the example's key set calls it rather than keeping its own comparison, and
+`fleet skills` uses it to see the example in a copy cut that way. A test that
+keeps its own comparison (a JavaScript one cannot call it) reads no marker, so
+the examples it checks mark nothing. Every marked group is listed in the census
+in `lib/fleetlib/configkeys.test.py`, which reds on a group added or removed
+without it.
 
 **Placeholders are realistic but obviously fake, uniformly**: `acme.slack.com`,
 `U0EXAMPLE99`, `/path/to/your/token`, `jane.doe@example.com`. Realistic, so the

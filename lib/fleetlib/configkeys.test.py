@@ -1,20 +1,22 @@
 """Tests for fleetlib.configkeys: the key set a config.example.json states.
 
-Two halves. The first holds compare() to its rules on small planted examples:
-each refusal (a required key missing, an unknown key, half a group, a malformed
-marker) is a case that must go red, beside the cases that must stay green (a
-group left out whole, a nested group, an install's own `_` keys). The second
-sweeps every config.example.json in this tree: each marker parses, the example
-is a complete install of itself, each group can be left out whole, half of a
-group cannot, and every key outside the groups is required - removed alone, it
-is reported missing.
+Two halves. The first holds compare() and trimmed() to their rules on small
+planted examples: each refusal (a required key missing, an unknown key, half a
+group, a malformed example) is a case that must go red, beside the cases that
+must stay green (a group left out whole, a nested group, an install's own `_`
+keys). The second sweeps every config.example.json in this tree: each parses as
+an example, is a complete install of itself, can lose each group whole and not
+half of one, and is still recognised by trimmed() once a group is cut.
 
-KNOWN_GROUPS is the sweep's positive control: a reader that saw no marker would
-agree with every example, so the sweep must find these groups first. It also
-pins what those examples promise an install it may leave out (a shared
-checkout's two keys, a live copy that does not exist, a device suite): deleting
-one of those markers reds it here, where it would otherwise make the key
-required again with nothing to show for it.
+KNOWN_GROUPS is written by hand on purpose: it is the census of every optional
+group in the tree, held EQUAL to what the sweep reads. That makes it the sweep's
+positive control (a reader that saw no marker would agree with every example),
+and it makes both directions of a contract change a deliberate edit here:
+deleting a marker makes a key required again, and adding one lets an install
+leave out a key a script may need, and neither reds anything else. The sweep's
+"every key outside the groups is required" exercises compare() on every real
+shape (lists, dotted names, nesting); given the groups it holds by construction,
+so it is not what pins them - this census is.
 """
 
 import copy
@@ -27,7 +29,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
-from fleetlib import FleetError, configkeys  # noqa: E402
+from fleetlib import FleetError, configkeys, manifest  # noqa: E402
 
 REPO = Path(os.path.realpath(__file__)).parents[2]
 SKILLS = REPO / ".claude" / "skills"
@@ -114,9 +116,42 @@ class CompareTest(unittest.TestCase):
     def test_an_empty_object_is_a_key(self):
         self.assertEqual(configkeys.compare(EXAMPLE, without(FULL, "empty")), (["empty"], []))
 
+    def test_a_value_standing_where_the_example_has_an_object(self):
+        for stand_in in ({}, "x", None):
+            with self.subTest(stand_in=stand_in):
+                cfg = copy.deepcopy(FULL)
+                cfg["repo"] = stand_in
+                self.assertEqual(configkeys.compare(EXAMPLE, cfg), (["repo.branch"], []),
+                                 "reported by the required keys it lacks, never as unknown")
+
     def test_keys_and_groups(self):
         self.assertEqual(configkeys.keys({"a": {"b": 1, "_c": 2}, "d": [{"e": 1}]}), {("a", "b"), ("d",)})
         self.assertEqual(dotted_groups(EXAMPLE), [("repo.dir", "repo.root"), ("block",), ("block.inner.y",)])
+
+
+class TrimmedTest(unittest.TestCase):
+    def test_a_group_the_install_leaves_out_is_cut_from_the_example(self):
+        got = configkeys.trimmed(EXAMPLE, without(FULL, "repo.root", "repo.dir", "block"))
+        self.assertEqual(got, {"req": {"a": 1, "b": [1, 2]}, "repo": {"branch": "main"}, "empty": {}})
+
+    def test_a_group_the_install_carries_even_in_part_is_kept(self):
+        got = configkeys.trimmed(EXAMPLE, without(FULL, "repo.dir"))
+        self.assertEqual(got["repo"], {"root": "/r", "dir": "/d", "branch": "main"})
+
+    def test_a_nested_group_inside_a_group_left_out(self):
+        got = configkeys.trimmed(EXAMPLE, without(FULL, "block"))
+        self.assertNotIn("block", got)
+        got = configkeys.trimmed(EXAMPLE, without(FULL, "block.inner.y"))
+        self.assertEqual(got["block"], {"x": 1, "inner": {"z": 3}})
+
+    def test_the_example_is_not_changed(self):
+        before = copy.deepcopy(EXAMPLE)
+        configkeys.trimmed(EXAMPLE, {})
+        self.assertEqual(EXAMPLE, before)
+
+    def test_documentation_inside_a_list_is_dropped_as_strip_comments_drops_it(self):
+        ex = {"a": [{"_comment": "x", "v": 1}], "b": 2}
+        self.assertEqual(configkeys.trimmed(ex, {}), {"a": [{"v": 1}], "b": 2})
 
 
 class MalformedMarkerTest(unittest.TestCase):
@@ -144,8 +179,19 @@ class MalformedMarkerTest(unittest.TestCase):
     def test_a_name_repeated(self):
         self.refused({"repo": {"_optional": ["root", "root"], "root": "/r"}}, "names a key twice")
 
-    def test_true_on_the_top_level(self):
-        self.refused({"_optional": True, "a": 1}, "the top level is the whole file")
+    def test_groups_that_cover_every_key(self):
+        why = "every key is in an `_optional` group"
+        self.refused({"_optional": True, "a": 1}, why)
+        self.refused({"_optional": ["a", "b"], "a": 1, "b": 2}, why)
+        self.refused({"only": {"_optional": True, "a": 1}}, why)
+        self.refused({"x": {"_optional": ["a"], "a": 1}, "y": {"_optional": True, "b": 2}}, why)
+
+    def test_a_marker_inside_a_list(self):
+        for ex in ({"a": [{"_optional": "garbage", "x": 1}], "b": 1},
+                   {"a": [{"_optional": ["x"], "x": 1}], "b": 1},
+                   {"a": [[{"n": {"_optional": True, "x": 1}}]], "b": 1}):
+            with self.subTest(example=ex):
+                self.refused(ex, "is a list, which is one value")
 
 
 class RealExamplesTest(unittest.TestCase):
@@ -156,13 +202,21 @@ class RealExamplesTest(unittest.TestCase):
         cls.examples = {p.parent.name: json.loads(p.read_text(encoding="utf-8"))
                         for p in sorted(SKILLS.glob("*/config.example.json"))}
 
-    def test_the_sweep_reads_the_markers_it_must_find(self):
-        self.assertGreaterEqual(len(self.examples), len(KNOWN_GROUPS), sorted(self.examples))
-        for skill, want in KNOWN_GROUPS.items():
+    def test_the_groups_are_exactly_the_census(self):
+        for skill in KNOWN_GROUPS:
             self.assertIn(skill, self.examples, f"{skill} ships no config.example.json")
-            got = dotted_groups(self.examples[skill])
-            for g in want:
-                self.assertIn(g, got, f"{skill}: its example no longer marks {g} optional")
+        marked = {skill for skill, ex in self.examples.items() if configkeys.groups(ex)}
+        self.assertEqual(marked, set(KNOWN_GROUPS), "the examples that carry an _optional marker")
+        for skill, want in KNOWN_GROUPS.items():
+            with self.subTest(skill=skill):
+                self.assertEqual(sorted(dotted_groups(self.examples[skill])), sorted(want))
+
+    def test_a_cut_example_is_still_recognised_as_the_example(self):
+        for skill, ex in self.examples.items():
+            for g in configkeys.groups(ex):
+                with self.subTest(skill=skill, group=g):
+                    cut = without(ex, *g)
+                    self.assertEqual(configkeys.trimmed(ex, cut), manifest.strip_comments(cut))
 
     def test_every_example_is_a_complete_install_of_itself(self):
         for skill, ex in self.examples.items():
@@ -188,7 +242,7 @@ class RealExamplesTest(unittest.TestCase):
                     missing, _ = configkeys.compare(ex, without(ex, key))
                     self.assertIn(".".join(key), missing)
                 checked += 1
-        self.assertGreater(checked, 100, "the sweep removed too few required keys to mean anything")
+        self.assertGreater(checked, 100, "the sweep found too few keys: did the glob reach the examples?")
 
 
 if __name__ == "__main__":

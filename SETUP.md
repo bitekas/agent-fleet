@@ -707,7 +707,8 @@ example's value or stays out of the file.
 
 **Each skill's `config.json`**, from that skill's `config.example.json`, for
 every skill in the manifest's `skills` that ships one: every key the example
-carries outside its `_comment` keys, one line per skill.
+carries outside its `_`-prefixed keys (`_comment`, `_optional`), one line per
+skill, and for a key the example marks `_optional`, when it is left out.
 
 - [ ] `adding-an-agent` - none: it needs no config.
 - [ ] `agent-revive` - `fleet.agents_home`, `fleet.tmux.tmpdir`,

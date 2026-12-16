@@ -2782,6 +2782,28 @@ def skills_measures_a_skill_without_a_check_by_the_files_its_section_names():
 
 
 @case
+def skills_reads_the_example_cut_as_its_comments_allow_as_the_example():
+    # An example's `_optional` group may be left out of config.json (fleetlib.
+    # configkeys). A copy of the example with only that group deleted is still
+    # the example copied and not filled in; filling one value in is the control.
+    w = World(readonly=False)
+    example = dict(SLACK_EXAMPLE, repo={"_optional": ["root"], "root": "<the shared checkout>",
+                                        "branch": "<the landing branch>"})
+    write(w.fleet / ".claude/skills/slack-communication/config.example.json", json.dumps(example, indent=2) + "\n")
+    cut = json.loads(json.dumps(example))
+    del cut["repo"]["root"]
+    filled = json.loads(json.dumps(cut))
+    filled["repo"]["branch"] = "main"
+    for config, state in ((example, "not configured: config.json is still config.example.json"),
+                          (cut, "not configured: config.json is still config.example.json"),
+                          (filled, "configured")):
+        slack_files(w, config=json.dumps(config))
+        r = w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=ada_root(w))
+        got = skill_table(r.stdout)[0]["slack-communication"][2]
+        assert got.startswith(state) and (state != "configured" or got == state), (config, got)
+
+
+@case
 def skills_runs_a_check_where_and_with_what_check_all_runs_it():
     # The demo check's last line is its working directory and FLEET_CONTEXT_ROOT;
     # the command runs from elsewhere (w.root), so an inherited cwd shows here.

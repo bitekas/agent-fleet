@@ -13,7 +13,7 @@ Modules:
               shared by the install-section gate and `fleet skills`.
   configkeys  a skill's config.example.json as the key set an install's
               config.json carries, and the one reader of its `_optional`
-              marker, shared by the skills' config tests.
+              marker, shared by the skills' config tests and `fleet skills`.
 
 A fleet script at .claude/skills/<skill>/<script> imports it with
 

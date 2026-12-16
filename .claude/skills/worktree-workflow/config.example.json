@@ -19,9 +19,9 @@
     "delete them, nothing parses them.",
     "",
     "A block's \"_optional\" list names keys an install may leave out of",
-    "config.json, all of them together; every other key is required. Nothing",
-    "reads the marker at run time: the fleet's tests compare a config.json's keys",
-    "with this file through it (fleetlib.configkeys), and config.json needs no copy."
+    "config.json, all of them together. The fleet's tests and `fleet skills` read",
+    "the marker (fleetlib.configkeys), nothing the skill runs reads it, and",
+    "config.json needs no copy of it."
   ],
   "repo": {
     "_comment": "The checkout this discipline governs. 'root' is the shared main checkout that is never written to; 'worktrees_dir' is where a session working from it creates its worktrees; an agent working from its own home creates them under that home's workspaces directory instead, which the agent skill's install context names. Both are declared locations, which is what makes an orphaned workspace findable by listing them (SKILL.md section 1.3 has the argument). 'root' and 'worktrees_dir' are OPTIONAL, both or neither: an install with no shared checkout leaves both out, and every session then works from an agent's own project repository and that agent's workspaces directory. 'landing_branch' is the DEFAULT branch finished work merges into - an engagement may declare a different one, and SKILL.md's evidence rules turn on never assuming this value. 'install_command' is the full per-worktree dependency install, run from the worktree root, covering EVERY root that carries its own lockfile: it is the single source for that list, so a root added to the repo is added here in the same change. 'dev_stack_command' brings up the isolated local stack; say in CONTEXT.md whether it claims a per-worktree port slot.",
