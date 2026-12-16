@@ -60,18 +60,18 @@ TOKEN_FILE=${FLEET_CI_TOKEN_FILE:-/etc/fleet-ci/runner-supervisor.token}
 # where firewall.sh's egress chain drops it (172.16.0.0/12). The firewall matches every such bridge by fleet-ci+.
 NETWORK_PREFIX=fleet-ci-
 BRIDGE_PREFIX=fleet-ci
-# Each job container's caps, for TWO slots in fleet-ci (limits.cpu=8, limits.memory=16GiB, limits.memory.swap=16GiB,
+# Each job container's caps, for TWO slots in fleet-ci (limits.cpu=6, limits.memory=4GiB, limits.memory.swap=8GiB,
 # limits.processes=2 x PIDS + 2000; install.sh checks the swap, the tasks and the CPUs against these).
-# CPUS is a CFS quota inside fleet-ci's CPU set, a ceiling: one busy slot may use 4, two share the 8.
+# CPUS is a CFS quota inside fleet-ci's CPU set, a ceiling: one busy slot may use 3, two share the 6.
 # MEMORY is the job's RAM; MEMORY_SWAP is Docker's --memory-swap, RAM AND swap together, so a job gets MEMORY_SWAP less
 # MEMORY of swap. Equal values mean no swap.
 # PIDS: the pids controller counts threads, not processes; the cap is the heaviest job's measured pids.peak with a margin
 # of about three: the `test` job peaked at 326 tasks (measured 2026-12-16).
 # A job's /dev/shm stays Docker's 64 MiB: Playwright starts Chromium with --disable-dev-shm-usage, and Xvfb's shared
 # memory is System V IPC, not /dev/shm; the browser tests pass at 64 MiB (measured 2026-12-16).
-CPUS=4
-MEMORY=8g
-MEMORY_SWAP=16g
+CPUS=3
+MEMORY=2g
+MEMORY_SWAP=6g
 PIDS=1000
 # RUN_MAX: seconds from "Running job:". A backstop above GitHub's own timeout, never the timeout itself:
 #   20 min  the longest timeout-minutes of a job on this label (ci.yml `test`)
