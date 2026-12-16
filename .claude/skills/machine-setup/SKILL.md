@@ -8,11 +8,13 @@ description: >
   with the needrestart exemption written first, the environment a unit runs in
   versus an agent's shell, the per-user state agents share, /tmp bytes, inodes
   and its sweep, memory and swap, CI runners on an agent host, and moving a
-  fleet to another host. Its installation/check judges a host read-only against
-  the values the install declares. Load when preparing or auditing a host,
-  after an agent session restarted by itself, a full /tmp or an OOM kill, and
-  before moving agents to another machine; not for ordinary work in a
-  repository.
+  fleet to another host; and the playbook for a CI container, an Incus system
+  container that holds the ceilings with one throwaway Docker runner per job
+  inside it. Its installation/check judges a host read-only against the values
+  the install declares. Load when preparing or auditing a host, before setting
+  up CI on one, after an agent session restarted by itself, a full /tmp or an
+  OOM kill, and before moving agents to another machine; not for ordinary work
+  in a repository.
 requires_install: true
 ---
 
@@ -359,7 +361,7 @@ processes running.
   ```
 
   None of these fence the network: a job reaches every service listening on
-  the host.
+  the host. The CI container below does.
 - Not `RestrictSUIDSGID=` (GNU tar then cannot create a nested directory, so
   `actions/setup-node` and `actions/setup-python` cannot extract), not
   `ProtectClock=` (its device allow-list blocks `/dev/ptmx`, so tmux cannot
@@ -377,6 +379,16 @@ processes running.
 systemctl show <runner-unit> -p Restart -p MemoryMax -p TasksMax
 ps -u <runner-user>   # after a stop: nothing left
 ```
+
+**A CI container instead.** Where a job must not reach the host's services,
+the local network or the tailnet, or must start from a clean filesystem, the
+runners run in an unprivileged Incus system container on the host, which holds
+the ceilings, with Docker inside it and one throwaway runner container per job,
+registered for that one job and removed with it. `technical/ci-container.md` is
+its playbook, from the host's prerequisites to the cut-over, with what each
+container chooses (name, ceilings, slots, per-job caps, labels, job image,
+repository) apart from the mechanism every one shares. The container goes in
+`restart_exemption.containers`, and the check judges its ceilings (section 9).
 
 ## 8. Moving a fleet to another host
 
@@ -460,6 +472,8 @@ line says which), `2` a leg that fails. `fleet check-all` runs it with the rest.
 | `tmp-limits` | `/tmp`'s size and inode count against `tmp.min_size_gib`, `tmp.min_inodes` | no |
 | `tmp-sweep` | `tmp_sweep.timer` enabled and waiting in the agents user's manager | run as the agents user; another user's run is NO VERDICT naming the command |
 | `swap` | swap total against `swap.min_gib` | no |
+| `cpus-online` | every present CPU online: a CPU hot-added to a running VM guest stays offline until onlined (`technical/ci-container.md` section 8); ADVISORY where SMT is off or `maxcpus=` is set | no |
+| `ci-ceilings` | each container in `restart_exemption.containers` that runs on the host has a memory, task and CPU ceiling, and two or more leave the agents memory and a CPU together (`technical/ci-container.md` step 4.4); one that does not run here is named, not judged; ADVISORY whenever an undeclared container runs, which it judges neither alone nor together with the declared ones | no: the cgroup limit files are world-readable |
 | `lingering` | lingering on for the agents user, the owner of the agents root | no |
 | `test-tools` | advisory: `xwd`, `xinput`, `xprop`, `convert`, which the fleet's own tests need (`SETUP.md` section 1, step 2) | no |
 | `reboot-pending` | advisory: `/var/run/reboot-required` and the packages it names | no |

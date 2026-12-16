@@ -19,8 +19,9 @@ reboot-pending) never changes the exit: a missing test tool or a reboot that
 is due is something an operator decides about, not a host set up wrong.
 
 IT READS AND NEVER WRITES. Nothing here needs root: needrestart's and apt's
-configuration are world-readable, statvfs, /proc/meminfo, loginctl and
-`systemctl is-enabled` answer any user. The one row another user cannot judge
+configuration are world-readable, and so are the CPU lists and a container's
+cgroup limit files; statvfs, /proc/meminfo, loginctl and `systemctl is-enabled`
+answer any user. The one row another user cannot judge
 is tmp-sweep, whose timer lives in the agents user's own manager: run by
 anyone else it is NO VERDICT and names the command to run as that user. A file
 this user cannot read is NO VERDICT naming the `sudo` form, never a pass.
@@ -73,6 +74,38 @@ THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
       at exactly the declared size reads one page under it. Without the slack a
       host set up exactly as declared fails by 4 KiB (measured on a 200 GiB
       swap file, 2026-12-15).
+  cpus-online        every CPU in /sys/devices/system/cpu/present is in .../online.
+      A CPU hot-added to a running VM guest comes up present and offline, and no
+      process runs on it until it is onlined, so the host has fewer CPUs than it
+      was given and nothing says so. ADVISORY, never FAIL, where an offline CPU is
+      deliberate: SMT turned off (smt/control off or forceoff, whose siblings stay
+      offline) or a maxcpus= on the kernel command line.
+  ci-ceilings        each container in restart_exemption.containers that runs on
+      this host, read from the host's cgroup v2 tree at
+      /sys/fs/cgroup/lxc.payload.<name>/ (the Incus/LXC layout; world-readable),
+      has a ceiling on memory (memory.max below the host's MemTotal), on tasks
+      (pids.max not max) and on CPUs (what its CPU set and cpu.max quota let it
+      occupy is less than the CPUs online): without one, a CI job can take what
+      the agents need. Two or more such containers are judged TOGETHER as well:
+      their memory.max summed stays below MemTotal, and the CPUs they can occupy
+      between them (the union of their sets, bounded by their summed shares)
+      leave the agents one, because Incus load-balances a counted limits.cpu
+      across every unpinned instance. swap is not judged here: the CI install
+      script reads it. A declared container with no such directory does not run
+      here and is named, not judged: the config is the install's, and its other
+      hosts run other containers; with none running here the row passes saying
+      it judged nothing. ADVISORY when a declared container is absent while an
+      undeclared lxc.payload.<name> runs: a misspelt name, or one without its
+      Incus project prefix, would otherwise read as a container on another host.
+      ADVISORY too whenever an undeclared lxc.payload.<name> runs beside the
+      declared ones: it is judged neither alone nor together with them, so a
+      second CI container left out of the config would let the pair over-commit
+      the host under a PASS. CONTROL against a layout this row cannot read: a top-level
+      cgroup directory named <name> or *.<name> while lxc.payload.<name> is
+      absent (lxc.monitor.<name> runs beside every running payload) makes the
+      row NO VERDICT, never a pass, because a container whose limits live
+      elsewhere would otherwise read as one that is not running. The match is
+      exact, so a declared ci never matches a running ci-box.
   lingering          `loginctl show-user <agents user> -p Linger` reads yes. The
       agents user is the owner of the agents root in the fleet's host settings,
       discovered every run. "Failed to look up user" or "not logged in or
@@ -86,7 +119,8 @@ THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
 
 THE TEST SEAM. MACHINE_SETUP_SYSROOT, when set, is prefixed to every system
 FILE this check reads (needrestart's config, /tmp for statvfs, /proc/meminfo,
-/proc/mounts, /var/run/reboot-required*), so check.test.py can plant a host
+/proc/mounts, /proc/cmdline, /sys/devices/system/cpu, /sys/fs/cgroup,
+/var/run/reboot-required*), so check.test.py can plant a host
 with a fixture tree; commands are faked through PATH. Nothing sets it in
 production, and with it unset every path is the real one.
 """
@@ -375,6 +409,140 @@ def row_swap(cfg):
     return "PASS", detail
 
 
+def read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def cpu_list(text):
+    """The CPU numbers of a sysfs CPU list such as 0-3,8,10-11; empty is none."""
+    cpus = set()
+    for part in text.split(","):
+        part = part.strip()
+        if part:
+            lo, _, hi = part.partition("-")
+            cpus.update(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def online_cpus():
+    """(present, online) CPU sets; raises OSError or ValueError when unreadable."""
+    base = sys_path("/sys/devices/system/cpu")
+    return cpu_list(read_text(f"{base}/present")), cpu_list(read_text(f"{base}/online"))
+
+
+def row_cpus_online():
+    base = sys_path("/sys/devices/system/cpu")
+    try:
+        present, online = online_cpus()
+    except (OSError, ValueError) as e:
+        return "NO VERDICT", f"{base}/present and online cannot be read ({e})"
+    if not present:
+        return "NO VERDICT", f"{base}/present lists no CPU"
+    offline = sorted(present - online)
+    if not offline:
+        return "PASS", f"all {len(present)} present CPUs online"
+    listed = ",".join(map(str, offline))
+    try:
+        smt = read_text(f"{base}/smt/control")
+    except OSError:
+        smt = ""
+    try:
+        maxcpus = re.search(r"(?:^|\s)(maxcpus=\S+)", read_text(sys_path("/proc/cmdline")))
+    except OSError:
+        maxcpus = None
+    if smt in ("off", "forceoff") or maxcpus:
+        why = f"SMT is {smt}" if smt in ("off", "forceoff") else f"the kernel was booted with {maxcpus.group(1)}"
+        return "ADVISORY", (f"CPUs {listed} present but offline, and {why}: those are offline by design, and so "
+                            "is a hot-added CPU until it is onlined")
+    return "FAIL", (f"CPUs {listed} of {len(present)} present are offline, and no process runs on them: online each, "
+                    "`sudo sh -c 'echo 1 > /sys/devices/system/cpu/cpu<N>/online'` (technical/ci-container.md "
+                    "section 8)")
+
+
+def row_ci_ceilings(cfg):
+    names = cfg["restart_exemption"]["containers"]
+    if not names:
+        return "PASS", "nothing to judge: restart_exemption.containers declares no container"
+    cg = sys_path("/sys/fs/cgroup")
+    if not os.path.exists(os.path.join(cg, "cgroup.controllers")):
+        return "NO VERDICT", f"{cg} is not a cgroup v2 hierarchy, where this row reads a container's limits"
+    try:
+        with open(sys_path("/proc/meminfo"), encoding="utf-8") as f:
+            ram = int(re.search(r"^MemTotal:\s+(\d+)\s+kB", f.read(), re.M).group(1)) * 1024
+        online = online_cpus()[1]
+        entries = os.listdir(cg)
+    except (OSError, ValueError, AttributeError) as e:
+        return "NO VERDICT", f"the host's MemTotal, online CPUs or {cg} cannot be read ({e})"
+    if not online:
+        return "NO VERDICT", "the host's online CPU list is empty"
+    running = sorted(e[len("lxc.payload."):] for e in entries if e.startswith("lxc.payload."))
+    judged, absent, short, seen = [], [], [], []   # seen: (name, memory bytes, CPU set, CPUs it can occupy)
+    for name in names:
+        d = os.path.join(cg, f"lxc.payload.{name}")
+        if not os.path.isdir(d):
+            other = sorted(e for e in entries if e == name or e.endswith("." + name))
+            if other:
+                return "NO VERDICT", (f"{cg} has {', '.join(other)} but no lxc.payload.{name}: {name} runs in a "
+                                      "layout this row cannot read, so its limits were not judged")
+            absent.append(name)
+            continue
+        try:
+            mem, pids = read_text(f"{d}/memory.max"), read_text(f"{d}/pids.max")
+            quota, period = (read_text(f"{d}/cpu.max").split() + ["100000"])[:2]
+            cpus = cpu_list(read_text(f"{d}/cpuset.cpus.effective")) or online
+            share = len(cpus) if quota == "max" else min(len(cpus), int(quota) / int(period))
+            mem_bytes = ram if mem == "max" else int(mem)
+        except (OSError, ValueError, IndexError, ZeroDivisionError) as e:
+            return "NO VERDICT", f"{d}: a limit file cannot be read ({e})"
+        missing = []
+        if mem_bytes >= ram:
+            missing.append(f"memory (memory.max {mem}, the host has {ram / GIB:.1f} GiB): limits.memory")
+        if pids == "max":
+            missing.append("tasks (pids.max max): limits.processes")
+        if share >= len(online):
+            missing.append(f"CPUs (it can occupy all {len(online)} online CPUs): limits.cpu")
+        if missing:
+            short.append(f"{name} has no ceiling on {'; '.join(missing)}")
+            continue
+        seen.append((name, mem_bytes, cpus, share))
+        cpu = f"{len(cpus)} CPUs" if quota == "max" else f"a quota of {share:g} CPUs"
+        judged.append(f"{name} {mem_bytes / GIB:.1f} GiB, {pids} tasks, {cpu}")
+    if len(seen) > 1:
+        # Each ceiling holds alone; the agents need them to hold TOGETHER. A
+        # counted limits.cpu is load-balanced by Incus across every unpinned
+        # instance, so two containers can between them take every CPU.
+        together = ", ".join(n for n, _, _, _ in seen)
+        mem_sum = sum(m for _, m, _, _ in seen)
+        union = set().union(*(c for _, _, c, _ in seen))
+        occupy = min(sum(s for _, _, _, s in seen), len(union & online))
+        if mem_sum >= ram:
+            short.append(f"{together} together may hold {mem_sum / GIB:.1f} GiB, the host has {ram / GIB:.1f}")
+        if occupy >= len(online):
+            short.append(f"{together} together can occupy all {len(online)} online CPUs")
+    gone = f"; not running here: {', '.join(absent)}" if absent else ""
+    if short:
+        return "FAIL", "; ".join(short) + " (technical/ci-container.md step 4.4)" + gone
+    undeclared = [r for r in running if r not in names]
+    if absent and undeclared:
+        # A typo, or a name without its project prefix, would otherwise read as a
+        # container that simply runs on another host of this install.
+        return "ADVISORY", ((("; ".join(judged) + "; ") if judged else "")
+                            + f"{', '.join(absent)} does not run here, and {', '.join(undeclared)} runs undeclared: "
+                            "if it is the same container, restart_exemption.containers names it as its cgroup "
+                            "lxc.payload.<name> does")
+    if undeclared:
+        # A second CI container left out of the config is judged neither alone nor
+        # together with the declared ones, so a pair that over-commits the host
+        # would otherwise read PASS.
+        return "ADVISORY", ((("; ".join(judged) + "; ") if judged else "")
+                            + f"{', '.join(undeclared)} runs undeclared: its ceilings are judged neither alone nor "
+                            "together with the declared containers; name it in restart_exemption.containers" + gone)
+    if not judged:
+        return "PASS", f"nothing to judge: {', '.join(absent)} does not run on this host (no {cg}/lxc.payload.<name>)"
+    return "PASS", "; ".join(judged) + gone
+
+
 def row_lingering(user):
     if not user[0]:
         return "NO VERDICT", f"the agents user is unknown ({user[1]})"
@@ -447,6 +615,8 @@ def main():
             ("tmp-limits", row_tmp_limits(cfg)),
             ("tmp-sweep", row_tmp_sweep(cfg, user)),
             ("swap", row_swap(cfg)),
+            ("cpus-online", row_cpus_online()),
+            ("ci-ceilings", row_ci_ceilings(cfg)),
             ("lingering", row_lingering(user)),
             ("test-tools", row_test_tools()),
             ("reboot-pending", row_reboot_pending())]
