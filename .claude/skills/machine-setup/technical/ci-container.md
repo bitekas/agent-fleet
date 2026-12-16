@@ -340,8 +340,9 @@ need headroom from all of them together: the containers' `limits.memory`
 summed stays below the host's RAM, and their swap allowances summed fit the
 host's swap beside what the agents need. With `limits.cpu` a count, Incus
 load-balances every unpinned instance across the host's CPUs and rebalances
-whenever one starts or stops or a CPU is added, so a second container may be
-placed on exactly the CPUs the first one left to the agents. A range or list
+whenever one starts or stops, an instance's `limits.cpu` changes or a CPU is
+added, so a second container may be placed on exactly the CPUs the first one
+left to the agents. A range or list
 (`limits.cpu=0-7`) pins a container to those CPUs instead. Read every CI
 container's set and keep CPUs outside all of them; row `ci-ceilings` judges
 the declared containers together as well as alone, and reads ADVISORY naming a
@@ -349,11 +350,29 @@ running container the install does not declare, which it judges neither way.
 So the FIRST container is sized for every CI container the host will run: one
 sized alone, just below the host's RAM and CPU count, leaves a second no room
 without shrinking the first (58 and 16 GiB on a 62.7 GiB host, and 24 and 8
-CPUs on 32, failed both halves of the row, measured 2026-12-16):
+CPUs on 32, failed both halves of the row; 58 and 4 GiB with 24 and 6 CPUs
+pass it, measured 2026-12-16):
 
 ```bash
 cat /sys/fs/cgroup/lxc.payload.*/cpuset.cpus.effective /sys/fs/cgroup/lxc.payload.*/memory.max
 ```
+
+**Changing a ceiling later** repeats this step with the slots stopped, in
+this order: the per-job caps change in the supervisor by a commit (section
+5.3); the slots stop; the ceilings are set with the command above; Docker
+restarts when `limits.cpu` changed (below); the re-delivery and the install
+script (step 6.1) then judge the caps and the ceilings together and refuse a
+mismatch; and the heaviest job is measured again at the new caps (step 7.3).
+The slots stop first because both changes reach a running job: a smaller
+`limits.memory` takes effect at once, the kernel reclaiming the container's
+page cache and then swapping or killing what does not fit (the `anon` line of
+the container's `memory.stat` is what has to fit), and the Docker restart
+kills every job. A `limits.cpu` change also re-places every other unpinned
+instance while it runs: its CPU set moves under its processes, which keep
+running with the same pids, and its count stays the same, so its Docker needs
+no restart (measured 2026-12-16: one container lowered from 8 to 6 CPUs moved
+6 of the other's 24 CPUs, whose idle runner processes followed with no
+restart). The sets are read again afterwards, with the command above.
 
 Why each holds:
 
