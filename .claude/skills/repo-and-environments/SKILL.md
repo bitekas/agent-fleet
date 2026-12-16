@@ -524,9 +524,10 @@ alone is instant. **An exempt class would be exactly the class that never needs
 the exemption.**
 
 **Worktrees live in a declared workspaces directory** - the agent's own, or
-`repo.worktrees_dir` for a session working from the shared checkout - never
-beside the repo, in `/tmp`, or inside the checkout; `/worktree-workflow`
-section 1.3 has the reasoning.
+`repo.worktrees_dir` for a session working from a shared checkout, where the
+install has one - never beside the repo, in `/tmp`, or inside the checkout;
+`/worktree-workflow` section 1.3 has the reasoning. An install with no shared
+checkout leaves `repo.root` and `repo.worktrees_dir` out of its `config.json`.
 
 Where the install's dev stack claims a per-worktree port slot (`CONTEXT.md`
 section 3.3), an isolated worktree gets a conflict-free emulator and e2e stack
@@ -2152,9 +2153,10 @@ rulings `CONTEXT.md` records is the agent's charter and the install's
 
 **Asks for:** the install's name for each environment role (dev machine,
 shared dev, live, and a live copy where there is one) and the selector
-variable the app bundle carries; the shared checkout's path, the repository's
-owner/name on its forge, the landing and default branches, and the
-shared-checkout worktrees directory; and every branch that deploys, with the
+variable the app bundle carries; the repository's owner/name on its forge and
+the landing and default branches; where the install has a shared checkout, its
+path and its worktrees directory (an install with none leaves both keys out);
+and every branch that deploys, with the
 environment it deploys to. For `CONTEXT.md`: the inventory, a role table
 naming the file that plays each tool role, then each numbered section's values
 and runnable commands (cloud projects, lanes, git hooks, store tracks and

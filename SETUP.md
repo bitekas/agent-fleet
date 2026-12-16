@@ -720,10 +720,12 @@ carries outside its `_comment` keys, one line per skill.
       `share.funnel_port`, `share.novnc_dir`, `share.page`, `share.minutes`,
       `share.tailscale`
 - [ ] `architecture-map` - `design.packages_dir`
-- [ ] `definition-of-done` - `repo.landing_branch`, `repo.worktrees_dir`,
+- [ ] `definition-of-done` - `repo.landing_branch`,
       `repo.dev_stack_command`, `repo.deploy_command`, `e2e.runner`,
       `e2e.specs_dir`, `process.consistency_scan_prompt`, `checklist.dir`,
-      `checklist.waivers`, `checklist.permalink_pattern`; for a project whose
+      `checklist.waivers`, `checklist.permalink_pattern`; for an install with
+      a shared checkout `repo.worktrees_dir`, and for one without, that key
+      left out; for a project whose
       screens are built from a design file `figma.file_key`,
       `figma.pages.current`, `figma.pages.incoming`,
       `figma.deletion_marker_prefix`, `figma.in_build_marker_prefix` and
@@ -783,8 +785,11 @@ carries outside its `_comment` keys, one line per skill.
       `release.design_packages_dir`
 - [ ] `repo-and-environments` - `environments.selector_var`,
       `environments.dev_machine`, `environments.shared_dev`, `environments.live`,
-      `environments.live_copy`, `repo.root`, `repo.slug`, `repo.landing_branch`,
-      `repo.default_branch`, `repo.worktrees_dir`, `branches.<branch>`
+      `environments.live_copy` (omitted where the install has no such
+      environment), `repo.slug`, `repo.landing_branch`,
+      `repo.default_branch`, `branches.<branch>`; for an install with a shared
+      checkout `repo.root` and `repo.worktrees_dir`, and for one without, both
+      left out
 - [ ] `restart` - `service.unit`, `service.reattach_command` (each keeps its
       <agent> token, which the reading agent fills),
       `service.reboot_command`, `stack.teardown_command`,
@@ -830,12 +835,13 @@ carries outside its `_comment` keys, one line per skill.
       `packages.dir_pattern`, `labels.root_owner`,
       `fleet.by_config_dir.<config-dir-key>`, `servers.<unit-name>.config_dir`,
       `servers.<unit-name>.port`
-- [ ] `worktree-workflow` - `repo.root`, `repo.worktrees_dir`,
-      `repo.landing_branch`, `repo.install_command`, `repo.dev_stack_command`,
-      `environments.dev_machine`, `environments.shared_dev`,
-      `environments.live`, `environments.live_copy` (omitted where the install
-      has no such environment), `naming.branch`, `naming.subject`,
-      `naming.slug_case`, `naming.types.<type>`
+- [ ] `worktree-workflow` - `repo.landing_branch`, `repo.install_command`,
+      `repo.dev_stack_command`, `environments.dev_machine`,
+      `environments.shared_dev`, `environments.live`, `environments.live_copy`
+      (omitted where the install has no such environment), `naming.branch`,
+      `naming.subject`, `naming.slug_case`, `naming.types.<type>`; for an
+      install with a shared checkout `repo.root` and `repo.worktrees_dir`, and
+      for one without, both left out
 
 **Each charter**, `.claude/agents/<agent-name>.md`, from a persona template:
 

@@ -11,6 +11,9 @@ Modules:
   expand      config-value expansion: ~, $VAR, ${VAR}, ${VAR:-default}.
   skills      a skill's `## Install` section: the one reader of its format,
               shared by the install-section gate and `fleet skills`.
+  configkeys  a skill's config.example.json as the key set an install's
+              config.json carries, and the one reader of its `_optional`
+              marker, shared by the skills' config tests.
 
 A fleet script at .claude/skills/<skill>/<script> imports it with
 

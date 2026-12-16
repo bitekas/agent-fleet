@@ -455,28 +455,50 @@ rc, out = run([os.path.join(root, CL)], config=None, context_root=no_install,
 check("a stray copy with no fleet tree above it is NO VERDICT (2) without --config",
       rc == 2 and "NO VERDICT" in out and "PASS" not in out, out)
 
-# === 9c. The example config: same keys as the fixture install's, and loadable.
+# === 9c. The example config: the fixture install's config.json carries its key
+# set as fleetlib.configkeys reads it (every key, except that a group the
+# example marks `_optional` may be left out whole), and it is loadable. An
+# install with no shared checkout leaves repo.worktrees_dir out, and that form
+# is held here too; a required key left out is the control that the comparison
+# can go red at all.
 
-
-def leaves(obj, pre=()):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if not k.startswith("_"):
-                yield from leaves(v, pre + (k,))
-    else:
-        yield ".".join(pre)
-
+# Loaded in-process; no bytecode is written beside the script or into fleetlib,
+# which in a host fleet checkout are a read-only tree.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(FLEET_ROOT, "lib"))
+from fleetlib import FleetError, configkeys  # noqa: E402
 
 example = load_json(EXAMPLE_CONFIG)
 fixture_cfg = load_json(CONFIG)
-check("config.example.json and the fixture install's config.json carry the same keys",
-      sorted(leaves(example)) == sorted(leaves(fixture_cfg)),
-      "example only: %s; fixture only: %s" % (
-          sorted(set(leaves(example)) - set(leaves(fixture_cfg))),
-          sorted(set(leaves(fixture_cfg)) - set(leaves(example)))))
-# Loaded in-process for load_config alone; no bytecode is written beside the
-# script, which in a host fleet checkout is a read-only tree.
-sys.dont_write_bytecode = True
+
+
+def key_set(cfg):
+    """configkeys.compare against the example, or the malformed marker's text."""
+    try:
+        return configkeys.compare(example, cfg)
+    except FleetError as e:
+        return str(e)
+
+
+def dropped(*dotted):
+    cfg = json.loads(json.dumps(fixture_cfg))
+    for d in dotted:
+        block, key = d.split(".")
+        del cfg[block][key]
+    return cfg
+
+
+check("the fixture install's config.json carries config.example.json's key set",
+      key_set(fixture_cfg) == ([], []), "(missing, unknown): %s" % (key_set(fixture_cfg),))
+check("with no shared checkout (repo.worktrees_dir left out), it still carries the key set",
+      key_set(dropped("repo.worktrees_dir")) == ([], []),
+      "(missing, unknown): %s" % (key_set(dropped("repo.worktrees_dir")),))
+check("control: a required key left out (repo.landing_branch) is reported missing",
+      key_set(dropped("repo.landing_branch")) == (["repo.landing_branch"], []),
+      "(missing, unknown): %s" % (key_set(dropped("repo.landing_branch")),))
+check("both left out reports the required one alone",
+      key_set(dropped("repo.landing_branch", "repo.worktrees_dir")) == (["repo.landing_branch"], []),
+      "(missing, unknown): %s" % (key_set(dropped("repo.landing_branch", "repo.worktrees_dir")),))
 spec = importlib.util.spec_from_file_location("check_checklist", SCRIPT)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

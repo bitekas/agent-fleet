@@ -266,6 +266,15 @@ copying the example. **The example is the install instructions in
 machine-readable form**, and it is what makes the repo adoptable rather than
 merely admirable.
 
+**Where a test holds an install's `config.json` to the example's key set, the
+example marks what an install may leave out with `_optional`**, the one
+`_`-prefixed key something reads: `"_optional": true` in a block lets an install
+leave the whole block out, and `"_optional": ["a", "b"]` lets it leave out those
+keys of the block. Either is one group, left out whole or carried complete, and
+the block's `_comment` says what having it or not means. Every key it does not
+mark is required. The reader is `fleetlib.configkeys`; a test that compares key
+sets calls it and never re-implements it.
+
 **Placeholders are realistic but obviously fake, uniformly**: `acme.slack.com`,
 `U0EXAMPLE99`, `/path/to/your/token`, `jane.doe@example.com`. Realistic, so the
 shape of the value is legible and an adopter can pattern-match their own onto

@@ -16,10 +16,16 @@
     "",
     "No credential and no real dataset appears here. JSON has no comments, so",
     "every _comment key is documentation; leave them in your config.json or",
-    "delete them, nothing parses them."
+    "delete them, nothing parses them.",
+    "",
+    "A block's \"_optional\" list names keys an install may leave out of",
+    "config.json, all of them together; every other key is required. Nothing",
+    "reads the marker at run time: the fleet's tests compare a config.json's keys",
+    "with this file through it (fleetlib.configkeys), and config.json needs no copy."
   ],
   "repo": {
-    "_comment": "The checkout this discipline governs. 'root' is the ONE main checkout that is never written to; 'worktrees_dir' is where a session working from the shared checkout creates its worktrees; an agent working from its own home creates them under that home's workspaces directory instead, which the agent skill's install context names. Both are declared locations, which is what makes an orphaned workspace findable by listing them (SKILL.md section 1.3 has the argument). 'landing_branch' is the DEFAULT branch finished work merges into - an engagement may declare a different one, and SKILL.md's evidence rules turn on never assuming this value. 'install_command' is the full per-worktree dependency install, run from the worktree root, covering EVERY root that carries its own lockfile: it is the single source for that list, so a root added to the repo is added here in the same change. 'dev_stack_command' brings up the isolated local stack; say in CONTEXT.md whether it claims a per-worktree port slot.",
+    "_comment": "The checkout this discipline governs. 'root' is the shared main checkout that is never written to; 'worktrees_dir' is where a session working from it creates its worktrees; an agent working from its own home creates them under that home's workspaces directory instead, which the agent skill's install context names. Both are declared locations, which is what makes an orphaned workspace findable by listing them (SKILL.md section 1.3 has the argument). 'root' and 'worktrees_dir' are OPTIONAL, both or neither: an install with no shared checkout leaves both out, and every session then works from an agent's own project repository and that agent's workspaces directory. 'landing_branch' is the DEFAULT branch finished work merges into - an engagement may declare a different one, and SKILL.md's evidence rules turn on never assuming this value. 'install_command' is the full per-worktree dependency install, run from the worktree root, covering EVERY root that carries its own lockfile: it is the single source for that list, so a root added to the repo is added here in the same change. 'dev_stack_command' brings up the isolated local stack; say in CONTEXT.md whether it claims a per-worktree port slot.",
+    "_optional": ["root", "worktrees_dir"],
     "root": "/path/to/your/checkout",
     "worktrees_dir": "/path/to/your/checkout-workspaces",
     "landing_branch": "main",
@@ -28,6 +34,7 @@
   },
   "environments": {
     "_comment": "The environment names this install uses, in the shared role vocabulary the repo-and-environments skill defines. SKILL.md references only 'live', when it says which branch a fix for the live line cuts from; the rest are here so the branch table in CONTEXT.md can be written in the same words. The branch-to-environment map itself is NOT here: it is single-sourced by the repo-and-environments skill, and a second copy of it is a second thing to drift. 'live_copy' is a non-live environment holding a copy of live's data; omit the key where the install has none.",
+    "_optional": ["live_copy"],
     "dev_machine": "local",
     "shared_dev": "dev",
     "live": "prod",

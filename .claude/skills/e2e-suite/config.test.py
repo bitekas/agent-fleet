@@ -15,7 +15,8 @@ holds them to one key set:
      the example, except that a block the example marks `"_optional": true` may
      be left out WHOLE. A present optional block is held complete. The install
      carries no key the example lacks: a key only the install has is one
-     SKILL.md cannot mean, and is most often a typo of one it does.
+     SKILL.md cannot mean, and is most often a typo of one it does. The
+     comparison is fleetlib.configkeys, the one reader of `_optional`.
   3. Controls, run before the real files are judged: the citation scan must find
      citations known to be present (positive control: a scan that finds nothing
      agrees with every example), and each comparison must go red on a planted
@@ -43,7 +44,8 @@ HERE = Path(os.path.realpath(__file__)).parent
 FLEET_ROOT = HERE.parents[2]
 sys.path.insert(0, str(FLEET_ROOT / "lib"))
 
-from fleetlib import FleetError, paths  # noqa: E402
+sys.dont_write_bytecode = True
+from fleetlib import FleetError, configkeys, paths  # noqa: E402
 
 SKILL = "e2e-suite"
 CITATION = re.compile(r"`((?:e2e|app|checks)(?:\.[A-Za-z0-9_]+)+)`")
@@ -52,26 +54,6 @@ KNOWN_CITED = ("e2e.runner", "e2e.lock.library", "app.navigation_calls", "checks
 
 class NoVerdict(Exception):
     pass
-
-
-def keyset(obj, pre=()):
-    """(leaves, optional): every key path to a non-object value, `_` keys
-    dropped, and the paths of blocks marked "_optional": true."""
-    leaves, optional = set(), set()
-    if isinstance(obj, dict):
-        if obj.get("_optional") is True:
-            optional.add(pre)
-        for k, v in obj.items():
-            if k.startswith("_"):
-                continue
-            sub_leaves, sub_optional = keyset(v, pre + (k,))
-            leaves |= sub_leaves
-            optional |= sub_optional
-        if not leaves and pre:
-            leaves.add(pre)
-    else:
-        leaves.add(pre)
-    return leaves, optional
 
 
 def citations(text):
@@ -90,17 +72,12 @@ def unresolved(cited, leaves):
 
 def compare(example, install):
     """Findings for an install config against the example's key set."""
-    want, optional = keyset(example)
-    have, _ = keyset(install)
-    findings = []
-    for leaf in sorted(want - have):
-        block = next((o for o in optional if leaf[:len(o)] == o), None)
-        if block is not None and not any(h[:len(block)] == block for h in have):
-            continue  # an optional block left out whole
-        findings.append(f"install config misses `{'.'.join(leaf)}`")
-    for leaf in sorted(have - want):
-        findings.append(f"install config carries `{'.'.join(leaf)}`, which config.example.json does not")
-    return findings
+    try:
+        missing, unknown = configkeys.compare(example, install)
+    except FleetError as exc:  # a malformed _optional marker
+        return [f"config.example.json: {exc}"]
+    return ([f"install config misses `{k}`" for k in missing]
+            + [f"install config carries `{k}`, which config.example.json does not" for k in unknown])
 
 
 def check(name, ok, detail=""):
@@ -120,7 +97,7 @@ def controls():
         raise NoVerdict(f"the citation scan skipped a digit or uppercase segment: read {odd}")
     example = {"a": {"b": 1, "c": [1, 2]}, "opt": {"_optional": True, "x": 1, "y": 2},
                "req": {"z": None}}
-    leaves, _ = keyset(example)
+    leaves = configkeys.keys(example)
     planted = {
         "citation of a missing key": (unresolved(["a.b", "a", "opt.x", "a.nope"], leaves), ["a.nope"]),
         "digit or uppercase citation is checked": (unresolved(["a.B", "a.b2"], leaves), ["a.B", "a.b2"]),
@@ -161,7 +138,7 @@ def main():
         print(f"NO VERDICT: {exc}")
         return 3
 
-    leaves, _ = keyset(example)
+    leaves = configkeys.keys(example)
     cited = citations(skill_text)
     ok = True
     missing_known = [k for k in KNOWN_CITED if k not in cited]

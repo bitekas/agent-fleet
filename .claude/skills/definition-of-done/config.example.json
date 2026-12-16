@@ -18,10 +18,16 @@
     "the project's tree, which is where the commands run and the checklists live.",
     "",
     "JSON has no comments, so every _comment key here is documentation.",
-    "Leave them in your config.json or delete them; nothing reads them."
+    "Leave them in your config.json or delete them; nothing reads them.",
+    "",
+    "A block's \"_optional\" list names keys an install may leave out of",
+    "config.json, all of them together. Nothing reads the marker at run time:",
+    "the fleet's tests compare a config.json's keys with this file through it",
+    "(fleetlib.configkeys), and config.json needs no copy."
   ],
   "repo": {
-    "_comment": "landing_branch is the branch finished work merges into and is pushed to - the branch 'done' is measured against, and the branch a design page is said to mirror. worktrees_dir is where a session working from the shared checkout creates its worktrees; an agent working from its own home uses that home's workspaces directory (the agent skill, section 3). Both are declared locations, so an orphan is findable by listing them. Both are REQUIRED: a wrong landing_branch means work is declared done on a branch nothing ships from. dev_stack_command and deploy_command are Rule 2's two operational entry points: the ONE way to run the dev stack and the ONE way to build or deploy. Name the invocation as it is typed from the repo root. If your project has no such single entry point, set the key to null and say so in CONTEXT.md rather than leaving a value nobody can run: a wrong entry point is worse than an absent one, because Rule 2 forbids the ad-hoc alternative a reader would otherwise fall back to.",
+    "_comment": "landing_branch is the branch finished work merges into and is pushed to - the branch 'done' is measured against, and the branch a design page is said to mirror. REQUIRED: a wrong landing_branch means work is declared done on a branch nothing ships from. worktrees_dir is where a session working from the shared checkout creates its worktrees; an agent working from its own home uses that home's workspaces directory (the agent skill, section 3). Both are declared locations, so an orphan is findable by listing them. worktrees_dir is OPTIONAL: an install with no shared checkout leaves it out. dev_stack_command and deploy_command are Rule 2's two operational entry points: the ONE way to run the dev stack and the ONE way to build or deploy. Name the invocation as it is typed from the repo root. If your project has no such single entry point, set the key to null and say so in CONTEXT.md rather than leaving a value nobody can run: a wrong entry point is worse than an absent one, because Rule 2 forbids the ad-hoc alternative a reader would otherwise fall back to.",
+    "_optional": ["worktrees_dir"],
     "landing_branch": "main",
     "worktrees_dir": "/path/to/your/worktrees",
     "dev_stack_command": "./scripts/your-dev-stack.sh",

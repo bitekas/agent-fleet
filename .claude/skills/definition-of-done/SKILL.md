@@ -789,8 +789,9 @@ and the roadmap a follow-up is filed in.
 
 ## Install
 
-**Asks for:** the landing branch, the shared-checkout worktrees directory, and
-the one command that runs the dev stack and the one that deploys; the e2e
+**Asks for:** the landing branch; the shared checkout's worktrees directory,
+where the install has one (an install with none leaves the key out); the one
+command that runs the dev stack and the one that deploys; the e2e
 runner and its spec directory; the path of the consistency-scan prompt; the
 design file's key, the ids of its current and incoming pages, the name prefixes
 of a frame marked for deletion and of one in build, and the design-id registry

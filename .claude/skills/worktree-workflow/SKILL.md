@@ -9,8 +9,9 @@ description: >
   are NAMED (the install's forms and its closed list of branch types), so a
   shared trunk written by many agents says who wrote each line; which branch to
   cut from and land on; where worktrees live (an agent's own workspaces
-  directory, or `repo.worktrees_dir` for a session working from the shared
-  checkout); the `workspace.md` every worktree carries; creating one as a
+  directory, or `repo.worktrees_dir` for a session working from a shared
+  checkout, where the install has one); the `workspace.md` every worktree
+  carries; creating one as a
   spawned agent (`EnterWorktree` is refused for cwd-pinned subagents - use
   `git worktree add`); the per-worktree REAL dependency install
   (`repo.install_command`; hardlinking installed dependencies from the main
@@ -36,7 +37,7 @@ no key can hold it:
 
 | Topic | What it says |
 |---|---|
-| the checkout and the workspaces | the main checkout, each agent's workspaces directory, the shared-checkout workspaces directory, and the one listing that finds every worktree |
+| the checkout and the workspaces | each main checkout (every agent's project repository, and the shared checkout where the install has one), each agent's workspaces directory, the shared checkout's workspaces directory where there is one, and the one listing that finds every worktree |
 | which branch to cut from and land on | the worktree-facing slice of the branch-to-environment map, one row per kind of work (section 1.2) |
 | the names | example branches, subjects and authors in this install's forms; the exempt lanes and CI subjects, byte-exact; the names no agent may take and what each breaks; whether anything enforces the forms or the type list |
 | the dependency roots | every root `repo.install_command` covers and what a missing one looks like, plus the roots deliberately left out |
@@ -51,8 +52,9 @@ branch.** This binds the root instance working alone exactly as it binds a
 spawned team, and it has **no exempt file class**: the project instructions
 (`CLAUDE.md`), agent charters and skill prose all go through a worktree like
 everything else. Never work in another instance's checkout, and never share a
-worktree with another live agent. The main checkout (`repo.root`) is never
-written to.
+worktree with another live agent. A main checkout is never written to: the
+project repository an agent's session starts in (`/agent` section 3), and the
+shared checkout `repo.root` names, where the install has one.
 
 **Why there is no exemption: the main checkout has ONE git index, shared by
 every concurrent session.** `git add <your path>` does not fence your commit:
@@ -265,10 +267,12 @@ the second is the one that is not obvious:
 
 **Every worktree lives in a declared workspaces directory**: your own agent
 home's `workspaces` directory (`/agent` section 3), or `repo.worktrees_dir` for a
-session working from the shared checkout. Not beside the repo, not in `/tmp`, not
-under `.claude/worktrees/`. Two reasons, and both are why it is a rule rather
-than a preference: **a declared location makes orphans findable** (scattered
-across ad-hoc directories beside the repo, in `/tmp` and under
+session working from the shared checkout. An install with no shared checkout
+leaves `repo.root` and `repo.worktrees_dir` out of its `config.json`, and every
+worktree is in an agent's own workspaces directory. Not beside the repo, not in
+`/tmp`, not under `.claude/worktrees/`. Two reasons, and both are why it is a
+rule rather than a preference: **a declared location makes orphans findable**
+(scattered across ad-hoc directories beside the repo, in `/tmp` and under
 `.claude/worktrees/`, "is anything still checked out?" has no cheap answer and an
 abandoned tree is invisible until someone goes looking; one `ls` across the
 declared directories answers it, and the install's `CONTEXT.md` writes that
@@ -711,9 +715,10 @@ have not read the mechanism, say so in words that survive one relay.
 
 ## Install
 
-**Asks for:** the main checkout's path, the shared-checkout worktrees
-directory, the default landing branch, the per-worktree dependency install
+**Asks for:** the default landing branch, the per-worktree dependency install
 command covering every root with its own lockfile, and the dev-stack command;
+where the install has a shared checkout, its path and the directory its
+sessions' worktrees go in (an install with none leaves both keys out);
 the install's name for each environment role; and the branch and
 commit-subject forms, the slug case, and the closed list of branch types with
 their meanings. For `CONTEXT.md`: the checkout and workspaces directories and
