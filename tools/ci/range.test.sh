@@ -35,7 +35,7 @@ Z=0000000000000000000000000000000000000000
 # rng <env assignments...>: prints "<rc>|<stdout>|<commit count the range selects>"
 rng() {
   local out rc count
-  out="$(env -u CI_EVENT -u CI_REF -u CI_BEFORE -u CI_AFTER -u CI_PR_BASE -u CI_PR_HEAD "$@" bash "$RANGE" 2>/dev/null)"; rc=$?
+  out="$(env -u CI_EVENT -u CI_REF -u CI_BEFORE -u CI_AFTER "$@" bash "$RANGE" 2>/dev/null)"; rc=$?
   count="-"
   if [ "$rc" -eq 0 ]; then count="$(git rev-list "$out" | wc -l | tr -d ' ')"; fi
   echo "$rc|$out|$count"
@@ -65,12 +65,11 @@ expect "dispatched run on main: the whole history, never an empty range" \
   "$(rng CI_EVENT=workflow_dispatch CI_REF=refs/heads/main CI_AFTER="$m3")" "0|$m3|3"
 expect "dispatched run: a before passed by mistake is ignored, never trusted as a push's" \
   "$(rng CI_EVENT=workflow_dispatch CI_REF=refs/heads/main CI_BEFORE="$m2" CI_AFTER="$m3")" "0|$m3|3"
-expect "pull request: base..head" \
-  "$(rng CI_EVENT=pull_request CI_PR_BASE="$m3" CI_PR_HEAD="$x2")" "0|$m3..$x2|2"
 expect "a pushed commit missing from the clone: exit 3, nothing printed" \
   "$(rng CI_EVENT=push CI_REF=refs/heads/main CI_BEFORE=$Z CI_AFTER=2222222222222222222222222222222222222222)" "3||-"
-expect "a pull request without its base: exit 2" \
-  "$(rng CI_EVENT=pull_request CI_PR_HEAD="$x2")" "2||-"
+# Given every input a pull request range would need, so only the event itself is refused:
+expect "a pull request event, which no workflow declares: exit 2, nothing printed" \
+  "$(rng CI_EVENT=pull_request CI_REF=refs/heads/feat/x CI_AFTER="$x2" CI_PR_BASE="$m3" CI_PR_HEAD="$x2")" "2||-"
 expect "an unknown event: exit 2" "$(rng CI_EVENT=schedule)" "2||-"
 
 # Both consumers read the printed form: the whole-history form reaches every commit.

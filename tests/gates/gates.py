@@ -36,11 +36,11 @@ Gates (design 4.12):
                     name equal to the skill's directory
   actions-pinned    every `uses:` in .github/ names a full 40-hex commit SHA (a
                     local ./action needs none; docker:// needs a sha256 digest)
-  workflow-safety   every workflow under .github/workflows/ triggers on push,
-                    pull_request and workflow_dispatch only, sets permissions
-                    contents: read at the top and nowhere per job, names no
-                    secret, and every job carries the exact fork gate `if:` and
-                    a runs-on that is one of the two self-hosted label sets
+  workflow-safety   every workflow under .github/workflows/ triggers on push
+                    and workflow_dispatch only, never on pull_request or
+                    pull_request_target, sets permissions contents: read at
+                    the top and nowhere per job, names no secret, and every job
+                    has a runs-on that is one of the two self-hosted label sets
                     (SELF_HOSTED); the reasons are at check_workflow_safety
   setup-checklist   SETUP.md's closing checklist names exactly the keys of
                     templates/fleet.example.json and of each skill's
@@ -668,13 +668,21 @@ def control_actions_pinned(copy):
 # CI runs on the repository owner's self-hosted runners, so every job is code
 # running on the owner's machine. Each rule below is a gate rather than a
 # comment because the workflow keeps running, and keeps passing, without it:
-#   * FORK_GATE on every job, as exact text. A job without it runs the code of a
-#     fork's pull request on the owner's machine (the repository's approval of
-#     outside contributors' runs is the second lock, not the first). A reworded
-#     condition that lets a fork through reads like one that does not.
-#   * TRIGGERS. The gate's first clause passes every event that is not
-#     pull_request: pull_request_target, issue_comment, workflow_run and the like
-#     are events someone else can raise, so these three are the only triggers.
+#   * PULL_REQUEST_TRIGGERS, named on their own. Whoever opens a pull request
+#     raises pull_request, and pull_request_target runs this repository's
+#     workflow with its token for that pull request; no job here starts on
+#     either. An outside pull request gets CI once the owner has pushed its
+#     commits to a branch of this repository (CONTRIBUTING.md section 9). This
+#     binds the workflow files on this repository's branches only: a pull
+#     request runs its OWN copy, which can declare the trigger again, so the
+#     repository's setting that holds an outside contributor's run for approval
+#     is the lock for that copy, and no such run is ever approved.
+#   * TRIGGERS. issue_comment, workflow_run and the like are events someone
+#     else can raise as well, so push and workflow_dispatch, which need write
+#     access to this repository, are the only triggers. A pull request trigger
+#     is reported by the rule above, not as one more unknown event, so its
+#     planted fault in the control fails if that rule is removed even though
+#     this one would still refuse the trigger.
 #   * SELF_HOSTED. A job on a GitHub-hosted label queues on runners this
 #     repository does not use, and one on another self-hosted label lands on a
 #     machine whose contract (CONTRIBUTING.md section 9) nobody checked.
@@ -683,11 +691,10 @@ def control_actions_pinned(copy):
 #     through it.
 #   * No `secrets` on any line that is not a comment: no secret exists for these
 #     runners, and a reference is the first step towards one.
-FORK_GATE = ("github.event_name != 'pull_request' || "
-             "github.event.pull_request.head.repo.full_name == github.repository")
 SELF_HOSTED = (["self-hosted", "Linux", "X64", "agent-fleet-linux"],
                ["self-hosted", "macOS", "ARM64", "agent-fleet-mac"])
-TRIGGERS = ("push", "pull_request", "workflow_dispatch")
+TRIGGERS = ("push", "workflow_dispatch")
+PULL_REQUEST_TRIGGERS = ("pull_request", "pull_request_target")
 WF_KEY = re.compile(r"""(?P<k>[A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*:(?:\s+(?P<v>.*?))?\s*""")
 
 
@@ -781,7 +788,13 @@ def workflow_findings(path, top):
     if on is None:
         out.append(f"{path}: no 'on:' key, so its triggers cannot be checked")
     else:
-        extra = [t for t in wf_triggers(on[1], on[2], path) if t not in TRIGGERS]
+        triggers = wf_triggers(on[1], on[2], path)
+        pr = [t for t in triggers if t in PULL_REQUEST_TRIGGERS]
+        if pr:
+            out.append(f"{path}:{on[0]}: pull request trigger(s) {', '.join(pr)}; no pull request may start a job "
+                       f"on the owner's runners (an outside pull request gets CI once its commits are pushed to a "
+                       f"branch of this repository, CONTRIBUTING.md section 9)")
+        extra = [t for t in triggers if t not in TRIGGERS and t not in PULL_REQUEST_TRIGGERS]
         if extra:
             out.append(f"{path}:{on[0]}: trigger(s) {', '.join(extra)}; only {', '.join(TRIGGERS)} may start "
                        f"a job on the owner's runners")
@@ -793,12 +806,6 @@ def workflow_findings(path, top):
         out.append(f"{path}: no job found under 'jobs:'")
     for job, (no, _, body) in jobs.items():
         keys = wf_mapping(body, path)
-        gate = keys.get("if")
-        if gate is None:
-            out.append(f"{path}:{no}: job '{job}' carries no fork gate `if:`; it would run a fork's pull request "
-                       f"on the owner's machine")
-        elif gate[1] != FORK_GATE:
-            out.append(f"{path}:{gate[0]}: job '{job}' has an `if:` that is not the exact fork gate: {FORK_GATE}")
         runs = keys.get("runs-on")
         labels = wf_list(runs[1], runs[2]) if runs else None
         if labels not in SELF_HOSTED:
@@ -811,10 +818,12 @@ def workflow_findings(path, top):
 
 
 def control_workflow_safety(copy):
-    # Every real workflow gets a planted job inserted right under its `jobs:` line,
-    # so the faults never depend on the real jobs being right: on a tree whose own
-    # jobs lack the gate, the control still fires and the verdict is FAIL with
-    # findings, never NO VERDICT.
+    # Every real workflow gets a planted job inserted right under its `jobs:` line
+    # and a planted pull_request trigger right under its `on:` line, so the faults
+    # never depend on the real files being right, and the trigger rule is shown to
+    # read the files CI actually runs: on a tree whose own workflows break a rule,
+    # the control still fires and the verdict is FAIL with findings, never NO
+    # VERDICT.
     real = workflows(copy)
     if not real:
         raise NoVerdict("no workflow under .github/workflows/ to plant a fault in")
@@ -824,13 +833,18 @@ def control_workflow_safety(copy):
         try:
             top = wf_mapping(wf_lines(lines), path)
             jobs_no, (_, indent, _) = top["jobs"][0], top["jobs"][2][0]
+            on_no, (_, on_indent, _) = top["on"][0], top["on"][2][0]
+            declared = wf_triggers(top["on"][1], top["on"][2], path)
         except (ValueError, KeyError, IndexError) as e:
-            raise NoVerdict(f"cannot find the jobs of {path} to plant a job among: {e!r}") from None
+            raise NoVerdict(f"cannot find the triggers and jobs of {path} to plant faults among "
+                            f"(a block 'on:' mapping and 'jobs:'): {e!r}") from None
         pad = " " * indent
         lines[jobs_no:jobs_no] = [f"{pad}zz-planted:", f"{pad}  runs-on: ubuntu-latest", f"{pad}  steps:",
                                   f"{pad}    - run: echo planted"]
+        if "pull_request" not in declared:  # a second one is a duplicate key: unreadable, not a planted fault
+            lines[on_no:on_no] = [f"{' ' * on_indent}pull_request:"]
         write(copy, path, "\n".join(lines))
-        expected += [(path, "job 'zz-planted' carries no fork gate"),
+        expected += [(path, "pull request trigger(s) pull_request;"),
                      (path, "job 'zz-planted' runs on ['ubuntu-latest']")]
     write(copy, ".github/workflows/zz-control.yml",
           "on:\n  push:\n  pull_request_target:\npermissions: write-all\njobs:\n  near:\n"
@@ -839,20 +853,20 @@ def control_workflow_safety(copy):
           "    permissions:\n      contents: write\n"
           "    steps:\n      - run: echo \"$T\"\n        env:\n          T: ${{ secrets.ZZ_TOKEN }}\n")
     write(copy, ".github/workflows/zz-control-perm.yaml",
-          "on: [push]\npermissions:\n  contents: read\n  pull-requests: write\njobs:\n  a:\n"
-          f"    if: {FORK_GATE}\n    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]\n    steps:\n"
+          "on: [push, pull_request, issue_comment]\npermissions:\n  contents: read\n  pull-requests: write\n"
+          "jobs:\n  a:\n    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]\n    steps:\n"
           "      - run: echo a\n")
-    zz = ".github/workflows/zz-control.yml"
-    expected += [(zz, "trigger(s) pull_request_target"), (zz, "not exactly contents: read"),
-                 (zz, "job 'near' has an `if:` that is not the exact fork gate"),
+    zz, zp = ".github/workflows/zz-control.yml", ".github/workflows/zz-control-perm.yaml"
+    expected += [(zz, "pull request trigger(s) pull_request_target;"), (zz, "not exactly contents: read"),
                  (zz, "job 'near' sets its own permissions"), (zz, "names `secrets`"),
-                 (".github/workflows/zz-control-perm.yaml", "not exactly contents: read")]
+                 (zp, "pull request trigger(s) pull_request;"), (zp, "trigger(s) issue_comment;"),
+                 (zp, "not exactly contents: read")]
     # decoys: every rule holds, in the other forms the gate reads; comments, a step's
     # if and a run block may say anything; a subdirectory is not a workflow to GitHub
     write(copy, ".github/workflows/zz-decoy.yaml",
-          "# secrets.ZZ in a comment; runs-on: ubuntu-latest in a comment\n---\n"
+          "# secrets.ZZ in a comment; runs-on: ubuntu-latest and on: pull_request in a comment\n---\n"
           "\"on\": [push, workflow_dispatch]\npermissions: {contents: read}\njobs:\n  zz-decoy-job:\n"
-          f"    if: {FORK_GATE}  # a trailing comment\n"
+          "    if: github.ref == 'refs/heads/main'  # a trailing comment\n"
           "    runs-on:\n      - self-hosted\n      - macOS\n      - ARM64\n      - agent-fleet-mac\n"
           "    steps:\n    - name: a step\n      if: always()\n      run: |\n"
           "        # secrets.ZZ in a shell comment\n        echo \"runs-on: ubuntu-latest\"\n        echo \"if: false\"\n")

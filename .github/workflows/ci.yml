@@ -1,10 +1,10 @@
-# Fleet CI. Four jobs on every push (all branches and v* tags), every pull
-# request from a branch of this repository, and a manual dispatch:
+# Fleet CI. Four jobs on every push (all branches and v* tags) and a manual
+# dispatch:
 #   test            every fleet test (tests/run-all.sh: discovery, census, run)
 #   gates           the structural gates (tests/gates/run.sh)
 #   leak            public leak patterns, allow list and gitleaks over the
-#                   pushed or proposed range; never the private deny list,
-#                   which never leaves the hosts that hold it
+#                   pushed range; never the private deny list, which never
+#                   leaves the hosts that hold it
 #   commit-hygiene  no commit message in the range carries an AI-attribution
 #                   line (tools/commit-hygiene/ai-attribution.sh check-range)
 #
@@ -17,12 +17,12 @@
 #
 # Security shape, each part load-bearing (tests/gates/gates.py workflow-safety
 # pins the first two):
-#   * Every job carries the fork gate
-#       if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-#     A self-hosted runner is the owner's machine, and a job without this line
-#     runs a fork's code there the moment its pull request is opened. The
-#     triggers are push, pull_request and workflow_dispatch only: any other
-#     event an outsider can raise would pass the gate's first clause.
+#   * The triggers are push and workflow_dispatch only, never pull_request or
+#     pull_request_target: a self-hosted runner is the owner's machine, and a
+#     pull request event is raised by whoever opens one, while a push and a
+#     dispatch need write access to this repository. An outside pull request
+#     gets CI once the owner has pushed its commits to a branch here
+#     (CONTRIBUTING.md section 9).
 #   * permissions: contents: read for the whole workflow and none per job, so
 #     every job's token is read-only. This workflow uses no secret.
 #   * Every third-party action is pinned by full commit SHA (the tag is the
@@ -30,8 +30,7 @@
 #   * persist-credentials: false - no job pushes, so none keeps a token in
 #     the clone's git config.
 #   * Event values reach a shell only through env:, never through ${{ }} inside
-#     a run: line, so a branch name or pull-request field cannot inject a
-#     command.
+#     a run: line, so a branch or tag name cannot inject a command.
 #   * The range both history checks scan comes from tools/ci/range.sh: on the
 #     first push of main (event before = all zeros) and on a dispatched run of
 #     main it is the whole history, never an empty range.
@@ -41,7 +40,6 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -54,7 +52,6 @@ defaults:
 
 jobs:
   test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # The runner is Ubuntu 26.04 for x11vnc 0.9.17, the first with more than 5 mouse
     # buttons: share.test.mjs proves side buttons 6-8 cannot reach X, and on 0.9.16
     # its control cannot deliver them at all, so the test (correctly) issues no verdict.
@@ -153,7 +150,6 @@ jobs:
         run: bash tests/run-all.sh
 
   gates:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
     timeout-minutes: 10
     steps:
@@ -167,7 +163,6 @@ jobs:
         run: bash tests/gates/run.sh
 
   leak:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
     timeout-minutes: 15
     steps:
@@ -192,14 +187,11 @@ jobs:
           CI_REF: ${{ github.ref }}
           CI_BEFORE: ${{ github.event.before }}
           CI_AFTER: ${{ github.sha }}
-          CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           range="$(bash tools/ci/range.sh)"
           python3 tools/leak-gate/leak_gate.py --ci --range "$range" --ref "$CI_REF"
 
   commit-hygiene:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
     timeout-minutes: 10
     steps:
@@ -213,8 +205,6 @@ jobs:
           CI_REF: ${{ github.ref }}
           CI_BEFORE: ${{ github.event.before }}
           CI_AFTER: ${{ github.sha }}
-          CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           range="$(bash tools/ci/range.sh)"
           bash tools/commit-hygiene/ai-attribution.sh check-range "$range"

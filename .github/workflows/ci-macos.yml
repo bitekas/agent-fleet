@@ -5,10 +5,9 @@
 # carries and how it behaves is the runner contract in CONTRIBUTING.md section
 # 9; the job's first step checks it.
 #
-# It runs on the same events as ci.yml (every push, every pull request from a
-# branch of this repository, a manual dispatch), so a branch push shows all five
-# checks. It is not one of the checks `fleet upgrade` requires (bin/fleet
-# CI_CHECKS) or section 6 of CONTRIBUTING.md waits for.
+# It runs on the same events as ci.yml (every push and a manual dispatch), so a
+# branch push shows all five checks. It is not one of the checks `fleet upgrade`
+# requires (bin/fleet CI_CHECKS) or section 6 of CONTRIBUTING.md waits for.
 #
 # What runs here and what does not: tests/platforms.json lists the tests tied
 # to one operating system, each with its reason, and run-all.sh prints every
@@ -17,19 +16,18 @@
 # census of what is pending, never green by not looking.
 #
 # Security shape, as in ci.yml and pinned by tests/gates/gates.py
-# workflow-safety: the job carries the fork gate (a self-hosted runner is the
-# owner's machine; without the gate a fork's pull request runs its code there);
-# push, pull_request and workflow_dispatch are the only triggers; contents: read
-# for the whole workflow and no secret; every third-party action pinned by full
-# commit SHA (the tag is the trailing comment; the same SHAs as ci.yml);
-# persist-credentials: false; no ${{ }} expression inside a run: line.
+# workflow-safety: push and workflow_dispatch are the only triggers, never
+# pull_request or pull_request_target (a self-hosted runner is the owner's
+# machine, and a pull request event is raised by whoever opens one);
+# contents: read for the whole workflow and no secret; every third-party action
+# pinned by full commit SHA (the tag is the trailing comment; the same SHAs as
+# ci.yml); persist-credentials: false; no ${{ }} expression inside a run: line.
 name: ci-macos
 
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -41,7 +39,6 @@ defaults:
 
 jobs:
   test-macos:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64, agent-fleet-mac]
     timeout-minutes: 30
     steps:

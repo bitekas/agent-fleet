@@ -25,6 +25,6 @@
 - [ ] Prose is ASCII and in the present tense.
 
 Outside pull requests are reviewed and merged by the repository owner alone,
-in the GitHub web interface. CI does not run on a pull request from a fork: it
-runs once the repository owner has reviewed it and pushed its commits to a
-branch of this repository (`CONTRIBUTING.md` section 9).
+in the GitHub web interface. No pull request starts CI: it runs once the
+repository owner has reviewed it and pushed its commits to a branch of this
+repository (`CONTRIBUTING.md` section 9).
