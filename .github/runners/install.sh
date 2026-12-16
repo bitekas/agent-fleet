@@ -12,6 +12,7 @@
 #     fleet-ci-prune-images.timer}, then daemon-reload;
 #   - /etc/fleet-ci/ (mode 700: the token file in it is the operator's, mode 600, never written here);
 #   - the firewall: enabled and (re)applied, then a check that its two jumps hold (`firewall.sh status`);
+#   - fleet-ci's AppArmor profiles that break a job's binaries: disabled, and unloaded (see APPARMOR_DISABLE);
 #   - a check that fleet-ci can hold its TWO slots: swap for both (limits.memory.swap, and the swap fleet-ci sees),
 #     tasks for both (limits.processes), Docker's CPU count equal to fleet-ci's, and a slot's CPUS within it, against
 #     the sizes in the installed supervisor.sh. None can be set from in here, so a shortfall exits 1 naming the command.
@@ -58,6 +59,24 @@ echo "firewall: $(systemctl is-enabled fleet-ci-firewall.service), $(systemctl i
 
 if /opt/fleet-ci/firewall.sh status > /dev/null 2>&1; then echo "firewall rules: in place"; else
     echo "install.sh: the firewall rules are NOT in place after starting fleet-ci-firewall.service" >&2; exit 1; fi
+
+# APPARMOR PROFILES THAT BREAK A JOB. fleet-ci's own AppArmor profiles attach to a binary by its path, and a job's exec
+# of that path transitions into the profile from Docker's docker-default, which cannot then map the job's libraries:
+# the loader fails with "cannot apply additional memory protection after relocation", exit 127. A copy of the binary
+# ahead on PATH does not reach a caller that pins PATH (agent-revive's installation check tests run `hostname` with
+# PATH=<fakes>:<python>:/usr/bin:/bin). These profiles confine nothing fleet-ci needs, so each one measured to break a
+# job binary is disabled the distribution's way: a link in /etc/apparmor.d/disable/ keeps it unloaded at boot, and
+# apparmor_parser -R unloads it now. Measured on Ubuntu 26.04 (2026-12-16); after an apparmor package change in
+# fleet-ci, the playbook's sweep (section 5.2) is run again and this list follows it.
+APPARMOR_DISABLE=(hostname locale lsblk systemd-detect-virt who)
+loaded() { grep -q "^$1 (" /sys/kernel/security/apparmor/profiles; }
+for p in "${APPARMOR_DISABLE[@]}"; do
+    [[ -f "/etc/apparmor.d/$p" ]] || continue
+    [[ -e "/etc/apparmor.d/disable/$p" ]] || ln -s "/etc/apparmor.d/$p" "/etc/apparmor.d/disable/$p"
+    if loaded "$p"; then apparmor_parser -R "/etc/apparmor.d/$p"; fi
+    if loaded "$p"; then echo "install.sh: the AppArmor profile $p is still loaded after apparmor_parser -R" >&2; exit 1; fi
+done
+echo "AppArmor profiles that break a job: disabled (${APPARMOR_DISABLE[*]})"
 
 # CAPACITY FOR THE SLOTS. Two readings for swap, because they fail separately:
 #   - /sys/fs/cgroup/memory.swap.max is fleet-ci's own swap allowance, limits.memory.swap; with that key unset (its
