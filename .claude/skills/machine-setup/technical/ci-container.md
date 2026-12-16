@@ -106,7 +106,13 @@ script, the image tool, an install script, their units and the job image's
 Dockerfile - lives in `<src-dir>` of the repository whose CI it serves, and
 reaches the container by commit (step 6.1). Every value above except the
 container's own ceilings is a constant in those files, changed by a commit and
-a re-delivery; the ceilings are the container's Incus configuration. The
+a re-delivery; the ceilings are the container's Incus configuration. A
+repository that has no machinery yet starts from a copy of agent-fleet's own
+`.github/runners/`, the instance that runs this repository's Linux checks, and
+changes the values above, the names derived from `<ci>` (the units, `/opt/<ci>`,
+`/etc/<ci>`, the firewall's chains, the image repository, the prefix of the
+supervisor's test variables) and the image's toolchain; the mechanism stays as
+it is. The
 container carries what it runs, so its values are read from it, never written
 down beside it; this skill's `config.json` names only the container, in
 `restart_exemption.containers`:
@@ -152,10 +158,11 @@ grep -q "^/swapfile " /etc/fstab || echo "/swapfile none swap sw 0 0" | sudo tee
 ```
 
 Check that it is on now and that a boot turns it on: systemd builds a swap unit
-from the fstab line, and `swap.target` lists it.
+from the fstab line, once `sudo systemctl daemon-reload` has run after the line
+was added, and `swap.target` lists it.
 
 ```bash
-swapon --show; sudo systemctl daemon-reload; systemctl list-dependencies swap.target --plain
+swapon --show; systemctl list-dependencies swap.target --plain
 ```
 
 ### 3.3 needrestart and Incus [admin]
@@ -183,8 +190,7 @@ Incus's own units:
   fleet's exemption does not name. An install that wants no restart of
   `incusd` but the maintainer script's adds
   `$nrconf{override_rc}{qr(^incus)} = 0;` to its own CI file
-  (`agent-fleet-ci.conf`, `SKILL.md` section 1); the host this playbook was
-  proven on defers it.
+  (`agent-fleet-ci.conf`, `SKILL.md` section 1).
 
 Check, once the container runs (step 4.1); `installation/check`'s
 `restart-exemption` row replays the container's name:
@@ -212,6 +218,16 @@ host's own tailnet address (measured 2026-12-14). The fence inside the
 container (section 5.1) filters the jobs, never the container's own traffic,
 and leaves a job the internet alone.
 
+**A second CI container on the same host.** `incus launch` with the default
+profile (step 4.1) puts it on the bridge the first one uses, whose subnet such a
+fence already accepts: the host's fence needs no change. The two containers
+then share one subnet, which the host's fence allows, and the fence inside
+each container (section 5.1) filters only that container's jobs: the second
+container's own processes reach the first one's address, and its jobs do not
+(step 7.1's last row, measured 2026-12-16; the reverse direction was not
+measured). A container that must not reach the other one even from its own
+root gets a bridge of its own, whose subnet joins the host's fence first.
+
 Check:
 
 ```bash
@@ -223,14 +239,28 @@ incus exec <ci> -- getent hosts github.com </dev/null       # resolves
 ### 4.1 Launch [admin]
 
 ```bash
-incus launch images:ubuntu/26.04 <ci> -c security.nesting=true \
+incus launch images:ubuntu/26.04 <ci> -c security.nesting=true -c security.idmap.isolated=true \
   -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true </dev/null
-until incus exec <ci> -- bash -c 'getent hosts archive.ubuntu.com >/dev/null' </dev/null; do sleep 2; done
+i=0; until incus exec <ci> -- bash -c 'getent hosts archive.ubuntu.com >/dev/null' </dev/null; do
+  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "no DNS in <ci> after 120 s: step 3.4"; break; }; sleep 2; done
 incus config get <ci> security.privileged </dev/null         # prints nothing, or false
 ```
 
 - `security.nesting=true` lets the container run a container runtime of its
   own.
+- `security.idmap.isolated=true` gives the container a uid range of its own on
+  the host (65536 ids). Without it every unprivileged container shares Incus's
+  default map, so the root of one is the same host uid as the root of another,
+  and a process escaping either owns the other's files; step 4.3 reads the
+  ranges. Set on a running container it applies at its next restart, after
+  which Docker inside ran unchanged (measured 2026-12-16).
+- **Starting a container moves the others.** Incus load-balances every
+  instance whose `limits.cpu` is a count across the host's CPUs whenever one
+  starts or stops, so launching or restarting `<ci>` re-places the CPU set of
+  every other counted container on the host, live, with its configuration and
+  its jobs untouched (a second container's launch and its restart each moved the
+  first one's set, measured 2026-12-16). Step 4.4 reads the sets once every
+  container has its ceilings.
 - The two `security.syscalls.intercept` keys make Incus handle `mknod`,
   `mknodat` and `setxattr` for the container, which lets its root create the
   limited set of device nodes and set the restricted extended attributes Incus
@@ -261,18 +291,25 @@ adds `docker-buildx` and `iptables` where they are missing.
 ### 4.3 Prove the uid boundary [admin]
 
 ```bash
-incus exec <ci> -- docker run -d --name ns-test alpine sleep 300 </dev/null
+incus exec <ci> -- docker run -d --name ns-test alpine sleep 301 </dev/null
 incus exec <ci> -- ps -o uid=,cmd= -C sleep </dev/null       # uid 0
-ps -o uid=,cmd= -C sleep                                      # the same sleep 300: uid 1000000 or more
+ps -o uid=,cmd= -C sleep | grep 'sleep 301$'                  # the same sleep: uid 1000000 or more
 incus exec <ci> -- docker rm -f ns-test </dev/null
+incus config get <ci> volatile.idmap.current </dev/null      # "Hostid": the range's first host uid
 ```
 
-The same `sleep 300` is uid 0 inside the container and a uid of 1000000 or more
-on the host; `incus config show <ci>` names the range in
-`volatile.idmap.current`. Other `sleep` processes on a fleet host are the
-agents', at their own uids. Run the check from the host: inside the container
-`ps` only ever shows uid 0, which proves nothing. A `sleep 300` at uid 0 on the
-host means the container is privileged: stop and recreate it.
+The same `sleep 301` is uid 0 inside the container and a uid of 1000000 or more
+on the host; `volatile.idmap.current` names the range. The agents run `sleep`
+too, at their own uids, so the check greps for a duration nothing else uses.
+Run the check from the host: inside the container `ps` only ever shows uid 0,
+which proves nothing. A `sleep 301` at uid 0 on the host means the container is
+privileged: stop and recreate it. With more than one CI container on the host,
+each one's `Hostid` differs; two that read the same `Hostid` share their root,
+and the one launched without `security.idmap.isolated=true` gets it set and is
+restarted. A container on Incus's default map declares a range of 1000000000
+ids from that `Hostid`, so an isolated container's range lies inside it on
+paper while the ids a container actually uses stay below 65536; only isolating
+every container makes the ranges disjoint.
 
 ### 4.4 The ceilings [admin]
 
@@ -307,7 +344,12 @@ whenever one starts or stops or a CPU is added, so a second container may be
 placed on exactly the CPUs the first one left to the agents. A range or list
 (`limits.cpu=0-7`) pins a container to those CPUs instead. Read every CI
 container's set and keep CPUs outside all of them; row `ci-ceilings` judges
-the declared containers together as well as alone:
+the declared containers together as well as alone, and reads ADVISORY naming a
+running container the install does not declare, which it judges neither way.
+So the FIRST container is sized for every CI container the host will run: one
+sized alone, just below the host's RAM and CPU count, leaves a second no room
+without shrinking the first (58 and 16 GiB on a 62.7 GiB host, and 24 and 8
+CPUs on 32, failed both halves of the row, measured 2026-12-16):
 
 ```bash
 cat /sys/fs/cgroup/lxc.payload.*/cpuset.cpus.effective /sys/fs/cgroup/lxc.payload.*/memory.max
@@ -442,7 +484,16 @@ incus exec <ci> -- systemctl show <ci>-runner@1 -p NoNewPrivileges -p ProtectKer
 
 ## 5. The machinery: what the files in `<src-dir>` do
 
-Read this before writing or adapting the files; step 6.1 delivers them.
+Read this before writing or adapting the files; step 6.1 delivers them. In a
+repository whose own gates read every shell script and every committed line, as
+agent-fleet's `portable-shell` and `leak` gates do, each Linux-only line of the
+machinery carries the repository's Linux-only mark (the machinery runs only in
+the Linux container), and no committed line names a home directory or a slot
+unit's instance name written out (the template's name, the slot number and
+`.service`), which the `leak` gate's public pattern reads as an e-mail
+address: the runner lives outside any home
+(`/opt/actions-runner`), and a script builds an instance name from the slot
+number.
 
 ### 5.1 The fence
 
@@ -556,14 +607,44 @@ A Dockerfile in `<src-dir>`, built inside the container by the image tool (step
   that runs it removes that download again, since a job never needs it.
 - **No sudo** (`no-new-privileges` makes it unusable), and **no Docker client
   or socket** for a job.
-- **The container's AppArmor profiles reach into a job.** A profile that
-  attaches to a binary by its path, loaded in the CI container, follows a
-  job's `exec` into the job container, and Docker's
-  `--security-opt apparmor=unconfined` does not lift it: `/usr/bin/locale`
-  fails there with `cannot apply additional memory protection after
-  relocation: Permission denied`, exit 127 (measured 2026-12-14). The same
-  bytes at another path run, so the image places a copy ahead on `PATH`.
-  `ls /etc/apparmor.d` in the CI container lists the binaries at risk.
+- **The host's AppArmor profiles reach into a job.** The container's own
+  Incus profile carries a bare `file,` rule, so a job's `exec` of a binary
+  enters any profile of the HOST that attaches to that binary's resolved path.
+  That profile cannot name the libraries overlayfs maps from outside the job's
+  root, and the loader fails: `cannot apply additional memory protection after
+  relocation: Permission denied`, exit 127, with neither Docker's
+  `docker-default` nor `--security-opt apparmor=unconfined` making a
+  difference (measured 2026-12-14 and 2026-12-16). The host's kernel log names
+  the profile, with no `namespace=` field (a profile of the container's own
+  would carry one) and the reason `Failed name lookup - disconnected path`:
+
+  ```bash
+  sudo journalctl -k --since -10min | grep 'apparmor="DENIED"' | grep -o 'profile="[^"]*"\|namespace="[^"]*"\|info="[^"]*"' | sort | uniq -c
+  ```
+
+  Disabling the container's own profiles changes nothing (measured
+  2026-12-16). The image moves each such binary the repository runs to a path
+  no profile names (`dpkg-divert --local --rename --divert <new path> --add
+  <path>`) and leaves a link at its own path: AppArmor attaches by the
+  resolved path, so the link runs for every caller. A copy ahead on `PATH`
+  misses a caller that pins `PATH`, as a test that runs its fakes with
+  `PATH=<fakes>:/usr/bin:/bin` does. For a binary that is itself a link (uutils'
+  `who` links into a multicall directory) the resolved path is the link's
+  target, so the target is what moves. The binaries
+  at risk are measured: each name `ls /etc/apparmor.d` lists ON THE HOST that
+  is a command in the image, run in a job container, is broken where its
+  output carries that loader error; a profile's file name is not always every
+  binary it takes (the `hostname` profile also takes `domainname` and its
+  family). On an Ubuntu 26.04 host that was `hostname`, `locale`, `lsblk`,
+  `systemd-detect-virt` and `who` (measured 2026-12-16). The sweep runs again
+  after a change to the host's `apparmor` package, which can add a profile.
+- **A job's `/dev/shm` is Docker's 64 MiB**, and the supervisor passes no
+  `--shm-size`: Playwright starts Chromium with `--disable-dev-shm-usage`, and
+  Xvfb's shared memory is System V IPC, which does not live in `/dev/shm`. A
+  browser test suite run that way passed at 64 MiB, and `/dev/shm` read 0 MiB
+  used throughout (measured 2026-12-16). A repository whose browser starts
+  without that switch measures `/dev/shm` in a job while its tests run, and
+  only then adds `--shm-size`, a tmpfs charged to the job's own memory.
 - **The runner version is the image's.** GitHub stops accepting a runner
   version some time after a newer one is released, and a runner it considers
   outdated updates itself at startup, in every container, before it takes a
@@ -597,7 +678,9 @@ prefixes, the per-job caps (CPUs, RAM, RAM plus swap, tasks), `RUN_MAX` and
    name `<prefix>-<slot>-<8 hex>`, the runner group (id 1, the Default group:
    a configuration minted with it for an organisation's repository, measured
    2026-12-14; a user's repository lists its runners with no group, read
-   2026-12-16), the
+   2026-12-16, and whether it accepts group 1 here is not measured: the first
+   slot's journal shows a refused configuration as
+   `generate-jitconfig failed`), the
    labels and `work_folder: "_work"`. A just-in-time runner gets exactly the
    labels given and nothing else, so `self-hosted`, `Linux` and `X64` are
    listed beside `<label>`.
@@ -734,7 +817,9 @@ Run as root from the delivered copy, idempotent, re-run after every delivery:
 
 - it installs `docker.io`, `docker-buildx`, `iptables`, `jq` and `curl` where
   missing, the scripts to `/opt/<ci>/` (mode 755) and the units to
-  `/etc/systemd/system/`, then `daemon-reload`;
+  `/etc/systemd/system/`, then `daemon-reload`, and makes `/etc/<ci>` root-only
+  (mode 700) for the token file (step 6.2) and the image files, without writing
+  either;
 - it enables the firewall unit and starts or reloads it, then refuses unless
   `firewall.sh status` holds;
 - it refuses, naming the command to run, when the container cannot hold its
@@ -806,6 +891,16 @@ The dry run prints the request body, the `docker run` line and the timing,
 every secret masked, and creates nothing; it is the one place the per-job caps
 are read back in full.
 
+Then the supervisor's own test, which drives the real loop with the real Docker
+and the real fence against a stub API and a stub image, and needs no token:
+
+```bash
+incus exec <ci> -- /opt/<ci>/src/<src-dir>/supervisor.test.sh </dev/null   # supervisor.test.sh: PASS (<n> cases)
+```
+
+Exit 2 is NO VERDICT, an instrument or machine fault (no Docker, no fence, the
+stub image not built), never a pass.
+
 ## 7. Prove it, then cut over
 
 ### 7.1 Prove the fence
@@ -834,10 +929,14 @@ the fence's:
 | a listener on `<ci>`'s own address | open | blocked | open |
 | the same listener through the slot's bridge gateway | open | blocked | open |
 | the other slot's container | open | blocked | blocked, by Docker's isolation between networks |
+| another CI container on the same Incus bridge (a closed port: a refusal is an answer) | refused, so reachable | blocked | refused, so reachable |
 
 The rules and the verdicts hold after `systemctl restart docker` in the
 container (measured 2026-12-14), and with the firewall stopped a slot refuses
-to start a container.
+to start a container. The last row applies with a second CI container on the
+host (step 3.4); a probe of a closed port tells reachable (refused at once)
+from blocked (no answer within the timeout), so it needs no listener in the
+other container.
 
 ### 7.2 Start the slots on a test label
 
@@ -870,7 +969,12 @@ lists `<n-slots>` runners `<prefix>-<slot>-<hex>`, `online`, not busy.
 
 On a branch whose workflows name the test label, dispatch the heaviest
 workflow and one run of every other kind of job that will run here; each passes
-whole. Which runner took each job comes from the jobs API:
+whole. A repository whose own gate pins the label sets a workflow may name (as
+agent-fleet's `workflow-safety` gate does) gets the test set admitted on that
+branch too, beside the real one; the branch is never landed and is deleted
+after the runs. It is pushed only once the slots are online: a push triggers
+its workflows at once, and a job whose labels no online runner carries waits
+queued, up to 24 hours. Which runner took each job comes from the jobs API:
 
 ```bash
 gh api repos/<owner>/<repo>/actions/runs/<run id>/jobs -q '.jobs[] | "\(.name) \(.runner_name) \(.conclusion)"'
@@ -1027,6 +1131,6 @@ container's own log.
 | `idle for <IDLE_MAX>s, recycling` | normal: an unused registration is replaced once a day |
 | (in a job) a step dies `Killed`, processes vanish mid-run | an OOM kill: read the HOST's kernel log, `sudo dmesg -T \| grep -iE 'out of memory\|oom-kill'`, and its `oom_memcg=` (section 4.4); then check the swap is there, `swapon --show` on the host and the container's `memory.swap.max` |
 | (in a job) a run is far slower than usual, and `vmstat 5` on the host shows `si`/`so` busy | the jobs hold more than their RAM and are paging at the disk's speed |
-| (in a job) `cannot apply additional memory protection after relocation` | a CI-container AppArmor profile attached to that binary's path (section 5.2) |
+| (in a job) `cannot apply additional memory protection after relocation` | a host AppArmor profile attached to that binary's resolved path; the host's kernel log names it (section 5.2) |
 | (in a job) `ENOSPC` | the Incus pool is full: `incus exec <ci> -- df -h / </dev/null` |
 | (on GitHub) a run stuck `in_progress` after a slot restart | its container is gone: force-cancel the run (step 7.3) |
