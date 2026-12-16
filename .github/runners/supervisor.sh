@@ -65,14 +65,14 @@ BRIDGE_PREFIX=fleet-ci
 # CPUS is a CFS quota inside fleet-ci's CPU set, a ceiling: one busy slot may use 4, two share the 8.
 # MEMORY is the job's RAM; MEMORY_SWAP is Docker's --memory-swap, RAM AND swap together, so a job gets MEMORY_SWAP less
 # MEMORY of swap. Equal values mean no swap.
-# PIDS: the pids controller counts threads, not processes; the cap is the heaviest job's measured pids.peak with a margin.
-# SHM: /dev/shm of a job, which Docker makes 64 MiB by default; Chromium and Xvfb/x11vnc's shared memory live there. It is
-# a tmpfs charged to the job's own memory cgroup.
+# PIDS: the pids controller counts threads, not processes; the cap is the heaviest job's measured pids.peak with a margin
+# of about three: the `test` job peaked at 326 tasks (measured 2026-12-16).
+# A job's /dev/shm stays Docker's 64 MiB: Playwright starts Chromium with --disable-dev-shm-usage, and Xvfb's shared
+# memory is System V IPC, not /dev/shm; the browser tests pass at 64 MiB (measured 2026-12-16).
 CPUS=4
 MEMORY=8g
 MEMORY_SWAP=16g
-PIDS=4000
-SHM=1g
+PIDS=1000
 # RUN_MAX: seconds from "Running job:". A backstop above GitHub's own timeout, never the timeout itself:
 #   20 min  the longest timeout-minutes of a job on this label (ci.yml `test`)
 # +  5 min  the cancellation timeout during which a cancelled job still runs its `if: always()` steps
@@ -267,7 +267,7 @@ iteration() {
     # No capabilities, no host mount, no docker socket, no host network; the slot's own network only (firewall.sh).
     local run=(docker run -d --rm --init --name "$name" --label "fleet-ci.slot=$slot"
         --network "$NETWORK"
-        --memory "$MEMORY" --memory-swap "$MEMORY_SWAP" --cpus "$CPUS" --pids-limit "$PIDS" --shm-size "$SHM"
+        --memory "$MEMORY" --memory-swap "$MEMORY_SWAP" --cpus "$CPUS" --pids-limit "$PIDS"
         --cap-drop ALL --security-opt no-new-privileges
         --log-driver json-file --log-opt max-size=10m --log-opt max-file=2
         --env-file "$envfile"

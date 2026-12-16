@@ -7,7 +7,8 @@
 #   - the system half of the runner contract, CONTRIBUTING.md section 9: its packages, each installed with
 #     --no-install-recommends, and the tool cache at /opt/hostedtoolcache named by RUNNER_TOOL_CACHE and
 #     AGENT_TOOLSDIRECTORY (actions/setup-python's Linux builds are compiled for that prefix);
-#   - the packages a container image lacks that the contract's Ubuntu host has (procps, ...; see the apt layer);
+#   - the packages a container image lacks that the contract's Ubuntu host has (procps, ...; see the apt layer), and a
+#     copy ahead on PATH of each binary this container's AppArmor profiles break inside a job (see below the apt layer);
 #   - the GitHub Actions runner in /opt/actions-runner, started as `./run.sh` by user `runner` (the runner refuses root);
 #   - in the tool cache, owned by `runner`, everything a job would otherwise download in EVERY run, because nothing
 #     persists from one job to the next here: CPython 3.14 where actions/setup-python finds it, Node 22 where
@@ -41,9 +42,16 @@ RUN apt-get update -qq \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
       libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
       libxfixes3 libxkbcommon0 libxrandr2 libfontconfig1 libfreetype6 \
-      git curl ca-certificates xz-utils xauth tmux coreutils systemd \
+      git curl ca-certificates xz-utils xauth tmux coreutils systemd jq lsof \
       procps \
  && rm -rf /var/lib/apt/lists/*
+
+# fleet-ci's own AppArmor profiles attach to binaries by path and follow a job's exec into this container, where the
+# loader then fails ("cannot apply additional memory protection after relocation", exit 127): measured for hostname,
+# locale, lsblk, systemd-detect-virt, who and the domainname family. The same bytes at a path no profile names run, so
+# each one this repository executes gets a copy in /usr/local/bin, ahead of /usr/bin on PATH. Today that is hostname
+# (agent-revive/installation/check). A COPY, never a link: AppArmor attaches by the resolved path.
+RUN cp /usr/bin/hostname /usr/local/bin/hostname
 
 RUN useradd --create-home --uid 1001 --shell /bin/bash runner
 

@@ -69,11 +69,13 @@ jobs:
         # xwd, ImageMagick's convert and stdbuf (share.test.mjs), tmux
         # (tmux_triage.test.sh, watchdog_live.test.py, agent-session.test.py),
         # systemd-analyze (units.test.py), git (a checkout without it has no .git),
-        # curl (install-gitleaks.sh). Without one, its tests exit NO VERDICT, which
-        # run-all.sh counts as a failure; this step names the command instead.
+        # curl (install-gitleaks.sh), jq (tmux_triage.sh, which token_switch.py and
+        # agent-revive's installation check run), lsof (web-hierarchy-server's
+        # installation check). Without one, its tests fail or exit NO VERDICT, both
+        # of which run-all.sh counts as a failure; this step names the command instead.
         run: |
           missing=""
-          for c in git curl xvfb-run Xvfb xauth x11vnc websockify xinput xprop xwd convert stdbuf tmux systemd-analyze; do
+          for c in git curl xvfb-run Xvfb xauth x11vnc websockify xinput xprop xwd convert stdbuf tmux systemd-analyze jq lsof; do
             command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
           done
           for c in $missing; do
@@ -128,10 +130,12 @@ jobs:
       - name: Chromium for the sign-in driver tests
         # agent-revive's profiles.test.mjs and share.test.mjs drive a real Chromium
         # under Xvfb. The browsers live in the runner's tool cache, which outlives
-        # the job, so `playwright install` downloads only a build that directory
-        # lacks: every build on a runner's first job and after a Playwright version
-        # change, none otherwise. A build is complete or absent there, so a download
-        # cut short resumes at the first build still missing. GITHUB_ENV hands the
+        # the job on a persistent runner and comes filled in a throwaway runner's
+        # image, so `playwright install` downloads only a build that directory
+        # lacks: every build on a persistent runner's first job, and after a
+        # Playwright version change, none otherwise. A build is complete or absent
+        # there, so a download cut short resumes at the first build still missing.
+        # GITHUB_ENV hands the
         # same path to the test step, where both tests read it. The system
         # libraries Chromium needs are on the runner (the contract); one a future
         # Chromium needs is named by `playwright install`'s host validation warning
