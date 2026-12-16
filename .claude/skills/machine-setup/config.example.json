@@ -12,9 +12,10 @@
       "check derives itself (every claude-agent-*.service installed on the host, a future agent's two",
       "units, and the agents user's manager). units: each CI runner unit, by its full unit name.",
       "containers: each container a CI job runs in, by the name needrestart reports it under, which for",
-      "an Incus or LXC container is its name; the check also judges the memory, task and CPU ceilings of",
-      "each one that runs on the host (technical/ci-container.md). Either list may be empty when the",
-      "install runs no CI on its hosts."
+      "an Incus or LXC container is the <name> of its cgroup lxc.payload.<name> on the host; the check",
+      "also judges the memory, task and CPU ceilings of each one that runs on the host, alone and",
+      "together (technical/ci-container.md). Either list may be empty when the install runs no CI on its",
+      "hosts."
     ],
     "units": ["actions.runner.example-org-example-repo.example-runner.service"],
     "containers": ["example-ci-container"]

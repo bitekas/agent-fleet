@@ -40,10 +40,15 @@ same harness first shows each row green, so a red below is about the fault:
     offline under SMT off and under maxcpus= (offline by design), the exit
     staying 0; NO VERDICT with no present list.
   - ci-ceilings: FAIL with memory.max at max and at the host's RAM, with
-    pids.max at max, and with no CPU quota over every online CPU; PASS with
-    every online CPU but a quota, with the declared container not running
-    here (saying it judged nothing), and with a declared name that is a prefix
-    of the running one; NO VERDICT with the container's monitor but no
+    pids.max at max, with no CPU quota over every online CPU, with two
+    containers whose memory together reaches the host's, and with two whose
+    CPU sets together cover every online CPU; PASS with every online CPU but a
+    quota, with two containers that together leave the agents memory and
+    CPUs, with the declared container not running here (saying it judged
+    nothing), and with a declared name that is a prefix of the running one;
+    ADVISORY, exit 0, with the declared name absent while another container
+    runs undeclared; NO VERDICT with an empty online CPU list, with the
+    container's monitor but no
     lxc.payload.<name> (the layout control), with a limit file missing, and on
     a host with no cgroup v2. Each of the row's guards was removed in turn and
     the case naming it went red alone.
@@ -158,11 +163,12 @@ PAYLOAD = {"memory.max": str(8 * 1024 ** 3), "pids.max": "4000", "cpu.max": "max
 
 def sysroot(dropin=True, ci=CI_CONF, main=True, swap_kb=8 * 1024 * 1024, reboot=None, extra_conf=None,
             present="0-3", online="0-3", smt="notsupported", cmdline="BOOT_IMAGE=/vmlinuz ro quiet",
-            cgroup2=True, payload=None, payload_name="ci-box", cgroup_dirs=()):
+            cgroup2=True, payload=None, payload_name="ci-box", cgroup_dirs=(), more=None):
     """A planted host; dropin=True is the installer's exemption, None none.
     present/online None leaves that CPU list out; payload overrides PAYLOAD's
     files (a value of None leaves that file out), payload=False plants no
-    container; cgroup_dirs are other cgroup directories at the top."""
+    container; cgroup_dirs are other cgroup directories at the top; more maps
+    the name of each further running container to its files, over PAYLOAD's."""
     root = tempfile.mkdtemp(dir=T, prefix="root-")
     confd = os.path.join(root, "etc", "needrestart", "conf.d")
     os.makedirs(confd)
@@ -198,12 +204,13 @@ def sysroot(dropin=True, ci=CI_CONF, main=True, swap_kb=8 * 1024 * 1024, reboot=
         write(os.path.join(cg, "cgroup.controllers"), "cpuset cpu io memory pids\n")
     for d in cgroup_dirs:
         os.makedirs(os.path.join(cg, d))
-    if payload is not False:
-        files = dict(PAYLOAD, **(payload or {}))
-        for name, value in files.items():
+    planted = {} if payload is False else {payload_name: payload or {}}
+    planted.update(more or {})
+    for cname, over in planted.items():
+        for name, value in dict(PAYLOAD, **over).items():
             if value is not None:
-                write(os.path.join(cg, f"lxc.payload.{payload_name}", name), value + "\n")
-        os.makedirs(os.path.join(cg, f"lxc.monitor.{payload_name}"), exist_ok=True)
+                write(os.path.join(cg, f"lxc.payload.{cname}", name), value + "\n")
+        os.makedirs(os.path.join(cg, f"lxc.monitor.{cname}"), exist_ok=True)
     return root
 
 
@@ -417,6 +424,21 @@ def main():
         needle="not running here: ci")
     red("the container's monitor but no lxc.payload.<name>: NO VERDICT, never a pass", "ci-ceilings", "NO VERDICT", 1,
         root=sysroot(payload=False, cgroup_dirs=("lxc.monitor.ci-box",)), needle="no lxc.payload.ci-box")
+    two = install(base_config(restart_exemption={"units": ["ci-runner-1.service"], "containers": ["ci-box", "ci-two"]}))
+    small = str(1024 ** 3)
+    red("two containers each under the host's RAM, together over it: ci-ceilings FAIL", "ci-ceilings", "FAIL", 2,
+        inst=two, root=sysroot(more={"ci-two": {}}), needle="together may hold 16.0 GiB")
+    red("two containers whose CPU sets together cover every online CPU: ci-ceilings FAIL", "ci-ceilings", "FAIL", 2,
+        inst=two, root=sysroot(more={"ci-two": {"memory.max": small, "cpuset.cpus.effective": "0,3"}}),
+        needle="together can occupy all 4 online CPUs")
+    red("two containers sharing two of four CPUs, memory under the host's: ci-ceilings PASS", "ci-ceilings", "PASS", 0,
+        inst=two, root=sysroot(more={"ci-two": {"memory.max": small}}), needle="ci-two 1.0 GiB")
+    red("the declared name absent and another container running undeclared: ADVISORY naming both, exit 0",
+        "ci-ceilings", "ADVISORY", 0,
+        inst=install(base_config(restart_exemption={"units": ["ci-runner-1.service"], "containers": ["ci-bx"]})),
+        needle="ci-bx does not run here, and ci-box runs undeclared")
+    red("an empty online CPU list: ci-ceilings NO VERDICT, never a CPU judgment against zero CPUs",
+        "ci-ceilings", "NO VERDICT", 2, root=sysroot(online=""), needle="online CPU list is empty")
     red("a limit file missing: ci-ceilings NO VERDICT naming the directory", "ci-ceilings", "NO VERDICT", 1,
         root=sysroot(payload={"pids.max": None}), needle="lxc.payload.ci-box")
     red("not a cgroup v2 host: ci-ceilings NO VERDICT", "ci-ceilings", "NO VERDICT", 1,

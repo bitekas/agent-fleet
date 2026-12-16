@@ -84,12 +84,19 @@ THE LEGS, AND WHAT EACH ONE'S CONTROL IS FOR:
       this host, read from the host's cgroup v2 tree at
       /sys/fs/cgroup/lxc.payload.<name>/ (the Incus/LXC layout; world-readable),
       has a ceiling on memory (memory.max below the host's MemTotal), on tasks
-      (pids.max not max) and on CPUs (a cpu.max quota, or a CPU set smaller
-      than the CPUs online): without one, a CI job can take what the agents
-      need. A declared container with no such directory does not run here and is
-      named, not judged: the config is the install's, and its other hosts run
-      other containers; with none running here the row passes saying it judged
-      nothing. CONTROL against a layout this row cannot read: a top-level
+      (pids.max not max) and on CPUs (what its CPU set and cpu.max quota let it
+      occupy is less than the CPUs online): without one, a CI job can take what
+      the agents need. Two or more such containers are judged TOGETHER as well:
+      their memory.max summed stays below MemTotal, and the CPUs they can occupy
+      between them (the union of their sets, bounded by their summed shares)
+      leave the agents one, because Incus load-balances a counted limits.cpu
+      across every unpinned instance. swap is not judged here: the CI install
+      script reads it. A declared container with no such directory does not run
+      here and is named, not judged: the config is the install's, and its other
+      hosts run other containers; with none running here the row passes saying
+      it judged nothing. ADVISORY when a declared container is absent while an
+      undeclared lxc.payload.<name> runs: a misspelt name, or one without its
+      Incus project prefix, would otherwise read as a container on another host. CONTROL against a layout this row cannot read: a top-level
       cgroup directory named <name> or *.<name> while lxc.payload.<name> is
       absent (lxc.monitor.<name> runs beside every running payload) makes the
       row NO VERDICT, never a pass, because a container whose limits live
@@ -463,7 +470,10 @@ def row_ci_ceilings(cfg):
         entries = os.listdir(cg)
     except (OSError, ValueError, AttributeError) as e:
         return "NO VERDICT", f"the host's MemTotal, online CPUs or {cg} cannot be read ({e})"
-    judged, absent, short = [], [], []
+    if not online:
+        return "NO VERDICT", "the host's online CPU list is empty"
+    running = sorted(e[len("lxc.payload."):] for e in entries if e.startswith("lxc.payload."))
+    judged, absent, short, seen = [], [], [], []   # seen: (name, memory bytes, CPU set, CPUs it can occupy)
     for name in names:
         d = os.path.join(cg, f"lxc.payload.{name}")
         if not os.path.isdir(d):
@@ -475,25 +485,48 @@ def row_ci_ceilings(cfg):
             continue
         try:
             mem, pids = read_text(f"{d}/memory.max"), read_text(f"{d}/pids.max")
-            quota = read_text(f"{d}/cpu.max").split()[0]
+            quota, period = (read_text(f"{d}/cpu.max").split() + ["100000"])[:2]
             cpus = cpu_list(read_text(f"{d}/cpuset.cpus.effective")) or online
-        except (OSError, ValueError, IndexError) as e:
+            share = len(cpus) if quota == "max" else min(len(cpus), int(quota) / int(period))
+            mem_bytes = ram if mem == "max" else int(mem)
+        except (OSError, ValueError, IndexError, ZeroDivisionError) as e:
             return "NO VERDICT", f"{d}: a limit file cannot be read ({e})"
         missing = []
-        if mem == "max" or int(mem) >= ram:
+        if mem_bytes >= ram:
             missing.append(f"memory (memory.max {mem}, the host has {ram / GIB:.1f} GiB): limits.memory")
         if pids == "max":
             missing.append("tasks (pids.max max): limits.processes")
-        if quota == "max" and len(cpus) >= len(online):
-            missing.append(f"CPUs (no quota, all {len(online)} online CPUs): limits.cpu")
+        if share >= len(online):
+            missing.append(f"CPUs (it can occupy all {len(online)} online CPUs): limits.cpu")
         if missing:
             short.append(f"{name} has no ceiling on {'; '.join(missing)}")
-        else:
-            cpu = f"{len(cpus)} CPUs" if quota == "max" else f"a quota of {int(quota) / 100000:g} CPUs"
-            judged.append(f"{name} {int(mem) / GIB:.1f} GiB, {pids} tasks, {cpu}")
+            continue
+        seen.append((name, mem_bytes, cpus, share))
+        cpu = f"{len(cpus)} CPUs" if quota == "max" else f"a quota of {share:g} CPUs"
+        judged.append(f"{name} {mem_bytes / GIB:.1f} GiB, {pids} tasks, {cpu}")
+    if len(seen) > 1:
+        # Each ceiling holds alone; the agents need them to hold TOGETHER. A
+        # counted limits.cpu is load-balanced by Incus across every unpinned
+        # instance, so two containers can between them take every CPU.
+        together = ", ".join(n for n, _, _, _ in seen)
+        mem_sum = sum(m for _, m, _, _ in seen)
+        union = set().union(*(c for _, _, c, _ in seen))
+        occupy = min(sum(s for _, _, _, s in seen), len(union & online))
+        if mem_sum >= ram:
+            short.append(f"{together} together may hold {mem_sum / GIB:.1f} GiB, the host has {ram / GIB:.1f}")
+        if occupy >= len(online):
+            short.append(f"{together} together can occupy all {len(online)} online CPUs")
     gone = f"; not running here: {', '.join(absent)}" if absent else ""
     if short:
         return "FAIL", "; ".join(short) + " (technical/ci-container.md step 4.4)" + gone
+    undeclared = [r for r in running if r not in names]
+    if absent and undeclared:
+        # A typo, or a name without its project prefix, would otherwise read as a
+        # container that simply runs on another host of this install.
+        return "ADVISORY", ((("; ".join(judged) + "; ") if judged else "")
+                            + f"{', '.join(absent)} does not run here, and {', '.join(undeclared)} runs undeclared: "
+                            "if it is the same container, restart_exemption.containers names it as its cgroup "
+                            "lxc.payload.<name> does")
     if not judged:
         return "PASS", f"nothing to judge: {', '.join(absent)} does not run on this host (no {cg}/lxc.payload.<name>)"
     return "PASS", "; ".join(judged) + gone

@@ -473,7 +473,7 @@ line says which), `2` a leg that fails. `fleet check-all` runs it with the rest.
 | `tmp-sweep` | `tmp_sweep.timer` enabled and waiting in the agents user's manager | run as the agents user; another user's run is NO VERDICT naming the command |
 | `swap` | swap total against `swap.min_gib` | no |
 | `cpus-online` | every present CPU online: a CPU hot-added to a running VM guest stays offline until onlined (`technical/ci-container.md` section 8); ADVISORY where SMT is off or `maxcpus=` is set | no |
-| `ci-ceilings` | each container in `restart_exemption.containers` that runs on the host has a memory, task and CPU ceiling (`technical/ci-container.md` step 4.4); one that does not run here is named, not judged | no: the cgroup limit files are world-readable |
+| `ci-ceilings` | each container in `restart_exemption.containers` that runs on the host has a memory, task and CPU ceiling, and two or more leave the agents memory and a CPU together (`technical/ci-container.md` step 4.4); one that does not run here is named, not judged; ADVISORY when it is absent and an undeclared container runs | no: the cgroup limit files are world-readable |
 | `lingering` | lingering on for the agents user, the owner of the agents root | no |
 | `test-tools` | advisory: `xwd`, `xinput`, `xprop`, `convert`, which the fleet's own tests need (`SETUP.md` section 1, step 2) | no |
 | `reboot-pending` | advisory: `/var/run/reboot-required` and the packages it names | no |

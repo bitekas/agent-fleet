@@ -8,7 +8,8 @@ its registration. `SKILL.md` section 7 says when to choose this form over a
 runner unit on the host. Read sections 1 and 2 before the first step, and
 section 5 before writing the files it describes; sections 3, 4, 6 and 7 are
 the steps, in order, each with its command, what it prints when it worked, and
-its check. Section 8 is what to re-check after a host reboot.
+its check. Section 8 is what to re-check after a host reboot or a change to
+its CPUs.
 
 Conventions in every command below:
 
@@ -17,6 +18,10 @@ Conventions in every command below:
   `[admin]` command, whoever runs it.
 - A command runs on the host unless it starts `incus exec <ci> --`, which runs
   it in the container, as root.
+- Commands that name the slots name `@1 @2`, the two slots the first
+  container runs; with another `<n-slots>` they list each one, and the
+  install script's slot list and its capacity check, which assume two, are
+  changed to match (section 5.5).
 - **Every `incus exec` whose command reads no input ends in `</dev/null`.**
   `incus exec` hands the caller's stdin to the command, which is how the
   delivery and token steps pipe a file in; any other command would read input
@@ -24,7 +29,7 @@ Conventions in every command below:
 
 | Placeholder | What it is |
 |---|---|
-| `<ci>` | the CI container's name |
+| `<ci>` | the CI container's name, in Incus's default project, whose cgroups on the host are `lxc.payload.<ci>` and `lxc.monitor.<ci>` |
 | `<n-slots>` | how many jobs run at once |
 | `<owner>/<repo>` | the repository the runners register to |
 | `<label>` | the label the workflows' `runs-on` names |
@@ -121,8 +126,10 @@ Install the distribution's `incus` package, then `sudo incus admin init`,
 answering for:
 
 - **one storage pool**: a block device of its own, or a loop file on the host's
-  root filesystem, whose image lives under `/var/lib/incus/disks/`. Every job's
-  writable layer and every image lives in it, so a job that fails with
+  root filesystem, whose image lives under `/var/lib/incus/disks/`; the
+  container this playbook was proven on runs on a btrfs pool in a loop file.
+  Every job's writable layer and every image lives in it, so a job that fails
+  with
   `ENOSPC` ran out of the pool, which `incus exec <ci> -- df -h / </dev/null`
   reads, never out of the host's `/tmp`.
 - **one NAT bridge** on a subnet of its own, distinct from the host's uplink.
@@ -166,12 +173,18 @@ Incus's own units:
   package's maintainer script only ever starts it, never restarts it.
 - The same maintainer script restarts `incus.service` on every upgrade,
   outside needrestart, and no needrestart entry stops it
-  (`grep -n restart /var/lib/dpkg/info/incus-base.postinst`). The containers
-  survive it: `incus.service` runs with `KillMode=process`, and each container
-  runs in cgroups of its own, `lxc.monitor.<ci>` and `lxc.payload.<ci>`,
-  outside the unit.
+  (`grep -n restart /var/lib/dpkg/info/incus-base.postinst`). The unit has no
+  `ExecStop` and runs with `KillMode=process`, and each container runs in
+  cgroups of its own, `lxc.monitor.<ci>` and `lxc.payload.<ci>`, outside the
+  unit: systemd stopping it signals `incusd` alone, never a container's
+  process (`systemctl cat incus.service`).
 - needrestart restarts only a unit with a process mapping an upgraded library,
-  so it never selects the oneshot either.
+  so it never selects the oneshot. It can select `incus.service`, which the
+  fleet's exemption does not name. An install that wants no restart of
+  `incusd` but the maintainer script's adds
+  `$nrconf{override_rc}{qr(^incus)} = 0;` to its own CI file
+  (`agent-fleet-ci.conf`, `SKILL.md` section 1); the host this playbook was
+  proven on defers it.
 
 Check, once the container runs (step 4.1); `installation/check`'s
 `restart-exemption` row replays the container's name:
@@ -192,9 +205,10 @@ reply from the internet is forwarded to it after Incus un-NATs it, so such a
 fence accepts the bridge's subnet out of the bridge in both chains: without
 `output` the container and every job lose DNS, without `forward` the internet.
 A fence that accepts only listed subnets fails closed, so a new bridge's
-subnet joins the list before its first container. Through such a fence the
-container itself reaches the internet and the host's own addresses, its
-tailnet address included, and no local network; the fence inside the
+subnet joins the list before its first container. Such a fence keeps the
+container itself off the local network and leaves it the internet; it does not
+touch the tailnet's range (`100.64.0.0/10`), and the container reached the
+host's own tailnet address (measured 2026-12-14). The fence inside the
 container (section 5.1) filters the jobs, never the container's own traffic,
 and leaves a job the internet alone.
 
@@ -280,8 +294,26 @@ All four apply to a running container. They are sized from the per-job caps
   more than it.
 
 The install script refuses a container too small for its slots (section 5.5),
-and `installation/check` fails one with no ceiling (row `ci-ceilings`). Why
-each holds:
+and `installation/check` fails one with no memory, task or CPU ceiling (row
+`ci-ceilings`); it does not read the swap allowance, which the install script
+does.
+
+**A second CI container on the same host** adds to the first, and the agents
+need headroom from all of them together: the containers' `limits.memory`
+summed stays below the host's RAM, and their swap allowances summed fit the
+host's swap beside what the agents need. With `limits.cpu` a count, Incus
+load-balances every unpinned instance across the host's CPUs and rebalances
+whenever one starts or stops or a CPU is added, so a second container may be
+placed on exactly the CPUs the first one left to the agents. A range or list
+(`limits.cpu=0-7`) pins a container to those CPUs instead. Read every CI
+container's set and keep CPUs outside all of them; row `ci-ceilings` judges
+the declared containers together as well as alone:
+
+```bash
+cat /sys/fs/cgroup/lxc.payload.*/cpuset.cpus.effective /sys/fs/cgroup/lxc.payload.*/memory.max
+```
+
+Why each holds:
 
 - **`limits.cpu` as a count pins the container to that many of the host's
   CPUs**, which Incus picks: the container's cgroup carries a CPU set and no
@@ -299,10 +331,17 @@ each holds:
   explicitly.
 - **`dockerd` keeps the CPU count it saw when it started**, and refuses a
   `--cpus` above it: `range of CPUs is from 0.01 to 8.00`, measured 2026-12-14
-  after the container was raised from 8 to 16 CPUs. After any `limits.cpu`
-  change, restart Docker in the container with the slots stopped first,
-  because a Docker restart kills every running job; the two numbers the second
-  command prints are equal:
+  after the container was raised from 8 to 16 CPUs. Docker installed in step
+  4.2 counted the host's CPUs, so it is restarted now, and again after any
+  later `limits.cpu` change; the two numbers the last command prints are
+  equal. On a first build there is no slot yet:
+
+  ```bash
+  incus exec <ci> -- systemctl restart docker </dev/null
+  ```
+
+  Once slots exist (step 6.1 on), they are stopped first, because a Docker
+  restart kills every running job:
 
   ```bash
   incus exec <ci> -- bash -c "systemctl stop <ci>-runner@1 <ci>-runner@2 && systemctl restart docker" </dev/null
@@ -358,6 +397,14 @@ job's ends in `docker-<id>.scope`, the container's is `lxc.payload.<ci>`.
 Paging runs at the disk's speed (measured 2026-12-14 on one host: about 135
 MiB/s each way, 226 s to read 40 GiB back), so a job that holds more than its
 RAM finishes, slower.
+
+**When tasks run out** it looks different: no `oom-kill:` line, and no log. A
+fork or thread creation is refused (the host's kernel log reads
+`fork rejected by pids controller`), the job's runner itself can die, its
+container exits, and GitHub reports the runner lost communication, with no log
+of the step that was running (measured 2026-12-14). `pids.peak` in the job's
+`docker-<id>.scope` cgroup, read while it runs, is the number the cap is sized
+from.
 
 ### 4.5 Nothing in the container upgrades by itself
 
@@ -477,9 +524,19 @@ A Dockerfile in `<src-dir>`, built inside the container by the image tool (step
   image's `ENV` is what the runner, every step, and a `docker run <image> bash`
   used to inspect the image all inherit.
 - **The tool cache is `/opt/hostedtoolcache`, named by `RUNNER_TOOL_CACHE` in
-  the `ENV`**, the first variable the runner reads for it. A Node placed at
-  `/opt/hostedtoolcache/node/<version>/x64` with its `x64.complete` marker
-  beside it is found by `actions/setup-node` without a download.
+  the `ENV`**, the first variable the runner reads for it, and by
+  `AGENT_TOOLSDIRECTORY` too where the workflows use `actions/setup-python`:
+  its Linux builds are compiled for that prefix and fail anywhere else
+  (`CONTRIBUTING.md` section 9). A Node
+  placed at `/opt/hostedtoolcache/node/<version>/x64` with its `x64.complete`
+  marker beside it is found by `actions/setup-node` without a download.
+- **Nothing persists from one job to the next, the tool cache included.** A
+  workflow written for a long-lived runner, one that lets a setup action or a
+  browser download fill the cache once and reuses it, downloads again in
+  every job here. What it must not download every time is baked into the
+  image's cache, and a version bump of it is an image rebuild.
+- **`WORKDIR` is the runner's directory** at the end of the image: the
+  supervisor starts `./run.sh`, a relative path.
 - **What a job cannot wait for is in the image.** A container starts empty and
   nothing survives a job, so a cold job downloads every tool it does not find,
   in every run: a service that fetches its own downloads on first start can
@@ -537,8 +594,10 @@ prefixes, the per-job caps (CPUs, RAM, RAM plus swap, tasks), `RUN_MAX` and
 1. Resolve the image file. An image not in the local store is refused before
    a registration is minted, because Docker would try a pull and fail.
 2. `POST /repos/<owner>/<repo>/actions/runners/generate-jitconfig` with the
-   name `<prefix>-<slot>-<8 hex>`, the runner group (a repository's Default
-   group is id 1: a configuration minted with it, measured 2026-12-14), the
+   name `<prefix>-<slot>-<8 hex>`, the runner group (id 1, the Default group:
+   a configuration minted with it for an organisation's repository, measured
+   2026-12-14; a user's repository lists its runners with no group, read
+   2026-12-16), the
    labels and `work_folder: "_work"`. A just-in-time runner gets exactly the
    labels given and nothing else, so `self-hosted`, `Linux` and `X64` are
    listed beside `<label>`.
@@ -578,7 +637,10 @@ keeps slot 1 from matching slot 10, and from matching a runner registered by
 hand as `<prefix>-1`. A `TERM` stops its container (30 s) and cleans up as in
 step 5. `--slot N` takes 1 to 99 (the bridge name), `--dry-run` prints the
 request and the `docker run` with every secret masked and creates nothing, and
-`--prepare` checks the fence and creates the slot's network.
+`--prepare` checks the fence and creates the slot's network. Its API URL,
+image file, token file and timings can be overridden from the environment,
+which systemd never sets, so a test drives the real loop against a stub API and
+a stub image.
 
 - **`RUN_MAX` is a backstop above GitHub's own timeout, never the timeout
   itself**: the longest `timeout-minutes` of a job on `<label>`, plus the
@@ -680,9 +742,10 @@ Run as root from the delivered copy, idempotent, re-run after every delivery:
   container sees (`SwapTotal`) is less than `<n-slots>` times the per-job swap,
   `pids.max` is less than `<n-slots>` times the per-job tasks plus 2000, Docker's
   `NCPU` differs from `nproc`, or a slot's `--cpus` exceeds `NCPU`. The sizes
-  are read from the supervisor it installed. A swap file's first page is its
-  header, so a file made at the declared size shows 4 KiB less: compare in
-  MiB, rounded up;
+  are read from the supervisor it installed; the first container's script
+  writes the two as a literal 2, in this check and in the slot units it
+  reports on. A swap file's first page is its header, so a file made at the
+  declared size shows 4 KiB less: compare in MiB, rounded up;
 - it enables and starts NO slot and NOT the prune timer: a started slot
   registers a runner that takes real jobs, so that is the cut-over (step 7.5).
 
@@ -755,7 +818,9 @@ incus exec <ci> -- /opt/<ci>/supervisor.sh --slot 1 --prepare </dev/null   # fir
 ```
 
 From a container started with the supervisor's exact flags on that network
-(a test program in place of `./run.sh`, no registration), probe each target
+(the `docker run` line `--dry-run` prints in step 6.3, without `--env-file`
+and with a shell or a test program in place of `./run.sh`: no registration
+is minted), probe each target
 below, and pair every probe with the same one from `<ci>` itself, which shows
 the target is alive, and with the firewall stopped, which shows the block is
 the fence's:
@@ -775,6 +840,16 @@ container (measured 2026-12-14), and with the firewall stopped a slot refuses
 to start a container.
 
 ### 7.2 Start the slots on a test label
+
+Before the first slot registers, the repository's Actions settings hold an
+outside contributor's run until it is approved, and give a job's
+`GITHUB_TOKEN` read-only by default (Settings, Actions, General); a slot runs
+whatever workflow file the event carries (section 9). Both read back:
+
+```bash
+gh api repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval   # "approval_policy":"all_external_contributors"
+gh api repos/<owner>/<repo>/actions/permissions/workflow                       # "default_workflow_permissions":"read"
+```
 
 Swap the installed supervisor's labels for a TEST label, so no real job lands
 on an unproven slot, keeping the delivered copy beside it, then START the
@@ -813,7 +888,8 @@ the job container's own cgroup inside the container,
 `pids.peak` are high-water marks. The cgroup goes with the container, so they
 are read repeatedly while the job runs, and the last reading is the run's
 peak. A cap below a job's peak is found only by the job dying partway through
-(the OOM line in section 4.4), never by anything refusing to start.
+(the OOM line, or for tasks the lost runner, in section 4.4), never by
+anything refusing to start.
 
 - **Keep the host quiet during acceptance.** The jobs share the host's CPUs
   and disk: a timing-sensitive suite went red during a large copy on the same
@@ -834,6 +910,7 @@ job:
 incus exec <ci> -- /opt/<ci>/src/<src-dir>/install.sh </dev/null
 incus exec <ci> -- grep -n '^LABELS=' /opt/<ci>/supervisor.sh </dev/null    # the real <label>
 incus exec <ci> -- systemctl restart <ci>-runner@<slot> </dev/null         # each slot, idle
+incus exec <ci> -- rm -f /opt/<ci>/supervisor.sh.delivered </dev/null      # step 7.2's copy, no longer needed
 ```
 
 ### 7.5 Cut over
@@ -861,9 +938,10 @@ startup cleanup; a runner registered on two hosts takes jobs on both
 the container, `systemctl disable --now <ci>-runner@1 <ci>-runner@2` stops each
 slot's container, and any job in it, and deletes its registration.
 
-## 8. After a host reboot
+## 8. After a host reboot, or a change to its CPUs
 
-Each of these is read again, because each can come back different:
+Each of these is read again after a host reboot, and the CPU line after any
+change to a VM host's CPUs, because each can come back different:
 
 ```bash
 cat /sys/devices/system/cpu/online /sys/devices/system/cpu/present    # the same list
@@ -882,8 +960,10 @@ python3 <fleet>/.claude/skills/machine-setup/installation/check
   `cpus-online` of the check judges it.
 - **The container.** With `boot.autostart` unset, Incus restores each
   instance's last state when it starts: a container running at shutdown starts
-  again, and one that was stopped stays stopped. Row `ci-ceilings` names a
-  declared container that is not running here.
+  again, and one that was stopped stays stopped. The `Status` line above is
+  the check: row `ci-ceilings` names a declared container that is not
+  running here and passes, because the install's other hosts run other
+  containers.
 - **swap and `/tmp`**: rows `swap` and `tmp-limits`; the container's swap
   allowance draws on the host's swap (step 3.2).
 - **The fences**: the host's own, where it has one (step 3.4), and the
@@ -900,11 +980,13 @@ Not isolated:
 
 - **The internet** (section 5.1).
 - **Code from any branch**: a runner runs workflow code from any branch pushed
-  to the repository, and on a public repository a fork's pull request too,
-  unless every job's condition keeps forks off. The repository's approval of
-  outside contributors' runs is the second lock, not the first; this
-  repository's own workflows are held to that by `tests/gates/gates.py`,
-  workflow-safety.
+  to the repository. A fork's pull request runs the fork's OWN workflow files,
+  so a job condition that keeps forks off binds only the workflows on the
+  repository's branches, and a fork can delete it. On a public repository the
+  lock that holds is the repository's Actions setting that requires approval
+  before an outside contributor's run starts (step 7.2), and the rule is never
+  to approve one for a fork; `CONTRIBUTING.md` section 9 states it for this
+  repository.
 - **The kernel and the hardware**: every slot shares the host's kernel, CPU
   caches, memory bandwidth, swap and disk; ceilings are not reservations, so
   busy slots slow each other and the agents.
@@ -939,7 +1021,8 @@ container's own log.
 | `generate-jitconfig failed (N in a row)` | the token (expired, wrong permission), the network, or GitHub |
 | `range of CPUs is from 0.01 to N.00` | `dockerd` started before `limits.cpu` was raised: restart Docker, slots stopped (step 4.4) |
 | `image ... is not in the local store` | the image file names an image never built here, or pruned: `image.sh status` |
-| `ended (exited) after` under 20 s, then `backing off` | the container died at once: a bad image, or a runner refusing its configuration |
+| `ended (exited) after` under 20 s, then `backing off` | the container died at once: a bad image, or a runner refusing its configuration; or the job really was that short |
+| (in a job) `runner lost communication`, no log, the slot's container gone | the job's task cap: the host's kernel log reads `fork rejected by pids controller` (section 4.4, when tasks run out) |
 | `the job passed <RUN_MAX>s, stopping it` | a job outlived `RUN_MAX`: GitHub's own timeout should have ended it first |
 | `idle for <IDLE_MAX>s, recycling` | normal: an unused registration is replaced once a day |
 | (in a job) a step dies `Killed`, processes vanish mid-run | an OOM kill: read the HOST's kernel log, `sudo dmesg -T \| grep -iE 'out of memory\|oom-kill'`, and its `oom_memcg=` (section 4.4); then check the swap is there, `swapon --show` on the host and the container's `memory.swap.max` |
