@@ -8,8 +8,8 @@
 #     --no-install-recommends, and the tool cache at /opt/hostedtoolcache named by RUNNER_TOOL_CACHE and
 #     AGENT_TOOLSDIRECTORY (actions/setup-python's Linux builds are compiled for that prefix);
 #   - the packages a container image lacks that the contract's Ubuntu host has (procps, ...; see the apt layer);
-# NOT here: a fix for fleet-ci's AppArmor profiles that break a job's binaries (hostname and others). A copy of such a
-# binary ahead on PATH misses a caller that pins PATH, so install.sh disables those profiles in fleet-ci instead.
+#   - each binary this repository runs that the host's AppArmor profiles break inside a job, moved off its own path
+#     (see below the apt layer);
 #   - the GitHub Actions runner in /opt/actions-runner, started as `./run.sh` by user `runner` (the runner refuses root);
 #   - in the tool cache, owned by `runner`, everything a job would otherwise download in EVERY run, because nothing
 #     persists from one job to the next here: CPython 3.14 where actions/setup-python finds it, Node 22 where
@@ -46,6 +46,18 @@ RUN apt-get update -qq \
       git curl ca-certificates xz-utils xauth tmux coreutils systemd jq lsof \
       procps \
  && rm -rf /var/lib/apt/lists/*
+
+# The host's AppArmor profiles attach to a binary by its resolved path, and a job's exec of such a path enters the
+# host's profile, which cannot name the job's libraries (overlayfs maps them from a directory outside the job's root:
+# "Failed name lookup - disconnected path" in the host's kernel log). The loader then fails with "cannot apply
+# additional memory protection after relocation", exit 127. Measured on an Ubuntu 26.04 host (2026-12-16) for
+# hostname, locale, lsblk, systemd-detect-virt and who. Each one this repository runs moves (dpkg-divert) to a path no
+# profile names, with a link left at its own path: the exec resolves the link, so the profile never attaches, whatever
+# PATH the caller pins. A copy ahead on PATH would miss agent-revive's installation check tests, which run `hostname`
+# with PATH=<fakes>:<python>:/usr/bin:/bin. Today that is hostname alone; domainname and its family link to it.
+RUN mkdir -p /usr/libexec/unattached \
+ && dpkg-divert --quiet --local --rename --divert /usr/libexec/unattached/hostname --add /usr/bin/hostname \
+ && ln -s /usr/libexec/unattached/hostname /usr/bin/hostname
 
 RUN useradd --create-home --uid 1001 --shell /bin/bash runner
 
