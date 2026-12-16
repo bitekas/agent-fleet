@@ -1,0 +1,12 @@
+# Installed in the Incus container fleet-ci as /etc/systemd/system/fleet-ci-prune-images.timer by install.sh;
+# enabled at the cut-over (the playbook, step 7.5).
+[Unit]
+Description=fleet-ci: daily prune of old job images
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

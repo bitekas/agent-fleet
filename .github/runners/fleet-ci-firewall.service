@@ -1,0 +1,18 @@
+# Installed in the Incus container fleet-ci as /etc/systemd/system/fleet-ci-firewall.service by install.sh (the
+# playbook .claude/skills/machine-setup/technical/ci-container.md, section 5.1). Installs the egress rules for the job
+# containers before docker can start any container; the slot units require it, so they stop when it stops.
+[Unit]
+Description=fleet-ci job containers: egress firewall (DOCKER-USER / INPUT rules)
+Before=docker.service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/fleet-ci/firewall.sh start
+ExecReload=/opt/fleet-ci/firewall.sh start
+ExecStop=/opt/fleet-ci/firewall.sh stop
+
+[Install]
+WantedBy=multi-user.target

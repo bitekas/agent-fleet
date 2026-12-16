@@ -1,0 +1,40 @@
+# Installed in the Incus container fleet-ci as /etc/systemd/system/fleet-ci-runner@.service by install.sh; the
+# instance name is the slot (the playbook .claude/skills/machine-setup/technical/ci-container.md, section 5.3):
+#   systemctl enable --now fleet-ci-runner@1 fleet-ci-runner@2      (the cut-over, step 7.5)
+# Runs as root: the supervisor needs the docker socket, which is root-equivalent. A job runs under dockerd, outside
+# this unit, so none of these directives reaches a job; what a job may not do is Docker's (--cap-drop ALL,
+# no-new-privileges).
+[Unit]
+Description=fleet-ci runner supervisor, slot %i (one throwaway container per job)
+Wants=network-online.target
+After=network-online.target docker.service fleet-ci-firewall.service
+Requires=docker.service fleet-ci-firewall.service
+
+[Service]
+Type=simple
+ExecStart=/opt/fleet-ci/supervisor.sh --slot %i
+# a TERM reaches the supervisor alone, which stops its container (docker stop, 30 s) and deletes the registration
+KillMode=mixed
+TimeoutStopSec=120
+Restart=always
+RestartSec=10
+# the private tmpfs /run/fleet-ci-runner-%i for the JIT env file ($RUNTIME_DIRECTORY)
+RuntimeDirectory=fleet-ci-runner-%i
+RuntimeDirectoryMode=0700
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectClock=true
+ProtectHostname=true
+# AF_NETLINK: the supervisor's `iptables -C` fence check (iptables-nft) talks netlink; without it no container starts
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=true
+LockPersonality=true
+# NOT set, on purpose: PrivateNetwork, PrivateDevices, ProtectProc, SystemCallFilter (the docker client needs the
+# socket, the network and a normal /proc). And not NoNewPrivileges, ProtectKernelTunables, ProtectControlGroups or
+# LoadCredential: the container's systemd generator turns each off in an unprivileged container (the playbook, step
+# 4.6), so a unit carrying them would read as hardened where it is not. The token is read by supervisor.sh itself.
+
+[Install]
+WantedBy=multi-user.target

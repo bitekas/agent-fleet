@@ -1,0 +1,10 @@
+# Installed in the Incus container fleet-ci as /etc/systemd/system/fleet-ci-prune-images.service by install.sh;
+# started daily by fleet-ci-prune-images.timer (the playbook, section 5.3).
+[Unit]
+Description=fleet-ci: remove job images other than the current and the previous one
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fleet-ci/image.sh prune
