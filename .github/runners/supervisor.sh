@@ -64,9 +64,10 @@ BRIDGE_PREFIX=fleet-ci
 # limits.processes=2 x PIDS + 2000; install.sh checks the swap, the tasks and the CPUs against these).
 # CPUS is a CFS quota inside fleet-ci's CPU set, a ceiling: one busy slot may use 3, two share the 6.
 # MEMORY is the job's RAM; MEMORY_SWAP is Docker's --memory-swap, RAM AND swap together, so a job gets MEMORY_SWAP less
-# MEMORY of swap. Equal values mean no swap.
+# MEMORY of swap. Equal values mean no swap. The `test` job, the heaviest, peaked at 1085 MiB with its page cache and
+# 656 MiB without, and used no swap (measured 2026-12-16 under the runner, at these caps).
 # PIDS: the pids controller counts threads, not processes; the cap is the heaviest job's measured pids.peak with a margin
-# of about three: the `test` job peaked at 326 tasks (measured 2026-12-16).
+# of about three: the `test` job peaked at 358 tasks under the runner (measured 2026-12-16).
 # A job's /dev/shm stays Docker's 64 MiB: Playwright starts Chromium with --disable-dev-shm-usage, and Xvfb's shared
 # memory is System V IPC, not /dev/shm; the browser tests pass at 64 MiB (measured 2026-12-16).
 CPUS=3
