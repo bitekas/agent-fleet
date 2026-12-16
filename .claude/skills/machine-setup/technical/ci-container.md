@@ -696,10 +696,9 @@ prefixes, the per-job caps (CPUs, RAM, RAM plus swap, tasks), `RUN_MAX` and
 2. `POST /repos/<owner>/<repo>/actions/runners/generate-jitconfig` with the
    name `<prefix>-<slot>-<8 hex>`, the runner group (id 1, the Default group:
    a configuration minted with it for an organisation's repository, measured
-   2026-12-14; a user's repository lists its runners with no group, read
-   2026-12-16, and whether it accepts group 1 here is not measured: the first
-   slot's journal shows a refused configuration as
-   `generate-jitconfig failed`), the
+   2026-12-14, and for a user's repository, whose runner listing shows no
+   group, measured 2026-12-16; a refused one is `generate-jitconfig failed` in
+   the slot's journal), the
    labels and `work_folder: "_work"`. A just-in-time runner gets exactly the
    labels given and nothing else, so `self-hosted`, `Linux` and `X64` are
    listed beside `<label>`.
@@ -892,7 +891,10 @@ tr -d '[:space:]' < <token-file> | sha256sum | cut -c1-12
 incus exec <ci> -- sh -c 'sha256sum < /etc/<ci>/runner-supervisor.token' </dev/null | cut -c1-12   # the same
 ```
 
-Then shred the staging copy (`shred -u <token-file>`). To rotate the token:
+What happens to `<token-file>` then is an install choice: a staging copy made
+only for this step is shredded (`shred -u <token-file>`); a copy kept in the
+host's secrets store, readable by its owner alone (mode 600), stays there for
+another runner host of the same repository or a later re-copy. To rotate the token:
 replace the file, then restart each slot while it has no job (step 7.3 says
 how to tell). A token with an expiry date gets a scheduled reminder before it
 (`/scheduled-tasks`): an expired token stops every slot at its next
@@ -1007,8 +1009,11 @@ runner name.
 While the heaviest run is going, measure what sizes the per-job caps: `incus
 exec <ci> -- docker stats --no-stream </dev/null` for a moment's reading, and
 the job container's own cgroup inside the container,
-`/sys/fs/cgroup/system.slice/docker-<full id>.scope`, whose `memory.peak` and
-`pids.peak` are high-water marks. The cgroup goes with the container, so they
+`/sys/fs/cgroup/system.slice/docker-<full id>.scope`, whose `memory.peak`,
+`memory.swap.peak` and `pids.peak` are high-water marks; `memory.peak` counts
+the job's page cache too, which the kernel drops under the cap, and the `anon`
+line of its `memory.stat` is what it can only swap out. The cgroup goes with
+the container, so they
 are read repeatedly while the job runs, and the last reading is the run's
 peak. A cap below a job's peak is found only by the job dying partway through
 (the OOM line, or for tasks the lost runner, in section 4.4), never by
@@ -1104,8 +1109,9 @@ Not isolated:
 - **The internet** (section 5.1).
 - **Code from any branch**: a runner runs workflow code from any branch pushed
   to the repository. A fork's pull request runs the fork's OWN workflow files,
-  so a job condition that keeps forks off binds only the workflows on the
-  repository's branches, and a fork can delete it. On a public repository the
+  so a job condition that keeps forks off, and a trigger list without
+  `pull_request`, bind only the workflows on the repository's branches: a
+  fork's copy can drop the one and add the other back. On a public repository the
   lock that holds is the repository's Actions setting that requires approval
   before an outside contributor's run starts (step 7.2), and the rule is never
   to approve one for a fork; `CONTRIBUTING.md` section 9 states it for this
