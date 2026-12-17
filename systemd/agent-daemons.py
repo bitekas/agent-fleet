@@ -570,6 +570,277 @@ def cmd_exec(argv) -> None:
 
 
 # ---------------------------------------------------------------------------
+# spend ledger (design 3.12): pure arithmetic over bridge.json's `spend`
+# ---------------------------------------------------------------------------
+# The opencode supervisor's bridge and `opencode-facts` call these and restate
+# none of them. Nothing here reads a file, the network or the clock, or logs:
+# every `now` is epoch seconds passed in, and every date is the UTC date, never
+# local time, so a day, an ISO week and a calendar month run on UTC boundaries
+# and a held agent resumes at an instant a person can be told.
+#
+# Every figure is US dollars, the unit of opencode's `cost`. A sum or a
+# difference of figures goes through _spend_sum(), never `+` on floats: ten
+# increments of 0.1 added as floats make 0.9999999999999999, which is below a
+# daily=1 limit, so a limit the decimal figures reach would not hold the agent.
+# agent-daemons-spend.test.py pins each property below with a negative control.
+
+SPEND_WINDOWS = ("daily", "weekly", "monthly", "total")
+# FLEET_OPENCODE_SPEND_LIMITS's grammar, verbatim from design 3.12. It is matched
+# with fullmatch(): `$` under match() also matches before a trailing newline.
+# [0-9], never \d: \d matches every Unicode digit, and float() reads those too,
+# so "total=" followed by an Arabic-Indic five would become a limit of 5.
+SPEND_LIMITS_GRAMMAR = re.compile(r"^(daily|weekly|monthly|total)=[0-9]{1,7}(\.[0-9]{1,2})?(,(daily|weekly|monthly|total)=[0-9]{1,7}(\.[0-9]{1,2})?)*$")
+# A session entry not read for this many days is dropped (at the first pass
+# whose UTC date is last_seen + 35). A session read again after that is counted
+# again in full: the error falls on the side of holding early.
+SPEND_SESSION_UNREAD_DAYS = 35
+# A dollars_by_day date older than this many days is dropped (kept through the
+# pass on date + 62, dropped from date + 63). It must stay at least 30, the age
+# of a month's first day on its 31st: below that a monthly window loses days and
+# a monthly hold lifts early.
+SPEND_DAY_KEEP_DAYS = 62
+SPEND_RESUMED_TEXT = ("FLEET-SPEND-RESUMED: your spend limit no longer holds you; "
+                      "lines received meanwhile follow.")
+SPEND_RESUMED_AT_START_LINE = "OPENCODE-SPEND-RESUMED: no limit reached at start"
+SPEND_LIMIT_TEMPLATE = ("FLEET-SPEND-LIMIT: your spend limit is reached: {}. These are "
+                        "opencode's estimates of what you spent. Tell the person you "
+                        "answer to, in one short message, that you are paused and why. "
+                        "Then end your turn: from now on, lines wait, and they reach you "
+                        "when the limit lifts.")
+
+
+def _spend_sum(*amounts) -> float:
+    """The dollars `amounts` add up to; a difference is a sum with a negated term.
+    Each amount is taken as the decimal its repr prints, which is the number
+    bridge.json stores and which reads back as the same float; the sum is exact
+    in decimal and rounded to a float once. So figures with a few decimals,
+    opencode's usual ones, add up to exactly their decimal total however many
+    are added, and a sum that needs more digits than a float holds becomes the
+    float nearest it (to within decimal's 28 significant digits), as one float
+    addition would. The result is always a float: a Decimal in the ledger would
+    make it unwritable as JSON."""
+    import decimal
+    return float(sum((decimal.Decimal(repr(float(a))) for a in amounts), decimal.Decimal(0)))
+
+
+def _spend_today(now: float) -> datetime.date:
+    return datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date()
+
+
+def _spend_bounds(window: str, today: datetime.date) -> tuple:
+    """(first date, first date of the next window) of the calendar window holding
+    `today`. The ISO week runs Monday to Sunday (`isocalendar`, weekday 1 is
+    Monday) and crosses month and year ends: 2027-01-01 is in 2026-W53."""
+    if window == "daily":
+        return today, today + datetime.timedelta(days=1)
+    if window == "weekly":
+        first = today - datetime.timedelta(days=today.isocalendar().weekday - 1)
+        return first, first + datetime.timedelta(days=7)
+    if window == "monthly":
+        first = today.replace(day=1)
+        return first, (first + datetime.timedelta(days=31)).replace(day=1)
+    raise ValueError(f"{window!r} is not a calendar window")
+
+
+def spend_dollars(amount: float) -> str:
+    """A dollar figure as every spend text prints it: two decimals, no sign, no
+    grouping (2300.00). A limit has at most two decimals, so a spend at or above
+    it never prints below it."""
+    return f"{amount:.2f}"
+
+
+def parse_spend_limits(value) -> dict:
+    """FLEET_OPENCODE_SPEND_LIMITS (None when absent) -> {window: dollars or None}
+    for all four windows; absent or empty is no limit. Anything else raises
+    ValueError(<reason>), the reason exactly one of design 3.12's three, which
+    the supervisor prints as `OPENCODE-CONFIG FLEET_OPENCODE_SPEND_LIMITS:
+    <reason>` before it exits 2. A value with several faults gets the first
+    reason in 3.12's order (grammar, a window named twice, an amount of 0), and
+    within one reason the first window the value names."""
+    limits = dict.fromkeys(SPEND_WINDOWS)
+    if not value:
+        return limits
+    if not SPEND_LIMITS_GRAMMAR.fullmatch(value):
+        raise ValueError("not <window>=<dollars>[,...]")
+    pairs = [item.split("=") for item in value.split(",")]
+    names = [window for window, _ in pairs]
+    for window in names:
+        if names.count(window) > 1:
+            raise ValueError(f"{window} named twice")
+    for window, dollars in pairs:
+        if float(dollars) == 0:
+            raise ValueError(f"{window}=0 holds the agent for ever: "
+                             "leave the window out to switch it off")
+        limits[window] = float(dollars)
+    return limits
+
+
+def new_ledger(now: float, limits: dict) -> dict:
+    """A new `spend` ledger, counting from `now`; a window `limits` does not name
+    has no limit."""
+    return {"counting_since": int(now),
+            "limit_dollars": {window: limits.get(window) for window in SPEND_WINDOWS},
+            "total_dollars": 0.0, "dollars_by_day": {}, "sessions": {}, "held": None}
+
+
+def _spend_reading(session_id, cost) -> bool:
+    """Whether a pass counts this reading: an id that is a non-empty string and a
+    cost that is a finite number of dollars, 0 or more. Anything else is left out
+    of the pass like a read that raised, which loses nothing, because the cost is
+    cumulative and the next good reading counts it. Kept, a NaN as `last` would
+    make every later increment 0, an infinity would hold the agent for good, and
+    an id that is not a string is another key once bridge.json is read back (7
+    comes back as "7"), so its session would be counted again in full after every
+    restart; beside string ids it would also make spend_pass's own sorted
+    comparison raise, and no later pass would count anything."""
+    return (isinstance(session_id, str) and session_id != ""
+            and isinstance(cost, (int, float)) and not isinstance(cost, bool)
+            and 0 <= cost < float("inf"))
+
+
+def spend_pass(ledger: dict, list_reading, root_reading, now: float) -> bool:
+    """One reading pass of design 3.12 over `ledger`, in place. `list_reading` is
+    the (session id, cost) pairs `sessions()` returned and `root_reading` the
+    pair `get_session(sid)` returned; either is None when its read raised, and
+    the other still counts. Returns True when the ledger changed. It never
+    touches `held` or `limit_dollars`.
+
+    The readings go into ONE map, the list first and the root second, so a
+    session read twice in a pass keeps its later reading. Processing a stale
+    reading after a fresh one would move `last` back, and the next pass would
+    count the difference a second time."""
+    before = json.dumps(ledger, sort_keys=True)
+    pairs = list(list_reading) if list_reading is not None else []
+    if root_reading is not None:
+        pairs.append(root_reading)
+    readings = {}
+    for session_id, cost in pairs:
+        if _spend_reading(session_id, cost):
+            readings[session_id] = cost
+    today = _spend_today(now)
+    day = today.isoformat()
+    sessions, by_day = ledger["sessions"], ledger["dollars_by_day"]
+    for session_id, cost in readings.items():
+        entry = sessions.get(session_id)
+        last = entry["dollars"] if entry else 0.0
+        increment = max(0.0, _spend_sum(cost, -last))
+        # `last` follows every reading, down as well as up, so a cost that falls
+        # (a revert) never hides the spend after it.
+        sessions[session_id] = {"dollars": float(cost), "last_seen": day}
+        if increment:
+            ledger["total_dollars"] = _spend_sum(ledger["total_dollars"], increment)
+            by_day[day] = _spend_sum(by_day.get(day, 0.0), increment)
+    # A session this pass did not read keeps its entry, so it is not counted again
+    # when it shows; only a long-unread one goes. ISO dates compare as strings in
+    # date order.
+    unread = (today - datetime.timedelta(days=SPEND_SESSION_UNREAD_DAYS)).isoformat()
+    for session_id in [s for s, e in sessions.items() if e["last_seen"] <= unread]:
+        del sessions[session_id]
+    oldest = (today - datetime.timedelta(days=SPEND_DAY_KEEP_DAYS)).isoformat()
+    for date in [d for d in by_day if d < oldest]:
+        del by_day[date]
+    return json.dumps(ledger, sort_keys=True) != before
+
+
+def spend_windows(ledger: dict, now: float) -> dict:
+    """{"daily", "weekly", "monthly", "total"} -> dollars spent in the window that
+    holds `now`. A calendar window's spend is the sum of `dollars_by_day` over
+    the dates it covers; `total`'s is `total_dollars`, which no clock lowers."""
+    today = _spend_today(now)
+    by_day = ledger["dollars_by_day"]
+    sums = {}
+    for window in SPEND_WINDOWS:
+        if window == "total":
+            sums[window] = float(ledger["total_dollars"])
+            continue
+        first, end = _spend_bounds(window, today)
+        dates = ((first + datetime.timedelta(days=i)).isoformat()
+                 for i in range((end - first).days))
+        sums[window] = _spend_sum(*(by_day.get(date, 0.0) for date in dates))
+    return sums
+
+
+def reached_windows(ledger: dict, now: float) -> list:
+    """The windows whose spend is at or above their limit, in SPEND_WINDOWS order;
+    a window whose limit is None has none."""
+    spent, limits = spend_windows(ledger, now), ledger["limit_dollars"]
+    return [window for window in SPEND_WINDOWS
+            if limits.get(window) is not None and spent[window] >= limits[window]]
+
+
+def spend_period(window: str, ledger: dict, now: float) -> str:
+    """The window holding `now`, as the HOLD line names it: 2026-12-17, 2026-W51
+    (the ISO year, which differs from the calendar year around January 1), 2026-12,
+    or `since <counting_since>`."""
+    today = _spend_today(now)
+    if window == "daily":
+        return today.isoformat()
+    if window == "weekly":
+        iso = today.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    if window == "monthly":
+        return today.isoformat()[:7]
+    if window == "total":
+        return f"since {utc_iso(ledger['counting_since'])}"
+    raise ValueError(f"{window!r} is not a spend window")
+
+
+def next_window_start(window: str, now: float):
+    """Epoch seconds at which the next `window` starts, or None for `total`, which
+    no clock lifts. Calendar windows, never rolling: a daily window lifts at the
+    next UTC midnight, not 24 hours after anything."""
+    if window == "total":
+        return None
+    _, end = _spend_bounds(window, _spend_today(now))
+    return datetime.datetime.combine(end, datetime.time(), datetime.timezone.utc).timestamp()
+
+
+def spend_hold_line(window: str, ledger: dict, now: float) -> str:
+    """The journal line for a reached `window`."""
+    spent = spend_windows(ledger, now)[window]
+    return (f"OPENCODE-SPEND-HOLD {window}: ${spend_dollars(spent)} of "
+            f"${spend_dollars(ledger['limit_dollars'][window])} "
+            f"({spend_period(window, ledger, now)})")
+
+
+def _spend_ordered(windows) -> list:
+    """`windows` in SPEND_WINDOWS order, the one order every spend text lists
+    windows in, whatever order the caller holds them in. An unknown window
+    raises ValueError rather than vanishing from the text."""
+    return sorted(windows, key=SPEND_WINDOWS.index)
+
+
+def spend_limit_text(windows, ledger: dict, now: float) -> str:
+    """FLEET-SPEND-LIMIT for the reached `windows`, each as `<window> $<spent> of
+    $<limit>, lifts <when>`, joined by `; `."""
+    spent, parts = spend_windows(ledger, now), []
+    for window in _spend_ordered(windows):
+        start = next_window_start(window, now)
+        when = "when a person raises it" if start is None else f"at {utc_iso(start)}"
+        parts.append(f"{window} ${spend_dollars(spent[window])} of "
+                     f"${spend_dollars(ledger['limit_dollars'][window])}, lifts {when}")
+    return SPEND_LIMIT_TEMPLATE.format("; ".join(parts))
+
+
+def spend_resumed_line(windows) -> str:
+    """The journal line for a lift at a window start, `windows` being
+    `held.limits` before the lift: `OPENCODE-SPEND-RESUMED: daily, weekly period
+    ended`."""
+    return f"OPENCODE-SPEND-RESUMED: {', '.join(_spend_ordered(windows))} period ended"
+
+
+def spend_limits_line(ledger: dict, now: float) -> str:
+    """The OPENCODE-SPEND line every start logs. `now` keeps the signature of the
+    other texts; the line reads no window."""
+    limits = ledger["limit_dollars"]
+    shown = " ".join(f"{window}=" + ("off" if limits.get(window) is None
+                                     else spend_dollars(limits[window]))
+                     for window in SPEND_WINDOWS)
+    return (f"OPENCODE-SPEND limits {shown}; counted ${spend_dollars(ledger['total_dollars'])} "
+            f"since {utc_iso(ledger['counting_since'])}")
+
+
+# ---------------------------------------------------------------------------
 # jobs
 # ---------------------------------------------------------------------------
 
