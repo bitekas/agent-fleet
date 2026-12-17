@@ -74,6 +74,23 @@ Modes (one script, one mode argument):
                          agent's job plists are rendered here
   --uninstall [<agent>...]  stop the agents' units; with no agent, also the
                          refresh job, and remove the rendered unit files
+  opencode <agent> --name <Agent-Name> [--follow <job>]...
+                         the session supervisor of an agent on the opencode
+                         harness, its session unit's ExecStart (Linux only):
+                         render the agent's opencode home, run its private
+                         opencode server, and post into its one session the
+                         boot message, every line of the --follow jobs' logs,
+                         and the compaction, provider and spend notices; hold
+                         the lines while the provider refuses the agent's key
+                         or one of its spend limits (FLEET_OPENCODE_SPEND_LIMITS)
+                         is reached. Exit 2 on a configuration error (the unit's
+                         RestartPreventExitStatus), 3 on a host fault, 1 when the
+                         server dies, 0 when stopped by a signal
+  opencode-facts <agent> one JSON object: an opencode agent's unit, liveness,
+                         version, model readings, holds, spend and spend limits
+                         (from the bridge.json the supervisor writes; it writes
+                         nothing). Exit 0 the server answers, 1 it does not, 2 a
+                         usage error or not an opencode agent
 
 Lines the follower prints itself, so a session can tell them from the daemon's:
 
@@ -115,6 +132,7 @@ and Homebrew's /opt/homebrew/bin/python3 under launchd, since macOS's own
 """
 
 import argparse
+import base64
 import datetime
 import fcntl
 import functools
@@ -122,10 +140,13 @@ import glob
 import json
 import os
 import re
+import secrets
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # No bytecode from any mode, the follower a session runs included: the fleet
@@ -506,6 +527,20 @@ class Follower:
             time.sleep(self.poll_secs)
 
 
+def take_follow_lock(log: str):
+    """The descriptor of `<log>.follow.lock` with an exclusive flock held on it, or
+    None when another follower holds it. One follower per log, whether it prints
+    (follow) or posts (the opencode bridge): two would each deliver every line."""
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    lock = os.open(log + ".follow.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(lock)
+        return None
+    return lock
+
+
 def cmd_follow(a) -> None:
     js = jobs()
     if a.job not in js:
@@ -516,11 +551,7 @@ def cmd_follow(a) -> None:
     priority = priority_default() if a.priority is None else a.priority
     log = a.log or log_path(a.agent, a.job)
     unit = a.unit or unit_name(a.job, a.agent)
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    lock = os.open(log + ".follow.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if take_follow_lock(log) is None:
         print(f"DAEMON-FOLLOW another follower already delivers {log}; not following",
               flush=True)
         sys.exit(0)
@@ -1221,9 +1252,10 @@ def render(src: str, subs: dict, tag: str) -> bytes:
     return svc().render(src, text, subs, tag)
 
 
-def replace_file(path: str, data: bytes) -> None:
-    """Put `data` at `path` by renaming a temp file in the same directory over it.
-    A symlink at `path` is REPLACED, never written through: an open(path, 'w')
+def replace_file(path: str, data: bytes, mode: int = 0o644) -> None:
+    """Put `data` at `path`, with `mode`, by renaming a temp file in the same
+    directory over it: a reader sees the old file or the new one, never half of
+    one. A symlink at `path` is REPLACED, never written through: an open(path, 'w')
     follows the link and overwrites the file it points at, which for a unit linked
     from another repository is that repository's file."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
@@ -1231,7 +1263,7 @@ def replace_file(path: str, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -1352,6 +1384,1037 @@ def cmd_uninstall(agents) -> None:
 
 
 # ---------------------------------------------------------------------------
+# opencode: the session supervisor and bridge (design 3.3), opencode-facts (3.9)
+# ---------------------------------------------------------------------------
+#
+# An agent on the opencode harness runs `agent-daemons.py opencode <agent>` as its
+# session unit's ExecStart. The supervisor renders the agent's opencode home
+# (fleetlib.opencode_home), starts the agent's private opencode server, and then
+# runs the BRIDGE: it posts the boot message, every line of the --follow jobs'
+# logs, and the compaction, provider and spend notices into the agent's one
+# session, and keeps bridge.json, which is also the agent's spend ledger (3.12).
+#
+# EXIT CODES carry the unit's restart policy (RestartPreventExitStatus=2):
+#   2  a configuration error a person must fix (the unit stops): every one is
+#      checked BEFORE the server starts, so none leaves a server running - except
+#      the model checks of steps 6a and 7, which need the server's answers and
+#      stop it before they exit;
+#   3  a host fault that can clear by itself (models.json, the login PATH, the
+#      pinned binary): the unit tries again every 5 s;
+#   1  the server died, or did not answer: the unit restarts;
+#   0  stopped by SIGTERM or SIGINT, the server stopped first.
+#
+# THE TWO HOLDS are two fields: the provider hold, bridge_state["hold"], and the
+# spend hold, bridge_state["spend"]["held"]. Clearing one never clears the other,
+# and every post takes its `resume` from design 3.3's table, in post_resume():
+# one field for both would release the lines the other hold still forbids.
+#
+# EVERY POST IS DONE, OR POSTED AGAIN WITH THE SAME ID. A post that meets
+# Unreachable or a 5xx is not done: a follower line raises DeliveryPending so the
+# cursor does not move, and a notice leaves its state as it was, so the next pass
+# builds the same id from that state again. A 4xx is logged as dropped and counts
+# as done: it would not get better on a retry, and retrying would stop every
+# later line. The ids are built from state (the cursor's key, a record id, the
+# hold's start, the retry's due time), never from the moment of the attempt, so a
+# repeat is idempotent at the server (E6).
+#
+# TEST SEAMS, hidden from --help and set by agent-daemons.test.py only: --binary
+# (a stub server in place of the pinned opencode), --clock (a file holding the
+# epoch now() reports), --pass-secs, --model-secs, --session-check-secs.
+
+OPENCODE_SWITCHES = ("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_DISABLE_MODELS_FETCH",
+                     "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_PROJECT_CONFIG",
+                     "OPENCODE_DISABLE_AUTOUPDATE")
+# A --follow job goes into message ids, so it is held to this as well as to jobs().
+FOLLOW_JOB = re.compile(r"[a-z0-9][a-z0-9-]*")
+STAMP_FORMAT = "%Y%m%dT%H%M%S"
+INFO_SECS = 60.0              # step 6: GET /api/info answers 200 within this (spike 2b)
+MODEL_SECS = 30.0             # step 6a: the model readings settle within this (R2)
+MODEL_POLL_SECS = 0.5
+SESSION_CHECK_SECS = 30.0     # step 8: `fleet session-check`
+LOOP_SECS = 0.5               # the bridge loop's cadence
+PASS_SECS = 5.0               # the compaction watch, the holds and the spend pass
+SKILLS_SECS = 300.0           # the skills tree is rendered again this often
+RETRY_SECS = 900              # FLEET-PROVIDER-RETRY's interval
+STOP_SECS = 20.0              # SIGTERM to the server, then SIGKILL after this
+BACKOFF_MAX_SECS = 30.0
+CLIENT_SECS = 10.0            # one request to the agent's own server
+SEEN_KEEP = 50                # compaction ids bridge.json keeps
+MESSAGES = 50                 # the messages one pass reads
+FIRST_RUN_MESSAGES = 200      # the messages the first pass marks seen
+HOLD_TYPES = ("provider.auth", "provider.quota")    # M11, R5
+SUBAGENTS = True              # every install charter is offered as a subagent (decision 4)
+
+BOOT = ("You are {name}, started by your service on the opencode harness. Your charter is your "
+        "system prompt and is already loaded; its source file is {charter}, and there is no other "
+        "charter file. If you had an earlier conversation, it was resumed. A tool call the restart "
+        "cut off shows as an error saying it was cancelled or interrupted: run it again if it is "
+        "still needed. Before anything else, load the agent skill. Every path a skill gives you is "
+        "absolute: use it exactly as written, never a $HOME-relative form of it, because your "
+        "shell's HOME is not your agent home. Your scheduler and chat watcher lines ({jobs}) reach "
+        "you as messages by themselves: there is no follower to arm and no Monitor tool here. Never "
+        "start opencode yourself: fleet scripts reach your own server. Then carry on with the duties "
+        "your charter names.")
+COMPACTED = ("FLEET-COMPACTED ({reason}): your context was compacted. Your charter is your system "
+             "prompt and is still loaded (its source file is {charter}). Load the agent skill again. "
+             "Then look under <recent-context> in the checkpoint: a line there that asked you to act "
+             "was folded into the summary, and it is still yours to handle now.")
+COMPACTION_FAILED = ("FLEET-COMPACTION-FAILED ({reason}): {message}. Your context was not compacted "
+                     "and the session continues as before; if this repeats, tell the person you "
+                     "answer to.")
+PROVIDER_RETRY = ("FLEET-PROVIDER-RETRY: the provider refused your last turn ({type}: {message}); "
+                  "lines received meanwhile follow.")
+
+
+def opencode_lib():
+    """(fleetlib.opencode, fleetlib.opencode_home), imported on first use: no other
+    mode needs them."""
+    fleetlib()
+    import fleetlib.opencode
+    import fleetlib.opencode_home
+    return fleetlib.opencode, fleetlib.opencode_home
+
+
+def clock_now(clock_file) -> float:
+    """Epoch seconds: the one now() of the supervisor and of opencode-facts. Every
+    reader formats it in UTC (utc_iso, the spend functions). `clock_file` is the
+    test seam: while that file holds a number, it is the time."""
+    if clock_file:
+        try:
+            with open(clock_file) as f:
+                return float(f.read())
+        except (OSError, ValueError):
+            pass
+    return time.time()
+
+
+def model_text(ref, variant=True) -> str:
+    """A Model.Ref as `<provider>/<id>[#<variant>]`; `none` for no reading."""
+    if not isinstance(ref, dict) or not ref.get("providerID") or not ref.get("id"):
+        return "none"
+    v = ref.get("variant") if variant else None
+    return f"{ref['providerID']}/{ref['id']}" + (f"#{v}" if v else "")
+
+
+def model_matches(ref, pin, variant=True) -> bool:
+    """Step 6a's comparison: the pinned provider and id, and the pinned variant when
+    one is pinned (`variant` False for the default model, which carries none). With
+    no variant pinned the variant is not compared: what opencode reports then is
+    unmeasured."""
+    return (isinstance(ref, dict) and ref.get("providerID") == pin["providerID"]
+            and ref.get("id") == pin["id"]
+            and (not variant or "variant" not in pin or ref.get("variant") == pin["variant"]))
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _date_key(v) -> bool:
+    try:
+        return isinstance(v, str) and datetime.date.fromisoformat(v).isoformat() == v
+    except ValueError:
+        return False
+
+
+def bridge_problem(state):
+    """Why `state`, bridge.json parsed, is no bridge state the supervisor can run
+    from, or None. Such a file stops the start with exit 2 and is never replaced:
+    it holds the spend ledger, which an empty one would zero (3.12). `hold` and
+    `last_retry` may be absent (read as null); `seen_compactions` and `spend` may
+    be absent (a first run, a new ledger)."""
+    if not isinstance(state, dict):
+        return "not a JSON object"
+    h = state.get("hold")
+    if h is not None and not (isinstance(h, dict) and isinstance(h.get("type"), str)
+                              and isinstance(h.get("message"), str) and _number(h.get("since"))):
+        return "hold is neither null nor {type, message, since}"
+    if state.get("last_retry") is not None and not _number(state["last_retry"]):
+        return "last_retry is neither null nor a number"
+    seen = state.get("seen_compactions", [])
+    if not (isinstance(seen, list) and all(isinstance(x, str) for x in seen)):
+        return "seen_compactions is not a list of ids"
+    if "spend" not in state:
+        return None
+    sp = state["spend"]
+    if not isinstance(sp, dict):
+        return "spend is not an object"
+    for k in ("counting_since", "total_dollars"):
+        if not _number(sp.get(k)):
+            return f"spend.{k} is not a number"
+    lim = sp.get("limit_dollars")
+    if not (isinstance(lim, dict) and all(w in SPEND_WINDOWS and (v is None or _number(v))
+                                          for w, v in lim.items())):
+        return "spend.limit_dollars is not {window: dollars or null}"
+    days = sp.get("dollars_by_day")
+    if not (isinstance(days, dict) and all(_date_key(d) and _number(v) for d, v in days.items())):
+        return "spend.dollars_by_day is not {YYYY-MM-DD: dollars}"
+    ses = sp.get("sessions")
+    if not (isinstance(ses, dict) and all(isinstance(e, dict) and _number(e.get("dollars"))
+                                          and _date_key(e.get("last_seen")) for e in ses.values())):
+        return "spend.sessions is not {id: {dollars, last_seen}}"
+    held = sp.get("held")
+    if held is not None and not (isinstance(held, dict) and isinstance(held.get("limits"), list)
+                                 and held["limits"] and all(w in SPEND_WINDOWS for w in held["limits"])
+                                 and _number(held.get("since")) and isinstance(held.get("announced"), bool)):
+        return "spend.held is neither null nor {limits, since, announced}"
+    return None
+
+
+def read_bridge(path):
+    """(bridge state, None); (None, None) when there is no file; (None, why) when
+    the file is there and is no bridge state (bridge_problem)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None, None
+    except (OSError, UnicodeDecodeError) as e:
+        return None, getattr(e, "strerror", None) or str(e)
+    try:
+        state = json.loads(text)
+    except ValueError as e:
+        return None, str(e)
+    why = bridge_problem(state)
+    return (None, why) if why else (state, None)
+
+
+class DeliveryPending(Exception):
+    """A post the server did not take: Unreachable, or a 5xx. The follower's cursor
+    does not move, and the line is posted again, with the same id, after the
+    bridge's backoff."""
+
+
+class DeliveringFollower(Follower):
+    """A Follower whose emit() posts the line into the agent's opencode session
+    instead of printing it (design 3.3). The bridge builds one per --follow job
+    with cmd_follow's arguments and drives it (poll_log, check_unit). emit() returns
+    only once the post is done, and the caller saves the cursor after emit(), so
+    the cursor never passes a line the server has not taken."""
+
+    def __init__(self, bridge, job, *args, **kw):
+        super().__init__(*args, **kw)
+        self.bridge = bridge
+        self.job = job
+
+    def emit(self, line: str, key=None) -> None:
+        b = self.bridge
+        if key is None:
+            # A line the follower makes itself (DAEMON-BACKLOG, -FOLLOW, -ALERT, -OK).
+            born, gen, offset = self.cur["born"], self.cur["gen"], None
+            msg_id = f"msg_fleet_{b.stamp}_{self.job}_{born}_t{time.time_ns()}"
+        else:
+            born, gen, offset = key
+            msg_id = f"msg_fleet_{b.stamp}_{self.job}_{born}_{gen}_{offset}"
+        meta = {"fleet": {"job": self.job, "born": born, "gen": gen, "offset": offset}}
+        if not b.deliver("synthetic", msg_id, line, self.job, b.post_resume("line"), meta):
+            raise DeliveryPending(msg_id)
+        b.posted = True
+
+
+class Supervisor:
+    """`agent-daemons.py opencode <agent>`: start steps 1-8, then the bridge loop."""
+
+    def __init__(self, a):
+        self.a = a
+        self.agent = a.agent
+        self.O, self.H = opencode_lib()
+        self.started = int(self.now())        # BOOT's id names the supervisor's start
+        self.server = None
+        self.relay = None
+        self.stopping = None
+        self.secrets = ()
+        self.state = None
+        self.stamp = None
+        self.sid = None
+        self.boot = None
+        self.posted = False
+        self.followers = []
+
+    # -- plumbing -------------------------------------------------------------
+
+    def now(self) -> float:
+        return clock_now(self.a.clock)
+
+    def redact(self, text: str) -> str:
+        for s in self.secrets:
+            text = text.replace(s, "<redacted>")
+        return text
+
+    def log(self, line: str) -> None:
+        print(self.redact(line), flush=True)
+
+    def fail(self, code: int, line: str):
+        """One line naming the cause, the server stopped if one runs, then exit."""
+        print(self.redact(line), file=sys.stderr, flush=True)
+        self.shutdown(code)
+
+    def shutdown(self, code: int):
+        srv = self.server
+        if srv is not None and srv.poll() is None:
+            srv.send_signal(signal.SIGTERM)
+            try:
+                srv.wait(STOP_SECS)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+                srv.wait()
+        if self.relay is not None:
+            self.relay.join(timeout=2)
+        sys.exit(code)
+
+    def alive(self) -> None:
+        """Between two steps, and in every wait: a stop asked for, or a dead server."""
+        if self.stopping:
+            self.log(f"OPENCODE-STOP signal {self.stopping}: stopping the server")
+            self.shutdown(0)
+        if self.server is not None and self.server.poll() is not None:
+            self.log(f"OPENCODE-SERVER exited with {self.server.returncode}; the unit restarts the supervisor")
+            self.shutdown(1)
+
+    def sleep(self, secs: float) -> None:
+        end = time.monotonic() + secs
+        while True:
+            self.alive()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(left, 0.1))
+
+    def _signal(self, signum, _frame) -> None:
+        self.stopping = signum
+
+    # -- start ------------------------------------------------------------------
+
+    def config(self) -> None:
+        """Every check that needs neither the lock nor a file of the home's state:
+        the backend, the unit's identity, its environment, the --follow jobs."""
+        O, H, a, env = self.O, self.H, self.a, os.environ
+        no = "OPENCODE-CONFIG "
+        if svc().backend() == "launchd":
+            self.fail(2, no + "the opencode harness runs on Linux only in this release")
+        if not fleetlib().paths.AGENT_NAME.fullmatch(self.agent):
+            self.fail(2, no + f"{self.agent!r} is not an agent name")
+        self.home = os.path.join(root(), self.agent)
+        want = os.path.join(self.home, ".claude")
+        have = env.get("CLAUDE_CONFIG_DIR")
+        if not have or os.path.realpath(os.path.expanduser(have)) != os.path.realpath(want):
+            self.fail(2, no + f"CLAUDE_CONFIG_DIR={have!r} is not {want}: this unit is not {self.agent}'s")
+        try:
+            self.port = O._port(env.get("FLEET_OPENCODE_PORT"), "the unit's environment")
+        except fleetlib().EnvironmentFault as e:
+            self.fail(2, no + str(e))
+        self.model = env.get("FLEET_OPENCODE_MODEL") or ""
+        if not H.MODEL.fullmatch(self.model):
+            self.fail(2, no + f"FLEET_OPENCODE_MODEL={self.model!r} is not <provider>/<model id>")
+        self.variant = env.get("FLEET_OPENCODE_VARIANT") or None
+        if self.variant is not None and not H.VARIANT.fullmatch(self.variant):
+            self.fail(2, no + f"FLEET_OPENCODE_VARIANT={self.variant!r} is not lowercase letters")
+        provider, model_id = self.model.split("/", 1)
+        self.pin = {"providerID": provider, "id": model_id}
+        if self.variant:
+            self.pin["variant"] = self.variant
+        self.pin_text = model_text(self.pin)
+        try:
+            self.limits = parse_spend_limits(env.get("FLEET_OPENCODE_SPEND_LIMITS"))
+        except ValueError as e:
+            self.fail(2, no + f"FLEET_OPENCODE_SPEND_LIMITS: {e}")
+        js = jobs()
+        for job in a.follow:
+            if job not in js or not FOLLOW_JOB.fullmatch(job):
+                self.fail(2, no + f"--follow {job!r} is not a daemon job (one of {', '.join(js)})")
+        if len(set(a.follow)) != len(a.follow):
+            self.fail(2, no + f"a --follow job is named twice: {' '.join(a.follow)}")
+        self.overlay = None
+        path = env.get("FLEET_OPENCODE_CONFIG_OVERLAY")
+        if path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    self.overlay = json.load(f)
+            except (OSError, ValueError) as e:
+                self.fail(2, no + f"FLEET_OPENCODE_CONFIG_OVERLAY {path}: {e}")
+        try:
+            self.project = str(fleetlib().paths.home_project(self.home))
+        except fleetlib().EnvironmentFault as e:
+            self.fail(2, no + str(e))
+        self.charter = os.path.join(self.project, ".claude", "agents", f"{self.agent}.md")
+        self.paths = O.paths(self.home)
+
+    def lock_and_state(self) -> None:
+        """Step 1: the supervisor lock, the pid file, bridge.json into memory."""
+        p = self.paths
+        os.makedirs(p.root, mode=0o700, exist_ok=True)
+        self.lock = os.open(p.lock, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.fail(2, f"OPENCODE-CONFIG another supervisor holds {p.lock}")
+        replace_file(str(p.supervisor_pid), f"{os.getpid()}\n".encode(), mode=0o600)
+        state, why = read_bridge(p.bridge_state)
+        if why:
+            self.fail(2, f"OPENCODE-CONFIG {p.bridge_state}: unreadable: {why}")
+        self.state = state if state is not None else {"hold": None, "last_retry": None}
+        self.state.setdefault("hold", None)
+        self.state.setdefault("last_retry", None)
+
+    def credentials(self) -> None:
+        """Step 2: the credential file's variables, as systemd loaded them into this
+        process (EnvironmentFile=), and the server password."""
+        O, H, p = self.O, self.H, self.paths
+        no = "OPENCODE-CONFIG "
+        try:
+            st = os.stat(p.credential_file)
+        except FileNotFoundError:
+            self.fail(2, no + f"the credential file {p.credential_file} is missing")
+        if st.st_mode & 0o077:
+            self.fail(2, no + f"the credential file {p.credential_file} has mode "
+                              f"{stat.S_IMODE(st.st_mode):o}; it must be 600")
+        try:
+            names = H.credential_names(p.credential_file)
+        except H.RenderRefused as e:
+            self.fail(2, no + str(e))
+        if not names:
+            self.fail(2, no + f"the credential file {p.credential_file} names no variable")
+        missing = [n for n in names if n not in os.environ]
+        if missing:
+            self.fail(2, no + f"the credential file {p.credential_file} names {', '.join(missing)}, which "
+                              f"this unit did not load: its EnvironmentFile= must name that file")
+        self.credential_env = {n: os.environ[n] for n in names}
+        try:
+            fd = os.open(p.password_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_urlsafe(32))
+            self.log(f"OPENCODE-PASSWORD created {p.password_file}")
+        try:
+            password = O.read_password(self.home)
+        except fleetlib().FleetError as e:
+            self.fail(e.exit_code, f"OPENCODE-ENVIRONMENT {e}")
+        self.password = password
+        self.secrets = (password, base64.b64encode(f"opencode:{password}".encode()).decode())
+
+    def render(self) -> None:
+        """Step 3, and the binary: every fault of the host is exit 3, every refusal 2."""
+        O, H = self.O, self.H
+        try:
+            self.login_path = H.read_login_path()
+            changed = H.render(self.home, self.agent, FLEET, os.path.basename(self.project), self.model,
+                               self.port, variant=self.variant, overlay=self.overlay, subagents=SUBAGENTS,
+                               login_path=self.login_path)
+            self.binary = self.a.binary or str(O.binary(FLEET))
+        except H.RenderRefused as e:
+            self.fail(2, f"OPENCODE-CONFIG {e}")
+        except fleetlib().EnvironmentFault as e:
+            self.fail(3, f"OPENCODE-ENVIRONMENT {e}")
+        self.log("OPENCODE-RENDER " + (f"changed: {', '.join(changed)}" if changed else "nothing changed"))
+
+    def take_followers(self) -> None:
+        """Each --follow job's follow lock, held for the supervisor's whole life,
+        and its cursor loaded, as cmd_follow and Follower.run do."""
+        js = jobs()
+        for job in self.a.follow:
+            log = log_path(self.agent, job)
+            if take_follow_lock(log) is None:
+                self.fail(1, f"OPENCODE-BRIDGE another follower already delivers {log}; the unit tries again")
+            f = DeliveringFollower(self, job, log, unit_name(job, self.agent), js[job]["include"], None,
+                                   priority_default(), 20, 60.0, 0.5, max_secs=0,
+                                   label=f"opencode {self.agent} {job}")
+            f.load()
+            f.cur.pop("was_active", None)
+            self.followers.append(f)
+
+    def start_server(self) -> None:
+        """Steps 4-5: the runtime directories, the environment built from nothing,
+        and the server in this process group (a unit stop reaches it)."""
+        p = self.paths
+        for d in (p.tmp, p.pty, p.xdg_config, p.xdg_data, p.xdg_state, p.xdg_cache):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            if stat.S_IMODE(os.stat(d).st_mode) != 0o700:
+                os.chmod(d, 0o700)
+        env = dict(self.credential_env)
+        env.update({"PATH": self.login_path, "LANG": os.environ.get("LANG") or "C.UTF-8", "HOME": self.home,
+                    "XDG_CONFIG_HOME": str(p.xdg_config), "XDG_DATA_HOME": str(p.xdg_data),
+                    "XDG_STATE_HOME": str(p.xdg_state), "XDG_CACHE_HOME": str(p.xdg_cache),
+                    "TMPDIR": str(p.tmp), "OPENCODE_PTY_SOCKET_DIR": str(p.pty),
+                    "OPENCODE_PASSWORD": self.password, "FLEET_OPENCODE_SHELL_ENV": str(p.shell_env)})
+        env.update(dict.fromkeys(OPENCODE_SWITCHES, "1"))
+        signal.signal(signal.SIGTERM, self._signal)
+        signal.signal(signal.SIGINT, self._signal)
+        try:
+            self.server = subprocess.Popen([self.binary, "serve", "--hostname", "127.0.0.1", "--port",
+                                            str(self.port)], cwd=self.project, env=env,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT)
+        except OSError as e:
+            self.fail(3, f"OPENCODE-ENVIRONMENT cannot start {self.binary}: {e.strerror}")
+        self.relay = threading.Thread(target=self._relay, daemon=True)
+        self.relay.start()
+        self.client = self.O.Client(f"http://127.0.0.1:{self.port}", self.password, timeout=CLIENT_SECS)
+
+    def _relay(self) -> None:
+        """The server's output, line by line, with the password redacted."""
+        for raw in iter(self.server.stdout.readline, b""):
+            self.log("opencode: " + raw.decode("utf-8", "replace").rstrip("\n"))
+
+    def wait_ready(self) -> None:
+        """Step 6: GET /api/info answers, and its version against the pin."""
+        O = self.O
+        end = time.monotonic() + INFO_SECS
+        while True:
+            self.alive()
+            try:
+                info = self.client.info()
+                break
+            except (O.Unreachable, O.ApiError):
+                if time.monotonic() >= end:
+                    self.log(f"OPENCODE-START the server did not answer GET /api/info in {INFO_SECS:g} s")
+                    self.shutdown(1)
+                self.sleep(0.2)
+        running = info.get("version") if isinstance(info, dict) else None
+        try:
+            pinned = O.pinned_version(FLEET)
+        except fleetlib().EnvironmentFault as e:
+            self.log(f"OPENCODE-VERSION running {running}, pinned unknown: {e}")
+        else:
+            if running != pinned:
+                self.log(f"OPENCODE-VERSION running {running}, pinned {pinned}")
+
+    def check_model(self) -> None:
+        """Step 6a: both readings settle on the pin, polled to a deadline (R2): a
+        null, a 404, Unreachable and a fallback id are readings to wait past."""
+        O = self.O
+        model_deadline = time.monotonic() + self.a.model_secs
+        while True:
+            self.alive()
+            try:
+                default = self.client.default_model(directory=self.project)
+            except (O.Unreachable, O.ApiError):
+                default = None
+            try:
+                agent = (self.client.agent_info(self.agent, directory=self.project) or {}).get("model")
+            except (O.Unreachable, O.ApiError, AttributeError):
+                agent = None
+            if model_matches(default, self.pin, variant=False) and model_matches(agent, self.pin):
+                return
+            if time.monotonic() >= model_deadline:
+                self.fail(2, f"OPENCODE-MODEL refused: default {model_text(default, False)}, agent "
+                             f"{model_text(agent)}, pinned {self.pin_text}")
+            self.sleep(MODEL_POLL_SECS)
+
+    def resolve_session(self) -> None:
+        """Step 7: the session id from session_file, or a new one written there
+        first; the session made (idempotent) and moved onto the pin."""
+        sf = self.paths.session_file
+        try:
+            with open(sf) as f:
+                sid = f.read().strip()
+        except FileNotFoundError:
+            sid = None
+        if sid is None:
+            stamp = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).strftime(STAMP_FORMAT)
+            sid = f"ses_fleet_{self.agent}_{stamp}"
+            replace_file(str(sf), (sid + "\n").encode(), mode=0o600)
+        m = re.fullmatch(rf"ses_fleet_{re.escape(self.agent)}_([0-9]{{8}}T[0-9]{{6}})", sid)
+        if not m:
+            self.fail(2, f"OPENCODE-CONFIG {sf} holds {sid!r}, not ses_fleet_{self.agent}_<stamp>: "
+                         f"delete it for a fresh session")
+        self.sid, self.stamp = sid, m.group(1)
+        self.client.ensure_session(sid, self.agent, self.project, self.a.name, self.pin)
+        now_model = (self.client.get_session(sid) or {}).get("model")
+        if not model_matches(now_model, self.pin):
+            self.client.set_session_model(sid, self.pin)
+            self.log(f"OPENCODE-MODEL session moved {model_text(now_model)} -> {self.pin_text}")
+            now_model = (self.client.get_session(sid) or {}).get("model")
+            if not model_matches(now_model, self.pin):
+                self.fail(2, f"OPENCODE-MODEL refused: session {model_text(now_model)} after moving it "
+                             f"to {self.pin_text}")
+
+    def start_ledger(self) -> None:
+        """Step 7a: the ledger (new when bridge.json has none), the unit's limits,
+        one reading pass and the limits evaluated as the bridge evaluates them."""
+        now = self.now()
+        if "spend" not in self.state:
+            self.state["spend"] = new_ledger(now, self.limits)
+        self.state["spend"]["limit_dollars"] = dict(self.limits)
+        self.spend_reading(now)
+        self.spend_evaluate(at_start=True)
+        self.write_state()
+        self.log(spend_limits_line(self.state["spend"], now))
+
+    def boot_message(self) -> None:
+        """Step 8's text: BOOT, and `fleet session-check`'s notice after a blank line."""
+        text = BOOT.format(name=self.a.name, charter=self.charter, jobs=", ".join(self.a.follow) or "none")
+        exe = os.path.join(FLEET, "bin", "fleet")
+        env = {k: v for k, v in os.environ.items()
+               if k not in self.credential_env and not k.startswith("OPENCODE_")}
+        why = None
+        try:
+            r = subprocess.run([exe, "session-check", "--project", self.project], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=self.a.session_check_secs, env=env)
+        except subprocess.TimeoutExpired:
+            why = f"timed out after {self.a.session_check_secs:g} s"
+        except OSError as e:
+            why = f"cannot run {exe}: {e.strerror}"
+        else:
+            if r.returncode:
+                tail = r.stderr.strip().splitlines()[-1:] or [""]
+                why = f"exit {r.returncode}" + (f": {tail[0]}" if tail[0] else "")
+            elif r.stdout.strip():
+                text += "\n\n" + r.stdout.strip()
+        if why:
+            self.log(f"OPENCODE-SESSION-CHECK failed: {why}")
+        self.boot = (f"msg_fleet_{self.stamp}_boot_{self.started}", text)
+
+    def run(self) -> None:
+        self.config()
+        self.lock_and_state()
+        self.credentials()
+        self.render()
+        self.take_followers()
+        self.start_server()
+        self.wait_ready()
+        self.check_model()
+        try:
+            self.resolve_session()
+        except (self.O.Unreachable, self.O.ApiError) as e:
+            self.fail(1, f"OPENCODE-START {e}")
+        self.start_ledger()
+        self.boot_message()
+        self.loop()
+
+    # -- the bridge ---------------------------------------------------------------
+
+    def held(self) -> bool:
+        return self.state["hold"] is not None or self.state["spend"]["held"] is not None
+
+    def post_resume(self, post: str) -> bool:
+        """Design 3.3's table: the `resume` of every post, from the two holds."""
+        provider = self.state["hold"] is not None
+        spend = self.state["spend"]["held"] is not None
+        if post == "boot":
+            return not spend
+        if post == "retry":
+            return True
+        if post == "spend":
+            return not provider
+        return not (provider or spend)      # a follower line, a compaction notice
+
+    def deliver(self, kind, msg_id, text, description, resume, metadata=None) -> bool:
+        """Post one item. True when it is done: accepted, or refused with a 4xx
+        (logged as dropped); False when it must be posted again (Unreachable, 5xx)."""
+        O = self.O
+        try:
+            self.client.post(self.sid, kind, msg_id, text, description=description, metadata=metadata,
+                             delivery="steer", resume=resume)
+            return True
+        except O.Unreachable:
+            return False
+        except O.ApiError as e:
+            if not 400 <= e.status < 500:
+                return False
+            body = e.body if isinstance(e.body, str) else json.dumps(e.body)
+            self.log(f"OPENCODE-BRIDGE dropped {msg_id}: {e.status} {body[:200]}")
+            return True
+
+    def write_state(self) -> None:
+        replace_file(str(self.paths.bridge_state), (json.dumps(self.state, indent=2) + "\n").encode(),
+                     mode=0o600)
+
+    def loop(self) -> None:
+        now = time.monotonic()
+        next_pass, next_skills = now, now + SKILLS_SECS
+        next_check = now + min(60.0, FIRST_CHECK_SECS)
+        backoff = 0.0
+        while True:
+            self.alive()
+            delay = LOOP_SECS
+            try:
+                next_pass, next_check, next_skills = self.iterate(next_pass, next_check, next_skills)
+                backoff = 0.0
+            except DeliveryPending:
+                backoff = min(max(1.0, backoff * 2), BACKOFF_MAX_SECS)
+                delay = backoff
+            except Exception as e:
+                self.log(f"OPENCODE-BRIDGE {type(e).__name__}: {e}")
+                backoff = min(max(1.0, backoff * 2), BACKOFF_MAX_SECS)
+                delay = backoff
+            self.sleep(delay)
+
+    def iterate(self, next_pass, next_check, next_skills):
+        """One loop iteration: BOOT until it is done, then the followers, the unit
+        checks, the 5 s pass (also after a batch of posts) and the skills tree."""
+        if self.boot is not None:
+            msg_id, text = self.boot
+            if not self.deliver("prompt", msg_id, text, None, self.post_resume("boot")):
+                raise DeliveryPending(msg_id)
+            self.boot = None
+        pending = False
+        for f in self.followers:
+            try:
+                f.poll_log()
+            except DeliveryPending:
+                pending = True
+        mono = time.monotonic()
+        if mono >= next_check:
+            for f in self.followers:
+                try:
+                    f.check_unit(time.time())
+                except DeliveryPending:
+                    pending = True
+            next_check = mono + 60.0
+        if mono >= next_pass or self.posted:
+            self.posted = False
+            self.state_pass()
+            next_pass = time.monotonic() + self.a.pass_secs
+        if mono >= next_skills:
+            p = self.paths
+            changed = self.H.render_skills([os.path.join(self.home, ".claude", "skills"),
+                                            os.path.join(self.project, ".claude", "skills")], p.skills)
+            if changed:
+                self.log(f"OPENCODE-RENDER changed: {', '.join(changed)}")
+            next_skills = mono + SKILLS_SECS
+        if pending:
+            raise DeliveryPending("a follower line")
+        return next_pass, next_check, next_skills
+
+    def state_pass(self) -> None:
+        """The 5 s pass: the messages (the provider hold, the compaction watch),
+        the spend reading and the limits, the provider retry; bridge.json written
+        once when anything changed. Each notice reads the holds as this pass left
+        them, so a hold entered now already holds the notice posted after it."""
+        O = self.O
+        now = self.now()
+        changed = False
+        first = "seen_compactions" not in self.state
+        try:
+            msgs = self.client.messages(self.sid, FIRST_RUN_MESSAGES if first else MESSAGES)
+        except (O.Unreachable, O.ApiError) as e:
+            self.log(f"OPENCODE-BRIDGE messages: {e}")
+            msgs = None
+        if msgs is not None:
+            if not isinstance(msgs, list):
+                raise TypeError(f"GET /api/session/{self.sid}/message answered {type(msgs).__name__}, not a list")
+            changed |= self.provider_hold(msgs, now)
+        changed |= self.spend_reading(now)
+        changed |= self.spend_evaluate(at_start=False)
+        if msgs is not None:
+            changed |= self.compactions(msgs, first)
+        changed |= self.provider_retry(now)
+        if changed:
+            self.write_state()
+
+    def provider_hold(self, msgs, now) -> bool:
+        """The newest idle message: a provider refusal enters the provider hold, a
+        success clears it (and never the spend hold)."""
+        idle = next((m for m in msgs if isinstance(m, dict) and m.get("type") == "idle"), None)
+        if idle is None:
+            return False
+        err = idle.get("error") if isinstance(idle.get("error"), dict) else {}
+        if (idle.get("outcome") == "failed" and err.get("type") in HOLD_TYPES and self.state["hold"] is None
+                and self.sid not in self.client.active()):
+            self.state["hold"] = {"type": err["type"], "message": str(err.get("message", "")), "since": int(now)}
+            self.log(f"OPENCODE-HOLD {err['type']}: {err.get('message', '')}")
+            return True
+        if idle.get("outcome") == "succeeded" and self.state["hold"] is not None:
+            self.state["hold"] = None
+            self.state["last_retry"] = None
+            self.log("OPENCODE-HOLD cleared: the newest turn succeeded")
+            return True
+        return False
+
+    def provider_retry(self, now) -> bool:
+        """FLEET-PROVIDER-RETRY at the first pass at or after its due time, while
+        the provider hold is set and the spend hold is not."""
+        hold = self.state["hold"]
+        if hold is None or self.state["spend"]["held"] is not None:
+            return False
+        due = int((self.state["last_retry"] or hold["since"]) + RETRY_SECS)
+        if now < due:
+            return False
+        text = PROVIDER_RETRY.format(type=hold["type"], message=hold["message"])
+        if not self.deliver("synthetic", f"msg_fleet_{self.stamp}_providerretry_{due}", text, "provider",
+                            self.post_resume("retry")):
+            return False
+        self.state["last_retry"] = int(now)
+        return True
+
+    def compactions(self, msgs, first) -> bool:
+        """The compaction watch: one notice per finished compaction record not seen
+        yet. A first run (no seen_compactions key: the key's absence is its only
+        mark) marks every finished record seen and posts nothing."""
+        finished = [m for m in reversed(msgs) if isinstance(m, dict) and m.get("type") == "compaction"
+                    and m.get("status") in ("completed", "failed") and isinstance(m.get("id"), str)]
+        if first:
+            self.state["seen_compactions"] = [m["id"] for m in finished][-SEEN_KEEP:]
+            return True
+        seen = self.state["seen_compactions"]
+        changed = False
+        for rec in finished:
+            rid = rec["id"]
+            if rid in seen:
+                continue
+            reason = rec.get("reason", "")
+            if rec["status"] == "completed":
+                text = COMPACTED.format(reason=reason, charter=self.charter)
+            else:
+                error = rec.get("error") if isinstance(rec.get("error"), dict) else {}
+                text = COMPACTION_FAILED.format(reason=reason, message=error.get("message", ""))
+            msg_id = f"msg_fleet_{self.stamp}_compaction_{rid.removeprefix('msg_')}"
+            if self.deliver("synthetic", msg_id, text, "compaction", self.post_resume("line")):
+                seen.append(rid)
+                del seen[:-SEEN_KEEP]
+                changed = True
+        return changed
+
+    def spend_reading(self, now) -> bool:
+        """One reading pass (3.12): the newest 50 sessions, then the root by id; a
+        read that raises is left out of this pass and the other still counts."""
+        O = self.O
+        try:
+            listed = [(s["id"], s["cost"]) for s in self.client.sessions() or []
+                      if isinstance(s, dict) and isinstance(s.get("id"), str) and _number(s.get("cost"))]
+        except (O.Unreachable, O.ApiError):
+            listed = None
+        try:
+            cost = (self.client.get_session(self.sid) or {}).get("cost")
+            root_reading = (self.sid, cost) if _number(cost) else None
+        except (O.Unreachable, O.ApiError):
+            root_reading = None
+        return spend_pass(self.state["spend"], listed, root_reading, now)
+
+    def spend_evaluate(self, at_start: bool) -> bool:
+        """The limits against the ledger, at start (step 7a) and after every pass:
+        enter the spend hold (one OPENCODE-SPEND-HOLD line per reached window),
+        rewrite its windows, lift it, and announce it. At start nothing is posted:
+        a hold no longer reached is cleared with a line, and the announcement
+        waits for the bridge's first pass, after BOOT."""
+        sp = self.state["spend"]
+        now = self.now()
+        reached = reached_windows(sp, now)
+        held = sp["held"]
+        changed = False
+        if held is None:
+            if reached:
+                sp["held"] = {"limits": reached, "since": int(now), "announced": False}
+                for w in reached:
+                    self.log(spend_hold_line(w, sp, now))
+                changed = True
+        elif reached:
+            if held["limits"] != reached:
+                held["limits"] = reached
+                changed = True
+        elif at_start:
+            sp["held"] = None
+            self.log(SPEND_RESUMED_AT_START_LINE)
+            changed = True
+        elif self.deliver("synthetic", f"msg_fleet_{self.stamp}_spendresume_{held['since']}",
+                          SPEND_RESUMED_TEXT, "spend", self.post_resume("spend")):
+            sp["held"] = None
+            self.log(spend_resumed_line(held["limits"]))
+            changed = True
+        held = sp["held"]
+        if not at_start and held is not None and not held["announced"]:
+            if self.deliver("synthetic", f"msg_fleet_{self.stamp}_spendlimit_{held['since']}",
+                            spend_limit_text(held["limits"], sp, now), "spend", self.post_resume("spend")):
+                held["announced"] = True
+                changed = True
+        return changed
+
+
+def cmd_opencode(a) -> None:
+    Supervisor(a).run()
+
+
+def opencode_facts(agent: str, now: float):
+    """(the opencode-facts object, exit code): design 3.9. Reads the agent's unit,
+    its server and its bridge.json; writes nothing."""
+    O, H = opencode_lib()
+    lib = fleetlib()
+    S = svc()
+    if not lib.paths.AGENT_NAME.fullmatch(agent):
+        refuse(f"opencode-facts: {agent!r} is not an agent name")
+    try:
+        harness = S.harness(agent)
+    except lib.Refused as e:
+        refuse(f"opencode-facts: {e}")
+    unit = S.unit("session", agent)
+    if harness != "opencode":
+        refuse(f"opencode-facts: {agent} does not run on the opencode harness ({unit} runs {harness}, "
+               f"or is not loaded)")
+    defn, scope = None, None
+    for scope in ("system", "user"):
+        defn = S.definition(unit, scope)
+        if defn is not None and defn["source"] == "loaded":
+            break
+    env = defn["env"]
+    home = os.path.join(root(), agent)
+    p = O.paths(home)
+    problems = []
+    variant = env.get("FLEET_OPENCODE_VARIANT") or None
+    pin = None
+    model = env.get("FLEET_OPENCODE_MODEL") or ""
+    if H.MODEL.fullmatch(model):
+        pin = {"providerID": model.split("/", 1)[0], "id": model.split("/", 1)[1]}
+        if variant:
+            pin["variant"] = variant
+    facts = {"agent": agent, "harness": "opencode", "url": None,
+             "unit_active": S.status(unit, scope)["active"], "answers": False, "version": None,
+             "pinned": None, "session": None, "busy": None,
+             "model": {"pinned": model_text(pin) if pin else model or None, "default": None, "agent": None,
+                       "session": None},
+             "last_outcome": None, "last_error": None, "hold": None, "pending_asks": None,
+             "last_compaction": None, "estimated_cost_dollars": None, "spend": None, "tokens_total": None,
+             "database_bytes": 0, "problem": None}
+    if facts["unit_active"] != "active":
+        problems.append(f"{unit} is {facts['unit_active']}")
+    try:
+        facts["database_bytes"] = os.path.getsize(p.database)
+    except OSError:
+        pass
+    try:
+        facts["pinned"] = O.pinned_version(FLEET)
+    except lib.EnvironmentFault as e:
+        problems.append(str(e))
+    state, why = read_bridge(p.bridge_state)
+    if why:
+        problems.append(f"{p.bridge_state}: unreadable: {why}")
+    state = state or {}
+    hold = state.get("hold")
+    facts["hold"] = hold
+    if hold:
+        problems.append(f"provider hold {hold['type']}: {hold['message']}")
+    sp = state.get("spend")
+    if sp is not None:
+        win = spend_windows(sp, now)
+        held = sp["held"]
+        facts["estimated_cost_dollars"] = round(sp["total_dollars"], 4)
+        facts["spend"] = {"counting_since": utc_iso(sp["counting_since"]),
+                          **{f"{w}_dollars": round(win[w], 4) for w in ("daily", "weekly", "monthly")},
+                          "limit_dollars": sp["limit_dollars"],
+                          "held": None if held is None else {"limits": held["limits"],
+                                                             "since": utc_iso(held["since"])}}
+        for w in held["limits"] if held else ():
+            problems.append(f"spend limit reached: {w} ${spend_dollars(win[w])} of "
+                            f"${spend_dollars(sp['limit_dollars'][w])}")
+    try:
+        port = O._port(env.get("FLEET_OPENCODE_PORT"), unit)
+        password = O.read_password(home)
+    except lib.EnvironmentFault as e:
+        problems.append(str(e))
+        port = password = None
+    if port and password:
+        facts["url"] = f"http://127.0.0.1:{port}"
+        c = O.Client(facts["url"], password, timeout=CLIENT_SECS)
+        failed = (O.Unreachable, O.ApiError)
+        try:
+            info = c.info()
+            facts["answers"] = True
+            facts["version"] = info.get("version") if isinstance(info, dict) else None
+        except failed as e:
+            problems.append(f"no answer from {facts['url']}: {e}")
+        if facts["answers"]:
+            sid = None
+            try:
+                with open(p.session_file) as f:
+                    sid = f.read().strip() or None
+            except OSError:
+                pass
+            facts["session"] = sid
+            try:
+                project = str(lib.paths.home_project(home))
+            except lib.EnvironmentFault as e:
+                project = None
+                problems.append(str(e))
+            readings = {}
+            if project:
+                try:
+                    readings["default"] = c.default_model(directory=project)
+                except failed:
+                    readings["default"] = None
+                try:
+                    readings["agent"] = (c.agent_info(agent, directory=project) or {}).get("model")
+                except (*failed, AttributeError):
+                    readings["agent"] = None
+            root_session = None
+            if sid:
+                try:
+                    facts["busy"] = sid in c.active()
+                except failed:
+                    pass
+                try:
+                    root_session = c.get_session(sid) or {}
+                    readings["session"] = root_session.get("model")
+                except failed:
+                    readings["session"] = None
+                try:
+                    msgs = c.messages(sid, MESSAGES) or []
+                except failed:
+                    msgs = []
+                idle = next((m for m in msgs if isinstance(m, dict) and m.get("type") == "idle"), None)
+                if idle:
+                    facts["last_outcome"] = idle.get("outcome")
+                    facts["last_error"] = idle.get("error")
+                    err = idle.get("error") or {}
+                    if idle.get("outcome") == "failed" and err.get("type") == "provider.auth" and not hold:
+                        problems.append(f"the provider refused the key: {err.get('message', '')}")
+                rec = next((m for m in msgs if isinstance(m, dict) and m.get("type") == "compaction"
+                            and m.get("status") in ("completed", "failed")), None)
+                if rec:
+                    created = (rec.get("time") or {}).get("created")
+                    facts["last_compaction"] = {"status": rec["status"], "reason": rec.get("reason"),
+                                                "at": utc_iso(created / 1000) if _number(created) else None}
+            for k, v in readings.items():
+                facts["model"][k] = model_text(v, variant=k != "default")
+            if pin:
+                off = [f"{k} {facts['model'][k]}" for k, v in readings.items()
+                       if not model_matches(v, pin, variant=k != "default")]
+                if off:
+                    problems.append(f"model readings differ from the pin {model_text(pin)}: {', '.join(off)}")
+            if project:
+                try:
+                    facts["pending_asks"] = len(c.pending_asks(project))
+                except failed:
+                    pass
+            if sid:
+                facts["tokens_total"] = session_tokens(c, sid, root_session, failed)
+    facts["problem"] = "; ".join(problems) or None
+    return facts, 0 if facts["answers"] else 1
+
+
+def session_tokens(c, sid, root_session, failed):
+    """The tokens of the root session and its descendants among the newest 50
+    sessions (sessions()): a liveness reading, not an account."""
+    try:
+        listed = {s["id"]: s for s in c.sessions() or [] if isinstance(s, dict) and isinstance(s.get("id"), str)}
+    except failed:
+        listed = {}
+    if root_session:
+        listed[sid] = root_session
+    family, grew = {sid}, True
+    while grew:
+        grew = False
+        for s in listed.values():
+            if s.get("parentID") in family and s["id"] not in family:
+                family.add(s["id"])
+                grew = True
+    total = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write"), 0)
+    for s in (listed[i] for i in family if i in listed):
+        t = s.get("tokens") if isinstance(s.get("tokens"), dict) else {}
+        cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
+        for k, v in (("input", t.get("input")), ("output", t.get("output")), ("reasoning", t.get("reasoning")),
+                     ("cache_read", cache.get("read")), ("cache_write", cache.get("write"))):
+            total[k] += v if _number(v) else 0
+    return total
+
+
+def cmd_opencode_facts(a) -> None:
+    facts, code = opencode_facts(a.agent, clock_now(a.clock))
+    print(json.dumps(facts, indent=2))
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------------------
 
 
 def run(argv) -> None:
@@ -1417,6 +2480,24 @@ def run(argv) -> None:
                                          "(default: the one this render reads); it need not exist yet")
     u.add_argument("--list", action="store_true", help="print the unit file names; write nothing")
     u.set_defaults(fn=cmd_render)
+    o = sub.add_parser("opencode", help="the session supervisor of an agent on the opencode harness "
+                                        "(its session unit's ExecStart)")
+    o.add_argument("agent")
+    o.add_argument("--name", required=True, help="the agent's display name, as BOOT names it")
+    o.add_argument("--follow", action="append", default=[], metavar="JOB",
+                   help="a daemon job whose log lines are posted into the session (repeatable)")
+    # The test seams (the section comment above cmd_opencode); nothing in production sets them.
+    o.add_argument("--binary", help=argparse.SUPPRESS)
+    o.add_argument("--clock", help=argparse.SUPPRESS)
+    o.add_argument("--pass-secs", type=float, default=PASS_SECS, help=argparse.SUPPRESS)
+    o.add_argument("--model-secs", type=float, default=MODEL_SECS, help=argparse.SUPPRESS)
+    o.add_argument("--session-check-secs", type=float, default=SESSION_CHECK_SECS, help=argparse.SUPPRESS)
+    o.set_defaults(fn=cmd_opencode)
+    of = sub.add_parser("opencode-facts", help="one JSON object: an opencode agent's liveness, version, "
+                                               "model, holds and spend")
+    of.add_argument("agent")
+    of.add_argument("--clock", help=argparse.SUPPRESS)
+    of.set_defaults(fn=cmd_opencode_facts)
     a = p.parse_args(argv)
     a.fn(a)
 
