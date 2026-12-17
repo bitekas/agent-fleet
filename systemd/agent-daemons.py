@@ -137,6 +137,7 @@ import datetime
 import fcntl
 import functools
 import glob
+import importlib
 import json
 import os
 import re
@@ -1739,11 +1740,12 @@ PROVIDER_RETRY = ("FLEET-PROVIDER-RETRY: the provider refused your last turn ({t
 
 def opencode_lib():
     """(fleetlib.opencode, fleetlib.opencode_home), imported on first use: no other
-    mode needs them."""
+    mode needs them. Through importlib, never an `import fleetlib.<module>`
+    statement: one in this function binds `fleetlib` as a LOCAL name for its
+    whole body, and the fleetlib() call before it then raises UnboundLocalError
+    on every opencode start (agent-daemons.test.py's control OCL)."""
     fleetlib()
-    import fleetlib.opencode
-    import fleetlib.opencode_home
-    return fleetlib.opencode, fleetlib.opencode_home
+    return importlib.import_module("fleetlib.opencode"), importlib.import_module("fleetlib.opencode_home")
 
 
 def clock_now(clock_file) -> float:
