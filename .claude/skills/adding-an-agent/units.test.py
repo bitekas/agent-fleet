@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""units.test.py - the six target blocks of SKILL.md, run as written.
+"""units.test.py - the seven target blocks of SKILL.md, run as written.
 
-Offline: no systemctl, no sudo, no tmux server, no claude, no real unit, no write
-outside a temp directory. Prints one line per check and ALL CHECKS PASSED, or
-names every failure.
+Offline: no systemctl, no sudo, no tmux server, no claude, no opencode, no real
+unit, no write outside a temp directory. It READS /etc/systemd/system's
+claude-agent-*.service files once (check P), because the port block reads them.
+Prints one line per check and ALL CHECKS PASSED, or names every failure.
 
 THE SUBJECT IS THE TEXT OF SKILL.md. Each block is found by its fence info
 string (`bash auth-file`, `bash take-lease`, `bash first-run`, `bash
-status-line`, `bash agent-unit`, `bash watchdog-unit`), its FIRST
-line is filled with synthetic values exactly as the skill tells Claude to fill
-it, and the block runs under bash, as `ssh <target> bash -s` runs it. A copy of
-the commands kept here would stay green while the skill's own lines drifted;
-reading the skill is what makes this test about the skill. A first line that
-still holds a placeholder after the fill is a hand-filled value this test does
-not know: NO VERDICT, never a guess.
+status-line`, `bash opencode-port`, `bash agent-unit`, `bash watchdog-unit`),
+its FIRST line is filled with synthetic values exactly as the skill tells Claude
+to fill it, and the block runs under bash, as `ssh <target> bash -s` runs it. A
+copy of the commands kept here would stay green while the skill's own lines
+drifted; reading the skill is what makes this test about the skill. A first line
+that still holds a placeholder after the fill is a hand-filled value this test
+does not know: NO VERDICT, never a guess.
+
+THE TWO HARNESSES. The agent-unit, watchdog-unit and auth-file blocks keep ONE
+body for Claude Code and opencode and take the harness's values on their first
+line: `harness=`, `port=`, `model=`, `variant=`, `limits=`, `keyvar=`. Every
+check below that names no harness runs with the Claude Code defaults
+(`harness=claude-code`, the rest empty), which must render exactly what the
+blocks rendered before they knew of opencode: those checks are the proof that
+the opencode values change nothing for a Claude Code agent.
 
 WHAT EACH CHECK IS FOR
 
@@ -75,6 +84,46 @@ F. The status line (`status-line` block): the token agent's settings get
    usage_statusline.py as their statusLine, every other key kept, an older status
    line replaced, a missing file created, and a file that is not valid JSON left
    exactly as it was.
+O. The opencode agent unit (templates/opencode-agent.service.example through
+   the same `agent-unit` block, `harness=opencode`), in both forms, once with
+   `variant=high limits='total=2300'` and once with both empty. Everything A
+   checks that is not tmux holds (the block's two greps, the root command,
+   `systemd-analyze verify`, User=/WantedBy=, no form marker, the required
+   EnvironmentFile= naming claude-auth.env, PYTHONDONTWRITEBYTECODE), and: the
+   directives stand in the order the design lists them; Environment carries
+   FLEET_AGENT_HARNESS=opencode, FLEET_AGENT_AUTH=api-key and the four
+   FLEET_OPENCODE_* values exactly as filled, an empty one as `NAME=` with
+   nothing after it; ExecStart's argv is `agent-daemons.py opencode <agent>
+   --name <display name> --follow sched --follow <watch-job>` (the display name
+   holds a space, which is why it is single-quoted in the template); no
+   directive line holds a `%` (systemd reads it as a specifier, and `verify`
+   accepts a valid one, so only this check sees one planted); there is no tmux
+   line, no ExecStartPre and no ExecStartPost; and the restart policy is the
+   design's (Restart=always, RestartSec=5, RestartPreventExitStatus=2,
+   TimeoutStopSec=30).
+   O also runs the block with `limits='total=23|00'`: it must print NOT RENDERED
+   naming the value, exit 1 and write no unit. The value reaches a `sed`
+   replacement, where `|` ends the expression; the block's `case` guard is what
+   refuses it, and control C17 removes that guard. And with `harness=bogus` the
+   agent-unit block, and the watchdog-unit block, each print their own NOT
+   RENDERED naming the harness and render nothing.
+W. The opencode watchdog (`watchdog-unit`, `harness=opencode port=47800`), in
+   both forms: B's root command, unchanged; a rendered unit with no
+   TMUX_TMPDIR line and no tmux ReadWritePaths= line (the state directory's is
+   kept), its STALL_WATCHDOG_CONFIG the form's, and `verify` clean; and a staged
+   config, mode 600, whose `capture` is {"kind": "opencode"}, whose `opencode`
+   names the server's URL and the agent's password and session files, and
+   which has no `tmux` key.
+K. The credential file of an opencode agent (`auth-file` with `auth=api-key
+   keyvar=OPENAI_API_KEY`): sourcing it sets OPENAI_API_KEY to the handed-over
+   value, and pool_pick.py --read-auth-file names "auth": "api-key".
+P. The port (`opencode-port` block), against a fake `ss` and an agents user's
+   unit directory: it prints the lowest port from 47800 to 47899 that no
+   claude-agent-*.service names as FLEET_OPENCODE_PORT and nothing listens on.
+   The expected port is computed from the same three sources the block reads,
+   /etc/systemd/system's real files included, so the check holds on any host.
+   An `ss` that fails makes it print NO PORT and exit 1, never a port read from
+   half the sources.
 
 THE CONTROLS, AND WHY A GREEN ONE IS NO VERDICT. Each control runs the same
 block with ONE fault planted - in a copy of the fleet files, in the block's own
@@ -99,17 +148,39 @@ back:
   C14 the watchdog example's config variable renamed       -> NOT RENDERED, no root command
   C15 the system form's root command without the config    -> the root-command check
   C16 the take-lease block without its --share             -> the shared-lease check
+  C17 the agent-unit block without its `case "$limits"` guard -> O's refusal check
+      (the run then writes a unit, or its sed fails; either way no NOT RENDERED)
+  C18 the opencode template without its FLEET_OPENCODE_SPEND_LIMITS line -> O
+  C19 the agent-unit block picking the Claude template for any harness
+      (its harness `case` replaced by the one `src=` line it had)  -> O's bogus check
+  C20 the watchdog-unit block's deleting expression AFTER the substitution
+      -> W: NOT RENDERED, no root command (the plan's ordering trap)
+  C21 the opencode watchdog config keeping its tmux key     -> W's config check
+  C22 the auth-file block ignoring keyvar                   -> K: OPENAI_API_KEY unset
+  C23 the port block reading no listening port              -> P picks a port in use
+  C24 the port block reading no unit file                   -> P picks a port a unit names
+  C25 the port block without its `ss` failure guard          -> P picks a port blind
+  C26 one --follow dropped from the opencode template        -> O's ExecStart check
+  C27 a % specifier planted in the opencode ExecStart        -> O's % check (verify passes it)
+  C28 the watchdog-unit block without its harness catch-all  -> the watchdog's bogus check
+      (the `if` still refuses, but no longer names the harness)
+  C29 the watchdog-unit block keeping the tmux lines for opencode, its count and
+      its TMUX_TMPDIR refusal bent to accept them -> W's own tmux check, the one
+      line of defence left when the block's guard is what changed
 
 `systemd-analyze verify` checks that every Exec command exists. A host without
 /usr/bin/tmux cannot pass the real agent unit for that reason alone, so there
 (and only there) the verify reads a copy whose tmux path names a stub, the
 rendered unit itself is asserted to name /usr/bin/tmux, and the line printed
 says which form was verified. Every other line verify reads is the rendered one.
+The opencode unit's one Exec command is /usr/bin/python3, which check B's
+watchdog unit already needs, so it is verified as rendered, with no stub.
 
 Exit codes: 0 every check passed and every control went red; 1 a check failed;
 3 NO VERDICT (a control stayed green, a block is missing or ambiguous, a first
 line kept a placeholder, or systemd-analyze is not installed).
 """
+import glob
 import json
 import os
 import pwd
@@ -125,6 +196,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 FLEET = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 SKILL = os.path.join(HERE, "SKILL.md")
 AGENT_TEMPLATE = "templates/claude-agent.service.example"
+OC_TEMPLATE = "templates/opencode-agent.service.example"
 WD_DIR = ".claude/skills/stall-watchdog"
 WD_EXAMPLE = WD_DIR + "/installation/agent-stall-watchdog.service.example"
 WD_CONFIG = WD_DIR + "/config.example.json"
@@ -176,7 +248,7 @@ def fill(body, values):
 def fleet_copy(tmp, name, mutate=None):
     """A fleet tree holding the three files the blocks read, one of them mutated."""
     root = os.path.join(tmp, name)
-    for rel in (AGENT_TEMPLATE, WD_EXAMPLE, WD_CONFIG):
+    for rel in (AGENT_TEMPLATE, OC_TEMPLATE, WD_EXAMPLE, WD_CONFIG):
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
         shutil.copyfile(os.path.join(FLEET, rel), os.path.join(root, rel))
     if mutate:
@@ -205,8 +277,15 @@ def world(tmp, name, root_name="agents"):
 
 
 def run_block(info, fleet, tmp, name, auth="token", root_name="agents", edit=None, seed=None,
-              account="", files=None, form="user", env_extra=None):
+              account="", files=None, form="user", env_extra=None, harness="claude-code", port="",
+              model="", variant="", limits="", keyvar="", prepare=None):
+    """Run one block as written, its first line filled. The harness values
+    default to a Claude Code agent's (harness claude-code, the rest empty), so a
+    caller that names none runs the block exactly as it ran before them.
+    `prepare(base, home, agents)` adds to the world before the run."""
     base, home, agents = world(tmp, name, root_name)
+    if prepare:
+        prepare(base, home, agents)
     if seed is not None:
         with open(os.path.join(agents, AGENT, ".claude", ".claude.json"), "w") as f:
             f.write(seed)
@@ -214,15 +293,17 @@ def run_block(info, fleet, tmp, name, auth="token", root_name="agents", edit=Non
         with open(os.path.join(agents, AGENT, rel), "w") as f:
             f.write(text)
     body = block(info)
-    if edit:
-        old, new = edit
+    # `edit` is one (old, new) pair, or a list of them for a fault planted in two places.
+    for old, new in ([edit] if isinstance(edit, tuple) else edit or []):
         if old not in body:
             raise NoVerdict(f"control {name}: {old!r} is not in the {info} block, so the fault cannot be planted")
         body = body.replace(old, new, 1)
     body = fill(body, {"agent-name": AGENT, "Agent-Name": DISPLAY, "agents-root": agents,
                        "fleet": fleet, "project-dir": PROJECT, "watch-job": JOB,
                        "watch-config-env": VAR, "auth-mode": auth, "account": account, "unit-form": form,
-                       "home": os.path.join(agents, AGENT)})
+                       "home": os.path.join(agents, AGENT), "harness": harness, "port": port,
+                       "model": model, "variant": variant, "spend-limits": limits,
+                       "key-variable": keyvar})
     env = {"PATH": os.path.join(base, "bin") + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
            "HOME": home, "LANG": "C.UTF-8", "FAKE_TMUX_LOG": os.path.join(base, "tmux.log")}
     env.update(env_extra or {})
@@ -248,14 +329,19 @@ def boot_message(text):
 
 # ------------------------------------------------------------------ A. agent unit
 
-def agent_findings(p, base, home, agents, form="user"):
-    """Every way the agent-unit block's result is wrong, as named strings."""
+def agent_unit_path(home, agents, form):
+    """Where the agent-unit block writes the unit in `form`."""
+    if form == "user":
+        return os.path.join(home, ".config/systemd/user", f"claude-agent-{AGENT}.service")
+    return os.path.join(agents, AGENT, "config", f"claude-agent-{AGENT}.service")
+
+
+def agent_findings(p, base, home, agents, form="user", harness="claude-code", oc=None):
+    """Every way the agent-unit block's result is wrong, as named strings. `oc`
+    is the opencode run's filled values (port, model, variant, limits)."""
     out = []
     lines = p.stdout.splitlines()
-    if form == "user":
-        unit = os.path.join(home, ".config/systemd/user", f"claude-agent-{AGENT}.service")
-    else:
-        unit = os.path.join(agents, AGENT, "config", f"claude-agent-{AGENT}.service")
+    unit = agent_unit_path(home, agents, form)
     sudo = [ln for ln in lines if ln.startswith("sudo ")]
     want = [] if form == "user" else [
         f'sudo sh -c "install -m 644 {unit} /etc/systemd/system/claude-agent-{AGENT}.service && '
@@ -277,11 +363,14 @@ def agent_findings(p, base, home, agents, form="user"):
         return out + [f"no rendered unit at {unit}"]
     text = open(unit, encoding="utf-8").read()
     subject = unit
-    if "ExecStart=/usr/bin/tmux " not in text or "ExecStop=/usr/bin/tmux " not in text:
+    claude = harness == "claude-code"
+    if claude and ("ExecStart=/usr/bin/tmux " not in text or "ExecStop=/usr/bin/tmux " not in text):
         out.append("the rendered unit does not start and stop the session with /usr/bin/tmux")
     # UNITS_TEST_TMUX names the binary whose absence takes the stub path, so the
-    # path a CI runner takes can be run on a host that has tmux.
-    if not os.access(os.environ.get("UNITS_TEST_TMUX", "/usr/bin/tmux"), os.X_OK):
+    # path a CI runner takes can be run on a host that has tmux. The opencode
+    # unit's one Exec binary is /usr/bin/python3, which check B's watchdog unit
+    # already needs with no stub, so it takes none either.
+    if claude and not os.access(os.environ.get("UNITS_TEST_TMUX", "/usr/bin/tmux"), os.X_OK):
         stub = os.path.join(base, "stub-tmux")
         with open(stub, "w") as f:
             f.write("#!/bin/sh\nexit 0\n")
@@ -294,11 +383,11 @@ def agent_findings(p, base, home, agents, form="user"):
     if rc != 0:
         out.append(f"systemd-analyze verify exited {rc} ({form} scope): {noise[:4]}")
     want = f"%t/claude-tmux-{AGENT}"
-    if f"\nEnvironment=TMUX_TMPDIR={want}\n" not in text:
+    if claude and f"\nEnvironment=TMUX_TMPDIR={want}\n" not in text:
         out.append(f"TMUX_TMPDIR is not {want}")
-    if f"\nRuntimeDirectory=claude-tmux-{AGENT}\n" not in text:
+    if claude and f"\nRuntimeDirectory=claude-tmux-{AGENT}\n" not in text:
         out.append(f"RuntimeDirectory is not claude-tmux-{AGENT}")
-    if f"bash -c 'T={want};" not in text:
+    if claude and f"bash -c 'T={want};" not in text:
         out.append(f"the boot handshake's T= is not {want}")
     wanted = re.findall(r"^WantedBy=(.*)$", text, re.M)
     users = re.findall(r"^User=(.*)$", text, re.M)
@@ -308,7 +397,7 @@ def agent_findings(p, base, home, agents, form="user"):
         out.append(f"WantedBy={wanted}, User={users}: not the system form (multi-user.target, User={ME})")
     if re.search(r"^#(user|system): ", text, re.M):
         out.append("a #user: or #system: form marker is left in the rendered unit")
-    if not re.search(r"^Environment=FLEET_AGENT_AUTH=token$", text, re.M):
+    if claude and not re.search(r"^Environment=FLEET_AGENT_AUTH=token$", text, re.M):
         out.append("no Environment=FLEET_AGENT_AUTH=token line: the sign-in mode is not recorded")
     if not re.search(r"^Environment=PYTHONDONTWRITEBYTECODE=1$", text, re.M):
         out.append("no Environment=PYTHONDONTWRITEBYTECODE=1 line: the session's Python may write "
@@ -316,6 +405,8 @@ def agent_findings(p, base, home, agents, form="user"):
     cred = os.path.join(agents, AGENT, "secrets", "personal", "claude-auth.env")
     if not re.search("^EnvironmentFile=" + re.escape(cred) + "$", text, re.M):
         out.append(f"no required EnvironmentFile={cred} line")
+    if not claude:
+        return out + opencode_findings(text, agents, form, oc)
     msg = boot_message(text)
     if msg is None:
         out.append("no boot message (send-keys -t $S \"...\") in ExecStartPost")
@@ -328,10 +419,149 @@ def agent_findings(p, base, home, agents, form="user"):
     return out
 
 
+# ------------------------------------------------------- O. the opencode agent unit
+
+# The opencode unit's directives in design 3.6's order: a section header as
+# itself, an Environment= line as `Environment=<NAME>`, any other line as its key.
+# User= is the system form's only.
+OC_ORDER = ["[Unit]", "Description", "After", "Wants",
+            "[Service]", "Type", "User", "WorkingDirectory",
+            "Environment=CLAUDE_CONFIG_DIR", "Environment=FLEET_AGENT_HARNESS", "Environment=FLEET_AGENT_AUTH",
+            "Environment=FLEET_OPENCODE_PORT", "Environment=FLEET_OPENCODE_MODEL",
+            "Environment=FLEET_OPENCODE_VARIANT", "Environment=FLEET_OPENCODE_SPEND_LIMITS", "EnvironmentFile",
+            "Environment=SCHED_CONFIG", f"Environment={VAR}", "Environment=PYTHONDONTWRITEBYTECODE",
+            "Environment=PYTHONUNBUFFERED",
+            "ExecStart", "Restart", "RestartSec", "RestartPreventExitStatus", "TimeoutStopSec",
+            "[Install]", "WantedBy"]
+OC_PORT, OC_MODEL = "47800", "openai/example-model"
+
+
+def opencode_findings(text, agents, form, oc):
+    """What an opencode unit must carry beyond what every agent unit carries.
+    `oc` holds the values the run filled: fleet, port, model, variant, limits."""
+    out = []
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    keys = []
+    for ln in lines:
+        key, _, value = ln.partition("=")
+        keys.append(ln if ln.startswith("[") else
+                    "Environment=" + value.split("=", 1)[0] if key == "Environment" else key)
+    order = [k for k in OC_ORDER if form == "system" or k != "User"]
+    if keys != order:
+        out.append(f"the directives are not design 3.6's, in its order: {keys} (want {order})")
+    home = os.path.join(agents, AGENT)
+    for name, value in (("FLEET_AGENT_HARNESS", "opencode"), ("FLEET_AGENT_AUTH", "api-key"),
+                        ("FLEET_OPENCODE_PORT", oc["port"]), ("FLEET_OPENCODE_MODEL", oc["model"]),
+                        ("FLEET_OPENCODE_VARIANT", oc["variant"]),
+                        ("FLEET_OPENCODE_SPEND_LIMITS", oc["limits"]),
+                        ("CLAUDE_CONFIG_DIR", f"{home}/.claude"),
+                        ("SCHED_CONFIG", f"{home}/config/scheduler.json"),
+                        (VAR, f"{home}/config/{JOB}.json"), ("PYTHONUNBUFFERED", "1")):
+        n = len(re.findall("^" + re.escape(f"Environment={name}={value}") + "$", text, re.M))
+        if n != 1:
+            out.append(f"no single Environment={name}={value} line (found {n})")
+    for line in (f"Description={DISPLAY} - a long-running opencode agent (own home, own server)",
+                 f"WorkingDirectory={home}/{PROJECT}", "Type=simple", "Restart=always", "RestartSec=5",
+                 "RestartPreventExitStatus=2", "TimeoutStopSec=30"):
+        if not re.search("^" + re.escape(line) + "$", text, re.M):
+            out.append(f"no {line} line")
+    execs = re.findall(r"^ExecStart=(.*)$", text, re.M)
+    want = ["/usr/bin/python3", f"{oc['fleet']}/systemd/agent-daemons.py", "opencode", AGENT,
+            "--name", DISPLAY, "--follow", "sched", "--follow", JOB]
+    try:
+        argv = shlex.split(execs[0]) if len(execs) == 1 else None
+    except ValueError:
+        argv = None
+    if argv != want:
+        out.append(f"ExecStart is not agent-daemons.py opencode {AGENT} --name '{DISPLAY}' --follow sched "
+                   f"--follow {JOB}: {execs}")
+    pct = [ln for ln in lines if "%" in ln]
+    if pct:
+        out.append(f"a directive line holds a percent sign, which systemd reads as a specifier: {pct[:2]}")
+    for key in ("TMUX_TMPDIR", "RuntimeDirectory", "ExecStartPre", "ExecStartPost", "ExecStop"):
+        if re.search(rf"^(Environment=)?{key}=", text, re.M):
+            out.append(f"the opencode unit has a {key} line: it runs no tmux and no boot handshake")
+    return out
+
+
+def refusal_findings(p, needle, written):
+    """A block run that must refuse: exit 1, one `NOT RENDERED: <needle>` line,
+    no root command, and none of the paths `written` created."""
+    out = []
+    if p.returncode != 1:
+        out.append(f"the block exited {p.returncode}, not 1")
+    if not any(ln.startswith("NOT RENDERED: " + needle) for ln in p.stdout.splitlines()):
+        out.append(f"the block did not print NOT RENDERED: {needle} ...: "
+                   f"{(p.stdout + p.stderr).strip()[-300:]!r}")
+    if any(ln.startswith("sudo ") for ln in p.stdout.splitlines()):
+        out.append("the block printed a root command")
+    out += [f"a file was written at {path}" for path in written if os.path.exists(path)]
+    return out
+
+
+# ------------------------------------------------------------------- P. the port
+
+# A stand-in for `ss -ltnH`: two listeners in the block's range, one on IPv6, as
+# iproute2 prints them; with SS_FAIL set it fails the way a missing ss does.
+FAKE_SS = ("#!/bin/sh\n[ -n \"$SS_FAIL\" ] && exit 1\n"
+           "printf 'LISTEN 0 4096 127.0.0.1:47801 0.0.0.0:*\\n'\n"
+           "printf 'LISTEN 0 4096 [::1]:47802 [::]:*\\n'\n")
+SS_PORTS = {47801, 47802}
+USER_UNIT_PORT = 47800
+
+
+def port_world(base, home, agents):
+    """The fake ss on the block's PATH, and a user unit of another agent's that
+    names USER_UNIT_PORT."""
+    with open(os.path.join(base, "bin", "ss"), "w") as f:
+        f.write(FAKE_SS)
+    os.chmod(os.path.join(base, "bin", "ss"), 0o755)
+    d = os.path.join(home, ".config", "systemd", "user")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "claude-agent-grace.service"), "w") as f:
+        f.write(f"[Service]\nEnvironment=FLEET_AGENT_HARNESS=opencode\n"
+                f"Environment=FLEET_OPENCODE_PORT={USER_UNIT_PORT}\n")
+
+
+def expected_port():
+    """The lowest port the block may print: none a unit names - the host's real
+    system units included, read the way the block reads them - and none the fake
+    ss shows."""
+    taken = set(SS_PORTS) | {USER_UNIT_PORT}
+    for path in glob.glob("/etc/systemd/system/claude-agent-*.service"):
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        taken |= {int(v) for v in re.findall(r"^Environment=FLEET_OPENCODE_PORT=([0-9]+)$", text, re.M)}
+    return next((p for p in range(47800, 47900) if p not in taken), None)
+
+
+def port_findings(p, want):
+    out = []
+    lines = [ln for ln in p.stdout.splitlines() if ln.strip()]
+    if p.returncode != 0 or lines != [f"port {want}"]:
+        out.append(f"the port block printed {lines} (exit {p.returncode}), not 'port {want}': "
+                   f"{p.stderr.strip()[-200:]}")
+    return out
+
+
+def port_fail_findings(p):
+    lines = [ln for ln in p.stdout.splitlines() if ln.strip()]
+    if (p.returncode != 1 or not any(ln.startswith("NO PORT: ss -ltnH failed") for ln in lines)
+            or any(ln.startswith("port ") for ln in lines)):
+        return [f"with ss failing the port block printed {lines} (exit {p.returncode}), not NO PORT naming ss"]
+    return []
+
+
+OC_KEY = "sk-FAKE-openai-stand-in-not-a-key"
+
+
 # --------------------------------------------------------------- B. watchdog unit
 
-def watchdog_findings(p, base, agents, form="user"):
+def watchdog_findings(p, base, agents, form="user", harness="claude-code", port=""):
     out = []
+    claude = harness == "claude-code"
     name = f"claude-agent-{AGENT}-stall-watchdog.service"
     rendered = os.path.join(agents, AGENT, "config", name)
     cfg = os.path.join(agents, AGENT, "config", "stall-watchdog.json")
@@ -368,18 +598,40 @@ def watchdog_findings(p, base, agents, form="user"):
     left = PLACEHOLDER.findall(text)
     if left:
         out.append(f"placeholder left in the rendered watchdog unit: {left[:3]}")
-    for line in (f"Environment=TMUX_TMPDIR={tmux_dir}", f"ReadWritePaths={tmux_dir}",
-                 f"ReadWritePaths={state}", f"Environment=STALL_WATCHDOG_CONFIG={named}"):
+    lines = ((f"Environment=TMUX_TMPDIR={tmux_dir}", f"ReadWritePaths={tmux_dir}") if claude else ()) + (
+        f"ReadWritePaths={state}", f"Environment=STALL_WATCHDOG_CONFIG={named}")
+    for line in lines:
         if not re.search("^" + re.escape(line) + "$", text, re.M):
             out.append(f"the rendered watchdog unit has no line {line}")
+    if not claude:
+        # An opencode agent has no tmux directory: no line may name one, and the
+        # state directory is the one path the watchdog writes.
+        tmux = re.findall(r"^Environment=TMUX_TMPDIR=.*$", text, re.M)
+        others = [ln for ln in re.findall(r"^ReadWritePaths=.*$", text, re.M) if ln != f"ReadWritePaths={state}"]
+        if tmux or others:
+            out.append(f"the opencode watchdog unit still names a tmux directory: {tmux + others}")
     rc, noise = verify(rendered, base, user=False)
     if rc != 0:
         out.append(f"systemd-analyze verify exited {rc}: {noise[:4]}")
     try:
         c = json.load(open(cfg, encoding="utf-8"))
-        got = (c["tmux"]["tmpdir"], c["tmux"]["target"], c["state"]["dir"])
-        if got != (tmux_dir, f"claude-{AGENT}:0", state):
-            out.append(f"the config names {got}, not {(tmux_dir, f'claude-{AGENT}:0', state)}")
+        if claude:
+            got = (c["tmux"]["tmpdir"], c["tmux"]["target"], c["state"]["dir"])
+            if got != (tmux_dir, f"claude-{AGENT}:0", state):
+                out.append(f"the config names {got}, not {(tmux_dir, f'claude-{AGENT}:0', state)}")
+        else:
+            home = os.path.join(agents, AGENT)
+            want = {"url": f"http://127.0.0.1:{port}",
+                    "password_file": f"{home}/secrets/personal/opencode-password",
+                    "session_file": f"{home}/state/opencode/session-id"}
+            if c.get("capture") != {"kind": "opencode"}:
+                out.append(f"the config's capture is {c.get('capture')}, not {{'kind': 'opencode'}}")
+            if c.get("opencode") != want:
+                out.append(f"the config's opencode object is {c.get('opencode')}, not {want}")
+            if "tmux" in c:
+                out.append("the opencode config keeps a tmux key")
+            if c["state"]["dir"] != state:
+                out.append(f"the config's state.dir is {c['state']['dir']}, not {state}")
         if stat.S_IMODE(os.stat(cfg).st_mode) != 0o600:
             out.append(f"the config is mode {oct(stat.S_IMODE(os.stat(cfg).st_mode))}, not 0o600")
     except (OSError, ValueError, KeyError) as e:
@@ -422,10 +674,11 @@ STATUSLINE = os.path.join(FLEET, ".claude", "skills", "agent-health", "usage_sta
 VALUE = "sk-ant-oat01-stand-in-not-a-token"
 
 
-def auth_file_findings(p, agents, auth, account, value):
+def auth_file_findings(p, agents, auth, account, value, var=None):
     """The auth-file block's result, read the way /agent-health and /agent-revive
     read it: pool_pick.py --read-auth-file for the header, and the shell's own
-    `set -a; .` (what the first run does) for the variable."""
+    `set -a; .` (what the first run does) for the variable. `var` is the
+    variable the key must be in, when it is not the auth mode's own."""
     out = []
     personal = os.path.join(agents, AGENT, "secrets", "personal")
     dst, src = os.path.join(personal, "claude-auth.env"), os.path.join(personal, "claude-credential")
@@ -453,7 +706,7 @@ def auth_file_findings(p, agents, auth, account, value):
     want = {"file": dst, "auth": auth, "account": account or None}
     if r.returncode != 0 or head != want:
         out.append(f"{auth}: pool_pick.py --read-auth-file reads {head} (exit {r.returncode}), not {want}")
-    var = "CLAUDE_CODE_OAUTH_TOKEN" if auth == "token" else "ANTHROPIC_API_KEY"
+    var = var or ("CLAUDE_CODE_OAUTH_TOKEN" if auth == "token" else "ANTHROPIC_API_KEY")
     s = subprocess.run(["bash", "-c", f'set -a; . "$1"; set +a; printf %s "${{{var}}}"', "x", dst],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     if s.stdout != value:
@@ -636,8 +889,86 @@ def main():
         check("statusLine set" not in p.stdout and left == "{not json",
               "F a settings file that is not valid JSON stops the block with nothing written")
 
+        print("O. the opencode agent unit, from the same agent-unit block, in both forms")
+        for form in ("system", "user"):
+            for variant, limits in (("high", "total=2300"), ("", "")):
+                oc = dict(fleet=FLEET, port=OC_PORT, model=OC_MODEL, variant=variant, limits=limits)
+                p, base, home, agents = run_block("agent-unit", FLEET, tmp, f"oc-{form}-{variant or 'none'}",
+                                                  form=form, auth="api-key", harness="opencode", port=OC_PORT,
+                                                  model=OC_MODEL, variant=variant, limits=limits)
+                found = agent_findings(p, base, home, agents, form, "opencode", oc)
+                for f in found:
+                    check(False, f"O {form} variant={variant!r} limits={limits!r}: " + f)
+                check(not found, f"O {form} form, variant={variant!r} limits={limits!r}: the design's directives "
+                                 "in its order, verified, the five values as filled, agent-daemons.py opencode with "
+                                 "two --follow, no %, no tmux")
+        p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-limits-pipe", auth="api-key",
+                                          harness="opencode", port=OC_PORT, model=OC_MODEL, limits="total=23|00")
+        found = refusal_findings(p, "limits=total=23|00 ", [agent_unit_path(home, agents, "user")])
+        for f in found:
+            check(False, "O limits='total=23|00': " + f)
+        check(not found, "O limits='total=23|00' is refused before the sed: NOT RENDERED, exit 1, no unit")
+        p, base, home, agents = run_block("agent-unit", FLEET, tmp, "bogus-unit", harness="bogus")
+        found = refusal_findings(p, "harness=bogus ", [agent_unit_path(home, agents, "user")])
+        for f in found:
+            check(False, "O agent-unit harness=bogus: " + f)
+        check(not found, "O agent-unit with harness=bogus: NOT RENDERED naming the harness, exit 1, no unit")
+        p, base, home, agents = run_block("watchdog-unit", FLEET, tmp, "bogus-watchdog", harness="bogus")
+        cfgdir = os.path.join(agents, AGENT, "config")
+        found = refusal_findings(p, "harness=bogus ", [os.path.join(cfgdir, f"claude-agent-{AGENT}-stall-watchdog.service"),
+                                                       os.path.join(cfgdir, "stall-watchdog.json")])
+        for f in found:
+            check(False, "O watchdog-unit harness=bogus: " + f)
+        check(not found, "O watchdog-unit with harness=bogus: NOT RENDERED naming the harness, exit 1, "
+                         "no unit and no config")
+
+        print("W. the opencode watchdog, from the same watchdog-unit block, in both forms")
+        for form in ("system", "user"):
+            p, base, _, agents = run_block("watchdog-unit", FLEET, tmp, "oc-watchdog-" + form, form=form,
+                                           harness="opencode", port=OC_PORT)
+            found = watchdog_findings(p, base, agents, form, "opencode", OC_PORT)
+            for f in found:
+                check(False, f"W {form}: " + f)
+            check(not found, f"W {form}: one sudo line, a unit with no tmux line that verifies, a config with "
+                             "capture.kind opencode, the three opencode keys and no tmux key")
+
+        print("K. an opencode agent's credential file, from the auth-file block")
+        p, base, home, agents = run_block("auth-file", FLEET, tmp, "auth-openai", auth="api-key",
+                                          keyvar="OPENAI_API_KEY",
+                                          files={"secrets/personal/claude-credential": OC_KEY})
+        found = auth_file_findings(p, agents, "api-key", "", OC_KEY, var="OPENAI_API_KEY")
+        for f in found:
+            check(False, "K " + f)
+        check(not found, "K keyvar=OPENAI_API_KEY: the file sets OPENAI_API_KEY, pool_pick.py reads api-key")
+
+        print("P. the opencode port, from the opencode-port block")
+        want = expected_port()
+        if want is None:
+            raise NoVerdict("every port from 47800 to 47899 is named by a unit of this host or by the fake ss, "
+                            "so no answer of the block could be told from a wrong one")
+        p, base, home, agents = run_block("opencode-port", FLEET, tmp, "port", prepare=port_world)
+        found = port_findings(p, want)
+        for f in found:
+            check(False, "P " + f)
+        check(not found, f"P the lowest port no unit names and nothing listens on: {want}")
+        p, base, home, agents = run_block("opencode-port", FLEET, tmp, "port-ss-fails", prepare=port_world,
+                                          env_extra={"SS_FAIL": "1"})
+        found = port_fail_findings(p)
+        for f in found:
+            check(False, "P " + f)
+        check(not found, "P an ss that fails: NO PORT, exit 1, no port printed")
+
         print("C. controls - each must be seen red, or there is no verdict")
         boot = "You are <Agent-Name>, started by your service"
+        # The opencode run the O controls repeat, and its judge, against the fleet
+        # copy the fault is planted in.
+        oc_run = dict(auth="api-key", harness="opencode", port=OC_PORT, model=OC_MODEL, variant="high",
+                      limits="total=2300")
+
+        def oc_judge(p, base, home, agents, fleet):
+            return agent_findings(p, base, home, agents, "user", "opencode",
+                                  dict(fleet=fleet, port=OC_PORT, model=OC_MODEL, variant="high", limits="total=2300"))
+        port_want = want
         controls = [
             ("C1", "agent-unit", dict(mutate=(AGENT_TEMPLATE, "[Install]", "# <zz-planted>\n[Install]")),
              "placeholder left"),
@@ -676,6 +1007,57 @@ def main():
             ("C15", "watchdog-unit", dict(edit=('put="install -D -m 644 $staged $cfg && "', 'put=""'),
                                           run=dict(form="system")), "root command is not the config install"),
             ("C16", "take-lease", dict(edit=(' ${2:+"$2"} ', ' ')), "names ['grace'], not ['ada', 'grace']"),
+            # From here each control names its own judge: (p, base, home, agents, fleet) -> findings.
+            ("C17", "agent-unit", dict(edit=('case "$limits" in', 'case "" in'), run=dict(oc_run, limits="total=23|00"),
+                                       judge=lambda p, b, h, a, f: refusal_findings(p, "limits=", [agent_unit_path(h, a, "user")])),
+             "did not print NOT RENDERED"),
+            ("C18", "agent-unit", dict(mutate=(OC_TEMPLATE, "Environment=FLEET_OPENCODE_SPEND_LIMITS=<spend-limits>\n", ""),
+                                       run=oc_run, judge=oc_judge),
+             "no single Environment=FLEET_OPENCODE_SPEND_LIMITS="),
+            ("C19", "agent-unit", dict(edit=('*) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode"; exit 1 ;;',
+                                             '*) src="$fleet/templates/claude-agent.service.example" ;;'),
+                                       run=dict(harness="bogus"),
+                                       judge=lambda p, b, h, a, f: refusal_findings(p, "harness=bogus ", [agent_unit_path(h, a, "user")])),
+             "did not print NOT RENDERED"),
+            ("C20", "watchdog-unit", dict(edit=('sed ${cut:+-e "$cut"} -e "s|<tmux-dir>|$dir|g"',
+                                                'sed -e "s|<tmux-dir>|$dir|g" ${cut:+-e "$cut"}'),
+                                          run=dict(harness="opencode", port=OC_PORT, form="system"),
+                                          judge=lambda p, b, h, a, f: watchdog_findings(p, b, a, "system", "opencode", OC_PORT)),
+             "not ONE sudo line"),
+            ("C21", "watchdog-unit", dict(edit=('(c.pop("tmux"), c.update(', '(c.update('),
+                                          run=dict(harness="opencode", port=OC_PORT),
+                                          judge=lambda p, b, h, a, f: watchdog_findings(p, b, a, "user", "opencode", OC_PORT)),
+             "keeps a tmux key"),
+            ("C22", "auth-file", dict(edit=("var=${keyvar:-ANTHROPIC_API_KEY}", "var=ANTHROPIC_API_KEY"),
+                                      run=dict(auth="api-key", keyvar="OPENAI_API_KEY",
+                                               files={"secrets/personal/claude-credential": OC_KEY}),
+                                      judge=lambda p, b, h, a, f: auth_file_findings(p, a, "api-key", "", OC_KEY,
+                                                                                     var="OPENAI_API_KEY")),
+             "does not set OPENAI_API_KEY"),
+            ("C23", "opencode-port", dict(edit=('"$listening" | awk', '"" | awk'), run=dict(prepare=port_world),
+                                          judge=lambda p, b, h, a, f: port_findings(p, port_want)), "not 'port"),
+            ("C24", "opencode-port", dict(edit=('"$units" | sed', '"" | sed'), run=dict(prepare=port_world),
+                                          judge=lambda p, b, h, a, f: port_findings(p, port_want)), "not 'port"),
+            ("C25", "opencode-port", dict(edit=("listening=$(ss -ltnH) ||", "listening=$(ss -ltnH); false &&"),
+                                          run=dict(prepare=port_world, env_extra={"SS_FAIL": "1"}),
+                                          judge=lambda p, b, h, a, f: port_fail_findings(p)), "not NO PORT"),
+            ("C26", "agent-unit", dict(mutate=(OC_TEMPLATE, " --follow sched", ""), run=oc_run, judge=oc_judge),
+             "ExecStart is not"),
+            ("C27", "agent-unit", dict(mutate=(OC_TEMPLATE, "--follow sched", "--follow %n-sched"), run=oc_run,
+                                       judge=oc_judge), "percent sign"),
+            ("C28", "watchdog-unit", dict(edit=('*) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode; no root command"; exit 1 ;;',
+                                                '*) ;;'),
+                                          run=dict(harness="bogus"),
+                                          judge=lambda p, b, h, a, f: refusal_findings(p, "harness=bogus ", [])),
+             "did not print NOT RENDERED"),
+            # C20 reds through the block's own count; this one bypasses that count
+            # and the TMUX_TMPDIR refusal, so the block renders the tmux lines and
+            # prints its root command, and only this test's own tmux check is left.
+            ("C29", "watchdog-unit", dict(edit=[('opencode) cut="/<tmux-dir>/d" want=1', 'opencode) cut= want=3'),
+                                                ("! command grep -q '^Environment=TMUX_TMPDIR=' \"$out\"", 'true')],
+                                          run=dict(harness="opencode", port=OC_PORT),
+                                          judge=lambda p, b, h, a, f: watchdog_findings(p, b, a, "user", "opencode", OC_PORT)),
+             "still names a tmux directory"),
         ]
         for cid, info, how, needle in controls:
             if info == "watchdog-unit" and needle == "not ONE sudo line":
@@ -684,7 +1066,7 @@ def main():
         for cid, info, how, needle in controls:
             # The credential and status-line blocks read the real tree's
             # agent-health scripts; the unit blocks read a copy a fault is planted in.
-            fleet = (FLEET if info in ("auth-file", "status-line", "take-lease")
+            fleet = (FLEET if info in ("auth-file", "status-line", "take-lease", "opencode-port")
                      else fleet_copy(tmp, "fleet-" + cid, how.get("mutate")))
             run = dict(how.get("run", {}))
             if info == "take-lease":
@@ -693,7 +1075,9 @@ def main():
             p, base, home, agents = run_block(info, fleet, tmp, cid, root_name=how.get("root_name", "agents"),
                                               edit=how.get("edit"), **run)
             form = how.get("expect", how.get("run", {}).get("form", "user"))
-            found = (agent_findings(p, base, home, agents, form) if info == "agent-unit"
+            judge = how.get("judge")
+            found = (judge(p, base, home, agents, fleet) if judge
+                     else agent_findings(p, base, home, agents, form) if info == "agent-unit"
                      else watchdog_findings(p, base, agents, form) if info == "watchdog-unit"
                      else auth_file_findings(p, agents, "token", "ada-account", VALUE) if info == "auth-file"
                      else status_line_findings(p, agents, {"skipDangerousModePermissionPrompt": True}, FLEET)
