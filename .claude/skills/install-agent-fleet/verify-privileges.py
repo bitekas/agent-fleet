@@ -38,6 +38,10 @@ only its owner and access. Checks:
          the user can change the tmux the watchdog runs,
          or a directory searched before it on the
          watchdog's PATH                                  FAIL
+         the session unit's Environment= sets
+         FLEET_AGENT_HARNESS=opencode, so its watchdog
+         starts no program by name: in place of the
+         row above                                        n/a
 
 UNDER LAUNCHD (macOS; fleetlib.services' backend) the same split holds with
 launchd's words: each agent's session (<prefix>.session.<agent>) and watchdog
@@ -169,6 +173,34 @@ LOAD-BEARING PROPERTIES - each one is here because removing it opens a hole:
     macOS CI runners (CONTRIBUTING.md section 9) - FAILs, and so does its
     interpreter there.
 
+  * AN OPENCODE AGENT'S WATCHDOG RUNS NO TMUX, AND ONLY THE SESSION UNIT SAYS
+    WHICH AGENT THAT IS. The opencode capture backend talks to the agent's own
+    server over HTTP and starts no program, so the check above has no subject
+    there. Its place takes one line, `<agent>: runs on opencode; its watchdog
+    starts no program by name`, n/a and never ok: nothing was measured. The
+    harness is the session unit's FLEET_AGENT_HARNESS, by the fleet's one rule
+    for it (fleetlib.services.harness_of(); claude-code when absent), applied to
+    the Environment= of the `systemctl show` answer the unit-file check already
+    has, so turning the tmux check off takes an edit to the unit's file or a
+    drop-in, which that check FAILs. It is never read from an EnvironmentFile:
+    the session's is the agent's credential file, in the agent's own home
+    (templates/claude-agent.service.example), which the agents user can change,
+    so a harness read there would let the watched agent switch its own
+    watchdog's check off. Nor is it read from the watchdog's config, whose
+    content is never read: the n/a trusts the administrator to have rendered
+    that config for the harness the unit names. A session unit that cannot be
+    read counts as claude-code, so the check runs as before. A value that rule
+    refuses (anything but services.HARNESSES, an empty one included) is NO
+    VERDICT with the rule's own words, because what that watchdog runs cannot be
+    known, and taking it for either harness would print a line nothing measured;
+    so is a harness the rule accepts that this check has no line for. An
+    EnvironmentFile on an opencode agent's watchdog stays NO VERDICT: its
+    settings override Environment= (systemd.exec(5)), STALL_WATCHDOG_CONFIG
+    included, and are not read. WATCHDOG_COMMANDS stays ("tmux",): it is what
+    watchdog.py can start, and the n/a is per agent. verify-privileges.test.py
+    section 9's control is a Claude agent in the same fake world: it must reach
+    its tmux line, or the opencode agent's missing one proves nothing.
+
   * THE POLKIT QUESTION CARRIES NO UNIT. systemd authorizes a non-root
     `systemctl stop` through polkit's org.freedesktop.systemd1.manage-units, and
     an unprivileged caller may not pass --detail to pkcheck (polkit answers
@@ -182,9 +214,11 @@ LOAD-BEARING PROPERTIES - each one is here because removing it opens a hole:
     ok, and pkcheck absent with polkit present is NO VERDICT.
 
   * NOTHING UNMEASURED IS GREEN. A systemctl that does not answer, a pkcheck
-    error, a watchdog unit naming no STALL_WATCHDOG_CONFIG: each is a NO
-    VERDICT line, and the run exits 3 unless a FAIL outranks it. A protected
-    verdict needs positive evidence that every subject was reached.
+    error, a watchdog unit naming no STALL_WATCHDOG_CONFIG, a unit whose
+    Environment= is not shell words (read strictly, never by the whitespace
+    guess fleetlib.services.environment_of falls back to): each is a NO VERDICT
+    line, and the run exits 3 unless a FAIL outranks it. A protected verdict
+    needs positive evidence that every subject was reached.
 
   * A ROOT RUN IS REFUSED. Root may write every path and run sudo, so its
     findings say nothing about the agents user.
@@ -233,14 +267,13 @@ import os
 import plistlib
 import pwd
 import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parents[3] / "lib"))
-from fleetlib import services  # noqa: E402
+from fleetlib import Refused, services  # noqa: E402
 from fleetlib.paths import changeable, host_config_path, tree_changeable  # noqa: E402
 
 SUDO_GROUPS = ("sudo", "admin", "wheel")
@@ -480,8 +513,17 @@ def checkout_check(user, guard, identities=None):
         say("ok", f"{user} cannot change {identities}, the identities fleet upgrade trusts")
 
 
+def environment(got):
+    """A unit's Environment= by the fleet's one parse of it (services.environment_of),
+    strictly: ValueError for text that is not shell words, where a whitespace guess
+    would be checked as if it were the unit's environment (NOTHING UNMEASURED)."""
+    return services.environment_of(got.get("Environment", ""), strict=True)
+
+
 def agent_checks(agent, user, guard):
     session, watchdog = f"claude-agent-{agent}.service", f"claude-agent-{agent}-stall-watchdog.service"
+    # Until the session unit names one: the module docstring, AN OPENCODE AGENT'S WATCHDOG...
+    harness, refused = services.HARNESSES[0], None
     for unit in (session, watchdog):
         got, why = show(unit, "LoadState", "FragmentPath", "DropInPaths", "User", "Environment",
                         "EnvironmentFiles", "ExecStart")
@@ -506,8 +548,19 @@ def agent_checks(agent, user, guard):
             say(guard, f"{agent}: {user} {why} ({unit})") if why else \
                 say("ok", f"{agent}: {user} cannot change {p} ({unit})")
         if unit != watchdog:
+            try:
+                harness = services.harness_of(environment(got), unit)
+            except Refused as e:
+                harness, refused = None, str(e)
+            except ValueError as e:
+                harness, refused = None, f"{unit}'s Environment= does not parse ({e})"
             continue
-        env = dict(w.split("=", 1) for w in shlex.split(got.get("Environment", "")) if "=" in w)
+        try:
+            env = environment(got)
+        except ValueError as e:
+            say("NO VERDICT", f"{agent}: {unit}'s Environment= does not parse ({e}), so its config and what it "
+                              "runs cannot be checked")
+            continue
         cfg = env.get("STALL_WATCHDOG_CONFIG")
         if not cfg:
             say("NO VERDICT", f"{agent}: {unit} names no STALL_WATCHDOG_CONFIG, so there is no config to check")
@@ -517,8 +570,20 @@ def agent_checks(agent, user, guard):
                 say("ok", f"{agent}: {user} cannot change the watchdog's config {cfg}")
         prog, interp = program(got.get("ExecStart", ""))
         exec_checks(agent, user, guard, f"{unit}'s ExecStart", prog, interp)
-        if got.get("EnvironmentFiles", "").strip():
-            say("NO VERDICT", f"{agent}: {unit} names an EnvironmentFile ({got['EnvironmentFiles'].strip()}), "
+        files = got.get("EnvironmentFiles", "").strip()
+        if harness == "opencode":
+            say("n/a", f"{agent}: runs on opencode; its watchdog starts no program by name")
+            if files:
+                say("NO VERDICT", f"{agent}: {unit} names an EnvironmentFile ({files}), whose settings override "
+                                  "its Environment= and are not read, so the config and environment the watchdog "
+                                  "runs with cannot be checked")
+            continue
+        if harness != services.HARNESSES[0]:
+            what = refused or f"{session} runs the harness {harness!r}, which this check does not know"
+            say("NO VERDICT", f"{agent}: {what}, so what its watchdog runs cannot be known")
+            continue
+        if files:
+            say("NO VERDICT", f"{agent}: {unit} names an EnvironmentFile ({files}), "
                               "whose PATH would win and is not read, so the tmux it runs cannot be checked")
             continue
         path, source = (env["PATH"], "the unit's Environment=") if "PATH" in env else manager_path()
