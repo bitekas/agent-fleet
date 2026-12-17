@@ -1761,22 +1761,33 @@ def clock_now(clock_file) -> float:
     return time.time()
 
 
+def model_variant(ref):
+    """A Model.Ref's variant, or None for none. Absent, null and "default" all
+    mean no variant: "default" is how opencode reads back a session made with no
+    variant (R8). The one test of it: steps 6a and 7 and every reading printed
+    (model_text) go through here."""
+    v = ref.get("variant") if isinstance(ref, dict) else None
+    return None if v in (None, "default") else v
+
+
 def model_text(ref, variant=True) -> str:
-    """A Model.Ref as `<provider>/<id>[#<variant>]`; `none` for no reading."""
+    """A Model.Ref as `<provider>/<id>`, with `#<variant>` for a real variant
+    only (`variant` False for the default model, which carries none); `none`
+    for no reading."""
     if not isinstance(ref, dict) or not ref.get("providerID") or not ref.get("id"):
         return "none"
-    v = ref.get("variant") if variant else None
+    v = model_variant(ref) if variant else None
     return f"{ref['providerID']}/{ref['id']}" + (f"#{v}" if v else "")
 
 
 def model_matches(ref, pin, variant=True) -> bool:
-    """Step 6a's comparison: the pinned provider and id, and the pinned variant when
-    one is pinned (`variant` False for the default model, which carries none). With
-    no variant pinned the variant is not compared: what opencode reports then is
-    unmeasured."""
+    """Step 6a's comparison: the pinned provider and id, and the pinned variant
+    (`variant` False for the default model, which carries none). The variant is
+    always compared: with none pinned, a reading of none in any of its forms
+    matches and a real variant does not; with one pinned, only that one does."""
     return (isinstance(ref, dict) and ref.get("providerID") == pin["providerID"]
             and ref.get("id") == pin["id"]
-            and (not variant or "variant" not in pin or ref.get("variant") == pin["variant"]))
+            and (not variant or model_variant(ref) == model_variant(pin)))
 
 
 def _number(v) -> bool:
