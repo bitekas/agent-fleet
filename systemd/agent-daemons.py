@@ -1691,7 +1691,7 @@ def cmd_uninstall(agents) -> None:
 #
 # TEST SEAMS, hidden from --help and set by agent-daemons.test.py only: --binary
 # (a stub server in place of the pinned opencode), --clock (a file holding the
-# epoch now() reports), --pass-secs, --model-secs, --session-check-secs.
+# epoch now() reports), --loop-secs, --pass-secs, --model-secs, --session-check-secs.
 
 OPENCODE_SWITCHES = ("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_DISABLE_MODELS_FETCH",
                      "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -1871,8 +1871,9 @@ class DeliveringFollower(Follower):
     def emit(self, line: str, key=None) -> None:
         b = self.bridge
         if key is None:
-            # A line the follower makes itself (DAEMON-BACKLOG, -FOLLOW, -ALERT, -OK).
-            born, gen, offset = self.cur["born"], self.cur["gen"], None
+            # A line the follower makes itself (DAEMON-BACKLOG, -FOLLOW, -ALERT, -OK):
+            # no position in the log, so no gen and no offset in its metadata.
+            born, gen, offset = self.cur["born"], None, None
             msg_id = f"msg_fleet_{b.stamp}_{self.job}_{born}_t{time.time_ns()}"
         else:
             born, gen, offset = key
@@ -1901,6 +1902,7 @@ class Supervisor:
         self.boot = None
         self.posted = False
         self.followers = []
+        self.follow_locks = []
 
     # -- plumbing -------------------------------------------------------------
 
@@ -1957,8 +1959,9 @@ class Supervisor:
     # -- start ------------------------------------------------------------------
 
     def config(self) -> None:
-        """Every check that needs neither the lock nor a file of the home's state:
-        the backend, the unit's identity, its environment, the --follow jobs."""
+        """The refusals made before step 1, from the environment and the command
+        line alone: the backend, the unit's identity, the port, the model, the
+        spend limits, the --follow jobs (design 3.3)."""
         O, H, a, env = self.O, self.H, self.a, os.environ
         no = "OPENCODE-CONFIG "
         if svc().backend() == "launchd":
@@ -1995,19 +1998,6 @@ class Supervisor:
                 self.fail(2, no + f"--follow {job!r} is not a daemon job (one of {', '.join(js)})")
         if len(set(a.follow)) != len(a.follow):
             self.fail(2, no + f"a --follow job is named twice: {' '.join(a.follow)}")
-        self.overlay = None
-        path = env.get("FLEET_OPENCODE_CONFIG_OVERLAY")
-        if path:
-            try:
-                with open(path, encoding="utf-8") as f:
-                    self.overlay = json.load(f)
-            except (OSError, ValueError) as e:
-                self.fail(2, no + f"FLEET_OPENCODE_CONFIG_OVERLAY {path}: {e}")
-        try:
-            self.project = str(fleetlib().paths.home_project(self.home))
-        except fleetlib().EnvironmentFault as e:
-            self.fail(2, no + str(e))
-        self.charter = os.path.join(self.project, ".claude", "agents", f"{self.agent}.md")
         self.paths = O.paths(self.home)
 
     def lock_and_state(self) -> None:
@@ -2066,16 +2056,31 @@ class Supervisor:
         self.secrets = (password, base64.b64encode(f"opencode:{password}".encode()).decode())
 
     def render(self) -> None:
-        """Step 3, and the binary: every fault of the host is exit 3, every refusal 2."""
+        """Step 3, and the binary: every fault of the host is exit 3, every refusal 2.
+        The agent's checkout and the overlay are render()'s inputs, read here: a
+        home with no single checkout is a bad project directory, a refusal."""
         O, H = self.O, self.H
+        no = "OPENCODE-CONFIG "
+        try:
+            self.project = str(fleetlib().paths.home_project(self.home))
+        except fleetlib().EnvironmentFault as e:
+            self.fail(2, no + str(e))
+        self.charter = os.path.join(self.project, ".claude", "agents", f"{self.agent}.md")
+        overlay, path = None, os.environ.get("FLEET_OPENCODE_CONFIG_OVERLAY")
+        if path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    overlay = json.load(f)
+            except (OSError, ValueError) as e:
+                self.fail(2, no + f"FLEET_OPENCODE_CONFIG_OVERLAY {path}: {e}")
         try:
             self.login_path = H.read_login_path()
-            changed = H.render(self.home, self.agent, FLEET, os.path.basename(self.project), self.model,
-                               self.port, variant=self.variant, overlay=self.overlay, subagents=SUBAGENTS,
+            changed = H.render(self.home, self.agent, FLEET, os.path.relpath(self.project, self.home), self.model,
+                               self.port, variant=self.variant, overlay=overlay, subagents=SUBAGENTS,
                                login_path=self.login_path)
             self.binary = self.a.binary or str(O.binary(FLEET))
         except H.RenderRefused as e:
-            self.fail(2, f"OPENCODE-CONFIG {e}")
+            self.fail(2, no + str(e))
         except fleetlib().EnvironmentFault as e:
             self.fail(3, f"OPENCODE-ENVIRONMENT {e}")
         self.log("OPENCODE-RENDER " + (f"changed: {', '.join(changed)}" if changed else "nothing changed"))
@@ -2086,11 +2091,13 @@ class Supervisor:
         js = jobs()
         for job in self.a.follow:
             log = log_path(self.agent, job)
-            if take_follow_lock(log) is None:
+            lock = take_follow_lock(log)
+            if lock is None:
                 self.fail(1, f"OPENCODE-BRIDGE another follower already delivers {log}; the unit tries again")
+            self.follow_locks.append(lock)
             f = DeliveringFollower(self, job, log, unit_name(job, self.agent), js[job]["include"], None,
                                    priority_default(), 20, 60.0, 0.5, max_secs=0,
-                                   label=f"opencode {self.agent} {job}")
+                                   label=f"follow {self.agent} {job}")
             f.load()
             f.cur.pop("was_active", None)
             self.followers.append(f)
@@ -2242,17 +2249,20 @@ class Supervisor:
         self.lock_and_state()
         self.credentials()
         self.render()
-        self.take_followers()
+        self.take_followers()             # step 3's end: exit 1 when another follower runs
         self.start_server()
-        self.wait_ready()
-        self.check_model()
+        # From here a server runs: whatever ends the supervisor stops it first.
         try:
+            self.wait_ready()
+            self.check_model()
             self.resolve_session()
-        except (self.O.Unreachable, self.O.ApiError) as e:
-            self.fail(1, f"OPENCODE-START {e}")
-        self.start_ledger()
-        self.boot_message()
-        self.loop()
+            self.start_ledger()
+            self.boot_message()
+            self.loop()
+        except SystemExit:
+            raise
+        except BaseException as e:
+            self.fail(1, f"OPENCODE-START {type(e).__name__}: {e}")
 
     # -- the bridge ---------------------------------------------------------------
 
@@ -2299,7 +2309,7 @@ class Supervisor:
         backoff = 0.0
         while True:
             self.alive()
-            delay = LOOP_SECS
+            delay = self.a.loop_secs
             try:
                 next_pass, next_check, next_skills = self.iterate(next_pass, next_check, next_skills)
                 backoff = 0.0
@@ -2760,6 +2770,7 @@ def run(argv) -> None:
     # The test seams (the section comment above cmd_opencode); nothing in production sets them.
     o.add_argument("--binary", help=argparse.SUPPRESS)
     o.add_argument("--clock", help=argparse.SUPPRESS)
+    o.add_argument("--loop-secs", type=float, default=LOOP_SECS, help=argparse.SUPPRESS)
     o.add_argument("--pass-secs", type=float, default=PASS_SECS, help=argparse.SUPPRESS)
     o.add_argument("--model-secs", type=float, default=MODEL_SECS, help=argparse.SUPPRESS)
     o.add_argument("--session-check-secs", type=float, default=SESSION_CHECK_SECS, help=argparse.SUPPRESS)
