@@ -411,11 +411,12 @@ git -C <agents-root>/fleet checkout --detach <tag>
 <agents-root>/fleet/bin/fleet install --agents-root <agents-root> --units refresh
 ```
 
-`--part checkout` enables the commit hooks on the checkout, installs each
-skill's Node sub-package and makes the tracked files and directories
-read-only, writes its user's host settings (for `fleet upgrade`) and, the first
-time, the identities `fleet upgrade` trusts (below); `--part agents` does
-everything else below.
+`--part checkout` enables the commit hooks on the checkout, runs `npm ci` in
+each of its Node sub-packages (every directory holding a tracked
+`package-lock.json`: a skill's, and the pinned opencode in `systemd/opencode`)
+and makes the tracked files and directories read-only, writes its user's host
+settings (for `fleet upgrade`) and, the first time, the identities
+`fleet upgrade` trusts (below); `--part agents` does everything else below.
 
 **The identities `fleet upgrade` trusts** for its outside-work refusal are
 `~/.config/agent-fleet/identities.json` of the checkout's owner (beside its host
@@ -434,8 +435,8 @@ unit and in `fleet`'s own runs).
 `fleet install` creates the claims directory when it is absent, writes the
 host settings file (`~/.config/agent-fleet/host.json`: agents root, fleet
 checkout, claims directory), enables the commit hooks on the checkout, makes
-its tracked files and directories read-only, installs each skill's Node
-sub-package, fetches gitleaks at the pinned version into `~/.local/bin`, links
+its tracked files and directories read-only, installs its Node sub-packages
+(above), fetches gitleaks at the pinned version into `~/.local/bin`, links
 `~/.local/bin/fleet`, removes any other link there to the checkout's
 `bin/<the link's own name>` (a command the fleet does not have), and renders
 the user units `--units` names: `refresh` the refresh timer, which it enables; `all`
