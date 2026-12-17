@@ -15,7 +15,8 @@ agent's. The job names `session` and `stall-watchdog` are refused: under launchd
 they would be the session's and the watchdog's labels.
 
 HARNESSES. The session unit runs one of HARNESSES, named by FLEET_AGENT_HARNESS
-in its environment (harness()); a unit without that line runs `claude-code`.
+in its environment (harness(); the rule is harness_of()); a unit without that
+line runs `claude-code`.
 A claude-code session unit runs the agent's Claude Code in the tmux session
 tmux_session() names, on the tmux socket directory its own TMUX_TMPDIR sets
 (definition()'s env). An opencode session unit runs the agent's opencode
@@ -461,18 +462,27 @@ def session_definition(agent):
     return None
 
 
-def harness(agent):
-    """The harness the agent's session unit runs: its FLEET_AGENT_HARNESS, or
-    HARNESSES[0] (`claude-code`) when the unit has no such line or no session
-    unit is loaded. Any other value, an empty one included, is Refused (exit 2)
-    naming the value and the unit; a caller reports that as its own NO VERDICT
-    rather than guessing a harness."""
-    d = session_definition(agent)
-    value = HARNESSES[0] if d is None else d["env"].get("FLEET_AGENT_HARNESS", HARNESSES[0])
+def harness_of(env, name):
+    """The harness a session unit whose environment is `env` (its Environment=
+    as a dict) runs: its FLEET_AGENT_HARNESS, or HARNESSES[0] (`claude-code`)
+    when it has none. Any other value, an empty one included, is Refused (exit
+    2) naming the value and the unit `name`; a caller reports that as its own NO
+    VERDICT rather than guessing a harness. The rule lives here only: harness()
+    applies it to the loaded session unit, and a reader already holding a
+    unit's Environment= (install-agent-fleet's verify-privileges.py) calls it
+    directly."""
+    value = env.get("FLEET_AGENT_HARNESS", HARNESSES[0])
     if value not in HARNESSES:
-        raise Refused(f"unknown harness {value!r} in {unit('session', agent)} "
+        raise Refused(f"unknown harness {value!r} in {name} "
                       f"(FLEET_AGENT_HARNESS is one of {', '.join(HARNESSES)})")
     return value
+
+
+def harness(agent):
+    """The harness the agent's session unit runs (harness_of()), or
+    HARNESSES[0] (`claude-code`) when no session unit is loaded."""
+    d = session_definition(agent)
+    return harness_of({} if d is None else d["env"], unit("session", agent))
 
 
 def log_of(name, scope="user"):

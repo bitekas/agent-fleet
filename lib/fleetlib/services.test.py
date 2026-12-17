@@ -27,6 +27,7 @@ the marker named, so it fails for that reason and not on its own plumbing:
   C  a systemd command cut at its first `;`  test_definition_reads_whole_commands_and_every_line
   L  one line kept per systemd Exec key      test_definition_reads_whole_commands_and_every_line
   H  an unknown harness accepted             test_unknown_harness_is_refused
+  U  the same, by harness_of() directly      test_harness_of_reads_an_environment_in_hand
   Q  a unit without the line not claude-code test_absent_key_is_claude_code
   O  the user scope read before the system   test_system_scope_first_then_user
   F  an unloaded launchd plist counted       test_an_unloaded_plist_is_not_what_the_agent_runs
@@ -680,6 +681,20 @@ class HarnessTest(ServicesTest):
             err = self.assertFleetError(Refused, services.harness, A, exit_code=2)
             self.assertIn(f"unknown harness {value!r} in {self.SESSION}", str(err))
 
+    def test_harness_of_reads_an_environment_in_hand(self):
+        name = "claude-agent-x.service"
+        self.assertEqual(services.harness_of({"CLAUDE_CONFIG_DIR": "/srv/a/.claude"}, name), "claude-code",
+                         "an environment without the key runs claude-code")
+        for value in services.HARNESSES:
+            self.assertEqual(services.harness_of({"FLEET_AGENT_HARNESS": value}, name), value)
+        for value in ("aider", "", "OpenCode"):
+            err = self.assertFleetError(Refused, services.harness_of, {"FLEET_AGENT_HARNESS": value}, name, exit_code=2)
+            self.assertIn(f"unknown harness {value!r} in {name}", str(err))
+            # One rule, one text: harness() on a loaded unit with the same value says the same.
+            self.session_env(f"FLEET_AGENT_HARNESS={value}")
+            via_unit = self.assertFleetError(Refused, services.harness, A, exit_code=2)
+            self.assertEqual(str(via_unit), str(err).replace(name, self.SESSION), "harness() raises harness_of()'s text")
+
     def test_system_scope_first_then_user(self):
         self.session_env(None, user_env="FLEET_AGENT_HARNESS=opencode")
         self.assertEqual(services.harness(A), "opencode", "a user-scope session unit is read when the system has none")
@@ -863,7 +878,9 @@ CONTROLS = {
           "SystemdTest.test_definition_reads_whole_commands_and_every_line", "every ExecStartPre= line is a command"),
     "H": ("    if value not in HARNESSES:\n", "    if False:\n",
           "HarnessTest.test_unknown_harness_is_refused", "Refused not raised"),
-    "Q": ('d["env"].get("FLEET_AGENT_HARNESS", HARNESSES[0])', 'd["env"].get("FLEET_AGENT_HARNESS", "opencode")',
+    "U": ("    if value not in HARNESSES:\n", "    if False:\n",
+          "HarnessTest.test_harness_of_reads_an_environment_in_hand", "Refused not raised"),
+    "Q": ('env.get("FLEET_AGENT_HARNESS", HARNESSES[0])', 'env.get("FLEET_AGENT_HARNESS", "opencode")',
           "HarnessTest.test_absent_key_is_claude_code", "a unit without the line runs claude-code"),
     "O": ('    for scope in ("system", "user"):\n        d = definition(name, scope)\n',
           '    for scope in ("user", "system"):\n        d = definition(name, scope)\n',
@@ -960,6 +977,9 @@ class ControlTest(unittest.TestCase):
 
     def test_H_unknown_harness_accepted(self):
         self.control("H")
+
+    def test_U_unknown_harness_accepted_in_hand(self):
+        self.control("U")
 
     def test_Q_absent_harness_not_claude_code(self):
         self.control("Q")
