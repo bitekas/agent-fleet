@@ -286,14 +286,30 @@ class Follower:
                 self.cur = json.load(f)
         except (OSError, ValueError):
             self.cur = None
-        if self.cur is None:
-            # No cursor: start at the end of what is there now. A log that does not
+        if not isinstance(self.cur, dict):
+            self.cur = None
+        fresh = self.cur is None
+        if fresh:
+            # No cursor, or JSON that is not an object (every method here reads it as
+            # one): start at the end of what is there now. A log that does not
             # exist yet starts at 0, so nothing the daemon writes after this is skipped.
             try:
                 st = os.stat(self.log)
                 self.cur = {"ino": st.st_ino, "offset": st.st_size}
             except FileNotFoundError:
                 self.cur = {"ino": None, "offset": 0}
+        # `born` and `gen` make the delivery key emit() receives, (born, gen,
+        # offset). `born` is set when the cursor is created and never changes; `gen`
+        # rises each time the cursor starts over on a file (carried()). So the key
+        # names one line for as long as this cursor file lives, across rotations,
+        # truncations and inode numbers the filesystem reuses. A cursor written
+        # before the two existed gains them here, and on disk at its next save: its
+        # `born` comes from its own saved_at, so every load until that save derives
+        # the same key. load() does not save it itself, because saved_at dates the
+        # next DAEMON-BACKLOG.
+        self.cur.setdefault("born", int(self.cur.get("saved_at") or time.time()))
+        self.cur.setdefault("gen", 0)
+        if fresh:
             self.save()
 
     def save(self) -> None:
@@ -303,9 +319,23 @@ class Follower:
             json.dump(self.cur, f)
         os.replace(tmp, self.cursor_path)
 
-    def emit(self, line: str) -> None:
+    def carried(self) -> dict:
+        """What the cursor keeps when it starts over on a file (the log appeared,
+        was rotated or replaced, or was truncated): `born` as it is and `gen` one
+        higher, so no line of the new file gets a key a line of the old one had.
+        A new cursor dict without them would restart `gen` and reuse keys."""
+        return {"born": self.cur["born"], "gen": self.cur["gen"] + 1}
+
+    def emit(self, line: str, key=None) -> None:
         """Print, flush, THEN the caller saves. A follower killed between the two
-        repeats the line on the next arm; it can never skip one."""
+        repeats the line on the next arm; it can never skip one.
+
+        `key` is the line's delivery key: (born, gen, offset) for a line read from
+        the log, offset being the cursor's position just past it; None for a line
+        the follower makes itself (DAEMON-BACKLOG, DAEMON-FOLLOW, DAEMON-ALERT,
+        DAEMON-OK). Printing ignores it. A subclass that delivers the line
+        elsewhere names it by the key: a line repeated after a kill comes with the
+        same key, so the receiver can tell it is the same line."""
         self.out.write(line + "\n")
         self.out.flush()
 
@@ -346,7 +376,7 @@ class Follower:
         if len(items) > self.replay_max:
             items = self.condense(items, start)
         for text, pos in items:
-            self.emit(text)
+            self.emit(text, key=(self.cur["born"], self.cur["gen"], pos))
             self.cur["offset"] = pos
             self.save()
         if self.cur["offset"] != last:       # filtered or dropped tail
@@ -376,23 +406,25 @@ class Follower:
             return
         ino = self.cur.get("ino")
         if ino is None:
-            self.cur = {"ino": st.st_ino, "offset": 0}
+            self.cur = {"ino": st.st_ino, "offset": 0} | self.carried()
             self.save()
             ino = st.st_ino
         if st.st_ino != ino:
-            # Rotated: finish the old file first if `rotate` moved it to .1.
+            # Rotated: finish the old file first if `rotate` moved it to .1. Its lines
+            # keep the old file's `gen`: the new dict below raises it, after the drain.
             if not self.drain(self.log + ".1", ino):
                 self.emit(f"DAEMON-FOLLOW {self.log} was replaced and the file the cursor "
                           f"named is gone; reading the new one from the start")
             # How far the old file was delivered: refresh's salvage reads it
             # (delivered_offset) when a daemon still writes to that file.
             self.cur = {"ino": st.st_ino, "offset": 0,
-                        "replaced": {"ino": ino, "offset": self.cur["offset"]}}
+                        "replaced": {"ino": ino, "offset": self.cur["offset"]}} | self.carried()
             self.save()
         elif st.st_size < self.cur["offset"]:
             self.emit(f"DAEMON-FOLLOW {self.log} is shorter than the saved position "
                       f"({st.st_size} < {self.cur['offset']}): truncated; reading from the start")
             self.cur["offset"] = 0
+            self.cur |= self.carried()
             self.save()
         if st.st_size > self.cur["offset"] or st.st_ino != ino:
             self.drain(self.log, self.cur["ino"])

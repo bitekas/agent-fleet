@@ -120,6 +120,30 @@ breaks exactly that property, and it must FAIL there:
      they hold                                              that shares one short word
   SG the follower's record trusted whatever file its        an old record never meets a
      cursor names                                           reused inode number
+  DK drain() passes no key                                  every line read from the log
+                                                            reaches emit keyed (born,
+                                                            gen, offset), DAEMON-REFRESH
+                                                            and DAEMON-SALVAGE included
+  DN the DAEMON-BACKLOG header given a key                  ...and a line the follower
+                                                            makes itself with key None
+  DE emit's key parameter under another name                the base emit is (line,
+                                                            key=None), the signature a
+                                                            delivering subclass overrides
+  DG a truncation that does not raise gen                   gen rises at every start-over
+  DR gen raised before the rotation drains .1               ...after the .1 drain, so the
+                                                            old file's lines keep its gen
+  DB the rotation's new cursor dict without born            born survives every start-over
+  DL load() that does not complete a cursor without         a cursor written before born
+     born/gen                                               and gen loads, and gains both
+  DS born taken from the clock, not from saved_at           ...the same born on every load
+                                                            until its next save
+  DZ born 0 for a cursor with no saved_at                   ...or the clock when it has none
+  DC a cursor that is JSON but no object taken as one       such a cursor is no cursor
+  GS the golden one line short                              follow's stdout is byte for
+  GX the golden one line long                               byte the golden: exact, not a
+                                                            prefix either way
+  GE the base emit prints the key it is given               ...and the golden sees a key
+                                                            that reaches the printed line
 
 Section 11b is the one that runs a REAL process: a child writing to its log,
 which the test then replaces the way `sed -i` does (a new file renamed over the
@@ -147,6 +171,7 @@ at the new text, never delete it.
 import difflib
 import fcntl
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -516,10 +541,10 @@ check("a reader killed after two lines: the restart delivers the rest, nothing l
 check("...and nothing the dead reader already printed is repeated",
       seen == ["l1", "l2", "l3", "l4"], str(seen))
 control("K: a follower that saves the cursor before printing LOSES a line",
-        mutant('            self.emit(text)\n            self.cur["offset"] = pos\n'
-               '            self.save()\n',
+        mutant('            self.emit(text, key=(self.cur["born"], self.cur["gen"], pos))\n'
+               '            self.cur["offset"] = pos\n            self.save()\n',
                '            self.cur["offset"] = pos\n            self.save()\n'
-               '            self.emit(text)\n'),
+               '            self.emit(text, key=(self.cur["born"], self.cur["gen"], pos))\n'),
         lambda s: [l for l in ["l1", "l2", "l3", "l4"] if l not in kill_case(load(s))] == [])
 
 # === 9b. the follower ends itself before the Monitor's kill ==================
@@ -587,6 +612,454 @@ run(SCRIPT, "follow", "rootcheck2", "sched", "--once", "--unit", UNIT,
 check("...and AGENT_DAEMONS_ROOT overrides it (and only it is written)",
       os.path.exists(os.path.join(alt, "rootcheck2", "state", "daemons", "sched.log.cursor"))
       and not os.path.exists(os.path.join(ROOT, "rootcheck2")))
+
+# === 10c. the delivery key ===================================================
+# emit(line, key) gets (born, gen, offset) for a line read from the log and None
+# for a line the follower makes itself; a subclass that delivers elsewhere (the
+# opencode bridge) names the line by it. Every expected offset is the file's size
+# right after the test wrote that line, measured from the file, never computed the
+# way the subject computes it.
+print("--- 10c. the delivery key: emit(line, key), the cursor's born and gen ---")
+KUNIT = "keyed.service"          # no @ (see UNIT); the fake systemctl answers for it
+OLD_SAVED_AT = 1000000000.75     # 2001: a `born` taken from the clock, not from this, differs
+B_OLD = 1000000000               # int(OLD_SAVED_AT): the .75 tells int() from round()
+DOWN = {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed",
+        "Result": "exit-code", "NRestarts": "0"}
+
+
+def add(path, *lines):
+    """Append each line to `path`; [(line, the file's size right after it)]."""
+    out = []
+    for ln in lines:
+        with open(path, "ab") as f:
+            f.write(ln.encode() + b"\n")
+        out.append((ln, os.path.getsize(path)))
+    return out
+
+
+def keyed(pairs, born, gen):
+    return [(ln, (born, gen, end)) for ln, end in pairs]
+
+
+def recorder(mod):
+    """A subclass of `mod`'s Follower that records every emit(line, key), as a
+    delivering subclass receives it, and passes it on to the base."""
+    class Recorder(mod.Follower):
+        got = None
+
+        def emit(self, line, key=None):
+            self.got.append((line, key))
+            super().emit(line, key)
+    return Recorder
+
+
+def same(got, want):
+    """A line the follower makes itself is wanted by its first word, with key None
+    (its text is 10d's business); a log line in full, with its key."""
+    return (isinstance(got, list) and len(got) == len(want)
+            and all(gk == wk and (gl == wl or (wk is None and gl.split(" ", 1)[0] == wl))
+                    for (gl, gk), (wl, wk) in zip(got, want)))
+
+
+def key_case(mod):
+    """One follower of `mod`'s through every path that reaches emit(), in order.
+    Its cursor starts as an old one (no born, no gen) on a log that does not exist
+    yet. Returns ({step: (got, want)}, the cursor file's (born, gen) at the end); a
+    step that raised has the exception as its `got`, and the later steps are not run."""
+    d = fresh("keyed")
+    os.makedirs(d)
+    log = os.path.join(d, "sched.log")
+    with open(log + ".cursor", "w") as fh:
+        json.dump({"ino": None, "offset": 0, "saved_at": OLD_SAVED_AT}, fh)
+    f = recorder(mod)(log, KUNIT, priority=SLACK_PRIORITY, replay_max=4, out=io.StringIO())
+
+    def appear():
+        f.load()
+        # refresh's order: the salvage header, what it salvaged, then its own line
+        w = add(log, "first line",
+                "DAEMON-SALVAGE 1 line(s) the daemon wrote to the replaced log x before this restart",
+                "a salvaged line", "DAEMON-REFRESH restarting x: a reason; salvage: 1 line(s)")
+        f.poll_log()
+        return keyed(w, B_OLD, 1)
+
+    def backlog():
+        w = add(log, "chatter 0", "SCHED due [t] run=1 the one kept first", "chatter 1",
+                "chatter 2", "chatter 3", "chatter 4")
+        f.poll_log()                 # 6 lines over replay_max 4: the due line, the newest three
+        return [("DAEMON-BACKLOG", None)] + keyed([w[1], w[3], w[4], w[5]], B_OLD, 1)
+
+    def truncate():
+        open(log, "w").close()
+        w = add(log, "after the truncation")
+        f.poll_log()
+        return [("DAEMON-FOLLOW", None)] + keyed(w, B_OLD, 2)
+
+    def rotate():
+        old = add(log, "the last line of the old file")
+        os.replace(log, log + ".1")
+        new = add(log, "the first line of the new file")
+        f.poll_log()
+        return keyed(old, B_OLD, 2) + keyed(new, B_OLD, 3)
+
+    def replace():
+        add(log, "a line in a file that goes away")
+        os.replace(log, log + ".gone")
+        w = add(log, "the first line after the replacement")
+        f.poll_log()
+        return [("DAEMON-FOLLOW", None)] + keyed(w, B_OLD, 4)
+
+    def unit(state, first=False):
+        def act():
+            set_units({UNIT: dict(ACTIVE), KUNIT: state})
+            if first:
+                f.cur.pop("was_active", None)
+            f.check_unit(time.time())
+            return [("DAEMON-OK" if state is ACTIVE else "DAEMON-ALERT", None)]
+        return act
+
+    def stop():
+        f.max_secs, f.check_secs, f.poll_secs = 0.05, 999, 0.01
+        f.run()
+        return [("DAEMON-FOLLOW", None)]
+
+    steps = {}
+    for name, act in (("appear", appear), ("backlog", backlog), ("truncate", truncate),
+                      ("rotate", rotate), ("replace", replace),
+                      ("down", unit(DOWN, first=True)), ("up", unit(ACTIVE)),
+                      ("restarted", unit({**ACTIVE, "NRestarts": "2"})), ("stop", stop)):
+        f.got = []
+        try:
+            want = act()
+        except Exception as e:  # noqa: BLE001 - a mutant may raise anything; it is the finding
+            steps[name] = (f"{type(e).__name__}: {e}", None)
+            break
+        steps[name] = (f.got, want)
+    set_units({UNIT: dict(ACTIVE)})
+    try:
+        with open(log + ".cursor") as fh:
+            c = json.load(fh)
+        final = (c.get("born"), c.get("gen"))
+    except (OSError, ValueError) as e:
+        final = repr(e)
+    return steps, final
+
+
+def step_ok(case, name):
+    got, want = case[0].get(name, ("not reached", None))
+    return want is not None and same(got, want)
+
+
+def step_detail(case, name):
+    got, want = case[0].get(name, ("not reached", None))
+    return f"got {got!r}; want {want!r}"
+
+
+KEYS = key_case(ad)
+for _name, _claim in (
+        ("appear", "the log's first appearance raises gen 0 -> 1, born comes from the old cursor's "
+                   "saved_at, and every line read from the log is keyed (born, gen, the offset "
+                   "just past it), DAEMON-SALVAGE and DAEMON-REFRESH like any other"),
+        ("backlog", "a backlog: DAEMON-BACKLOG gets key None, each kept line its own offset"),
+        ("truncate", "a truncation: DAEMON-FOLLOW gets key None, and gen rises to 2"),
+        ("rotate", "a rotation: the .1 drain keys the old file's line with the OLD gen (2), "
+                   "the new file's with gen 3"),
+        ("replace", "a replacement whose old file is gone: DAEMON-FOLLOW gets key None, gen 4"),
+        ("down", "DAEMON-ALERT (the unit is down) gets key None"),
+        ("up", "DAEMON-OK gets key None"),
+        ("restarted", "DAEMON-ALERT (restarted on its own) gets key None"),
+        ("stop", "the self-stop's DAEMON-FOLLOW gets key None")):
+    check(_claim, step_ok(KEYS, _name), step_detail(KEYS, _name))
+check("the cursor file keeps born through all four start-overs and ends at gen 4",
+      KEYS[1] == (B_OLD, 4), str(KEYS[1]))
+
+
+def emit_signature_ok(mod):
+    p = inspect.signature(mod.Follower.emit).parameters
+    return list(p) == ["self", "line", "key"] and p["key"].default is None
+
+
+check("the base emit takes (line, key=None): the signature a delivering subclass overrides",
+      emit_signature_ok(ad))
+control("DE: emit's key parameter under another name",
+        mutant("def emit(self, line: str, key=None) -> None:",
+               "def emit(self, line: str, delivery=None) -> None:"),
+        lambda s: emit_signature_ok(load(s)))
+control("DK: drain() passes no key",
+        mutant('self.emit(text, key=(self.cur["born"], self.cur["gen"], pos))', "self.emit(text)"),
+        lambda s: step_ok(key_case(load(s)), "appear"))
+control("DN: the DAEMON-BACKLOG header given a key",
+        mutant('from byte {start}")', 'from byte {start}", (0, 0, start))'),
+        lambda s: step_ok(key_case(load(s)), "backlog"))
+control("DG: a truncation that does not raise gen",
+        mutant('            self.cur["offset"] = 0\n            self.cur |= self.carried()\n',
+               '            self.cur["offset"] = 0\n'),
+        lambda s: step_ok(key_case(load(s)), "truncate"))
+control("DR: gen raised BEFORE the rotation drains .1",
+        mutant('            if not self.drain(self.log + ".1", ino):\n',
+               '            self.cur |= self.carried()\n'
+               '            if not self.drain(self.log + ".1", ino):\n'),
+        lambda s: step_ok(key_case(load(s)), "rotate"))
+control("DB: the rotation's new cursor dict assigned without carrying born",
+        mutant('"offset": self.cur["offset"]}} | self.carried()',
+               '"offset": self.cur["offset"]}} | {"gen": self.cur["gen"] + 1}'),
+        lambda s: (lambda c: step_ok(c, "rotate") and c[1] == (B_OLD, 4))(key_case(load(s))))
+
+
+def old_cursor_case(mod, cursor):
+    """A log with one delivered line and `cursor` written beside it: what load()
+    makes of it, whether load() rewrote the file, and the next save."""
+    d = fresh("oldcur")
+    os.makedirs(d)
+    log = os.path.join(d, "sched.log")
+    add(log, "delivered before")
+    with open(log + ".cursor", "w") as fh:
+        json.dump({"ino": os.stat(log).st_ino, "offset": os.path.getsize(log), **cursor}, fh)
+    with open(log + ".cursor", "rb") as fh:
+        before = fh.read()
+    try:
+        f = recorder(mod)(log, KUNIT, out=io.StringIO())
+        f.got = []
+        t0 = time.time()
+        f.load()
+        t1 = time.time()
+        loaded = (f.cur.get("born"), f.cur.get("gen"))
+        with open(log + ".cursor", "rb") as fh:
+            untouched = fh.read() == before
+        w = add(log, "the next line")
+        f.poll_log()
+        with open(log + ".cursor") as fh:
+            c = json.load(fh)
+        return {"loaded": loaded, "untouched": untouched, "saved": (c.get("born"), c.get("gen")),
+                "got": f.got, "w": w, "clock": (int(t0), int(t1))}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def old_cursor_ok(r):
+    return (r.get("loaded") == (B_OLD, 0) and r.get("untouched") is True
+            and r.get("saved") == (B_OLD, 0) and r.get("got") == keyed(r["w"], B_OLD, 0))
+
+
+OLD = old_cursor_case(ad, {"saved_at": OLD_SAVED_AT})
+check("a cursor without born/gen loads with born = int(saved_at) and gen 0, load() leaves the "
+      "file as it was, the next save writes both, and its first line is keyed with them",
+      old_cursor_ok(OLD), str(OLD))
+
+
+def clock_born_ok(r):
+    return ("error" not in r and r["clock"][0] <= r["loaded"][0] <= r["clock"][1]
+            and r["saved"] == r["loaded"])
+
+
+NOSAVE = old_cursor_case(ad, {})
+check("...and one without saved_at either takes born from the clock",
+      clock_born_ok(NOSAVE), str(NOSAVE))
+control("DZ: born 0 for a cursor with no saved_at",
+        mutant('int(self.cur.get("saved_at") or time.time())', 'int(self.cur.get("saved_at") or 0)'),
+        lambda s: clock_born_ok(old_cursor_case(load(s), {})))
+control("DL: load() that does not complete a cursor without born/gen",
+        mutant('        self.cur.setdefault("born", int(self.cur.get("saved_at") or time.time()))\n'
+               '        self.cur.setdefault("gen", 0)\n', ""),
+        lambda s: old_cursor_ok(old_cursor_case(load(s), {"saved_at": OLD_SAVED_AT})))
+control("DS: born taken from the clock instead of the cursor's saved_at",
+        mutant('int(self.cur.get("saved_at") or time.time())', "int(time.time())"),
+        lambda s: old_cursor_ok(old_cursor_case(load(s), {"saved_at": OLD_SAVED_AT})))
+
+# The same through the follow mode itself, and a cursor that is JSON but no object.
+olog = os.path.join(ROOT, "fake", "state", "daemons", "oldcur.log")
+add(olog, "delivered before")
+with open(olog + ".cursor", "w") as fh:
+    json.dump({"ino": os.stat(olog).st_ino, "offset": os.path.getsize(olog),
+               "saved_at": OLD_SAVED_AT}, fh)
+add(olog, "after the upgrade")
+out, r = follow_once(log=olog)
+with open(olog + ".cursor") as fh:
+    oc = json.load(fh)
+check("follow with a cursor written before born/gen delivers the next line and saves both",
+      r.returncode == 0 and out == ["after the upgrade"]
+      and (oc.get("born"), oc.get("gen")) == (B_OLD, 0), f"{out} {oc} {r.stderr}")
+
+
+def non_object_cursor(script):
+    log = fresh("nonobj", os.path.join(ROOT, "fake", "state", "daemons")) + ".log"
+    add(log, "there before the arm")
+    with open(log + ".cursor", "w") as fh:
+        fh.write("[]")
+    out, r = follow_once(log=log, script=script)
+    add(log, "after the arm")
+    out2, r2 = follow_once(log=log, script=script)
+    return r.returncode == 0 and out == [] and r2.returncode == 0 and out2 == ["after the arm"], \
+        f"{r.returncode} {out} {r.stderr[-300:]} / {r2.returncode} {out2}"
+
+
+ok, why = non_object_cursor(SCRIPT)
+check("a cursor that is JSON but not an object is no cursor: the arm starts at the end, and "
+      "the next one delivers what follows", ok, why)
+control("DC: a cursor that is JSON but not an object taken as one",
+        mutant("        if not isinstance(self.cur, dict):\n            self.cur = None\n", ""),
+        lambda s: non_object_cursor(s)[0])
+
+# === 10d. follow's stdout is byte for byte what it was ========================
+# The delivery key must not change what the follow mode prints. GOLDEN is the
+# follow mode's stdout over the arms below, captured from agent-daemons.py BEFORE
+# the key existed; a change that alters a byte of it reds here. The arms reach every
+# line a follow arm prints but DAEMON-OK, which takes two unit checks inside one
+# arm (its text is section 8's, its key 10c's). Each step is
+# a separate follower process (`follow --once` but for the self-stop), in a
+# directory of its own and with a relative --log, so no temporary path reaches the
+# output; the backlog's "since" is pinned by writing the cursor's saved_at. Each
+# step's header carries the process's exit status. PYTHONUTF8 pins stdout's
+# encoding: the replacement character of the invalid-UTF-8 line is the follower's
+# output, the runner's locale is not.
+print("--- 10d. follow's stdout, byte for byte the golden ---")
+GUNIT = "golden.service"          # no @ (see UNIT)
+GOLDEN_SAVED_AT = 1765000000.0    # 2025-12-06T05:46:40Z, printed by the backlog header
+GOLDEN = (
+    "=== first arm, no cursor (exit 0)\n"
+    "=== lines, blank and whitespace lines dropped, a partial line held (exit 0)\n"
+    "plain\n"
+    "DAEMON-SALVAGE 1 line(s) the daemon wrote to the replaced log x before this restart\n"
+    "salvaged\n"
+    "DAEMON-REFRESH restarting x: why; salvage: 1 line(s)\n"
+    "crlf\n"
+    "bad � byte\n"
+    "caf\xe9\n"
+    "mid\rline\n"
+    "=== the partial line completed (exit 0)\n"
+    "partial done\n"
+    "=== --include and --exclude (exit 0)\n"
+    "SCHED due [t] x\n"
+    "=== a backlog over --replay-max (exit 0)\n"
+    "DAEMON-BACKLOG golden.service: 32 lines since 2025-12-06T05:46:40Z, showing the newest 5 "
+    "(2 priority lines kept first); all 32 are in daemons/golden.log from byte 267\n"
+    "SCHED due [t] the due line\n"
+    "SLACK DM U1: a direct message\n"
+    "SLACK #general chatter 27\n"
+    "SLACK #general chatter 28\n"
+    "SLACK #general chatter 29\n"
+    "=== truncated (exit 0)\n"
+    "DAEMON-FOLLOW daemons/golden.log is shorter than the saved position (3 < 1094): "
+    "truncated; reading from the start\n"
+    "t1\n"
+    "=== rotated: .1 drained, then the new file (exit 0)\n"
+    "before the rotation\n"
+    "after the rotation\n"
+    "=== replaced, the old file gone (exit 0)\n"
+    "DAEMON-FOLLOW daemons/golden.log was replaced and the file the cursor named is gone; "
+    "reading the new one from the start\n"
+    "fresh\n"
+    "=== restarted on its own (exit 0)\n"
+    "DAEMON-ALERT golden.service restarted on its own 2 time(s) since the last check "
+    "(active/running, result=success); the reason is in daemons/golden.log\n"
+    "=== down after a clean exit (GUARD) (exit 0)\n"
+    "DAEMON-ALERT golden.service is not active (inactive/dead, result=success) - a clean exit "
+    "is a GUARD refusal (another copy holds the lock, or CLAUDE_CONFIG_DIR is not the owner); "
+    "its line is in the log; fix that, then systemctl --user start golden.service\n"
+    "=== not installed (exit 0)\n"
+    "DAEMON-ALERT golden.service is not active (inactive/dead, result=success, "
+    "load=not-found) - the unit is not installed (agent-daemons.py --install)\n"
+    "=== self-stop (exit 0)\n"
+    "before the self-stop\n"
+    "DAEMON-FOLLOW follow fake sched: stopping after 1 s, before the Monitor's 30-minute "
+    "kill; nothing undelivered is lost - re-arm the follower to keep receiving\n"
+    "=== another follower holds the log (exit 0)\n"
+    "DAEMON-FOLLOW another follower already delivers daemons/golden.log; not following\n"
+)
+
+
+def golden_run(script):
+    d = fresh("golden")
+    os.makedirs(os.path.join(d, "daemons"))
+    rel = os.path.join("daemons", "golden.log")
+    log = os.path.join(d, rel)
+    env = {**ENV, "PYTHONUTF8": "1"}
+    parts = []
+
+    def arm(name, *extra, once=True):
+        r = subprocess.run([sys.executable, script, "follow", "fake", "sched", "--log", rel,
+                            "--unit", GUNIT, *(["--once"] if once else []), *extra],
+                           cwd=d, env=env, capture_output=True)
+        parts.append(f"=== {name} (exit {r.returncode})\n".encode() + r.stdout)
+
+    def raw(data):
+        with open(log, "ab") as f:
+            f.write(data)
+
+    set_units({UNIT: dict(ACTIVE), GUNIT: dict(ACTIVE)})
+    raw(b"there before the first arm\n")
+    arm("first arm, no cursor")
+    raw(b"plain\nDAEMON-SALVAGE 1 line(s) the daemon wrote to the replaced log x before this "
+        b"restart\nsalvaged\nDAEMON-REFRESH restarting x: why; salvage: 1 line(s)\ncrlf\r\n"
+        b"bad \xff byte\ncaf\xc3\xa9\n\n   \nmid\rline\npartial")
+    arm("lines, blank and whitespace lines dropped, a partial line held")
+    raw(b" done\n")
+    arm("the partial line completed")
+    raw(b"SCHED-INFO tick\nSCHED due [t] x\nnoise\n")
+    arm("--include and --exclude", "--include", "^SCHED", "--exclude", "INFO")
+    raw(b"".join(b"SLACK #general chatter %d\n" % i for i in range(30))
+        .replace(b"chatter 3\n", b"chatter 3\nSCHED due [t] the due line\n")
+        .replace(b"chatter 9\n", b"chatter 9\nSLACK DM U1: a direct message\n"))
+    with open(log + ".cursor") as f:
+        c = json.load(f)
+    c["saved_at"] = GOLDEN_SAVED_AT
+    with open(log + ".cursor", "w") as f:
+        json.dump(c, f)
+    arm("a backlog over --replay-max", "--replay-max", "5")
+    with open(log, "wb") as f:
+        f.write(b"t1\n")
+    arm("truncated")
+    raw(b"before the rotation\n")
+    subprocess.run([sys.executable, script, "rotate", rel, "--max-bytes", "1"], cwd=d, env=env,
+                   check=True)
+    raw(b"after the rotation\n")
+    arm("rotated: .1 drained, then the new file")
+    raw(b"lost with the old file\n")
+    os.replace(log, log + ".gone")
+    raw(b"fresh\n")
+    arm("replaced, the old file gone")
+    set_units({UNIT: dict(ACTIVE), GUNIT: {**ACTIVE, "NRestarts": "2"}})
+    arm("restarted on its own")
+    set_units({UNIT: dict(ACTIVE), GUNIT: {"LoadState": "loaded", "ActiveState": "inactive",
+                                           "SubState": "dead", "Result": "success",
+                                           "NRestarts": "2"}})
+    arm("down after a clean exit (GUARD)")
+    set_units({UNIT: dict(ACTIVE)})
+    arm("not installed")
+    set_units({UNIT: dict(ACTIVE), GUNIT: dict(ACTIVE)})
+    raw(b"before the self-stop\n")
+    arm("self-stop", "--max-secs", "1", "--poll-secs", "0.1", "--check-secs", "999", once=False)
+    lock = os.open(log + ".follow.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        arm("another follower holds the log")
+    finally:
+        os.close(lock)
+    set_units({UNIT: dict(ACTIVE)})
+    return b"".join(parts)
+
+
+def nl_lines(text):
+    """Lines split at \\n alone: a \\r inside a line is the line's own byte."""
+    return re.findall(r"[^\n]*\n|[^\n]+\Z", text)
+
+
+def golden_diff(out, golden):
+    return "".join(difflib.unified_diff(nl_lines(golden), nl_lines(out.decode("utf-8", "replace")),
+                                        "golden", "follow's stdout"))
+
+
+GOLD_OUT = golden_run(SCRIPT)
+check("follow's stdout over the golden arms is byte for byte the golden",
+      GOLD_OUT == GOLDEN.encode(), golden_diff(GOLD_OUT, GOLDEN))
+_glines = nl_lines(GOLDEN)
+control("GS: a golden one line short (the last)", "".join(_glines[:-1]) if _glines else None,
+        lambda g: GOLD_OUT == g.encode())
+control("GX: a golden one line long", GOLDEN + "one line more\n",
+        lambda g: GOLD_OUT == g.encode())
+control("GE: the base emit prints the key it is given",
+        mutant('        self.out.write(line + "\\n")\n',
+               '        self.out.write(line + (f" {key}" if key else "") + "\\n")\n'),
+        lambda s: golden_run(s) == GOLDEN.encode())
 
 # === J. jobs come from the transport descriptors =============================
 print("--- J. jobs: sched plus one per working transport ---")
