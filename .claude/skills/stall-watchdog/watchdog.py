@@ -35,12 +35,18 @@ considered decision was made on its behalf will not revisit it.
 Two conditions must BOTH hold before it acts:
 
   1. the pane matches a prompt signature, and
-  2. the pane has not changed for `stall_secs`
+  2. the prompt itself has not changed for `stall_secs`
 
 Condition 2 alone is meaningless - a session idling at its input prompt is
 unchanged for hours and that is the normal resting state. Condition 1 alone is
 not enough either: it would answer a prompt a human is actively reading. Requiring
 both is what keeps Escape away from legitimate long-running work.
+
+Condition 2 times the PROMPT, not the pane (prompt_region()). Lines the session
+keeps writing above a dialog it is waiting on - for example a parent whose other
+subagents keep working - do not restart the clock; anything that changes the
+dialog's own text - typing into it, a selection moving, a redraw for another
+command - does.
 
 Configuration is selected by the STALL_WATCHDOG_CONFIG environment variable, set
 in exactly one place per deployment: the systemd unit. There is deliberately no
@@ -235,7 +241,14 @@ def answer_keys_and_notify(keys, notice: str) -> None:
 # own tests passed against a synthetic fixture that did not blink.
 #
 # A watchdog that cannot fire is worse than none, because it stops anyone looking.
-_ANIM_GLYPHS = re.compile(r"[●○◐◑◒◓✻✽✢∗⎿⏵❯·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
+#
+# ⚠️ The selection cursor ❯ is NOT in this set, because where it sits is the prompt's
+# own state: a selection moving is someone working in the prompt, and it must restart
+# the clock. Neutralised, every cursor position hashes alike and a prompt being
+# worked in is answered on schedule. It does not animate: it is on the same option
+# in both samples of each real captured pair (fixtures/), which the glyph-only
+# checks in watchdog.test.py would refuse if it moved between them.
+_ANIM_GLYPHS = re.compile(r"[●○◐◑◒◓✻✽✢∗⎿⏵·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
 _VOLATILE_LINE = re.compile(r"esc to interrupt|tokens|\b\d+s\b", re.I)
 
 
@@ -246,10 +259,11 @@ def pane_digest(pane: str) -> str:
     animating glyphs, and collapse whitespace so a line that merely shifts
     indentation as a glyph appears and disappears hashes identically.
 
-    Biasing toward "unchanged" is the safe direction here: firing additionally
-    requires a prompt signature, so a digest that is slightly too stable can only
-    cause a genuine stall to be answered, never a working session to be
-    interrupted.
+    ⚠️ BOTH DIRECTIONS FAIL, DIFFERENTLY. A digest that changes when nothing
+    meaningful did never lets the clock run out, so a real stall is never answered
+    (the blink above). One that stays the same when the prompt's own text changed
+    answers a prompt somebody is working in. So only what is measured to animate is
+    neutralised.
     """
     out = []
     for ln in pane.splitlines():
@@ -261,14 +275,54 @@ def pane_digest(pane: str) -> str:
     return hashlib.sha256("\n".join(out).encode()).hexdigest()[:16]
 
 
+# The rule a dialog is drawn under: a line of nothing but U+2500, from column 0.
+_DIALOG_RULE = re.compile(r"─+\s*")
+
+
+def prompt_region(pane: str) -> str:
+    """The part of a prompt pane the stall clock times: the dialog, not the pane.
+
+    A modal dialog is drawn at the foot of the pane, under a full-width rule that
+    starts in column 0; the session's transcript is above that rule. This returns
+    the pane from the first such rule above the first line a prompt pattern
+    matches, down to the bottom - so the dialog's header, the command it asks
+    about, its question, its options, anything typed into it and its footer are all
+    inside, and nothing the session writes above it is. Measured on every real
+    dialog in fixtures/ (the rm guard, the Bash permission prompt and the trust
+    dialog): in each, the one line that is such a rule is directly above the
+    dialog's header.
+
+    ⚠️ WHEN NO SUCH RULE IS FOUND IT RETURNS THE WHOLE PANE, AND THAT FALLBACK IS THE
+    SAFE ONE. Too large a region only lets lines above the dialog restart the clock
+    again, so a stall is left for a human. Too small a region misses a change inside
+    the dialog, and that answers a prompt somebody is working in. So when the
+    structure is not the measured one, nothing is cut: a dialog drawn with no rule
+    above it (the session-resume prompt) is timed as the whole pane, and so is a pane
+    where a prompt pattern also matches text quoted ABOVE the dialog, because the
+    dialog's rule is then below the first match. And the FIRST rule is taken, never the
+    nearest, so a rule drawn inside a dialog cannot cut its upper part away.
+    """
+    lines = pane.split("\n")
+    hits = [m.start() for m in (p.search(pane) for p in PROMPT_PATTERNS) if m]
+    if not hits:
+        return pane
+    first = pane.count("\n", 0, min(hits))
+    for k in range(first):
+        if _DIALOG_RULE.fullmatch(lines[k]):
+            return "\n".join(lines[k:])
+    return pane
+
+
 def decide(state: dict, digest: str, is_prompt: bool, now: float,
            stall_secs: float) -> tuple[str, dict]:
     """Return (action, new_state). action is 'wait' or 'deny'.
 
-    State carries the digest last seen and when it was first seen. A `fired`
-    latch prevents acting twice on one stall: after answering, nothing more
-    happens until the pane actually changes, or a single unanswered prompt would
-    be escaped every poll forever.
+    `digest` is what the clock times: state carries the digest last seen and when
+    it was first seen, and any change of it restarts the clock. A `fired` latch
+    prevents acting twice on one stall: after answering, nothing more happens until
+    the digest changes, or a single unanswered prompt would be escaped every poll
+    forever. (evaluate_once() also releases the latch when anything on the pane
+    changes after an answer; see there.)
     """
     prev_digest = state.get("digest")
     if digest != prev_digest:
@@ -496,10 +550,21 @@ def maybe_reexec(recorded, path: str = SELF, execv=os.execv) -> bool:
 
 def evaluate_once(state: dict, now: float) -> dict:
     pane = capture_pane()
-    digest = pane_digest(pane)
+    whole = pane_digest(pane)
+    # ⚠️ AFTER AN ANSWER, ANY CHANGE OF THE PANE RELEASES THE LATCH. The clock times
+    # the dialog's text, and the same dialog raised again - a retried command, the
+    # next of several identical queued asks - has the same text as the one just
+    # answered: by the timed digest alone the latch would hold it unanswered for
+    # ever, the hang this watchdog exists to end. Answering changes the pane, so
+    # whatever is up once it has changed is treated as a new prompt with a fresh
+    # clock. While the pane stays exactly as it was answered, the latch holds.
+    if state.get("fired") and state.get("answered_pane_digest") != whole:
+        state = {}
     is_prompt = looks_like_prompt(pane)
+    digest = pane_digest(prompt_region(pane)) if is_prompt else whole
     action, state = decide(state, digest, is_prompt, now, STALL_SECS)
     if action == "deny":
+        state["answered_pane_digest"] = whole
         stalled_for = int(now - state.get("since", now))
         known = match_known_prompt(pane)
         verb = f"answering '{known['name']}'" if known else "answering no"
@@ -545,8 +610,16 @@ def main() -> None:
         print(f"--- pane ({len(pane.splitlines())} lines) ---")
         print(pane)
         print("--- verdict ---")
-        print(f"digest        {pane_digest(pane)}")
-        print(f"prompt match  {looks_like_prompt(pane)}")
+        prompt = looks_like_prompt(pane)
+        timed = prompt_region(pane) if prompt else pane
+        print(f"digest        {pane_digest(timed)}  (what the stall clock times)")
+        if prompt and timed != pane:
+            n, total = len(timed.split("\n")), len(pane.split("\n"))
+            print(f"timed region  the last {n} of {total} lines, from the rule the dialog is drawn under")
+        elif prompt:
+            print("timed region  the WHOLE pane: no rule above the prompt, so lines written "
+                  "above it restart the clock")
+        print(f"prompt match  {prompt}")
         for p in PROMPT_PATTERNS:
             print(f"  {'HIT ' if p.search(pane) else 'miss'} {p.pattern}")
         hits = idle_exclusion_hits(pane)
