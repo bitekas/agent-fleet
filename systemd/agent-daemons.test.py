@@ -146,6 +146,10 @@ breaks exactly that property, and it must FAIL there:
                                                             prefix either way
   GE the base emit prints the key it is given               ...and the golden sees a key
                                                             that reaches the printed line
+  DT the rotation's new cursor dict re-stamps born from     born survives a start-over by
+     the clock                                              VALUE, not only by presence
+  DW a born taken from the clock left unsaved until the     ...and a born from the clock
+     next save                                              is on disk when load() returns
 
 Section 11b is the one that runs a REAL process: a child writing to its log,
 which the test then replaces the way `sed -i` does (a new file renamed over the
@@ -805,6 +809,10 @@ control("DB: the rotation's new cursor dict assigned without carrying born",
         mutant('"offset": self.cur["offset"]}} | self.carried()',
                '"offset": self.cur["offset"]}} | {"gen": self.cur["gen"] + 1}'),
         lambda s: (lambda c: step_ok(c, "rotate") and c[1] == (B_OLD, 4))(key_case(load(s))))
+control("DT: the rotation's new cursor dict re-stamps born from the clock",
+        mutant('"offset": self.cur["offset"]}} | self.carried()',
+               '"offset": self.cur["offset"]}} | self.carried() | {"born": int(time.time())}'),
+        lambda s: (lambda c: step_ok(c, "rotate") and c[1] == (B_OLD, 4))(key_case(load(s))))
 
 
 def old_cursor_case(mod, cursor):
@@ -826,12 +834,15 @@ def old_cursor_case(mod, cursor):
         t1 = time.time()
         loaded = (f.cur.get("born"), f.cur.get("gen"))
         with open(log + ".cursor", "rb") as fh:
-            untouched = fh.read() == before
+            after = fh.read()
+        untouched = after == before
+        at_load = (json.loads(after).get("born"), json.loads(after).get("gen"))
         w = add(log, "the next line")
         f.poll_log()
         with open(log + ".cursor") as fh:
             c = json.load(fh)
-        return {"loaded": loaded, "untouched": untouched, "saved": (c.get("born"), c.get("gen")),
+        return {"loaded": loaded, "untouched": untouched, "at_load": at_load,
+                "saved": (c.get("born"), c.get("gen")),
                 "got": f.got, "w": w, "clock": (int(t0), int(t1))}
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"}
@@ -863,6 +874,17 @@ control("DL: load() that does not complete a cursor without born/gen",
         mutant('        self.cur.setdefault("born", int(self.cur.get("saved_at") or time.time()))\n'
                '        self.cur.setdefault("gen", 0)\n', ""),
         lambda s: old_cursor_ok(old_cursor_case(load(s), {"saved_at": OLD_SAVED_AT})))
+
+
+def clock_born_saved(r):
+    return "error" not in r and r["at_load"] == r["loaded"]
+
+
+check("...and a born taken from the clock is on disk once load() returns, so the next load "
+      "reads it instead of the clock again", clock_born_saved(NOSAVE), str(NOSAVE))
+control("DW: a born taken from the clock left unsaved until the next save",
+        mutant("        if fresh or not self.cur.get(\"saved_at\"):\n", "        if fresh:\n"),
+        lambda s: clock_born_saved(old_cursor_case(load(s), {})))
 control("DS: born taken from the clock instead of the cursor's saved_at",
         mutant('int(self.cur.get("saved_at") or time.time())', "int(time.time())"),
         lambda s: old_cursor_ok(old_cursor_case(load(s), {"saved_at": OLD_SAVED_AT})))
@@ -939,7 +961,7 @@ control("DU: a start-over that keeps only born and gen",
 # follow mode's stdout over the arms below, captured from agent-daemons.py BEFORE
 # the key existed; a change that alters a byte of it reds here. The arms reach every
 # line a follow arm prints but DAEMON-OK, which takes two unit checks inside one
-# arm (its text is section 8's, its key 10c's). Each step is
+# arm (section LD's OK_LINE pins its text, 10c its key). Each step is
 # a separate follower process (`follow --once` but for the self-stop), in a
 # directory of its own and with a relative --log, so no temporary path reaches the
 # output; the backlog's "since" is pinned by writing the cursor's saved_at. Each
@@ -1083,18 +1105,27 @@ def golden_diff(out, golden):
                                         "golden", "follow's stdout"))
 
 
+def golden_ok(out, golden):
+    """THE golden check. The controls below call it, never a copy of it: a copy
+    would keep failing against the mutants after this one was weakened (say, to
+    a prefix match), and the controls would vouch for a check that no longer
+    exists. GS catches a match that accepts more output than the golden, GX one
+    that accepts less."""
+    return out == golden.encode()
+
+
 GOLD_OUT = golden_run(SCRIPT)
 check("follow's stdout over the golden arms is byte for byte the golden",
-      GOLD_OUT == GOLDEN.encode(), golden_diff(GOLD_OUT, GOLDEN))
+      golden_ok(GOLD_OUT, GOLDEN), golden_diff(GOLD_OUT, GOLDEN))
 _glines = nl_lines(GOLDEN)
 control("GS: a golden one line short (the last)", "".join(_glines[:-1]) if _glines else None,
-        lambda g: GOLD_OUT == g.encode())
+        lambda g: golden_ok(GOLD_OUT, g))
 control("GX: a golden one line long", GOLDEN + "one line more\n",
-        lambda g: GOLD_OUT == g.encode())
+        lambda g: golden_ok(GOLD_OUT, g))
 control("GE: the base emit prints the key it is given",
         mutant('        self.out.write(line + "\\n")\n',
                '        self.out.write(line + (f" {key}" if key else "") + "\\n")\n'),
-        lambda s: golden_run(s) == GOLDEN.encode())
+        lambda s: golden_ok(golden_run(s), GOLDEN))
 
 # === J. jobs come from the transport descriptors =============================
 print("--- J. jobs: sched plus one per working transport ---")

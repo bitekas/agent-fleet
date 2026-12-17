@@ -306,10 +306,13 @@ class Follower:
         # before the two existed gains them here, and on disk at its next save: its
         # `born` comes from its own saved_at, so every load until that save derives
         # the same key. load() does not save it itself, because saved_at dates the
-        # next DAEMON-BACKLOG.
+        # next DAEMON-BACKLOG. A cursor with no saved_at (every version writes one;
+        # a hand-made file may not) takes `born` from the clock, which a second load
+        # would not derive again, so that one is saved at once: a kill before the
+        # first line's save would otherwise give that line a second key.
         self.cur.setdefault("born", int(self.cur.get("saved_at") or time.time()))
         self.cur.setdefault("gen", 0)
-        if fresh:
+        if fresh or not self.cur.get("saved_at"):
             self.save()
 
     def save(self) -> None:
