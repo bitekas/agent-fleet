@@ -46,7 +46,8 @@ Condition 2 times the PROMPT, not the pane (prompt_region()). Lines the session
 keeps writing above a dialog it is waiting on - for example a parent whose other
 subagents keep working - do not restart the clock; anything that changes the
 dialog's own text - typing into it, a selection moving, a redraw for another
-command - does.
+command - does. While the pane has moved within the last `stall_secs`, the prompt
+must be unchanged for twice `stall_secs` (evaluate_once() says why).
 
 Configuration is selected by the STALL_WATCHDOG_CONFIG environment variable, set
 in exactly one place per deployment: the systemd unit. There is deliberately no
@@ -302,15 +303,24 @@ def prompt_region(pane: str) -> str:
     dialog's rule is then below the first match. And the FIRST rule is taken, never the
     nearest, so a rule drawn inside a dialog cannot cut its upper part away.
     """
+    start = _region_start(pane)
+    return pane if start is None else "\n".join(pane.split("\n")[start:])
+
+
+def _region_start(pane: str) -> "int | None":
+    """The line prompt_region() starts at, or None when it is the whole pane.
+    (The annotation is a string so no interpreter older than 3.10 evaluates it.)"""
     lines = pane.split("\n")
     hits = [m.start() for m in (p.search(pane) for p in PROMPT_PATTERNS) if m]
     if not hits:
-        return pane
+        return None
     first = pane.count("\n", 0, min(hits))
+    # ⚠️ ONLY ABOVE THE FIRST MATCH. A rule below it - an input box under a dialog
+    # drawn with no rule of its own - would cut the dialog's options out of the clock.
     for k in range(first):
         if _DIALOG_RULE.fullmatch(lines[k]):
-            return "\n".join(lines[k:])
-    return pane
+            return k
+    return None
 
 
 def decide(state: dict, digest: str, is_prompt: bool, now: float,
@@ -551,20 +561,37 @@ def maybe_reexec(recorded, path: str = SELF, execv=os.execv) -> bool:
 def evaluate_once(state: dict, now: float) -> dict:
     pane = capture_pane()
     whole = pane_digest(pane)
-    # ⚠️ AFTER AN ANSWER, ANY CHANGE OF THE PANE RELEASES THE LATCH. The clock times
-    # the dialog's text, and the same dialog raised again - a retried command, the
-    # next of several identical queued asks - has the same text as the one just
-    # answered: by the timed digest alone the latch would hold it unanswered for
-    # ever, the hang this watchdog exists to end. Answering changes the pane, so
-    # whatever is up once it has changed is treated as a new prompt with a fresh
-    # clock. While the pane stays exactly as it was answered, the latch holds.
-    if state.get("fired") and state.get("answered_pane_digest") != whole:
-        state = {}
+    if state.get("pane_digest") != whole:
+        # ⚠️ AFTER AN ANSWER, ANY CHANGE OF THE PANE RELEASES THE LATCH. The clock
+        # times the dialog's text, and the same dialog raised again - a retried
+        # command, the next of several identical queued asks - has the same text as
+        # the one just answered: by the timed digest alone the latch would hold it
+        # unanswered for ever, the hang this watchdog exists to end. Answering
+        # changes the pane, so whatever is up once it has changed is a new prompt
+        # with a fresh clock. While the pane stays exactly as answered, it holds.
+        if state.get("fired"):
+            state = {}
+        pane_since = now
+    else:
+        pane_since = state.get("pane_since", now)
     is_prompt = looks_like_prompt(pane)
     digest = pane_digest(prompt_region(pane)) if is_prompt else whole
-    action, state = decide(state, digest, is_prompt, now, STALL_SECS)
+    # ⚠️ WHILE THE PANE HAS MOVED WITHIN stall_secs, THE PROMPT MUST BE UNCHANGED FOR
+    # TWICE stall_secs. The prompt's text cannot tell one dialog from an identical
+    # one raised after a PERSON answered it (a retried command, the next of several
+    # identical queued asks): by the text alone the new one inherits the first one's
+    # clock and is answered as early as the poll that first sees it, with somebody
+    # plainly at the terminal. The pane tells them apart over time, not in any one
+    # capture: an answer is one change and then stillness, where the transcript of a
+    # session left at a stall keeps moving. So a pane that moved recently doubles the
+    # window. A person who answered within stall_secs leaves the new dialog at least
+    # stall_secs: a still pane answers it stall_secs after its change, a moving one
+    # only once the prompt is 2 x stall_secs old. Removing the doubling answers that
+    # new dialog early; removing the pane clock instead brings back the hang.
+    stall = STALL_SECS if now - pane_since >= STALL_SECS else 2 * STALL_SECS
+    action, state = decide(state, digest, is_prompt, now, stall)
+    state.update(pane_digest=whole, pane_since=pane_since)
     if action == "deny":
-        state["answered_pane_digest"] = whole
         stalled_for = int(now - state.get("since", now))
         known = match_known_prompt(pane)
         verb = f"answering '{known['name']}'" if known else "answering no"
@@ -613,9 +640,11 @@ def main() -> None:
         prompt = looks_like_prompt(pane)
         timed = prompt_region(pane) if prompt else pane
         print(f"digest        {pane_digest(timed)}  (what the stall clock times)")
-        if prompt and timed != pane:
-            n, total = len(timed.split("\n")), len(pane.split("\n"))
-            print(f"timed region  the last {n} of {total} lines, from the rule the dialog is drawn under")
+        start = _region_start(pane) if prompt else None
+        if start is not None:
+            total = len(pane.splitlines())          # counted as the header above counts it
+            print(f"timed region  the last {total - start} of {total} lines, from the rule "
+                  "the dialog is drawn under")
         elif prompt:
             print("timed region  the WHOLE pane: no rule above the prompt, so lines written "
                   "above it restart the clock")

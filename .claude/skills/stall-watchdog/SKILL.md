@@ -87,7 +87,7 @@ Replace every placeholder:
 |---|---|
 | `tmux.tmpdir` | the `TMUX_TMPDIR` the session was created with |
 | `tmux.target` | the tmux target, `<session>:<window>` |
-| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered |
+| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered - twice this while the pane around it keeps moving (`technical/watchdog.md` section 3) |
 | `stall.poll_secs` | the sample interval; keep at least four samples inside the stall window |
 | `stall.prompt_patterns` | leave as shipped unless the terminal UI changed; see step 5 |
 | `stall.idle_patterns` | leave as shipped unless the terminal UI changed; `technical/watchdog.md` section 4 says why they matter more than the patterns |

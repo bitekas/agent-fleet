@@ -524,6 +524,7 @@ check("TEETH: a long unchanged non-prompt is never denied", act == "wait")
 # dialog is drawn under: the dialog is kept byte for byte, and only the transcript
 # above it, or the dialog's own lines, are changed between polls.
 _HELD = ("capture_pane", "answer_no_and_notify", "answer_keys_and_notify", "emit", "log")
+_WALKED = []   # every walk below, for the never-sooner check at the end of this section
 
 
 def _walk(panes, poll=_POLL):
@@ -537,6 +538,7 @@ def _walk_state(panes, poll=_POLL):
     ⚠️ The module's own functions are restored in `finally`: every section below
     this one calls them, and a stub left behind would silently test the stub.
     """
+    _WALKED.append((list(panes), poll))
     real = {n: getattr(w, n) for n in _HELD}
     answered, state = [], {}
     try:
@@ -614,6 +616,24 @@ def _inner_rule(dialog):
     return dialog[:ask] + dialog[:1] + dialog[ask:]
 
 
+def _person_answered_then_raised_again(capture, i, at):
+    """A PERSON answered the dialog after poll at-1, and the SAME dialog was raised
+    again before poll at - a retried command, or the next of several identical
+    queued asks. Nothing the watchdog did marks the boundary: only the transcript
+    above, which now records the first one's outcome."""
+    if i < at:
+        return capture
+    transcript, dialog = _cut(capture)
+    return "\n".join(transcript[2:] + ["● Bash(the same command)", "  ⎿  (its output)"] + dialog)
+
+
+def _ruled_below(dialog):
+    """The dialog with no rule of its own, and a full-width rule drawn BELOW its
+    options instead - as an input box under a dialog drawn without a top rule would."""
+    foot = _line_of(dialog, "Esc to cancel")
+    return dialog[1:foot] + dialog[:1] + dialog[foot:]
+
+
 def _answered_then_raised_again(capture, i, answered_at):
     """After the watchdog's answer, the SAME dialog raised again - a retried command,
     or the next of several identical queued asks - under a transcript that now
@@ -625,8 +645,15 @@ def _answered_then_raised_again(capture, i, answered_at):
 
 
 _PAIRS = {"permission prompt": (_PERM_A, _PERM_B), "rm-guard prompt": (REAL_A, REAL_B)}
-_N = 3 * _EXPECTED_POLL + 4        # polls per walk: room for a deny, and for a second one
+# The poll a prompt is first answered at while the pane above it keeps moving: the
+# prompt must then sit unchanged for TWICE stall_secs (evaluate_once() says why).
+_MOVING = _math.ceil(2 * _STALL / _POLL)
+_N = _EXPECTED_POLL + 2 * _MOVING + 3   # polls per walk: room for three denies with the pane moving
 _STOP = _EXPECTED_POLL + 2         # the poll at which an interaction stops, past one full window
+# The polls a person's answer can fall before, while the first dialog is still
+# inside its own stall_secs: the identical dialog raised after it is a NEW prompt
+# that somebody is plainly there for, and it is owed a full stall_secs of its own.
+_PERSON_AT = [at for at in range(1, _EXPECTED_POLL + 1) if at * _POLL <= _STALL]
 
 # NO VERDICT unless the panes are what the checks below say they are: every pane a
 # prompt, the dialog cut out of a real capture, and the transcript genuinely moving.
@@ -657,10 +684,11 @@ for _name, (_a, _b) in _PAIRS.items():
            _control == [_EXPECTED_POLL], f"answered at polls {_control}")
 
     # THE REPRODUCTION. The dialog is byte for byte unchanged on every poll; only
-    # lines above it move.
+    # lines above it move. Answered, at twice stall_secs: never is the bug.
     _got = _walk([_scrolled(_a if i % 2 == 0 else _b, i) for i in range(_N)])
     _teeth("lines changing ABOVE an unchanged prompt do not restart the clock",
-           _got[:1] == [_EXPECTED_POLL], f"answered at polls {_got}, expected the first at {_EXPECTED_POLL}")
+           _got[:1] == [_MOVING],
+           f"answered at polls {_got}, expected the first at {_MOVING} (twice stall_secs, the pane moving)")
 
     # THE SAFETY HALF. Something typing into the prompt keeps it alive: no answer
     # while the typing goes on, and a full stall_secs after the last keystroke.
@@ -688,20 +716,62 @@ for _name, (_a, _b) in _PAIRS.items():
     # only the chooser and has lost the part of the dialog that says what it asks.
     # Redrawn one poll before the first dialog would have been answered, so an
     # inherited clock answers the new one at once, and a fresh one a window later.
-    _redraw_at = _EXPECTED_POLL - 1
-    _got = _walk([_blink[i] if i < _redraw_at else _in_dialog(_blink[i], _redrawn) for i in range(_N)])
+    # ⚠️ THE TRANSCRIPT MOVES THROUGHOUT, OR THIS MEASURES THE PANE CLOCK INSTEAD. In
+    # a still pane a redraw is one change and then stillness, which the pane clock
+    # alone gives a full stall_secs - a region that lost the command would stay
+    # green there. With lines moving above, only the region can see the redraw.
+    # Scroll the clean capture FIRST, then edit its dialog: _cut() finds no single
+    # rule in a capture that already carries a second one, and the "moving" lines
+    # would then land below the dialog, inside the region.
+    _redraw_at = _MOVING - 1
+    _got = _walk([_in_dialog(_scrolled(_blink[i], i), (lambda d: d) if i < _redraw_at else _redrawn)
+                  for i in range(_N)])
     _teeth("the dialog redrawn for a different command starts a fresh clock",
-           _got[:1] == [_redraw_at + _EXPECTED_POLL],
-           f"answered at polls {_got}, expected the first at {_redraw_at + _EXPECTED_POLL} "
-          f"(redrawn at poll {_redraw_at})")
+           _got[:1] == [_redraw_at + _MOVING],
+           f"answered at polls {_got}, expected the first at {_redraw_at + _MOVING} "
+          f"(redrawn at poll {_redraw_at}, lines moving above)")
     # The same, with a rule drawn INSIDE the dialog above its question. The region
     # must start at the dialog's own top rule, never the nearest one, or the command
     # falls outside it and the redraw goes unseen.
-    _got = _walk([_in_dialog(_blink[i], _inner_rule) if i < _redraw_at
-                  else _in_dialog(_blink[i], lambda d: _inner_rule(_redrawn(d))) for i in range(_N)])
+    _got = _walk([_in_dialog(_scrolled(_blink[i], i),
+                             _inner_rule if i < _redraw_at else lambda d: _inner_rule(_redrawn(d)))
+                  for i in range(_N)])
     _teeth("a rule drawn inside the dialog does not cut its command out of the clock",
-           _got[:1] == [_redraw_at + _EXPECTED_POLL],
-           f"answered at polls {_got}, expected the first at {_redraw_at + _EXPECTED_POLL}")
+           _got[:1] == [_redraw_at + _MOVING],
+           f"answered at polls {_got}, expected the first at {_redraw_at + _MOVING}")
+    # A dialog with no rule of its own and a rule BELOW its first prompt line is
+    # timed as the whole pane. Red here means the region was cut at that lower
+    # rule: the options above it fall out of the clock, and a selection moving
+    # through them goes unseen.
+    _got = _walk([_in_dialog(_blink[i], lambda d, i=i: _cursor_on(1 + min(i, _STOP) % 2)(_ruled_below(d)))
+                  for i in range(_N)])
+    _teeth("a rule drawn BELOW the prompt never cuts the prompt out of the clock",
+           _got[:1] == [_STOP + _EXPECTED_POLL],
+           f"answered at polls {_got}, expected the first at {_STOP + _EXPECTED_POLL} "
+          f"(the cursor stopped at poll {_STOP})")
+
+    # ⚠️ THE SAME DIALOG RAISED AGAIN AFTER A PERSON ANSWERED IT. Its text is
+    # identical, so the timed digest alone carries the first one's clock over to it,
+    # and the new one is answered as early as the poll that first sees it - while
+    # somebody is plainly at the terminal. Only the pane tells them apart: one change
+    # and then stillness, where the transcript under a stall keeps moving. So the new
+    # one is owed a full stall_secs of its own, wherever the answer fell.
+    _late = {at: _walk([_person_answered_then_raised_again(_blink[i], i, at) for i in range(_N)])
+             for at in _PERSON_AT}
+    _teeth("an identical prompt raised after a PERSON answered gets a full stall_secs of its own",
+           _PERSON_AT != [] and all(g[:1] and (g[0] - at) * _POLL >= _STALL and g[0] <= at + _EXPECTED_POLL
+                                    for at, g in _late.items()),
+           f"answered at polls {_late} (keyed by the poll that first saw the new one), "
+           f"each expected no sooner than stall_secs after its key")
+    # And with the transcript moving the whole time, which is what the doubled
+    # window is for: answered, and still never inside stall_secs of the new one.
+    _late = {at: _walk([_scrolled(_person_answered_then_raised_again(_blink[i], i, at), i) for i in range(_N)])
+             for at in _PERSON_AT}
+    _teeth("... and with lines changing above it, still a full stall_secs, and still answered",
+           _PERSON_AT != [] and all(g[:1] and (g[0] - at) * _POLL >= _STALL and g[0] <= _MOVING
+                                    for at, g in _late.items()),
+           f"answered at polls {_late}, each expected no sooner than stall_secs after its key "
+           f"and no later than {_MOVING}")
 
     # ⚠️ THE SAME DIALOG RAISED AGAIN AFTER AN ANSWER. Its text is identical, so the
     # timed digest cannot tell it from the one answered - and the latch would then
@@ -714,18 +784,21 @@ for _name, (_a, _b) in _PAIRS.items():
     _teeth("the same dialog raised again after an answer gets a fresh clock, not the latch",
            _got == [_EXPECTED_POLL, 2 * _EXPECTED_POLL + 1], f"answered at polls {_got}")
     # And with the session still writing above the re-raised dialog: the latch is
-    # released once, then the new prompt is timed like any other.
+    # released once, then the new prompt is timed like any other with the pane
+    # moving - twice stall_secs from the poll that first saw it.
     _got = _walk([_again[i] if i <= _EXPECTED_POLL + 1 else
                   _scrolled(_again[i], i) for i in range(_N)])
     _teeth("... and it is answered while lines keep changing above it",
-           _got[:2] == [_EXPECTED_POLL, 2 * _EXPECTED_POLL + 1], f"answered at polls {_got}")
+           _got[:2] == [_EXPECTED_POLL, _EXPECTED_POLL + 1 + _MOVING], f"answered at polls {_got}")
     # That walk leaves the dialog up after its second answer, as an Escape that did
     # not dismiss it would, with the pane still moving. Each answer restarts the
     # clock, so it is answered again at most once per stall_secs - never per poll.
-    # At least two answers, or there is no spacing to measure and all() is True.
+    # ⚠️ Fewer than two answers is NO VERDICT, never a pass and never this check's
+    # failure: there is no spacing to measure, and all() over nothing is True.
     _teeth("a prompt that outlives its answer is never answered on consecutive polls",
            len(_got) >= 2 and all(b - a > _EXPECTED_POLL for a, b in zip(_got, _got[1:])),
-           f"answered at polls {_got}")
+           f"answered at polls {_got}" + ("" if len(_got) >= 2 else
+                                          " - NO VERDICT: fewer than two answers, nothing to space"))
 
 # A pane that is NOT a prompt behaves exactly as it always has: the clock times the
 # whole pane, and nothing is ever answered. The idle pane printing a real dialog is
@@ -735,14 +808,78 @@ check("the printed-dialog panes differ from a live prompt ONLY by the idle foote
       w.looks_like_prompt(_scrolled(_PERM_A, 0)) and not w.looks_like_prompt(_printed[0]),
       "without this the check below would pass on a pane that was never a prompt candidate")
 _got, _st = _walk_state(_printed)
+_still = _walk([_printed[0]] * _N)
 check("TEETH: an idle session that printed a dialog is never answered, lines moving above or not",
-      _got == [] and _walk([_printed[0]] * _N) == [], f"answered at polls {_got}")
+      _got == [] and _still == [], f"answered at polls {_got} with lines moving, {_still} without")
 check("a pane that is not a prompt is timed as the whole pane, as it always was",
       _st.get("digest") == w.pane_digest(_printed[-1])
       and _walk_state([IDLE_PANE])[1].get("digest") == w.pane_digest(IDLE_PANE),
       f"{_st.get('digest')} vs {w.pane_digest(_printed[-1])}")
 check("TEETH: an idle session is never answered by evaluate_once, however long it idles",
       _walk([IDLE_PANE] * _N, poll=HOUR) == [])
+
+
+# ⚠️ THE SAFETY ARGUMENT, OVER EVERY WALK ABOVE: timing the prompt instead of the
+# pane never answers SOONER than timing the whole pane did, and where the whole-pane
+# clock never answers at all - lines moving above - it waits twice stall_secs. The
+# oracle is the composition this replaced, rebuilt from decide() itself: the whole
+# pane's digest, stall_secs flat. A walk the new composition answers sooner is a
+# prompt Escaped while something on screen was still changing, earlier than before.
+def _whole_pane_first(panes, poll):
+    st = {}
+    for i, pane in enumerate(panes):
+        act, st = w.decide(st, w.pane_digest(pane), w.looks_like_prompt(pane), i * poll, _STALL)
+        if act == "deny":
+            return i
+    return None
+
+
+_sooner, _only_new = [], 0
+for _panes, _poll in list(_WALKED):
+    _new = _walk(_panes, _poll)[:1]
+    _old = _whole_pane_first(_panes, _poll)
+    if _new and _old is None:
+        _only_new += 1
+    if _new and (_new[0] < _old if _old is not None else _new[0] * _poll < 2 * _STALL):
+        _sooner.append((_new[0], _old))
+# NO VERDICT unless both halves were exercised: walks the old clock answers, and
+# walks only the new one does - else all() over the remainder proves nothing.
+check("TEETH: no walk is answered sooner than the whole-pane clock answered it, nor inside "
+      "twice stall_secs where that clock never did",
+      len(_WALKED) >= 10 and _only_new >= 2 and _sooner == [],
+      f"{len(_WALKED)} walks, {_only_new} answered only by the prompt clock, "
+      f"answered sooner (new, whole-pane): {_sooner}")
+
+
+# --probe is what an operator tunes the patterns from, so it must describe the
+# region the clock really times, counted the way its own header counts the pane.
+def _probe(pane):
+    """What `watchdog.py --probe` prints for `pane`, tmux stubbed out."""
+    import contextlib
+    import io
+    real_capture, real_argv, out = w.capture_pane, sys.argv, io.StringIO()
+    try:
+        w.capture_pane = lambda: pane
+        sys.argv = [real_argv[0], "--probe"]
+        with contextlib.redirect_stdout(out):
+            w.main()
+    finally:
+        w.capture_pane, sys.argv = real_capture, real_argv
+    return out.getvalue()
+
+
+_rows = len(_PERM_A.splitlines())
+_want = f"the last {_rows - len(_cut(_PERM_A)[0])} of {_rows} lines"
+_said = _probe(_PERM_A)
+check("--probe names the timed region in the same line count as its pane header",
+      f"--- pane ({_rows} lines) ---" in _said and _want in _said,
+      f"expected '{_want}' under a {_rows}-line header; it said "
+      f"{[ln for ln in _said.splitlines() if ln.startswith(('--- pane', 'timed region'))]}")
+_dialog_only = "\n".join(_cut(_PERM_A)[1])
+_said = _probe(_dialog_only)
+check("--probe does not call a dialog whose rule is its first line 'the WHOLE pane'",
+      "WHOLE" not in _said and "timed region" in _said,
+      f"{[ln for ln in _said.splitlines() if ln.startswith('timed region')]}")
 
 # ---------------------------------------------------------------------------
 # 4. The notice says the refusal was mechanical
