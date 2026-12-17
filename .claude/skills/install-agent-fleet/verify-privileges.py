@@ -214,9 +214,11 @@ LOAD-BEARING PROPERTIES - each one is here because removing it opens a hole:
     ok, and pkcheck absent with polkit present is NO VERDICT.
 
   * NOTHING UNMEASURED IS GREEN. A systemctl that does not answer, a pkcheck
-    error, a watchdog unit naming no STALL_WATCHDOG_CONFIG: each is a NO
-    VERDICT line, and the run exits 3 unless a FAIL outranks it. A protected
-    verdict needs positive evidence that every subject was reached.
+    error, a watchdog unit naming no STALL_WATCHDOG_CONFIG, a unit whose
+    Environment= is not shell words (read strictly, never by the whitespace
+    guess fleetlib.services.environment_of falls back to): each is a NO VERDICT
+    line, and the run exits 3 unless a FAIL outranks it. A protected verdict
+    needs positive evidence that every subject was reached.
 
   * A ROOT RUN IS REFUSED. Root may write every path and run sudo, so its
     findings say nothing about the agents user.
@@ -265,7 +267,6 @@ import os
 import plistlib
 import pwd
 import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -513,8 +514,10 @@ def checkout_check(user, guard, identities=None):
 
 
 def environment(got):
-    """A unit's Environment= assignments, as `systemctl show -p Environment` prints them."""
-    return dict(w.split("=", 1) for w in shlex.split(got.get("Environment", "")) if "=" in w)
+    """A unit's Environment= by the fleet's one parse of it (services.environment_of),
+    strictly: ValueError for text that is not shell words, where a whitespace guess
+    would be checked as if it were the unit's environment (NOTHING UNMEASURED)."""
+    return services.environment_of(got.get("Environment", ""), strict=True)
 
 
 def agent_checks(agent, user, guard):
@@ -549,8 +552,15 @@ def agent_checks(agent, user, guard):
                 harness = services.harness_of(environment(got), unit)
             except Refused as e:
                 harness, refused = None, str(e)
+            except ValueError as e:
+                harness, refused = None, f"{unit}'s Environment= does not parse ({e})"
             continue
-        env = environment(got)
+        try:
+            env = environment(got)
+        except ValueError as e:
+            say("NO VERDICT", f"{agent}: {unit}'s Environment= does not parse ({e}), so its config and what it "
+                              "runs cannot be checked")
+            continue
         cfg = env.get("STALL_WATCHDOG_CONFIG")
         if not cfg:
             say("NO VERDICT", f"{agent}: {unit} names no STALL_WATCHDOG_CONFIG, so there is no config to check")

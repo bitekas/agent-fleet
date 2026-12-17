@@ -88,6 +88,11 @@ What it proves:
      VERDICT beside the n/a. With two agents, the opencode one checked first,
      the Claude one keeps its tmux line, both when its session unit names no
      harness and when it is not loaded.
+ 10. A unit's Environment= is fleetlib.services.environment_of's, read
+     strictly: a config path with a space, one double-quoted word as systemd
+     prints it, is read whole (ok, exit 0); an unbalanced quote in the
+     watchdog's or the session's Environment= is NO VERDICT, exit 3, never a
+     traceback, on inputs whose whitespace guess would have read PROTECTED.
 
 THE LAUNCHD PROTECTED CASE NEEDS ROOT-OWNED PLISTS, which a test that must not
 run as root cannot make. So that one case runs the launchd checks in this
@@ -724,6 +729,27 @@ def opencode_scenarios(w):
               f"tmux line, exit {code} (got {r.returncode}: {r.stdout[-900:]})")
 
 
+def environment_scenarios(w):
+    """Section 10 of the docstring: a unit's Environment= is fleetlib.services.environment_of's, read strictly."""
+    wd, sess = "claude-agent-ada-stall-watchdog.service", "claude-agent-ada.service"
+    spaced = "/etc/agent fleet verify test/stall-watchdog.json"  # absent, under root's /etc: ada cannot create it
+    r, _ = w.run("--agent", "ada", units=protected_units(**{wd: {"Environment": f'"STALL_WATCHDOG_CONFIG={spaced}" '
+                                                                                "TMUX_TMPDIR=/run/x"}}))
+    check(r.returncode == 0 and line(r, "ok", "the watchdog's config", spaced),
+          f"a config path with a space, one double-quoted word as systemd prints it, is read whole: ok, exit 0 "
+          f"(got {r.returncode}: {tail(r)})")
+    # Not shell words. Each is built so the whitespace guess would read PROTECTED (or opencode's n/a):
+    # strictness is what makes it NO VERDICT, and no traceback is ever the answer.
+    for what, override, words in (
+            ("the watchdog's", {wd: {"Environment": "STALL_WATCHDOG_CONFIG=/etc/hosts 'X=1"}}, (wd,)),
+            ("the session's", {sess: {"Environment": "FLEET_AGENT_HARNESS=opencode 'X=1"}}, (sess, "watchdog runs"))):
+        r, _ = w.run("--agent", "ada", units=protected_units(**override))
+        check(r.returncode == 3 and line(r, "NO VERDICT", *words, "Environment= does not parse")
+              and "== NO VERDICT" in r.stdout and "Traceback" not in r.stderr and "opencode;" not in r.stdout,
+              f"{what} Environment= with an unbalanced quote: NO VERDICT, exit 3, no traceback "
+              f"(got {r.returncode}: {tail(r)})")
+
+
 FAKE_LAUNCHCTL = HERE.parents[2] / "tests" / "fixtures" / "launchd" / "fake-launchctl"
 
 
@@ -865,6 +891,7 @@ def main():
             scenarios(w)
             sudo_scenarios(w)
             opencode_scenarios(w)
+            environment_scenarios(w)
             launchd_scenarios(Path(tmp) / "launchd", w)
         finally:
             w.cleanup()
