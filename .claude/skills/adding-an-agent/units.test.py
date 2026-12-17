@@ -123,7 +123,12 @@ P. The port (`opencode-port` block), against a fake `ss` and an agents user's
    The expected port is computed from the same three sources the block reads,
    /etc/systemd/system's real files included, so the check holds on any host.
    An `ss` that fails makes it print NO PORT and exit 1, never a port read from
-   half the sources.
+   half the sources. On a host with no opencode system unit that run cannot see
+   the block stop reading /etc/systemd/system, and this test writes nothing
+   there: so P checks the rule's statement (the block names
+   /etc/systemd/system/claude-agent-*.service once), and runs the block once
+   with that directory replaced by a temporary one whose unit names the port the
+   first run picked, which must then be skipped.
 
 THE CONTROLS, AND WHY A GREEN ONE IS NO VERDICT. Each control runs the same
 block with ONE fault planted - in a copy of the fleet files, in the block's own
@@ -167,6 +172,9 @@ back:
   C29 the watchdog-unit block keeping the tmux lines for opencode, its count and
       its TMUX_TMPDIR refusal bent to accept them -> W's own tmux check, the one
       line of defence left when the block's guard is what changed
+  C30 P's system-units run with the block reading no system unit -> P picks the
+      port a system unit names (C24 drops both halves at once, so it cannot
+      see the system half go alone)
 
 `systemd-analyze verify` checks that every Exec command exists. A host without
 /usr/bin/tmux cannot pass the real agent unit for that reason alone, so there
@@ -521,6 +529,22 @@ def port_world(base, home, agents):
     with open(os.path.join(d, "claude-agent-grace.service"), "w") as f:
         f.write(f"[Service]\nEnvironment=FLEET_AGENT_HARNESS=opencode\n"
                 f"Environment=FLEET_OPENCODE_PORT={USER_UNIT_PORT}\n")
+
+
+SYSTEM_UNITS = "/etc/systemd/system/claude-agent-*.service"
+SYSTEM_UNIT_PORT = 47803
+
+
+def system_units_world(tmp):
+    """A stand-in for /etc/systemd/system holding one opencode agent's unit that
+    names SYSTEM_UNIT_PORT, the port the block picks when it reads no system unit
+    (the user unit and the fake ss take 47800-47802)."""
+    d = os.path.join(tmp, "port-system-units")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "claude-agent-hopper.service"), "w") as f:
+        f.write(f"[Service]\nEnvironment=FLEET_AGENT_HARNESS=opencode\n"
+                f"Environment=FLEET_OPENCODE_PORT={SYSTEM_UNIT_PORT}\n")
+    return d
 
 
 def expected_port():
@@ -957,6 +981,20 @@ def main():
         for f in found:
             check(False, "P " + f)
         check(not found, "P an ss that fails: NO PORT, exit 1, no port printed")
+        # The system half. On a host with no opencode system unit the run above is
+        # green whether or not the block reads /etc/systemd/system, and this test
+        # writes nothing there. So the rule's statement is checked (the block names
+        # that glob, once), and one run reads a temporary directory in its place,
+        # holding a unit that names the port the run above picked.
+        n = block("opencode-port").count(SYSTEM_UNITS)
+        check(n == 1, f"P the port block names the system units as {SYSTEM_UNITS} once (found {n})")
+        sysdir = system_units_world(tmp)
+        p, base, home, agents = run_block("opencode-port", FLEET, tmp, "port-system", prepare=port_world,
+                                          edit=("/etc/systemd/system/", sysdir + "/"))
+        found = port_findings(p, SYSTEM_UNIT_PORT + 1)
+        for f in found:
+            check(False, "P system units: " + f)
+        check(not found, f"P a port a system unit names is taken too: {SYSTEM_UNIT_PORT + 1}")
 
         print("C. controls - each must be seen red, or there is no verdict")
         boot = "You are <Agent-Name>, started by your service"
@@ -969,6 +1007,7 @@ def main():
             return agent_findings(p, base, home, agents, "user", "opencode",
                                   dict(fleet=fleet, port=OC_PORT, model=OC_MODEL, variant="high", limits="total=2300"))
         port_want = want
+        sys_units = system_units_world(tmp)
         controls = [
             ("C1", "agent-unit", dict(mutate=(AGENT_TEMPLATE, "[Install]", "# <zz-planted>\n[Install]")),
              "placeholder left"),
@@ -1058,6 +1097,13 @@ def main():
                                           run=dict(harness="opencode", port=OC_PORT),
                                           judge=lambda p, b, h, a, f: watchdog_findings(p, b, a, "user", "opencode", OC_PORT)),
              "still names a tmux directory"),
+            # The system-units run of P, with the one difference that the block no
+            # longer reads the directory standing in for /etc/systemd/system.
+            ("C30", "opencode-port", dict(edit=[("/etc/systemd/system/", sys_units + "/"),
+                                                (sys_units + "/claude-agent-*.service ", "")],
+                                          run=dict(prepare=port_world),
+                                          judge=lambda p, b, h, a, f: port_findings(p, SYSTEM_UNIT_PORT + 1)),
+             "not 'port"),
         ]
         for cid, info, how, needle in controls:
             if info == "watchdog-unit" and needle == "not ONE sudo line":
