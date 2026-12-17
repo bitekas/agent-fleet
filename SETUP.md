@@ -602,12 +602,14 @@ it acts on the host over SSH, or on the machine it runs on. It is the authority
 for every step of adding one: the interview, the charter from a template in
 `templates/personas/`, the home, the empty config directory and its sign-in (a
 long-lived token from `claude setup-token` by default, which makes model
-requests only - Remote Control needs the full-login option), every secret taken
+requests only - Remote Control needs the full-login option; an agent on the
+opencode harness signs in with its provider's API key), every secret taken
 in without being printed, the chat app, the daemon configs, the per-agent steps
 of the skills section 5 installed (each one's Install section says which),
 `fleet link`, the daemon user units, the agent's own unit from
 `templates/claude-agent.service.example` (on macOS
-`templates/claude-agent.plist.example`) and its stall watchdog from
+`templates/claude-agent.plist.example`; an opencode agent's, Linux only, from
+`templates/opencode-agent.service.example`) and its stall watchdog from
 `/stall-watchdog` (system units the administrator installs, "The two users"),
 the health check, the privilege check, and a test message that proves the
 agent hears its channel.
@@ -661,8 +663,9 @@ naming `fleet identities --add`. A host whose agents do not contribute skips
 that check, saying so, and trusts the release tag: annotated, published on
 origin, on `main`, CI green and clean in the leak backstop. Its one root step is
 the administrator's, and only when the release changed a file the system units
-were rendered from - `templates/claude-agent.service.example`, or the stall
-watchdog's unit example or `config.example.json`; on macOS
+were rendered from - `templates/claude-agent.service.example`,
+`templates/opencode-agent.service.example`, or the stall watchdog's unit
+example or `config.example.json`; on macOS
 `templates/claude-agent.plist.example` or the watchdog's plist example or its
 `installation/render-plist.py` in their place: re-render each agent's unit
 or watchdog by `/adding-an-agent` section 5 step 6 or 7 and install it with the
@@ -859,6 +862,12 @@ skill, and for a key the example marks `_optional`, when it is left out.
 - [ ] `<agent-name>`, `<Agent-Name>`, `<agents-root>`, `<fleet>`,
       `<project-dir>`, `<watch-job>`, `<watch-config-env>`, `<uid>`,
       `<agents-user>`, `<auth-mode>`
+
+**Each opencode agent's session unit**, from `templates/opencode-agent.service.example`:
+
+- [ ] `<agent-name>`, `<Agent-Name>`, `<agents-root>`, `<fleet>`,
+      `<project-dir>`, `<watch-job>`, `<watch-config-env>`, `<agents-user>`,
+      `<port>`, `<model>`, `<variant>`, `<spend-limits>`
 
 **On macOS, each agent's session job**, from `templates/claude-agent.plist.example`,
 by `/adding-an-agent` section 5 step 6, through the stall-watchdog skill's
