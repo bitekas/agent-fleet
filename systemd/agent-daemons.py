@@ -321,10 +321,15 @@ class Follower:
 
     def carried(self) -> dict:
         """What the cursor keeps when it starts over on a file (the log appeared,
-        was rotated or replaced, or was truncated): `born` as it is and `gen` one
-        higher, so no line of the new file gets a key a line of the old one had.
-        A new cursor dict without them would restart `gen` and reuse keys."""
-        return {"born": self.cur["born"], "gen": self.cur["gen"] + 1}
+        was rotated or replaced, or was truncated): everything but its position in
+        the old file (ino, offset, replaced), with `gen` one higher. `born` stays,
+        so no line of the new file gets a key a line of the old one had; a new
+        cursor dict without it would restart `gen` and reuse keys. The unit
+        check's state stays too: a unit's start is what rotates its log
+        (ExecStartPre, or `exec` under launchd), so a new dict that forgot
+        `nrestarts` would let exactly that restart pass unalerted."""
+        kept = {k: v for k, v in self.cur.items() if k not in ("ino", "offset", "replaced")}
+        return kept | {"gen": self.cur["gen"] + 1}
 
     def emit(self, line: str, key=None) -> None:
         """Print, flush, THEN the caller saves. A follower killed between the two

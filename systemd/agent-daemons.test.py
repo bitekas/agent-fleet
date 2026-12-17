@@ -139,6 +139,8 @@ breaks exactly that property, and it must FAIL there:
                                                             until its next save
   DZ born 0 for a cursor with no saved_at                   ...or the clock when it has none
   DC a cursor that is JSON but no object taken as one       such a cursor is no cursor
+  DU a start-over that keeps only born and gen              a restart whose start rotated
+                                                            the log is still alerted
   GS the golden one line short                              follow's stdout is byte for
   GX the golden one line long                               byte the golden: exact, not a
                                                             prefix either way
@@ -898,6 +900,39 @@ check("a cursor that is JSON but not an object is no cursor: the arm starts at t
 control("DC: a cursor that is JSON but not an object taken as one",
         mutant("        if not isinstance(self.cur, dict):\n            self.cur = None\n", ""),
         lambda s: non_object_cursor(s)[0])
+
+
+def restart_that_rotated(script):
+    """Two follow arms: the first records the unit's restart count; between them
+    the unit restarts and its start rotates the log (the real `rotate` mode, as
+    ExecStartPre runs it). The second arm's output."""
+    log = fresh("rotunit", os.path.join(ROOT, "fake", "state", "daemons")) + ".log"
+    add(log, "x" * 50)
+    try:
+        follow_once(log=log, script=script)
+        set_units({UNIT: {**ACTIVE, "NRestarts": "1"}})
+        subprocess.run([sys.executable, script, "rotate", log, "--max-bytes", "10"], env=ENV,
+                       check=True)
+        add(log, "the restarted daemon's first line")
+        out, r = follow_once(log=log, script=script)
+        return out
+    finally:
+        set_units({UNIT: dict(ACTIVE)})
+
+
+def restart_alerted(out):
+    return (len(out) == 2 and out[0] == "the restarted daemon's first line"
+            and out[1].startswith(f"DAEMON-ALERT {UNIT} restarted on its own 1 time(s)"))
+
+
+ROT = restart_that_rotated(SCRIPT)
+check("a start-over keeps the unit check's state: a restart whose start rotated the log is "
+      "still alerted", restart_alerted(ROT), str(ROT))
+control("DU: a start-over that keeps only born and gen",
+        mutant('        kept = {k: v for k, v in self.cur.items() if k not in ("ino", "offset", "replaced")}\n'
+               '        return kept | {"gen": self.cur["gen"] + 1}\n',
+               '        return {"born": self.cur["born"], "gen": self.cur["gen"] + 1}\n'),
+        lambda s: restart_alerted(restart_that_rotated(s)))
 
 # === 10d. follow's stdout is byte for byte what it was ========================
 # The delivery key must not change what the follow mode prints. GOLDEN is the
