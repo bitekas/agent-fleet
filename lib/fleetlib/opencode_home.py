@@ -145,9 +145,8 @@ def read_login_path(timeout=30):
         raise EnvironmentFault(f"cannot read the login PATH from /bin/bash -lc: {e}") from None
     parts = os.fsdecode(r.stdout).split(mark)
     if r.returncode != 0 or len(parts) != 3 or not parts[1]:
-        err = os.fsdecode(r.stderr).strip()[:200]
-        raise EnvironmentFault(f"/bin/bash -lc printed no login PATH (exit {r.returncode}"
-                               + (f": {err}" if err else "") + ")")
+        raise EnvironmentFault(f"/bin/bash -lc printed no login PATH (exit {r.returncode}); "
+                               f"run it as the agents user to see what its login profile does")
     return parts[1]
 
 

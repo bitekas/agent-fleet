@@ -80,10 +80,14 @@ names_of() { # the NAME part of each NAME=value line on stdin, sorted, one per l
 }
 
 # What bash puts into an empty environment by itself (PWD, SHLVL, _ on bash 5).
-BASH_ADDS="$(/usr/bin/env -i /bin/bash -c env | names_of | tr '\n' ' ')"
-for n in OPENCODE_PASSWORD OPENAI_API_KEY XDG_DATA_HOME FLEET_AGENT_HARNESS; do
-  case " $BASH_ADDS " in *" $n "*) echo "NO VERDICT: bash alone puts $n into an empty environment"; exit 3 ;; esac
-done
+# The run carries a sentinel: if it shows up, this host's `env -i` does not
+# clear, the baseline would absorb whatever leaked, and the names check below
+# could not see a leak - NO VERDICT.
+BASH_ADDS="$(T4_SENTINEL_NOT_CLEARED=1 /usr/bin/env -i /bin/bash -c env | names_of | tr '\n' ' ')"
+case " $BASH_ADDS " in
+  *" T4_SENTINEL_NOT_CLEARED "*) echo "NO VERDICT: /usr/bin/env -i did not clear the environment"; exit 3 ;;
+  "  ") echo "NO VERDICT: env -i /bin/bash -c env printed no names at all"; exit 3 ;;
+esac
 
 expected="$(printf '%s\n' $FILE_NAMES $PASS_NAMES $BASH_ADDS | sort -u)"
 
