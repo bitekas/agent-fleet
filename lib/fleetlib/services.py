@@ -406,6 +406,24 @@ def _exec_commands(show, key):
     return out
 
 
+def environment_of(text, strict=False):
+    """A systemd unit's Environment= as `systemctl show -p Environment` prints it
+    (one shell word per assignment, quoted where it needs to be), as a dict; a
+    word without `=` is a key with an empty value. Text that is not shell words
+    (an unbalanced quote, which systemd does not print) is split on whitespace
+    instead, or with `strict` raises ValueError, for a reader that must not take
+    that guess for the unit's environment. The one parse of that text:
+    definition() reads it here, and so does install-agent-fleet's
+    verify-privileges.py (strictly)."""
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        if strict:
+            raise
+        words = text.split()
+    return dict(x.partition("=")[::2] for x in words)
+
+
 def definition(name, scope="user"):
     """What the manager starts the unit with: {argv, env, workdir, path, log,
     source, commands}, or None when it knows no such unit. `source` is "loaded"
@@ -424,11 +442,7 @@ def definition(name, scope="user"):
             return None
         commands = [c for k in ("ExecStartPre", "ExecStart", "ExecStartPost") for c in _exec_commands(r.stdout, k)]
         argv = (_exec_commands(r.stdout, "ExecStart") or [""])[0].split()
-        try:
-            words = shlex.split(props.get("Environment", ""))
-        except ValueError:
-            words = props.get("Environment", "").split()
-        env = dict(x.partition("=")[::2] for x in words)
+        env = environment_of(props.get("Environment", ""))
         return {"argv": argv, "env": env, "workdir": props.get("WorkingDirectory") or None,
                 "path": props.get("FragmentPath") or None, "log": None, "source": "loaded",
                 "commands": commands}

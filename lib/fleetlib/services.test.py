@@ -26,6 +26,8 @@ the marker named, so it fails for that reason and not on its own plumbing:
   T  `running` with no pid read as active    test_running_with_no_pid_is_the_throttle
   C  a systemd command cut at its first `;`  test_definition_reads_whole_commands_and_every_line
   L  one line kept per systemd Exec key      test_definition_reads_whole_commands_and_every_line
+  V  Environment= split on whitespace        test_definition
+  S  a strict Environment= parse that guesses test_environment_of_is_the_one_parse
   H  an unknown harness accepted             test_unknown_harness_is_refused
   U  the same, by harness_of() directly      test_harness_of_reads_an_environment_in_hand
   Q  a unit without the line not claude-code test_absent_key_is_claude_code
@@ -589,6 +591,17 @@ class SystemdTest(ServicesTest):
         self.assertEqual((d["workdir"], d["source"], d["log"]), ("/srv/a/product", "loaded", None))
         self.assertIsNone(services.definition("nope.service"))
 
+    def test_environment_of_is_the_one_parse(self):
+        # As systemd prints it: a value with a space or a quote is one double-quoted word.
+        text = 'A=1 "B=a b" "C=say \\"hi\\"" D= E=x=y'
+        self.assertEqual(services.environment_of(text), {"A": "1", "B": "a b", "C": 'say "hi"', "D": "", "E": "x=y"})
+        self.assertEqual(services.environment_of(text, strict=True), services.environment_of(text))
+        self.assertEqual(services.environment_of("A=1 BARE"), {"A": "1", "BARE": ""}, "a word without = is an empty key")
+        # Not shell words (systemd does not print this): a whitespace guess, or ValueError when strict.
+        self.assertEqual(services.environment_of('A=1 "B=2'), {"A": "1", '"B': "2"})
+        with self.assertRaises(ValueError, msg="strict refuses the guess"):
+            services.environment_of('A=1 "B=2', strict=True)
+
     def test_definition_reads_whole_commands_and_every_line(self):
         # A key given three times prints three lines, and a command's argv runs to
         # its ` ; ignore_errors=`: the handshake keeps every `;` and the follower.
@@ -876,6 +889,10 @@ CONTROLS = {
     "L": ('    for line in show.splitlines():\n',
           '    for line in [x for x in show.splitlines() if x.startswith(key + "=")][-1:]:\n',
           "SystemdTest.test_definition_reads_whole_commands_and_every_line", "every ExecStartPre= line is a command"),
+    "V": ("        words = shlex.split(text)\n", "        words = text.split()\n",
+          "SystemdTest.test_definition", "/srv/a b/s.json"),
+    "S": ("        if strict:\n            raise\n", "        if False:\n            raise\n",
+          "SystemdTest.test_environment_of_is_the_one_parse", "strict refuses the guess"),
     "H": ("    if value not in HARNESSES:\n", "    if False:\n",
           "HarnessTest.test_unknown_harness_is_refused", "Refused not raised"),
     "U": ("    if value not in HARNESSES:\n", "    if False:\n",
@@ -974,6 +991,12 @@ class ControlTest(unittest.TestCase):
 
     def test_L_one_line_per_exec_key(self):
         self.control("L")
+
+    def test_V_environment_split_on_whitespace(self):
+        self.control("V")
+
+    def test_S_strict_environment_guessed(self):
+        self.control("S")
 
     def test_H_unknown_harness_accepted(self):
         self.control("H")
