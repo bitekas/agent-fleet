@@ -21,7 +21,7 @@ no, and there is no approve path.**
 
 **Read `technical/watchdog.md` sections 1 to 3 before installing this anywhere.**
 They are the safety argument - why refusing is the only automatic answer, and why
-both the signature and the unchanged-pane conditions are required. This file assumes
+both the signature and the unchanged-prompt conditions are required. This file assumes
 you have.
 
 **Nothing here is loaded to perform a task.** It is an operator procedure: the
@@ -87,7 +87,7 @@ Replace every placeholder:
 |---|---|
 | `tmux.tmpdir` | the `TMUX_TMPDIR` the session was created with |
 | `tmux.target` | the tmux target, `<session>:<window>` |
-| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered |
+| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered - twice this while the pane around it keeps moving (`technical/watchdog.md` section 3) |
 | `stall.poll_secs` | the sample interval; keep at least four samples inside the stall window |
 | `stall.prompt_patterns` | leave as shipped unless the terminal UI changed; see step 5 |
 | `stall.idle_patterns` | leave as shipped unless the terminal UI changed; `technical/watchdog.md` section 4 says why they matter more than the patterns |
@@ -223,7 +223,8 @@ STALL_WATCHDOG_CONFIG=<config> "${CLAUDE_SKILL_DIR}/watchdog.py" doctor
 #      Confirm the target named is the session you meant.
 
 STALL_WATCHDOG_CONFIG=<config> "${CLAUDE_SKILL_DIR}/watchdog.py" --probe
-#   -> the live pane, the digest, and which patterns hit. Takes no action.
+#   -> the live pane, the digest of what the stall clock times (on a prompt,
+#      which lines those are), and which patterns hit. Takes no action.
 ```
 
 **What `--probe` must show against a healthy session**, and BOTH lines are required:
