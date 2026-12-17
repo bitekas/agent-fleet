@@ -26,7 +26,10 @@ the marker named, so it fails for that reason and not on its own plumbing:
   T  `running` with no pid read as active    test_running_with_no_pid_is_the_throttle
   C  a systemd command cut at its first `;`  test_definition_reads_whole_commands_and_every_line
   L  one line kept per systemd Exec key      test_definition_reads_whole_commands_and_every_line
+  V  Environment= split on whitespace        test_definition
+  S  a strict Environment= parse that guesses test_environment_of_is_the_one_parse
   H  an unknown harness accepted             test_unknown_harness_is_refused
+  U  the same, by harness_of() directly      test_harness_of_reads_an_environment_in_hand
   Q  a unit without the line not claude-code test_absent_key_is_claude_code
   O  the user scope read before the system   test_system_scope_first_then_user
   F  an unloaded launchd plist counted       test_an_unloaded_plist_is_not_what_the_agent_runs
@@ -588,6 +591,17 @@ class SystemdTest(ServicesTest):
         self.assertEqual((d["workdir"], d["source"], d["log"]), ("/srv/a/product", "loaded", None))
         self.assertIsNone(services.definition("nope.service"))
 
+    def test_environment_of_is_the_one_parse(self):
+        # As systemd prints it: a value with a space or a quote is one double-quoted word.
+        text = 'A=1 "B=a b" "C=say \\"hi\\"" D= E=x=y'
+        self.assertEqual(services.environment_of(text), {"A": "1", "B": "a b", "C": 'say "hi"', "D": "", "E": "x=y"})
+        self.assertEqual(services.environment_of(text, strict=True), services.environment_of(text))
+        self.assertEqual(services.environment_of("A=1 BARE"), {"A": "1", "BARE": ""}, "a word without = is an empty key")
+        # Not shell words (systemd does not print this): a whitespace guess, or ValueError when strict.
+        self.assertEqual(services.environment_of('A=1 "B=2'), {"A": "1", '"B': "2"})
+        with self.assertRaises(ValueError, msg="strict refuses the guess"):
+            services.environment_of('A=1 "B=2', strict=True)
+
     def test_definition_reads_whole_commands_and_every_line(self):
         # A key given three times prints three lines, and a command's argv runs to
         # its ` ; ignore_errors=`: the handshake keeps every `;` and the follower.
@@ -679,6 +693,20 @@ class HarnessTest(ServicesTest):
             self.session_env(f"FLEET_AGENT_HARNESS={value}")
             err = self.assertFleetError(Refused, services.harness, A, exit_code=2)
             self.assertIn(f"unknown harness {value!r} in {self.SESSION}", str(err))
+
+    def test_harness_of_reads_an_environment_in_hand(self):
+        name = "claude-agent-x.service"
+        self.assertEqual(services.harness_of({"CLAUDE_CONFIG_DIR": "/srv/a/.claude"}, name), "claude-code",
+                         "an environment without the key runs claude-code")
+        for value in services.HARNESSES:
+            self.assertEqual(services.harness_of({"FLEET_AGENT_HARNESS": value}, name), value)
+        for value in ("aider", "", "OpenCode"):
+            err = self.assertFleetError(Refused, services.harness_of, {"FLEET_AGENT_HARNESS": value}, name, exit_code=2)
+            self.assertIn(f"unknown harness {value!r} in {name}", str(err))
+            # One rule, one text: harness() on a loaded unit with the same value says the same.
+            self.session_env(f"FLEET_AGENT_HARNESS={value}")
+            via_unit = self.assertFleetError(Refused, services.harness, A, exit_code=2)
+            self.assertEqual(str(via_unit), str(err).replace(name, self.SESSION), "harness() raises harness_of()'s text")
 
     def test_system_scope_first_then_user(self):
         self.session_env(None, user_env="FLEET_AGENT_HARNESS=opencode")
@@ -861,9 +889,15 @@ CONTROLS = {
     "L": ('    for line in show.splitlines():\n',
           '    for line in [x for x in show.splitlines() if x.startswith(key + "=")][-1:]:\n',
           "SystemdTest.test_definition_reads_whole_commands_and_every_line", "every ExecStartPre= line is a command"),
+    "V": ("        words = shlex.split(text)\n", "        words = text.split()\n",
+          "SystemdTest.test_definition", "/srv/a b/s.json"),
+    "S": ("        if strict:\n            raise\n", "        if False:\n            raise\n",
+          "SystemdTest.test_environment_of_is_the_one_parse", "strict refuses the guess"),
     "H": ("    if value not in HARNESSES:\n", "    if False:\n",
           "HarnessTest.test_unknown_harness_is_refused", "Refused not raised"),
-    "Q": ('d["env"].get("FLEET_AGENT_HARNESS", HARNESSES[0])', 'd["env"].get("FLEET_AGENT_HARNESS", "opencode")',
+    "U": ("    if value not in HARNESSES:\n", "    if False:\n",
+          "HarnessTest.test_harness_of_reads_an_environment_in_hand", "Refused not raised"),
+    "Q": ('env.get("FLEET_AGENT_HARNESS", HARNESSES[0])', 'env.get("FLEET_AGENT_HARNESS", "opencode")',
           "HarnessTest.test_absent_key_is_claude_code", "a unit without the line runs claude-code"),
     "O": ('    for scope in ("system", "user"):\n        d = definition(name, scope)\n',
           '    for scope in ("user", "system"):\n        d = definition(name, scope)\n',
@@ -958,8 +992,17 @@ class ControlTest(unittest.TestCase):
     def test_L_one_line_per_exec_key(self):
         self.control("L")
 
+    def test_V_environment_split_on_whitespace(self):
+        self.control("V")
+
+    def test_S_strict_environment_guessed(self):
+        self.control("S")
+
     def test_H_unknown_harness_accepted(self):
         self.control("H")
+
+    def test_U_unknown_harness_accepted_in_hand(self):
+        self.control("U")
 
     def test_Q_absent_harness_not_claude_code(self):
         self.control("Q")
