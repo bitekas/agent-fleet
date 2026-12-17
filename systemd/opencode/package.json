@@ -1,0 +1,9 @@
+{
+  "name": "agent-fleet-opencode",
+  "private": true,
+  "description": "The opencode the fleet's opencode harness runs (README.md).",
+  "optionalDependencies": {
+    "@opencode/cli-linux-x64": "2.5.1",
+    "@opencode/cli-linux-arm64": "2.5.1"
+  }
+}
