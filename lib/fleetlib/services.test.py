@@ -26,6 +26,10 @@ the marker named, so it fails for that reason and not on its own plumbing:
   T  `running` with no pid read as active    test_running_with_no_pid_is_the_throttle
   C  a systemd command cut at its first `;`  test_definition_reads_whole_commands_and_every_line
   L  one line kept per systemd Exec key      test_definition_reads_whole_commands_and_every_line
+  H  an unknown harness accepted             test_unknown_harness_is_refused
+  Q  a unit without the line not claude-code test_absent_key_is_claude_code
+  O  the user scope read before the system   test_system_scope_first_then_user
+  F  an unloaded launchd plist counted       test_an_unloaded_plist_is_not_what_the_agent_runs
 
 Deleting a control turns its check back into one nobody showed can fail.
 """
@@ -69,11 +73,15 @@ if os.environ.get("FAKE_SYSTEMCTL_FAIL"):
     print("Failed to connect to bus: No medium found", file=sys.stderr)
     sys.exit(1)
 state = json.load(open(os.environ["FAKE_SYSTEMCTL_STATE"]))
-if args and args[0] == "--user":
+user = bool(args) and args[0] == "--user"
+if user:
     args = args[1:]
 if args[:1] == ["show"]:
-    u = state.get(args[1], {"LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead",
-                            "Result": "success", "NRestarts": "0", "MainPID": "0"})
+    # A unit is in both scopes unless the state names a user-scope one apart,
+    # under the key "--user <name>"; then each scope answers with its own.
+    key = "--user " + args[1] if user and "--user " + args[1] in state else args[1]
+    u = state.get(key, {"LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead",
+                        "Result": "success", "NRestarts": "0", "MainPID": "0"})
     for i, a in enumerate(args):
         if a == "-p":
             # A list is a key systemd prints once per value: one line per command.
@@ -639,6 +647,60 @@ class SystemdTest(ServicesTest):
         self.assertIsNone(services.log_of(u))
 
 
+# ===================================================================== harness
+
+class HarnessTest(ServicesTest):
+    SESSION = f"claude-agent-{A}.service"
+
+    def session_env(self, env, user_env=None):
+        """The fake manager holding the session unit with Environment= `env` (None:
+        no unit) in both scopes, or, with `user_env`, a user-scope unit of its own."""
+        units = {} if env is None else {self.SESSION: {"LoadState": "loaded", "Environment": env}}
+        if user_env is not None:
+            units["--user " + self.SESSION] = {"LoadState": "loaded", "Environment": user_env}
+        self.systemd(units)
+
+    def test_absent_key_is_claude_code(self):
+        self.session_env("CLAUDE_CONFIG_DIR=/srv/a/.claude FLEET_AGENT_AUTH=token")
+        self.assertEqual(services.harness(A), "claude-code", "a unit without the line runs claude-code")
+        self.session_env(None)
+        self.assertEqual(services.harness(A), "claude-code", "no session unit loaded: claude-code")
+        self.assertEqual(services.HARNESSES, ("claude-code", "opencode"))
+
+    def test_the_key_names_the_harness(self):
+        for value in services.HARNESSES:
+            self.session_env(f"CLAUDE_CONFIG_DIR=/srv/a/.claude FLEET_AGENT_HARNESS={value} FLEET_OPENCODE_PORT=4100")
+            self.assertEqual(services.harness(A), value)
+        self.assertEqual(self.scalls_get()[-1]["args"][:3], ["show", self.SESSION, "-p"],
+                         "control: the session unit was read")
+
+    def test_unknown_harness_is_refused(self):
+        for value in ("aider", "", "OpenCode"):
+            self.session_env(f"FLEET_AGENT_HARNESS={value}")
+            err = self.assertFleetError(Refused, services.harness, A, exit_code=2)
+            self.assertIn(f"unknown harness {value!r} in {self.SESSION}", str(err))
+
+    def test_system_scope_first_then_user(self):
+        self.session_env(None, user_env="FLEET_AGENT_HARNESS=opencode")
+        self.assertEqual(services.harness(A), "opencode", "a user-scope session unit is read when the system has none")
+        self.assertEqual([c["args"][:2] for c in self.scalls_get()], [["show", self.SESSION], ["--user", "show"]],
+                         "the system scope is read first, then the user scope")
+        self.session_env("CLAUDE_CONFIG_DIR=/srv/a/.claude", user_env="FLEET_AGENT_HARNESS=opencode")
+        self.assertEqual(services.harness(A), "claude-code", "the system scope is read first, then the user scope")
+        self.assertEqual(services.session_definition(A)["env"], {"CLAUDE_CONFIG_DIR": "/srv/a/.claude"})
+
+    def test_an_unloaded_plist_is_not_what_the_agent_runs(self):
+        self.launchd()
+        os.environ["FLEET_LAUNCHD_SYSTEM_DIR"] = str(self.tmp / "LaunchDaemons")
+        label = services.unit("session", A)
+        self.write_plist(label, ["/usr/bin/python3", "/srv/f/systemd/agent-daemons.py", "opencode", A],
+                         env={"FLEET_AGENT_HARNESS": "opencode"})
+        self.assertEqual(services.definition(label)["source"], "file", "control: the plist is on disk, not loaded")
+        self.assertEqual(services.harness(A), "claude-code", "a plist that is not loaded is not what runs")
+        services.enable(label, now=True)
+        self.assertEqual(services.harness(A), "opencode")
+
+
 # ===================================================================== rendering
 
 UNIT_TEMPLATE = "[Service]\nExecStart=@PYTHON@ -u @SCRIPT@\n"
@@ -799,6 +861,15 @@ CONTROLS = {
     "L": ('    for line in show.splitlines():\n',
           '    for line in [x for x in show.splitlines() if x.startswith(key + "=")][-1:]:\n',
           "SystemdTest.test_definition_reads_whole_commands_and_every_line", "every ExecStartPre= line is a command"),
+    "H": ("    if value not in HARNESSES:\n", "    if False:\n",
+          "HarnessTest.test_unknown_harness_is_refused", "Refused not raised"),
+    "Q": ('d["env"].get("FLEET_AGENT_HARNESS", HARNESSES[0])', 'd["env"].get("FLEET_AGENT_HARNESS", "opencode")',
+          "HarnessTest.test_absent_key_is_claude_code", "a unit without the line runs claude-code"),
+    "O": ('    for scope in ("system", "user"):\n        d = definition(name, scope)\n',
+          '    for scope in ("user", "system"):\n        d = definition(name, scope)\n',
+          "HarnessTest.test_system_scope_first_then_user", "the system scope is read first, then the user scope"),
+    "F": ('        if d is not None and d["source"] == "loaded":\n', "        if d is not None:\n",
+          "HarnessTest.test_an_unloaded_plist_is_not_what_the_agent_runs", "a plist that is not loaded"),
 }
 
 
@@ -886,6 +957,18 @@ class ControlTest(unittest.TestCase):
 
     def test_L_one_line_per_exec_key(self):
         self.control("L")
+
+    def test_H_unknown_harness_accepted(self):
+        self.control("H")
+
+    def test_Q_absent_harness_not_claude_code(self):
+        self.control("Q")
+
+    def test_O_user_scope_read_first(self):
+        self.control("O")
+
+    def test_F_unloaded_plist_counted(self):
+        self.control("F")
 
 
 if __name__ == "__main__":

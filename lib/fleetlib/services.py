@@ -14,8 +14,12 @@ launchd job lives in a plist named `<label>.plist`; systemd has template units
 agent's. The job names `session` and `stall-watchdog` are refused: under launchd
 they would be the session's and the watchdog's labels.
 
-The session unit runs the agent's Claude Code in the tmux session tmux_session()
-names, on the tmux socket directory its own TMUX_TMPDIR sets (definition()'s env).
+HARNESSES. The session unit runs one of HARNESSES, named by FLEET_AGENT_HARNESS
+in its environment (harness()); a unit without that line runs `claude-code`.
+A claude-code session unit runs the agent's Claude Code in the tmux session
+tmux_session() names, on the tmux socket directory its own TMUX_TMPDIR sets
+(definition()'s env). An opencode session unit runs the agent's opencode
+supervisor and has no tmux session (fleetlib.opencode).
 
 SCOPES. "user": the user's own manager (`systemctl --user`; launchd's
 `<launchd_domain>/<uid>`, gui by default). "system": the system manager
@@ -103,6 +107,9 @@ from .transports import _NAME as _JOB_NAME
 BACKENDS = ("systemd", "launchd")
 KINDS = ("job", "refresh", "session", "watchdog")
 SCOPES = ("user", "system")
+# The values of FLEET_AGENT_HARNESS a session unit may carry; the first is what
+# a unit without the line runs.
+HARNESSES = ("claude-code", "opencode")
 JOB_RE = _JOB_NAME                                  # a transport's watch.job rule
 AGENT_RE = paths.AGENT_NAME
 PLACEHOLDER = re.compile(r"@[A-Z][A-Z_]*@")
@@ -439,6 +446,33 @@ def definition(name, scope="user"):
     return {"argv": argv, "env": dict(d.get("EnvironmentVariables", {})), "workdir": d.get("WorkingDirectory"),
             "path": str(plist), "log": d.get("StandardErrorPath"), "source": "file",
             "commands": [" ".join(argv)]}
+
+
+def session_definition(agent):
+    """definition() of the agent's session unit from the first scope, system then
+    user, where the manager has it LOADED; None when neither does. A launchd
+    plist on disk that is not loaded (source "file") does not count: what the
+    agent runs is what the manager holds."""
+    name = unit("session", agent)
+    for scope in ("system", "user"):
+        d = definition(name, scope)
+        if d is not None and d["source"] == "loaded":
+            return d
+    return None
+
+
+def harness(agent):
+    """The harness the agent's session unit runs: its FLEET_AGENT_HARNESS, or
+    HARNESSES[0] (`claude-code`) when the unit has no such line or no session
+    unit is loaded. Any other value, an empty one included, is Refused (exit 2)
+    naming the value and the unit; a caller reports that as its own NO VERDICT
+    rather than guessing a harness."""
+    d = session_definition(agent)
+    value = HARNESSES[0] if d is None else d["env"].get("FLEET_AGENT_HARNESS", HARNESSES[0])
+    if value not in HARNESSES:
+        raise Refused(f"unknown harness {value!r} in {unit('session', agent)} "
+                      f"(FLEET_AGENT_HARNESS is one of {', '.join(HARNESSES)})")
+    return value
 
 
 def log_of(name, scope="user"):
