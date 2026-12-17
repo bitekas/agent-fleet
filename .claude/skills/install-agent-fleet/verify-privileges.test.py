@@ -93,6 +93,11 @@ What it proves:
      prints it, is read whole (ok, exit 0); an unbalanced quote in the
      watchdog's or the session's Environment= is NO VERDICT, exit 3, never a
      traceback, on inputs whose whitespace guess would have read PROTECTED.
+     Every one of those also passes on a parse the script keeps of its own,
+     so the spaced-path world is run once more with services.environment_of
+     swapped for a whitespace guess (TEST_WHITESPACE_PARSE), and must then
+     lose the config: a script that ignores the swap is a FAIL, a second
+     parse of the same text.
 
 THE LAUNCHD PROTECTED CASE NEEDS ROOT-OWNED PLISTS, which a test that must not
 run as root cannot make. So that one case runs the launchd checks in this
@@ -233,6 +238,8 @@ vp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vp)
 if os.environ.get("TEST_HARNESSES"):  # a harness the fleet's rule accepts and the script has no line for
     vp.services.HARNESSES = tuple(os.environ["TEST_HARNESSES"].split(","))
+if os.environ.get("TEST_WHITESPACE_PARSE"):  # section 10: the fleet's parse replaced by a whitespace guess
+    vp.services.environment_of = lambda text, strict=False: dict(w.partition("=")[::2] for w in text.split())
 real = vp.changeable
 vp.changeable = lambda q: None if (os.path.realpath(q) + os.sep).startswith(standin + os.sep) else real(q)
 sys.exit(vp.main())
@@ -738,6 +745,13 @@ def environment_scenarios(w):
     check(r.returncode == 0 and line(r, "ok", "the watchdog's config", spaced),
           f"a config path with a space, one double-quoted word as systemd prints it, is read whole: ok, exit 0 "
           f"(got {r.returncode}: {tail(r)})")
+    # The same world with fleetlib.services.environment_of swapped for a whitespace guess must lose the key:
+    # every case in this section also passes on a parse of the script's own, so this is what says it has none.
+    r, _ = w.run("--agent", "ada", TEST_WHITESPACE_PARSE="1",
+                 units=protected_units(**{wd: {"Environment": f'"STALL_WATCHDOG_CONFIG={spaced}" TMUX_TMPDIR=/run/x'}}))
+    check(line(r, "NO VERDICT", wd, "names no STALL_WATCHDOG_CONFIG") and spaced not in r.stdout,
+          f"the script reads Environment= through services.environment_of: with it swapped for a whitespace "
+          f"guess, the quoted config is lost (got {r.returncode}: {tail(r)})")
     # Not shell words. Each is built so the whitespace guess would read PROTECTED (or opencode's n/a):
     # strictness is what makes it NO VERDICT, and no traceback is ever the answer.
     for what, override, words in (
