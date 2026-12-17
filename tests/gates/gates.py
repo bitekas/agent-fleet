@@ -31,9 +31,11 @@ Gates (design 4.12):
                     A session started in a fleet checkout runs that
                     configuration with no trust prompt in `claude -p`
   ascii             every byte of fleet prose is ASCII
-  frontmatter       every SKILL.md frontmatter parses with the restricted parser
-                    below and carries non-empty name, version and description,
-                    name equal to the skill's directory
+  frontmatter       every SKILL.md frontmatter parses with lib/fleetlib/
+                    frontmatter.py, the one reader of the YAML subset the fleet
+                    writes (shared with the opencode charter renderer), and
+                    carries non-empty name, version and description, name
+                    equal to the skill's directory
   actions-pinned    every `uses:` in .github/ names a full 40-hex commit SHA (a
                     local ./action needs none; docker:// needs a sha256 digest)
   workflow-safety   every workflow under .github/workflows/ triggers on push
@@ -89,8 +91,10 @@ Gates (design 4.12):
                     `config.json`, whose presence `fleet skills` then reads as
                     the install state (claude-skill section 3). The text is
                     read by lib/fleetlib/skills.py, the one parser of the
-                    format, imported from the repository's lib/ when this gate
-                    runs; every other gate is stdlib-only
+                    format, and requires_install by lib/fleetlib/
+                    frontmatter.py, both imported from the repository's lib/
+                    when this gate runs (frontmatter.py when the frontmatter
+                    gate runs, too); every other gate is stdlib-only
 
 Fleet prose: every TRACKED .md file at the repository root or under
 .claude/skills/, templates/ or examples/, except under a directory named
@@ -128,6 +132,7 @@ is tracked); and whether Steps names installation/INSTRUCTION.md as the pointer
 to the steps, since any mention of that path in Steps counts.
 """
 
+import importlib
 import json
 import os
 import re
@@ -495,94 +500,36 @@ def control_ascii(copy):
 
 # ------------------------------------------------------------- frontmatter
 
-KEY_LINE = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?:[ ]+(.*?))?[ ]*$")
-BLOCK = re.compile(r"[>|][+-]?")
-
-
-def scalar(val, where):
-    """One-line scalar: double-quoted, single-quoted or plain; anything else refused."""
-    if val.startswith('"'):
-        try:
-            out = json.loads(val)
-        except ValueError:
-            raise ValueError(f"{where}: double-quoted scalar the restricted parser cannot read") from None
-        if not isinstance(out, str):
-            raise ValueError(f"{where}: double-quoted scalar the restricted parser cannot read")
-        return out
-    if val.startswith("'"):
-        if len(val) < 2 or not val.endswith("'") or "'" in val[1:-1].replace("''", ""):
-            raise ValueError(f"{where}: single-quoted scalar the restricted parser cannot read")
-        return val[1:-1].replace("''", "'")
-    if val[0] in "[]{}&*!%@`|>#,?:-" and not re.match(r"-?[0-9]", val):
-        raise ValueError(f"{where}: a value starting with '{val[0]}' is outside the subset this parser reads; quote it")
-    if ": " in val or val.endswith(":"):
-        raise ValueError(f"{where}: plain scalar contains ': ', which YAML reads as a mapping; "
-                         f"quote it or use a folded block (>)")
-    if " #" in val:
-        raise ValueError(f"{where}: plain scalar contains ' #', which YAML reads as a comment; quote it")
-    return val
-
-
-def parse_frontmatter(text):
-    """The YAML subset SKILL.md frontmatter uses: top-level `key: scalar`,
-    `key: >` / `|` blocks (chomping indicator allowed), and `key:` followed by
-    `  - scalar` items. Anything else raises ValueError, never a guess."""
-    lines = text.split("\n")
-    if lines[0] != "---":
-        raise ValueError("line 1: frontmatter must open with '---'")
+def lib_module(name):
+    """fleetlib.<name> from this repository's lib/. Imported here and not at the
+    top, so a module that does not import costs the gates that read it their
+    verdict and leaves the stdlib-only gates untouched; no bytecode is written
+    into lib/."""
+    sys.dont_write_bytecode = True
+    lib = str(ROOT / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
     try:
-        end = lines.index("---", 1)
-    except ValueError:
-        raise ValueError("frontmatter is never closed by a '---' line") from None
-    out, i = {}, 1
-    while i < end:
-        line, where = lines[i], f"line {i + 1}"
-        if "\t" in line[:len(line) - len(line.lstrip())]:
-            raise ValueError(f"{where}: tab in indentation")
-        if not line.strip() or line.startswith("#"):
-            i += 1
-            continue
-        m = KEY_LINE.fullmatch(line)
-        if not m:
-            raise ValueError(f"{where}: not a top-level 'key: value' line (an indented line here is a plain "
-                             f"scalar continued, which this parser does not read; use a folded block)")
-        key, val = m.group(1), m.group(2) or ""
-        if key in out:
-            raise ValueError(f"{where}: duplicate key '{key}'")
-        i += 1
-        body = []
-        while i < end and (not lines[i].strip() or lines[i][0] == " "):
-            body.append(lines[i])
-            i += 1
-        while body and not body[-1].strip():
-            body.pop()
-        if BLOCK.fullmatch(val):
-            if not body:
-                raise ValueError(f"{where}: block scalar '{key}' has no content")
-            indent = len(body[0]) - len(body[0].lstrip(" "))
-            if any(b.strip() and len(b) - len(b.lstrip(" ")) < indent for b in body):
-                raise ValueError(f"{where}: block scalar '{key}' is less indented than its first line")
-            out[key] = (" " if val[0] == ">" else "\n").join(b[indent:] for b in body).strip()
-        elif val:
-            if body:
-                raise ValueError(f"{where}: plain scalar '{key}' continues on the next line; use a folded block (>)")
-            out[key] = scalar(val, where)
-        else:
-            items = [re.fullmatch(r" +- (.+)", b) for b in body if b.strip()]
-            if not all(items):
-                raise ValueError(f"{where}: '{key}:' is followed by something other than '- item' lines "
-                                 f"(a nested mapping is outside the subset)")
-            out[key] = [scalar(it.group(1).strip(), where) for it in items] if items else None
-    return out
+        return importlib.import_module(f"fleetlib.{name}")
+    except Exception as e:  # a SyntaxError in the module is as fatal as a missing file
+        raise NoVerdict(f"cannot import fleetlib.{name} from lib/: {type(e).__name__}: {e}") from None
+
+
+def frontmatter_parser():
+    """fleetlib.frontmatter: the one reader of the frontmatter subset, shared with
+    fleetlib.opencode_home, which renders every charter for opencode, so the gate
+    and the renderer cannot disagree about what a file's frontmatter says."""
+    return lib_module("frontmatter")
 
 
 def check_frontmatter(root):
+    parser = frontmatter_parser()
     findings = []
     for path in tracked(root):
         if path.rsplit("/", 1)[-1] != "SKILL.md" or os.path.islink(root / path):
             continue
         try:
-            fm = parse_frontmatter((root / path).read_text(encoding="utf-8"))
+            fm, _ = parser.parse((root / path).read_text(encoding="utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             findings.append(f"{path}: {e}")
             continue
@@ -604,6 +551,9 @@ def control_frontmatter(copy):
                        "continues on the next line"),
         "zz-misnamed": ("name: other\nversion: 1\ndescription: x\n", "is not the directory name"),
         "zz-unclosed": ("name: zz-unclosed\nversion: 1\ndescription: x\n", "never closed"),
+        # A list item of a dash and spaces leaves the scalar reader an empty
+        # value; reported as a finding, never an exception that crashes the gate.
+        "zz-emptyitem": ("name: zz-emptyitem\nversion: 1\ndescription: x\ntags:\n  -  \n", "an empty list item"),
     }
     expected = []
     for d, (fm, why) in cases.items():
@@ -1369,22 +1319,13 @@ def example_becomes(name):
 def install_parser():
     """fleetlib.skills from this repository's lib/: the one reader of the section's
     text, shared with `fleet skills`, so the gate and the command cannot disagree
-    about what a section says. Imported here and not at the top, so a parser that
-    does not import costs this gate its verdict and leaves the stdlib-only gates
-    untouched; no bytecode is written into lib/."""
-    sys.dont_write_bytecode = True
-    lib = str(ROOT / "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
-    try:
-        from fleetlib import skills as parser
-    except Exception as e:  # a SyntaxError in the parser is as fatal as a missing file
-        raise NoVerdict(f"cannot import fleetlib.skills from lib/: {type(e).__name__}: {e}") from None
-    return parser
+    about what a section says (lib_module: how it is imported)."""
+    return lib_module("skills")
 
 
 def check_install_section(root):
     parser = install_parser()
+    frontmatter = frontmatter_parser()
     paths = tracked(root)
     have = set(paths)
     findings = []
@@ -1399,7 +1340,7 @@ def check_install_section(root):
         installation = any(p.startswith(d + "installation/") for p in paths)
         found = []
         try:
-            ri = parse_frontmatter(text).get("requires_install")
+            ri = frontmatter.parse(text)[0].get("requires_install")
         except ValueError as e:
             found.append(f"frontmatter does not parse ({e}), so requires_install cannot be read")
             ri = None
