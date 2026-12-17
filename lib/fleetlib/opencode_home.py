@@ -51,6 +51,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 from . import EnvironmentFault, Refused
+from .opencode import PIN_DIR, PORT_MAX, PORT_MIN
 from .opencode import paths as opencode_paths
 from .paths import AGENT_NAME
 
@@ -105,17 +106,12 @@ def _log(message):
 
 # ------------------------------------------------------------------ the fleet
 
-def pin_dir(fleet):
-    """<fleet>/systemd/opencode: the pin, models.json and the shell wrapper."""
-    return Path(fleet) / "systemd" / "opencode"
-
-
 def declared_model(fleet, model):
     """The `models.json` entry for `model` ("<provider>/<id>"), or None when the
     file does not declare it. A missing or malformed file is the fleet checkout's
     fault (EnvironmentFault): the file ships with every release that ships this
     module, and without it a variant typo would reach the model unchecked."""
-    path = pin_dir(fleet) / "models.json"
+    path = Path(fleet) / PIN_DIR / "models.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
@@ -181,8 +177,8 @@ def _port(port):
         value = int(port)
     except (TypeError, ValueError):
         raise RenderRefused(f"the port {port!r} is not an integer") from None
-    if not 1024 <= value <= 65535:
-        raise RenderRefused(f"the port {value} is outside 1024-65535")
+    if not PORT_MIN <= value <= PORT_MAX:
+        raise RenderRefused(f"the port {value} is outside {PORT_MIN}-{PORT_MAX}")
     return value
 
 
@@ -443,7 +439,7 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
     config.update({
         "skills": [str(p.skills)],
         "instructions": [str(f) for f in instructions if f.is_file()],
-        "shell": str(pin_dir(fleet) / "shell" / "bash"),
+        "shell": str(fleet / PIN_DIR / "shell" / "bash"),
         "permissions": [dict(rule) for rule in PERMISSIONS],
     })
     for key, value in (overlay or {}).items():
