@@ -84,8 +84,9 @@ CHECKS (the facts measured on opencode 2.5.1 that each pins):
                `execute`, no `question`, and opencode's ten opencode_* tools,
                which it offers directly once `execute` is denied.
   M5           five steer synthetics posted to an idle session make ONE
-               execution (one idle record). The first one asks the fake model
-               to sleep, so the other four arrive during it on any machine.
+               execution (one idle record), and all five lines reach the model.
+               The first one asks the fake model to sleep, so the other four
+               arrive during it on any machine.
   M6           a shell `ask` rule blocks the turn until reject(); the model's
                next request carries permission.rejected with the message, and
                the command never runs.
@@ -120,7 +121,7 @@ CHECKS (the facts measured on opencode 2.5.1 that each pins):
   E4           OPENCODE_DISABLE_FREE_MODELS=1 lists no opencode/* model when no
                provider restriction is set.
 
-NEGATIVE CONTROLS (each must FAIL its check; a separate server for each):
+NEGATIVE CONTROLS (each must FAIL its check, against a mutant server or input):
 
   ids          a 513-char session id: the read-back check fails (GET 404).
   location     each listing for a session elsewhere is also read under the
@@ -129,8 +130,11 @@ NEGATIVE CONTROLS (each must FAIL its check; a separate server for each):
                reaches the model) and the wrapper log stays empty.
   tools        the same config without the execute rule: `execute` is offered
                (the tool list is exactly TOOLS_WITHOUT_EXECUTE_RULE). If execute
-               is offered WITH the rule, the action name is wrong.
+               is offered WITH the rule, the action name is wrong. And without
+               the question rule: `question` is offered.
+  prompt       the same description posted on a synthetic is stored.
   M7           the failed path is the completed path's control.
+  M9           the cut-call check against M1's call, which completed.
   M10          the same home without the switch: the project marker loads.
   E4           the same config without the switch: an opencode/* model is
                listed.
@@ -597,6 +601,10 @@ def main_section(run, binary, pinned):
     time.sleep(2)
     check("M5: five steer synthetics on an idle session give exactly one idle record",
           len(h.idle_records(sid)) == before + 1, len(h.idle_records(sid)) - before)
+    users = [t["text"] for r in fake.requests() for t in r["tail"] if t["role"] == "user"]
+    check("M5: all five lines reach the model in that one execution",
+          all(any(f"M5-LINE-{i}" in t for t in users) for i in range(1, 6)),
+          [i for i in range(1, 6) if not any(f"M5-LINE-{i}" in t for t in users)])
 
     # M6: a permission ask, at a location that is not the server's cwd
     sid = h.session("m6", directory=h.other)
@@ -617,7 +625,10 @@ def main_section(run, binary, pinned):
     tool_texts = [t["text"] for r in fake.requests() for t in r["tail"] if t["role"] == "tool"]
     check("M6: the model's next request holds permission.rejected and the reject message",
           any('"permission.rejected"' in t and message in t for t in tool_texts))
-    check("M6: the rejected command never ran", not any("M6-ASK-PROBE" in ln for ln in h.wrapper_lines()))
+    # The wrapper log is only evidence because M1's call, earlier on this server, wrote to it.
+    check("M6: the rejected command never ran (the shell wrapper logs every call)",
+          any("M1-PROBE" in ln for ln in h.wrapper_lines())
+          and not any("M6-ASK-PROBE" in ln for ln in h.wrapper_lines()))
     check("M6: a second reject() reports the ask already answered", bool(asks) and c.reject(asks[0], "x") is False)
 
     # M7 and queue delivery
@@ -677,13 +688,23 @@ def main_section(run, binary, pinned):
         check(f"M11: {trigger} ends the turn as {want} after one request",
               idle.get("outcome") == "failed" and err.get("type") == want and sent == 1)
 
-    # a prompt with a description
+    # a prompt with a description, posted raw (Client.post sends a description with a synthetic only)
     sid = h.session("desc")
+    marker = "DESCRIPTION-MARKER-OF-THE-CONTRACT-TEST"
+
+    def posted(kind, mid):
+        item = data(c.call("POST", f"/api/session/{sid}/{kind}",
+                           {"id": mid, "text": f"{kind} text", "description": marker, "resume": False}))
+        held = [x for x in data(c.inbox(sid)) or [] if x.get("id") == mid]
+        return item, held
     pid = f"msg_fleet_{STAMP}_boot_1765877400"
-    item = data(c.call("POST", f"/api/session/{sid}/prompt",
-                       {"id": pid, "text": "boot text", "description": "boot", "resume": False}))
+    item, held = posted("prompt", pid)
     check("prompt: a prompt with a description is accepted, and the description is not stored",
-          isinstance(item, dict) and item.get("id") == pid and "description" not in json.dumps(item), item)
+          isinstance(item, dict) and item.get("id") == pid and len(held) == 1
+          and marker not in json.dumps([item, held]), [item, held])
+    s_item, s_held = posted("synthetic", f"msg_fleet_{STAMP}_synthetic_described")
+    control("prompt: the same description on a synthetic, which stores it", len(s_held) == 1,
+            marker not in json.dumps([s_item, s_held]), s_held)
 
     m9(h, fake, run)
 
@@ -772,22 +793,27 @@ def m1_control(run, binary):
 
 
 def tools_control(run, binary):
-    fake = Fake(run, "nox")
-    h = Home(run, "nox", binary)
-    h.charter(AGENT, "primary")
-    h.config(base_config(fake, shell=h.wrapper, rules=RULES[:2], extra_rules=[ASK_RULE]))
-    h.start({"FAKE_API_KEY": FAKE_KEY})
-    h.wait_loaded(AGENT, "fake/m1")
-    sid = h.session("tools")
-    turn(h, sid, "prompt", "tools probe", "tools")
-    q = request_answering(fake, "tools probe")
-    offered = set(q["tools"]) if q else set()
-    fact("tools offered without the execute rule", sorted(offered))
-    control("tools: the same config without the execute rule", bool(q), "execute" not in offered,
-            "execute must be offered there")
-    want = TOOLS_WITHOUT_EXECUTE_RULE
-    check("tools: without the execute rule the model is offered exactly TOOLS_WITHOUT_EXECUTE_RULE",
-          offered == want, f"extra {sorted(offered - want)}, missing {sorted(want - offered)}")
+    """One server per deny rule, each with that rule removed: the tool it denies is offered."""
+    for name, removed in (("nox", "execute"), ("noq", "question")):
+        fake = Fake(run, name)
+        h = Home(run, name, binary)
+        h.charter(AGENT, "primary")
+        h.config(base_config(fake, shell=h.wrapper, rules=[r for r in RULES if r["action"] != removed],
+                             extra_rules=[ASK_RULE]))
+        h.start({"FAKE_API_KEY": FAKE_KEY})
+        h.wait_loaded(AGENT, "fake/m1")
+        sid = h.session("tools")
+        turn(h, sid, "prompt", "tools probe", "tools")
+        q = request_answering(fake, "tools probe")
+        offered = set(q["tools"]) if q else set()
+        fact(f"tools offered without the {removed} rule", sorted(offered))
+        control(f"tools: the same config without the {removed} rule", bool(q), removed not in offered,
+                f"{removed} must be offered there")
+        if removed == "execute":
+            want = TOOLS_WITHOUT_EXECUTE_RULE
+            check("tools: without the execute rule the model is offered exactly TOOLS_WITHOUT_EXECUTE_RULE",
+                  offered == want, f"extra {sorted(offered - want)}, missing {sorted(want - offered)}")
+        run.stop(h.server)
 
 
 def m10_control(run, binary):
