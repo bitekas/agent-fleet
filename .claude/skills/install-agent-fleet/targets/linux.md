@@ -110,6 +110,7 @@ time.** The recommended size, **4 vCPU, 16 GiB RAM and a 100 GiB disk**, fits
 **4 agents** with about 7.5 GiB left for one project build or test run at a
 time, and their average CPU (about 1.4 cores) with room for a build. A project
 whose heaviest job needs more moves up a size by the rule. The fleet itself
-takes little disk - its checkout with the Node sub-package is about 0.7 GB, and
-Claude Code about 0.33 GB per installed version - so the disk is for the
-project's checkouts, one per agent, and their build output.
+takes little disk - its checkout with its Node sub-packages is about 1 GB (the
+pinned opencode about 0.27 GB of it), and Claude Code about 0.33 GB per
+installed version - so the disk is for the project's checkouts, one per agent,
+and their build output.
