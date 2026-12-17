@@ -172,6 +172,8 @@ position, so a line written while no Monitor was armed arrives on the next arm.
 The fleet's daemon manager renders the service from `transport.json`
 (`watch.job`, `watch.config_env`) and runs the follower:
 `python3 <fleet>/systemd/agent-daemons.py follow <agent> slack-watch`.
+An agent on the opencode harness arms nothing: its session supervisor delivers
+these lines (`systemd/opencode/README.md`).
 `CONTEXT.md` names the install's units and log. **That log is written only by its
 service: never edit it in place (`sed -i` or any rewrite), move, truncate or delete
 it; read it, or copy it** - the service opens it once, at start, so a rewrite leaves
