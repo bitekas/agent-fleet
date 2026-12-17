@@ -586,8 +586,11 @@ def evaluate_once(state: dict, now: float) -> dict:
     # session left at a stall keeps moving. So a pane that moved recently doubles the
     # window. A person who answered within stall_secs leaves the new dialog at least
     # stall_secs: a still pane answers it stall_secs after its change, a moving one
-    # only once the prompt is 2 x stall_secs old. Removing the doubling answers that
-    # new dialog early; removing the pane clock instead brings back the hang.
+    # only once the prompt is 2 x stall_secs old. Without the doubling that new dialog
+    # is answered early; restarting the prompt's clock on a pane change instead
+    # brings back the hang. ⚠️ A person who took LONGER than stall_secs, with lines
+    # moving, leaves the new one less - none at all at worst: technical/watchdog.md
+    # section 3, and the KNOWN GAP check in watchdog.test.py.
     stall = STALL_SECS if now - pane_since >= STALL_SECS else 2 * STALL_SECS
     action, state = decide(state, digest, is_prompt, now, stall)
     state.update(pane_digest=whole, pane_since=pane_since)
@@ -634,7 +637,10 @@ def main() -> None:
 
     if "--probe" in argv:
         pane = capture_pane()
-        print(f"--- pane ({len(pane.splitlines())} lines) ---")
+        # One row basis for every count below, tmux's: str.splitlines() also breaks
+        # on U+2028 and its kin, which would put the header and the region a row apart.
+        rows = len(pane.rstrip("\n").split("\n"))
+        print(f"--- pane ({rows} lines) ---")
         print(pane)
         print("--- verdict ---")
         prompt = looks_like_prompt(pane)
@@ -642,8 +648,7 @@ def main() -> None:
         print(f"digest        {pane_digest(timed)}  (what the stall clock times)")
         start = _region_start(pane) if prompt else None
         if start is not None:
-            total = len(pane.splitlines())          # counted as the header above counts it
-            print(f"timed region  the last {total - start} of {total} lines, from the rule "
+            print(f"timed region  the last {rows - start} of {rows} lines, from the rule "
                   "the dialog is drawn under")
         elif prompt:
             print("timed region  the WHOLE pane: no rule above the prompt, so lines written "

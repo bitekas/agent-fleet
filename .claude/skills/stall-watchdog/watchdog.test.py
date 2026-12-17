@@ -767,11 +767,30 @@ for _name, (_a, _b) in _PAIRS.items():
     # window is for: answered, and still never inside stall_secs of the new one.
     _late = {at: _walk([_scrolled(_person_answered_then_raised_again(_blink[i], i, at), i) for i in range(_N)])
              for at in _PERSON_AT}
-    _teeth("... and with lines changing above it, still a full stall_secs, and still answered",
+    _teeth("... and with lines changing above it, a person who answered within stall_secs still "
+           "leaves the new one a full stall_secs, and it is answered",
            _PERSON_AT != [] and all(g[:1] and (g[0] - at) * _POLL >= _STALL and g[0] <= _MOVING
                                     for at, g in _late.items()),
            f"answered at polls {_late}, each expected no sooner than stall_secs after its key "
            f"and no later than {_MOVING}")
+    # KNOWN GAP, pinned so that closing it is noticed: with lines moving above it, a
+    # person who spent longer than stall_secs on the first dialog leaves the identical
+    # new one less than stall_secs - none at all if the new one is first seen on the
+    # poll the first would have been answered at. No capture tells the two apart.
+    _got = _walk([_scrolled(_person_answered_then_raised_again(_blink[i], i, _MOVING), i) for i in range(_N)])
+    check(f"KNOWN GAP ({_name}): with lines moving above it, an identical prompt raised after a "
+          "person spent over stall_secs on the first can be answered on the poll that first sees it",
+          _got[:1] == [_MOVING], f"answered at polls {_got}; the gap reads closed unless the first is {_MOVING}")
+    # Lines that STOP moving: whichever window closes first answers the prompt -
+    # stall_secs after the pane stilled, or twice stall_secs after the prompt last
+    # changed. That can be sooner than the whole-pane clock alone, which would wait
+    # stall_secs from the moment the pane stilled whatever the prompt's age.
+    _stops = {m: _walk([_scrolled(_blink[i], min(i, m)) for i in range(_N)])
+              for m in range(1, _MOVING + 1)}
+    _teeth("lines that stop moving: answered when the first of the two windows closes",
+           _stops != {} and all(g[:1] == [min(m + _EXPECTED_POLL, _MOVING)] for m, g in _stops.items()),
+           f"answered at polls {_stops} (keyed by the last poll the lines moved), "
+           f"each expected at min(key + {_EXPECTED_POLL}, {_MOVING})")
 
     # ⚠️ THE SAME DIALOG RAISED AGAIN AFTER AN ANSWER. Its text is identical, so the
     # timed digest cannot tell it from the one answered - and the latch would then
@@ -819,36 +838,40 @@ check("TEETH: an idle session is never answered by evaluate_once, however long i
       _walk([IDLE_PANE] * _N, poll=HOUR) == [])
 
 
-# ⚠️ THE SAFETY ARGUMENT, OVER EVERY WALK ABOVE: timing the prompt instead of the
-# pane never answers SOONER than timing the whole pane did, and where the whole-pane
-# clock never answers at all - lines moving above - it waits twice stall_secs. The
-# oracle is the composition this replaced, rebuilt from decide() itself: the whole
-# pane's digest, stall_secs flat. A walk the new composition answers sooner is a
-# prompt Escaped while something on screen was still changing, earlier than before.
-def _whole_pane_first(panes, poll):
-    st = {}
-    for i, pane in enumerate(panes):
-        act, st = w.decide(st, w.pane_digest(pane), w.looks_like_prompt(pane), i * poll, _STALL)
-        if act == "deny":
-            return i
-    return None
+# ⚠️ THE RULE, OVER EVERY WALK ABOVE, MEASURED WITHOUT THE CODE UNDER TEST. An
+# answer may come only once the dialog has been unchanged for stall_secs AND either
+# the whole pane for stall_secs, or the dialog for twice stall_secs. The dialog is
+# cut out here at the first full-width rule of the pane - not by _region_start() -
+# and the ages are counted from the panes themselves, so a composition that answers
+# early reds here whichever helper it went wrong in. The rule is one-directional:
+# it says when an answer is ALLOWED, and later is always allowed.
+def _dialog_part(pane):
+    lines = pane.split("\n")
+    k = next((k for k, ln in enumerate(lines) if _re.fullmatch(r"─+\s*", ln)), 0)
+    return "\n".join(lines[k:])
 
 
-_sooner, _only_new = [], 0
+_early, _answers, _doubled = [], 0, 0
 for _panes, _poll in list(_WALKED):
-    _new = _walk(_panes, _poll)[:1]
-    _old = _whole_pane_first(_panes, _poll)
-    if _new and _old is None:
-        _only_new += 1
-    if _new and (_new[0] < _old if _old is not None else _new[0] * _poll < 2 * _STALL):
-        _sooner.append((_new[0], _old))
-# NO VERDICT unless both halves were exercised: walks the old clock answers, and
-# walks only the new one does - else all() over the remainder proves nothing.
-check("TEETH: no walk is answered sooner than the whole-pane clock answered it, nor inside "
-      "twice stall_secs where that clock never did",
-      len(_WALKED) >= 10 and _only_new >= 2 and _sooner == [],
-      f"{len(_WALKED)} walks, {_only_new} answered only by the prompt clock, "
-      f"answered sooner (new, whole-pane): {_sooner}")
+    _seen, _since = {}, {}
+    _got = _walk(_panes, _poll)
+    for _i, _pane in enumerate(_panes):
+        for _kind, _d in (("dialog", w.pane_digest(_dialog_part(_pane))), ("pane", w.pane_digest(_pane))):
+            if _seen.get(_kind) != _d:
+                _seen[_kind], _since[_kind] = _d, _i * _poll
+        if _i in _got:
+            _answers += 1
+            _dialog_age, _pane_age = _i * _poll - _since["dialog"], _i * _poll - _since["pane"]
+            _doubled += _pane_age < _STALL
+            if not (_dialog_age >= _STALL and (_pane_age >= _STALL or _dialog_age >= 2 * _STALL)):
+                _early.append((_i, _dialog_age, _pane_age))
+# NO VERDICT unless both branches of the rule were exercised: answers in a still
+# pane, and answers in a moving one - else the check proved half of nothing.
+check("TEETH: every answer in every walk waited for the dialog to sit unchanged for stall_secs, "
+      "and the pane too or the dialog for twice that",
+      len(_WALKED) >= 10 and _doubled >= 2 and _answers - _doubled >= 2 and _early == [],
+      f"{len(_WALKED)} walks, {_answers} answers, {_doubled} of them with the pane moving; "
+      f"early (poll, dialog age s, pane age s): {_early}")
 
 
 # --probe is what an operator tunes the patterns from, so it must describe the
@@ -868,9 +891,13 @@ def _probe(pane):
     return out.getvalue()
 
 
-_rows = len(_PERM_A.splitlines())
-_want = f"the last {_rows - len(_cut(_PERM_A)[0])} of {_rows} lines"
-_said = _probe(_PERM_A)
+# A U+2028 in the transcript is a line break to str.splitlines() and not to tmux,
+# so it is planted above the dialog: counted two ways, the header and the region
+# line disagree.
+_odd = _PERM_A.replace("\n", " \u2028 x\n", 1)
+_rows = len(_odd.rstrip("\n").split("\n"))
+_want = f"the last {len(_cut(_odd)[1]) - _odd.endswith(chr(10))} of {_rows} lines"
+_said = _probe(_odd)
 check("--probe names the timed region in the same line count as its pane header",
       f"--- pane ({_rows} lines) ---" in _said and _want in _said,
       f"expected '{_want}' under a {_rows}-line header; it said "
