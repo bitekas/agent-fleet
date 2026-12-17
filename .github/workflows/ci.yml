@@ -117,12 +117,18 @@ jobs:
           bash tools/leak-gate/install-gitleaks.sh "$bin"
           echo "$bin" >> "$GITHUB_PATH"
       - name: npm ci in each sub-package
+        # Every tracked package-lock.json outside node_modules: the set bin/fleet's
+        # subpackages() installs, so the tests run against what `fleet install`
+        # installs (the skills' sub-packages and the pinned opencode in
+        # systemd/opencode). A tree with no lockfile installs nothing and passes.
         run: |
-          [ -d .claude/skills ] || { echo "no .claude/skills: no sub-package"; exit 0; }
-          find .claude/skills -name node_modules -prune -o -name package-lock.json -print0 |
+          git ls-files -z -- ':(glob)**/package-lock.json' |
             while IFS= read -r -d "" lock; do
-              echo "npm ci in ${lock%/package-lock.json}"
-              npm ci --prefix "${lock%/package-lock.json}"
+              case "/$lock" in */node_modules/*) continue ;; esac
+              dir="${lock%/package-lock.json}"
+              [ "$dir" != "$lock" ] || dir=.
+              echo "npm ci in $dir"
+              npm ci --prefix "$dir"
             done
       - name: Chromium for the sign-in driver tests
         # agent-revive's profiles.test.mjs and share.test.mjs drive a real Chromium
