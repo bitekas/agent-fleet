@@ -1,0 +1,112 @@
+{
+  "openai/gpt-6.3-astra": {
+    "modelID": "gpt-6.3-astra",
+    "type": "chat",
+    "family": "gpt-astra",
+    "name": "GPT-6.3 Astra",
+    "compatibility": {
+      "supportsEffortUpdates": true
+    },
+    "package": "@opencode/ai/providers/openai/responses",
+    "settings": {
+      "baseURL": "https://api.openai.com/v1"
+    },
+    "capabilities": {
+      "tools": true,
+      "freeform": [
+        "text",
+        "lark",
+        "regex"
+      ],
+      "input": [
+        "text",
+        "image",
+        "pdf",
+        "audio"
+      ],
+      "output": [
+        "text"
+      ],
+      "temperature": false
+    },
+    "variants": [
+      {
+        "id": "low",
+        "settings": {
+          "reasoningEffort": "low",
+          "reasoningSummary": "auto",
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        }
+      },
+      {
+        "id": "medium",
+        "settings": {
+          "reasoningEffort": "medium",
+          "reasoningSummary": "auto",
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        }
+      },
+      {
+        "id": "high",
+        "settings": {
+          "reasoningEffort": "high",
+          "reasoningSummary": "auto",
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        }
+      },
+      {
+        "id": "xhigh",
+        "settings": {
+          "reasoningEffort": "xhigh",
+          "reasoningSummary": "auto",
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        }
+      },
+      {
+        "id": "max",
+        "settings": {
+          "reasoningEffort": "max",
+          "reasoningSummary": "auto",
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        }
+      }
+    ],
+    "cost": [
+      {
+        "input": 8,
+        "output": 40,
+        "cache": {
+          "read": 0.4,
+          "write": 10
+        }
+      },
+      {
+        "tier": {
+          "type": "context",
+          "size": 272000
+        },
+        "input": 16,
+        "output": 60,
+        "cache": {
+          "read": 0.8,
+          "write": 20
+        }
+      }
+    ],
+    "limit": {
+      "context": 1050000,
+      "input": 922000,
+      "output": 128000
+    }
+  }
+}
