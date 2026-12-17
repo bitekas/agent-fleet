@@ -80,11 +80,14 @@ What it proves:
      check is replaced, not passed. Its config, unit file and program still FAIL
      (UNPROTECTED with --no-admin). `FLEET_AGENT_HARNESS=claude-code` is
      byte-identical to a unit naming none, and opencode named only by the
-     WATCHDOG unit changes nothing. An unknown value (`OpenCode`, empty,
-     `codex`) is NO VERDICT naming it, exit 3, with neither n/a nor a tmux line;
-     an EnvironmentFile on the opencode agent's watchdog is NO VERDICT beside
-     the n/a. With two agents, the opencode one checked first, the Claude one
-     keeps its tmux line.
+     WATCHDOG unit changes nothing. A value fleetlib.services.harness_of()
+     refuses (`OpenCode`, empty, `codex`) is NO VERDICT in its words, exit 3,
+     with neither n/a nor a tmux line, and so is a harness that rule accepts and
+     the script has no line for (the wrapper widening services.HARNESSES with
+     TEST_HARNESSES); an EnvironmentFile on the opencode agent's watchdog is NO
+     VERDICT beside the n/a. With two agents, the opencode one checked first,
+     the Claude one keeps its tmux line, both when its session unit names no
+     harness and when it is not loaded.
 
 THE LAUNCHD PROTECTED CASE NEEDS ROOT-OWNED PLISTS, which a test that must not
 run as root cannot make. So that one case runs the launchd checks in this
@@ -223,6 +226,8 @@ sys.argv = [script] + sys.argv[3:]
 spec = importlib.util.spec_from_file_location("verify_privileges", script)
 vp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vp)
+if os.environ.get("TEST_HARNESSES"):  # a harness the fleet's rule accepts and the script has no line for
+    vp.services.HARNESSES = tuple(os.environ["TEST_HARNESSES"].split(","))
 real = vp.changeable
 vp.changeable = lambda q: None if (os.path.realpath(q) + os.sep).startswith(standin + os.sep) else real(q)
 sys.exit(vp.main())
@@ -685,27 +690,38 @@ def opencode_scenarios(w):
     # override the watchdog's Environment=, are NO VERDICT, never n/a or a tmux line.
     for value in ("OpenCode", "", "codex"):
         r, _ = w.run("--agent", "ada", units=units(f"CLAUDE_CONFIG_DIR=/x FLEET_AGENT_HARNESS={value}"))
-        check(r.returncode == 3 and line(r, "NO VERDICT", f"FLEET_AGENT_HARNESS={value!r}", "neither")
+        check(r.returncode == 3 and line(r, "NO VERDICT", f"unknown harness {value!r} in {sess}", "cannot be known")
               and "== NO VERDICT" in r.stdout and na not in r.stdout and tmux not in r.stdout,
-              f"FLEET_AGENT_HARNESS={value!r}: NO VERDICT naming the value, no n/a, no tmux line, exit 3 "
-              f"(got {r.returncode}: {tail(r)})")
+              f"FLEET_AGENT_HARNESS={value!r}: NO VERDICT in fleetlib.services.harness_of()'s words, no n/a, "
+              f"no tmux line, exit 3 (got {r.returncode}: {tail(r)})")
+    r, _ = w.run("--agent", "ada", units=units("CLAUDE_CONFIG_DIR=/x FLEET_AGENT_HARNESS=codex"),
+                 TEST_HARNESSES="claude-code,opencode,codex")
+    check(r.returncode == 3 and line(r, "NO VERDICT", "runs the harness 'codex'", "this check does not know")
+          and na not in r.stdout and tmux not in r.stdout,
+          f"a harness the fleet's rule accepts but this check has no line for: NO VERDICT, exit 3 "
+          f"(got {r.returncode}: {tail(r)})")
     r, _ = w.run("--agent", "ada", units=units(oc_env, **{wd: {"EnvironmentFiles": "/etc/hosts (ignore_errors=no)"}}))
     check(r.returncode == 3 and line(r, "NO VERDICT", "EnvironmentFile", "/etc/hosts", "override")
           and na in r.stdout.splitlines() and "== NO VERDICT" in r.stdout,
           f"opencode, the watchdog names an EnvironmentFile: n/a, then NO VERDICT naming it, exit 3 "
           f"(got {r.returncode}: {tail(r)})")
 
-    # The harness is per agent: an opencode agent checked FIRST leaves the next one's tmux check alone.
+    # The harness is per agent: an opencode agent checked FIRST leaves the next one's tmux
+    # check alone, whether that one's session unit names no harness or cannot be read
+    # at all (where only a default carried over from the first agent would show).
     two = units(claude_env)
     two.update({"claude-agent-bob.service": unit(env=oc_env),
                 "claude-agent-bob-stall-watchdog.service": unit(dropins="/etc/hosts", env="STALL_WATCHDOG_CONFIG=/etc/hosts",
                                                                 argv="/usr/bin/python3 /etc/services")})
-    r, _ = w.run("--agent", "bob", "--agent", "ada", units=two)
-    got = r.stdout.splitlines()
-    check(r.returncode == 0 and na.replace("ada:", "bob:") in got and na not in got
-          and line(r, "ok", "ada:", tmux) and not line(r, "ok", "bob:", tmux),
-          f"two agents, the opencode one first: bob reads n/a, ada keeps its tmux line, exit 0 "
-          f"(got {r.returncode}: {r.stdout[-900:]})")
+    unread = {k: v for k, v in two.items() if k != sess}
+    for what, table, code in (("names none", two, 0), ("is not loaded", unread, 1)):
+        r, _ = w.run("--agent", "bob", "--agent", "ada", units=table)
+        got = r.stdout.splitlines()
+        check(r.returncode == code and na.replace("ada:", "bob:") in got and na not in got
+              and line(r, "ok", "ada:", tmux) and not line(r, "ok", "bob:", tmux)
+              and (code == 0 or line(r, "FAIL", sess, "not a system unit")),
+              f"two agents, the opencode one first, then one whose session unit {what}: bob reads n/a, ada keeps its "
+              f"tmux line, exit {code} (got {r.returncode}: {r.stdout[-900:]})")
 
 
 FAKE_LAUNCHCTL = HERE.parents[2] / "tests" / "fixtures" / "launchd" / "fake-launchctl"
