@@ -310,6 +310,15 @@ import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FLEET = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+# The run imports and runs agent-health's modules from the checkout under test,
+# an installed fleet's included, and must leave no __pycache__ in it. Three
+# writers reach parse_usage, and each one alone re-creates
+# agent-health/__pycache__/: lease_world's in-process import (this line),
+# check E's pool_pick.py child (`-B`), and every block's python3, the
+# take-lease block's pool_pick.py among them (PYTHONDONTWRITEBYTECODE in
+# run_block's environment).
+sys.dont_write_bytecode = True
 SKILL = os.path.join(HERE, "SKILL.md")
 AGENT_TEMPLATE = "templates/claude-agent.service.example"
 OC_TEMPLATE = "templates/opencode-agent.service.example"
@@ -423,7 +432,8 @@ def run_block(info, fleet, tmp, name, auth="token", root_name="agents", edit=Non
                        "model": model, "variant": variant, "spend-limits": limits,
                        "key-variable": keyvar})
     env = {"PATH": os.path.join(base, "bin") + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
-           "HOME": home, "LANG": "C.UTF-8", "FAKE_TMUX_LOG": os.path.join(base, "tmux.log")}
+           "HOME": home, "LANG": "C.UTF-8", "FAKE_TMUX_LOG": os.path.join(base, "tmux.log"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
     env.update(env_extra or {})
     p = subprocess.run(["bash", *bash_opts, "-c", body], cwd=base, env=env, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=120)
@@ -984,7 +994,7 @@ def auth_file_findings(p, agents, auth, account, value, var=None):
         return out
     if os.path.exists(src):
         out.append(f"{auth}: the handed-over copy {src} was not removed")
-    r = subprocess.run([sys.executable, POOL_PICK, "--read-auth-file", dst], capture_output=True,
+    r = subprocess.run([sys.executable, "-B", POOL_PICK, "--read-auth-file", dst], capture_output=True,
                        text=True, stdin=subprocess.DEVNULL, timeout=60)
     try:
         head = json.loads(r.stdout)
