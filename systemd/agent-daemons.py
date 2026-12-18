@@ -1948,11 +1948,12 @@ class Supervisor:
 
     def redact(self, text: str) -> str:
         """Every secret replaced with <redacted>, then every CR and LF written as
-        \\r and \\n, so a line cannot become two journal lines and a name holding a
-        newline cannot forge one (design 3.3 step 5). The secrets go first, so a
-        secret holding a newline is still found whole. Before step 2 there are
-        no secrets yet and only the escaping applies."""
-        return replace_secrets(text, self.secrets).replace("\r", "\\r").replace("\n", "\\n")
+        \\r and \\n by opencode_home.one_line(), the renderer's own lines' function,
+        so a line cannot become two journal lines and a name holding a newline
+        cannot forge one (design 3.3 step 5). The secrets go first, so a secret
+        holding a newline is still found whole. Before step 2 there are no
+        secrets yet and only the escaping applies."""
+        return self.H.one_line(replace_secrets(text, self.secrets))
 
     def log(self, line: str) -> None:
         print(self.redact(line), flush=True)
@@ -2068,7 +2069,8 @@ class Supervisor:
             self.fail(2, no + f"the credential file {p.credential_file} is missing")
         if st.st_mode & 0o077:
             self.fail(2, no + f"the credential file {p.credential_file} has mode "
-                              f"{stat.S_IMODE(st.st_mode):o}; it must be 600")
+                              f"{stat.S_IMODE(st.st_mode):o}; it must be 600, and a key another uid may have "
+                              f"read is replaced at the provider, not only chmodded")
         try:
             names = H.credential_names(p.credential_file)
         except H.RenderRefused as e:
@@ -2094,7 +2096,9 @@ class Supervisor:
             st = None                   # gone or unreadable: read_password() names that fault, exit 3
         if st is not None and st.st_mode & 0o077:
             self.fail(2, no + f"the password file {p.password_file} has mode "
-                              f"{stat.S_IMODE(st.st_mode):o}; it must be 600")
+                              f"{stat.S_IMODE(st.st_mode):o}; another uid may have read the password: delete "
+                              f"the file and start the unit again, and the supervisor writes a new one (a chmod "
+                              f"600 would keep the old password in force)")
         try:
             password = O.read_password(self.home)
         except fleetlib().FleetError as e:
