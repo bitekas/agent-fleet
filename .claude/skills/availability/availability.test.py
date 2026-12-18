@@ -415,14 +415,33 @@ class Faults(Case):
         w.absences.unlink()
         self.expect_start(w.run("validate"), 3, "NO VERDICT: no absences file")
 
-    def test_chat_id_matching_no_row_refused(self):
-        w = World(self)
+    def test_chat_id_with_no_row_is_a_default_hours_person(self):
+        """A chat id matching no row answers from the default hours, keyed by that
+        chat id; when a row listing it is written later, the person's mark and
+        absences keyed by the chat id are still theirs, under the row's name. A chat
+        id differing only in case is another person."""
+        hours, ends = window_around_now()
+        w = World(self, default=hours)
+        nora = "slack:UEXAMPLENORA"
         self.expect(w.run("check", ADA_ID, "--at", "2027-01-04T10:00Z"), 0,
                     "WORKING Ada Example until 2027-01-04T16:30Z")
-        self.expect_start(w.run("check", "slack:UNOBODY", "--at", "2027-01-04T10:00Z"), 2,
-                          "refusing: the chat id slack:UNOBODY matches no row")
-        self.expect_start(w.run("presence", "set", "slack:UNOBODY", "--question", Q), 2,
-                          "refusing: the chat id slack:UNOBODY matches no row")
+        self.expect(w.run("check", nora), 0, f"WORKING {nora} until {ends}{SUFFIX}")
+        lines = self.expect_start(w.run("presence", "set", nora, "--question", Q), 0, "MARKED ")
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
+        self.assertTrue((w.claims / "presence" / "slack-UEXAMPLENORA.json").is_file())
+        self.expect_start(w.run("check", nora), 1, f"OFF {nora} until {ends} (marked offline since ")
+        self.expect(w.run("check", "slack:uexamplenora"), 0, f"WORKING slack:uexamplenora until {ends}{SUFFIX}")
+        later = (datetime.now(UTC) + timedelta(days=40)).strftime("%Y-%m-%d")
+        self.expect_start(w.run("absence", "add", nora, "--from", later, "--until", later, "--kind", "holiday",
+                                "--source", SRC, agent="scribe"), 0, f"ADDED {{\"id\": \"slack-UEXAMPLENORA-{later}\"")
+        w.write_rows(dict(ROWS, **{"Nora Example": (nora, hours["time_zone"], hours["days"], hours["hours"])}))
+        for who in (nora, "Nora Example"):
+            self.expect_start(w.run("check", who), 1, "OFF Nora Example until ")
+        rc, lines, err = w.run("absence", "list", "Nora Example")
+        self.assertEqual((rc, [ln.split()[1] for ln in lines]), (0, [f"slack-UEXAMPLENORA-{later}"]), err)
+        lines = self.expect_start(w.run("presence", "clear", "Nora Example", "--source", SRC), 0, "CLEARED ")
+        self.assertFalse((w.claims / "presence" / "slack-UEXAMPLENORA.json").exists())
+        self.expect(w.run("check", "Nora Example"), 0, f"WORKING Nora Example until {ends}")
 
     def test_name_matching_two_rows_refused(self):
         w = World(self, rows={"Ada Example": ROWS["Ada Example"], "ada  example": ("", "UTC", "mon-fri",

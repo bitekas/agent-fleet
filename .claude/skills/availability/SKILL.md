@@ -56,7 +56,7 @@ wall-clock ranges `HH:MM-HH:MM`, comma-separated.
 A person with no row works `default_hours` (`time_zone`, `days`, `hours`, in the
 table's grammar) **in every respect**: `check`, the mark, its `ends`. Their own
 row replaces it the moment it is written, with nothing to migrate: marks and
-absences are keyed by the person's name, not by their hours. **Every line the
+absences are keyed by the person (below), not by their hours. **Every line the
 script prints about such a person ends ` [default hours]`**, which is how a
 caller tells that the hours it was given are the install's and not the person's.
 
@@ -92,10 +92,16 @@ any person) deletes it, so the person's next working day starts unmarked. **A
 second `set` while a mark stands keeps the first**, so `set_by` stays the agent
 that set it.
 
-**A person's key** is their name casefolded, with every run of characters that
-are not letters or digits made one hyphen (`Ada Example` is `ada-example`). It
-names the mark file and starts every absence id. A name matches a row when their
-keys are equal.
+**A person's keys.** A name's key is the name casefolded, with every run of
+characters that are not letters or digits made one hyphen (`Ada Example` is
+`ada-example`); a name matches a row when their keys are equal. A chat id's key
+is the chat id with its `:` made `-`, case kept (`slack:UEXAMPLEADA` is
+`slack-UEXAMPLEADA`). A person with a row has their name's key and one key per
+chat id in the row; a person on the default hours has the key of the name or
+chat id they were looked up by. Marks and absences are written under the first
+key, which names the mark file and starts every absence id, and found under any
+of them, so a row that lists a chat id takes over the marks and absences
+recorded under that chat id.
 
 ---
 
@@ -123,13 +129,12 @@ Every mode also has `2 refusing: <why>` (nothing was written) and
 directory missing, a lock held past 30 seconds, or the script itself failing).
 Every line about a person on the default hours ends ` [default hours]`.
 
-- **`<person>`** is a name or a chat id. A value holding `:` is a chat id
-  (`<transport>:<user id>`), matched exactly against every row's `Chat ids`; one
-  that matches no row is refused, because only a name can key a person on the
-  default hours. Anything else is a name, matched by key; a name that matches no
-  row is a person on the default hours, keyed by that name as given. A name
-  matching two rows, or a chat id in two rows, is refused (`validate` lists
-  both rows). **Quote a name with a space**: an unquoted second word is refused
+- **`<person>`** is a name or a chat id; **pass the chat id whenever you have
+  it.** A value holding `:` is a chat id (`<transport>:<user id>`), matched
+  exactly against every row's `Chat ids`. Anything else is a name, matched by
+  key. Either, matching no row, is a person on the default hours, keyed by what
+  was given. A name matching two rows, or a chat id in two rows, is refused
+  (`validate` lists both rows). **Quote a name with a space**: an unquoted second word is refused
   as an extra argument rather than read as a different person.
 - **`<d>`** is `YYYY-MM-DD` (the whole day in the person's zone: on `--from` and
   `--at` its start, on `--until` the LAST day off, inclusive), `YYYY-MM-DDTHH:MM`
@@ -214,10 +219,11 @@ calendar.
   put away; their answer, whenever it comes, still restores it. So a wrong OFF
   is cheap and the writer's read-back at session start repairs the file; nothing
   else needs to chase it.
-- **A chat id cannot key a person on the default hours.** It is refused (2)
-  because a mark or an absence keyed by it would never be found again by the
-  person's name, which is what the blockers table and the writer use. Pass the
-  name.
+- **Before a person has a row, their name and their chat id are two people.**
+  A mark set through one is not seen through the other, and a chat display name
+  need not equal anyone's Person cell. So every agent, the writer included,
+  passes the person's chat id whenever it has one; the row the person states
+  later lists it, and everything recorded under it carries over.
 - **Exit 1 with no `OFF` line is a crash: read it as 3.** Python exits 1 on an
   error it was not given a chance to catch (a copy of the script that does not
   parse), and an OFF read from a crash cans a task on a person who is at work.

@@ -24,14 +24,22 @@ a 1 whose lines are not OFF lines, and a result line that cannot be written is a
 script that does not run at all (a SyntaxError in a mid-merge copy), which is why
 SKILL.md tells every caller to read it as 3. Every line goes to stdout.
 
-ONE FUNCTION DECIDES WHOSE HOURS APPLY: resolve_person(). A name that matches no
-row is a person on the install's default hours (`default_hours`), keyed by the
-name's slug; a chat id that matches no row is refused, because only a name can
-key such a person's mark and absences. A later ruling about default hours is an
-edit there and nowhere else. A name matches a row when their slugs are equal: the
-slug is the one key of a person (the mark file's name, the prefix of an absence
-id), so two spellings with one slug are one person, and case-insensitive equality
-is the special case of it.
+ONE FUNCTION DECIDES WHOSE HOURS APPLY: resolve_person(). A name or a chat id
+that matches no row is a person on the install's default hours (`default_hours`),
+keyed by what was given; a later ruling about default hours is an edit there and
+nowhere else. A name matches a row when their slugs are equal, so two spellings
+with one slug are one person and case-insensitive equality is the special case of
+it; a chat id matches a row that lists it, exactly.
+
+A PERSON HAS A SET OF KEYS (Person.keys, from key_of()): a row person's name slug
+first, then one chat_key() per chat id in their row; a default-hours person the
+one key of what was given. Marks and absences are WRITTEN under the first key and
+FOUND under any of them. That is what makes a row added later replace the default
+hours with nothing to migrate even for a person first known by a chat id: the
+row lists that chat id, so the mark and absences keyed by it are still theirs. A
+chat id's key keeps its case and escapes every character outside [A-Za-z0-9.-]:
+slug() would casefold it and fold `/`, `_` and a leading `-` into hyphens, and
+`telegram:-100123` and `telegram:100123` would be one key.
 
 THE TIME MODEL. A row's ranges are wall-clock times in its zone. Each range on
 each working local date maps to the UTC interval [resolve(start), resolve(end)),
@@ -390,6 +398,21 @@ def slug(name):
     return re.sub(r"[\W_]+", "-", s).strip("-")
 
 
+def chat_key(chat_id):
+    """A chat id's key: case kept, the transport's `:` made `-`, and every other
+    character outside [A-Za-z0-9.-] written as `_` and its UTF-8 bytes in hex, so
+    two ids that differ only in case, sign or punctuation never share a key and
+    no key can name a path. `slack:U0ABC` -> `slack-U0ABC`."""
+    transport, user = chat_id.split(":", 1)
+    return transport + "-" + re.sub(r"[^A-Za-z0-9.-]", lambda m: "_" + m.group().encode("utf-8").hex(), user)
+
+
+def key_of(text):
+    """The key of whatever names a person in a stored entry or mark: a chat id (it
+    holds `:`) or a name. The one place the two key forms are told apart."""
+    return chat_key(text) if ":" in text else slug(text)
+
+
 @dataclass(frozen=True)
 class Row:
     person: str
@@ -402,43 +425,43 @@ class Row:
 @dataclass(frozen=True)
 class Person:
     name: str
-    key: str
+    key: str  # the key marks and absences are written under: keys[0]
     hours: Hours
     default: bool
+    keys: tuple  # every key their marks and absences are found under
+
+
+def row_person(r):
+    return Person(r.person, r.key, r.hours, False, tuple(dict.fromkeys((r.key, *map(chat_key, r.chat_ids)))))
 
 
 def resolve_person(arg, rows, default_hours):
     """THE ONE PLACE that decides which hours apply to a person (see the header).
 
     An argument holding `:` is a chat id, matched exactly against every row's
-    Chat ids; no row is a refusal. Anything else is a name, matched by slug; no
-    row is a person on the default hours, keyed by that name as given."""
+    Chat ids; anything else is a name, matched by slug. Either, matching no row,
+    is a person on the default hours keyed by what was given."""
     arg = (arg or "").strip()
     if ":" in arg:
         if not CHAT_ID.fullmatch(arg):
             raise Refused(f"{arg!r} is not a chat id (<transport>:<user id>) and a name cannot hold ':'")
         hits = [r for r in rows if arg in r.chat_ids]
-        if not hits:
-            raise Refused(f"the chat id {arg} matches no row of the hours table; only a name can key "
-                          f"a person on the default hours")
-        if len(hits) > 1:
-            raise Refused(f"the chat id {arg} matches {len(hits)} rows of the hours table "
-                          f"(lines {', '.join(str(r.line) for r in hits)})")
-        r = hits[0]
-        return Person(r.person, r.key, r.hours, False)
-    key = slug(arg)
-    if not key:
-        raise Refused(f"{arg!r} is not a person: it has no letter or digit to key them by")
-    if len(key.encode("utf-8")) > 120:
-        raise Refused(f"the name {arg[:40]!r}... is too long to key a person by")
-    hits = [r for r in rows if r.key == key]
+        what = f"the chat id {arg}"
+        key = chat_key(arg)
+    else:
+        key = slug(arg)
+        if not key:
+            raise Refused(f"{arg!r} is not a person: it has no letter or digit to key them by")
+        hits = [r for r in rows if r.key == key]
+        what = f"the name {arg!r}"
     if len(hits) > 1:
-        raise Refused(f"the name {arg!r} matches {len(hits)} rows of the hours table "
+        raise Refused(f"{what} matches {len(hits)} rows of the hours table "
                       f"(lines {', '.join(str(r.line) for r in hits)})")
     if hits:
-        r = hits[0]
-        return Person(r.person, r.key, r.hours, False)
-    return Person(arg, key, default_hours, True)
+        return row_person(hits[0])
+    if len(key.encode("utf-8")) > 120:
+        raise Refused(f"{arg[:40]!r}... is too long to key a person by")
+    return Person(arg, key, default_hours, True, (key,))
 
 
 # --- the three data sources ------------------------------------------------------
@@ -633,8 +656,9 @@ def read_absences(path):
             continue
         if not isinstance(e["id"], str) or not e["id"] or e["id"] in ids:
             findings.append(f"{where}: id {e['id']!r} is empty, not a string or not unique")
-        if not isinstance(e["person"], str) or not slug(e["person"]):
-            findings.append(f"{where}: person {e['person']!r} is not a name")
+        if not isinstance(e["person"], str) or not key_of(e["person"]) or (
+                ":" in e["person"] and not CHAT_ID.fullmatch(e["person"])):
+            findings.append(f"{where}: person {e['person']!r} is not a name or a chat id")
         if e["kind"] not in KINDS:
             findings.append(f"{where}: kind {e['kind']!r} is not one of {', '.join(KINDS)}")
         if not isinstance(e["source"], str) or not ADDRESS.fullmatch(e["source"]):
@@ -656,7 +680,7 @@ def read_absences(path):
                     findings.append(f"{where}: until is not after from")
         if len(findings) == before:
             ids.add(e["id"])
-            out.append(Absence(e["id"], slug(e["person"]), e["kind"], start, end, e))
+            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, e))
     out.sort(key=lambda a: (a.start, a.id))
     return out, findings
 
@@ -695,8 +719,8 @@ def read_mark(path):
         m = json.loads(raw.decode("utf-8"))
         if not isinstance(m, dict) or set(m) != set(MARK_KEYS):
             raise ValueError(f"keys are not {list(MARK_KEYS)}")
-        if not isinstance(m["person"], str) or not slug(m["person"]):
-            raise ValueError("person is not a name")
+        if not isinstance(m["person"], str) or not key_of(m["person"]):
+            raise ValueError("person is not a name or a chat id")
         if not isinstance(m["set_by"], str) or not fl.paths.AGENT_NAME.fullmatch(m["set_by"]):
             raise ValueError("set_by is not an agent name")
         if not isinstance(m["question"], str) or not ADDRESS.fullmatch(m["question"]):
@@ -798,7 +822,12 @@ class World:
 
 
 def mine(person, absences):
-    return [a for a in absences if a.key == person.key]
+    return [a for a in absences if a.key in person.keys]
+
+
+def marks_of(pdir, person):
+    """The person's marks under each of their keys (None where there is none)."""
+    return [read_mark(pdir / f"{k}.json") for k in person.keys]
 
 
 def covering(absences, t):
@@ -845,8 +874,9 @@ class Verdict:
     absence: Optional[Absence] = None
 
 
-def evaluate(person, absences, mark, t):
-    """The verdict at `t`: absence, then outside hours, then a live mark."""
+def evaluate(person, absences, marks, t):
+    """The verdict at `t`: absence, then outside hours, then a live mark (the
+    first live one among the person's marks, in key order)."""
     own = mine(person, absences)
     sp = spans(person.hours, t, t + HORIZON)
     a = covering(own, t)
@@ -855,7 +885,8 @@ def evaluate(person, absences, mark, t):
     span = span_at(sp, t)
     if span is None:
         return Verdict(False, back_at(sp, own, t), "outside hours")
-    if mark is not None and mark.live(t):
+    mark = next((m for m in marks if m is not None and m.live(t)), None)
+    if mark is not None:
         return Verdict(False, mark.ends, f"marked offline since {iso(mark.since)}, set by {mark.set_by}")
     return Verdict(True, working_until(span, own, t))
 
@@ -926,8 +957,8 @@ def mode_check(args, now):
     with about(p):
         absences = w.absences()
         pdir = presence_dir(create=False)
-        mark = read_mark(pdir / f"{p.key}.json") if pdir else None
-        v = evaluate(p, absences, mark, t)
+        marks = marks_of(pdir, p) if pdir else []
+        v = evaluate(p, absences, marks, t)
     return Result(0 if v.working else 1, [(line_of(p, v), p)])
 
 
@@ -1003,7 +1034,8 @@ def mode_absence_add(args, now):
             if findings:
                 raise Fault(*findings)
             for a in absences:
-                if (a.key, a.start, a.end, a.kind, a.raw["source"]) == (p.key, start, end, args.kind, args.source):
+                if a.key in p.keys and (a.start, a.end, a.kind, a.raw["source"]) == (start, end, args.kind,
+                                                                                    args.source):
                     return Result(0, [(f"UNCHANGED {a.id}", p)])
             base = f"{p.key}-{start.astimezone(p.hours.tz).date().isoformat()}"
             taken = {a.id for a in absences}
@@ -1078,7 +1110,7 @@ def mode_presence_set(args, now):
         with locked(pdir / ".lock"):
             now = clock()
             sweep_expired(pdir, now)
-            v = evaluate(p, absences, read_mark(path), now)
+            v = evaluate(p, absences, marks_of(pdir, p), now)
             if v.absence is not None:
                 return Result(0, [(f"SKIPPED {p.name}: {v.reason}", p)])
             if not v.working and v.reason == "outside hours":
@@ -1099,15 +1131,18 @@ def mode_presence_clear(args, now):
         pdir = presence_dir(create=False)
         if pdir is None:
             return Result(0, [(f"UNCHANGED {p.name}", p)])
-        path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
             now = clock()
             sweep_expired(pdir, now)
-            m = read_mark(path)
-            if m is None or not m.live(now):
+            gone = []
+            for k in p.keys:
+                m = read_mark(pdir / f"{k}.json")
+                if m is not None and m.live(now):
+                    os.unlink(pdir / f"{k}.json")
+                    gone.append(m)
+            if not gone:
                 return Result(0, [(f"UNCHANGED {p.name}", p)])
-            os.unlink(path)
-    return Result(0, [(f"CLEARED {dumps(m.raw)}", p)])
+    return Result(0, [(f"CLEARED {dumps(m.raw)}", p) for m in gone])
 
 
 # --- the command line -------------------------------------------------------------
