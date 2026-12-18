@@ -681,9 +681,12 @@ named; the questions are here.
    SETUP section 9 describes; which agent is the person's question.
 3. `<fleet>/bin/fleet upgrade <newest>` (an SSH command reads no login
    profile, so it names the command by its path; at the administrator's own
-   login `fleet upgrade <newest>` is the same command). A checkout at v4.4.0
-   or older takes this one upgrade the long way instead, the commands in
-   `SETUP.md` section 9 [admin], because the release it is on runs it. It refuses, changing
+   login `fleet upgrade <newest>` is the same command). An install outside
+   the agents root (a person's own computer, `SETUP.md` section 1) is named
+   to it: `FLEET_CONTEXT_ROOT=<the install> <fleet>/bin/fleet upgrade
+   <newest>`. A checkout at v4.4.0 or older takes this one upgrade the long
+   way instead, the commands in `SETUP.md` section 9 [admin], because the
+   release it is on runs it. It refuses, changing
    nothing (exit 2), a dirty or
    writable checkout, a tag CI has not passed, a leak finding, and, on a
    contributing host, commits made by anyone other than a trusted identity

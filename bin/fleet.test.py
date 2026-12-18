@@ -3911,7 +3911,7 @@ def install_names_the_profile_line_when_the_login_shell_does_not_find_fleet():
     r = w.fleet_cmd("install", "--agents-root", w.agents)
     ok(r)
     assert "NOTE: whether your login shell (/bin/bash) finds fleet is not known: it names fleet as 'fleet', " \
-           "a function or alias" in r.stdout, r.stdout
+           "not a file this check can compare" in r.stdout, r.stdout
     # Found by a fresh login but not by the shell install runs in (it began
     # before ~/.local/bin existed, as on Ubuntu's first install): a NOTE saying so.
     write(w.home / ".bash_profile", 'export PATH="$HOME/.local/bin:$PATH"\n', 0o644)
@@ -3938,6 +3938,16 @@ def login_check_neither_recurses_nor_waits_on_what_the_profile_starts():
     assert (w.home / "depth").read_text().strip() == "1", \
         f"the profile ran {(w.home / 'depth').read_text().strip()} times: the check ran inside itself"
     assert f"ok     your login shell (/bin/bash) finds fleet: {w.home / '.local/bin/fleet'}" in r.stdout, r.stdout
+    # (1b) The marker counts only while the check that set it runs: one left in
+    # the environment of a daemon the profile started (a tmux server) does not
+    # switch the check off for every shell that daemon later opens.
+    write(w.home / ".profile", 'export PATH="$HOME/.local/bin:$PATH"\n')
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    r = w.fleet_cmd("status", FLEET_LOGIN_PROBE=gone.pid)
+    assert "ok     your login shell (/bin/bash) finds fleet: " in r.stdout, r.stdout
+    r = w.fleet_cmd("status", FLEET_LOGIN_PROBE=os.getpid())
+    assert "ok     whether your login shell finds fleet is not checked from inside that check" in r.stdout, r.stdout
     # (2) A profile that leaves a job running in the background, holding the
     # shell's output open: the answer comes at once, and the job does not
     # outlive the check.
@@ -4118,8 +4128,15 @@ def with_deny(w, agent, deny_list, text=None, upstream=True):
 
 
 def gate_lists(w):
-    """(deny list text or None, ran --ci) of each leak gate call, in order."""
-    return [(c["deny_text"], "--ci" in c["argv"]) for c in w.calls("leak_gate")]
+    """(deny list text or None, ran --ci) of each leak gate call that judged a
+    range, in order: not the calls that check one list over no commit (A..A)."""
+    return [(c["deny_text"], "--ci" in c["argv"]) for c in w.calls("leak_gate") if not list_checks([c])]
+
+
+def list_checks(calls):
+    """The deny list each gate call over no commit (`--range A..A`) checked."""
+    return [c["deny"] for c in calls if c["argv"][:1] == ["--range"]
+            and len(set(c["argv"][1].split(".."))) == 1]
 
 
 @case
@@ -4142,7 +4159,8 @@ def upgrade_from_a_plain_login_gets_a_leak_verdict():
     r = refused_upgrade(w, ["v1.1.0"], "leak backstop found 1 finding(s)")
     assert f"{ORIGIN.U[:12]}:(message):1 deny#1" in r.stdout, r.stdout
     assert gate_lists(w) == [("sub:untagged step\n", False)], w.calls("leak_gate")
-    assert f"leak backstop: deny#1-1 are lines 1-1 of {deny} (bob's install)" in r.stdout, r.stdout
+    assert "leak backstop: deny#1-1 are lines 1-1 of the deny list of bob's install" in r.stdout, r.stdout
+    assert list_checks(w.calls("leak_gate")) == [str(deny)], "the list was not checked on its own"
     # The overrides the gate honours on its own stay honoured: FLEET_LEAK_DENY_FILE
     # adds its list, read where the caller stands as the gate would read it, and
     # FLEET_CONTEXT_ROOT its install, beside the local ones.
@@ -4150,13 +4168,14 @@ def upgrade_from_a_plain_login_gets_a_leak_verdict():
     write(w.root / "lists/extra-deny.txt", "sub:lockfile and gate\n")
     r = refused_upgrade(w, ["v1.1.0"], "1 finding(s)", cwd=w.root / "lists", FLEET_LEAK_DENY_FILE="extra-deny.txt")
     assert f"{ORIGIN.A[:12]}:(message):1 deny#1" in r.stdout, r.stdout
-    assert f"lines 1-1 of {w.root / 'lists/extra-deny.txt'} (FLEET_LEAK_DENY_FILE)" in r.stdout, r.stdout
+    assert "lines 1-1 of the deny list of FLEET_LEAK_DENY_FILE" in r.stdout, r.stdout
+    assert list_checks(w.calls("leak_gate")) == [str(w.root / "lists/extra-deny.txt")], w.calls("leak_gate")
     outside = w.root / "outside-install"
     write(outside / ".claude/fleet.json", json.dumps({**manifest_doc(), "upstream": {
         **manifest_doc()["upstream"], "deny_list": "deny.txt"}}))
     write(outside / "deny.txt", "sub:untagged step\n")
     r = refused_upgrade(w, ["v1.1.0"], "1 finding(s)", FLEET_CONTEXT_ROOT=outside)
-    assert "(the install FLEET_CONTEXT_ROOT names)" in r.stdout, r.stdout
+    assert "the deny list of the install FLEET_CONTEXT_ROOT names" in r.stdout, r.stdout
 
 
 @case
@@ -4205,10 +4224,14 @@ def upgrade_judges_the_range_by_every_installs_deny_list_in_one_run():
         w.calls("leak_gate")
     assert f"{ORIGIN.U[:12]}:(message):1 deny#1" in r.stdout and f"{ORIGIN.A[:12]}:(message):1 deny#3" in r.stdout, \
         r.stdout
-    assert (f"leak backstop: deny#1-1 are lines 1-1 of {bob / '.claude/fleet/deny.txt'} (bob's install, "
-            "dave's install)") in r.stdout, r.stdout
-    assert f"leak backstop: deny#2-3 are lines 1-2 of {cara / 'lists/cara.txt'} (cara's install)" in r.stdout, \
-        r.stdout
+    assert ("leak backstop: deny#1-1 are lines 1-1 of the deny list of bob's install, dave's install"
+            in r.stdout), r.stdout
+    assert "leak backstop: deny#2-3 are lines 1-2 of the deny list of cara's install" in r.stdout, r.stdout
+    # The lines name whose list, never its path: a path is the kind of value a
+    # deny list holds, and only the gate masks what it prints.
+    assert str(cara / "lists") not in r.stdout, r.stdout
+    assert sorted(list_checks(w.calls("leak_gate"))) == sorted(
+        [str(bob / ".claude/fleet/deny.txt"), str(cara / "lists/cara.txt")]), w.calls("leak_gate")
     # Control: the lists no longer name a commit of the range, and the same
     # upgrade goes through, judged by both lists in its one run.
     write(bob / ".claude/fleet/deny.txt", "sub:no commit says this either\n")
@@ -4216,7 +4239,46 @@ def upgrade_judges_the_range_by_every_installs_deny_list_in_one_run():
     write(cara / "lists/cara.txt", "sub:nor this\n")
     r = w.fleet_cmd("upgrade", "v1.1.0", **session)
     ok(r)
-    assert w.head() == ORIGIN.A and len(w.calls("leak_gate")) == 2, (r.stdout, w.calls("leak_gate"))
+    assert w.head() == ORIGIN.A and len(gate_lists(w)) == 2, (r.stdout, w.calls("leak_gate"))
+
+
+@case
+def upgrade_refuses_an_empty_list_beside_a_full_one():
+    # The gate refuses a deny list with no entry, and joining the lists must not
+    # lose that for one install whose list is empty while another's is full:
+    # each list goes to the gate on its own first. Nothing is judged, nothing
+    # changes. Control: the same host with bob's list holding an entry passes.
+    for what, text in (("comments only", "# bob has not written his list yet\n"), ("0 bytes", "")):
+        w = World()
+        with_deny(w, "cara", ".claude/fleet/deny.txt", "sub:no commit says this\n")
+        bob = with_deny(w, "bob", ".claude/fleet/deny.txt", text)
+        head, before = w.head(), snap(w.fleet)
+        r = w.fleet_cmd("upgrade", "v1.1.0")
+        ok(r, 3)
+        assert "the leak gate refuses the deny list of bob's install (exit 3" in r.stderr, f"{what}: {r.stderr}"
+        assert "has no entries" in r.stdout and not gate_lists(w), (what, r.stdout, w.calls("leak_gate"))
+        assert w.head() == head, what
+        same(before, snap(w.fleet), what)
+        write(bob / ".claude/fleet/deny.txt", "sub:nor this\n")
+        ok(w.fleet_cmd("upgrade", "v1.1.0"))
+
+
+@case
+def upgrade_faults_on_a_home_with_two_installs():
+    # Which install's list, floor and identity a home with two manifests states
+    # cannot be told, and fleet skips such a home everywhere else: the upgrade
+    # faults rather than judge without its list.
+    w = World()
+    with_deny(w, "bob", ".claude/fleet/deny.txt", "sub:untagged step\n")
+    write(w.agents / "bob/second/.claude/fleet.json", json.dumps(manifest_doc()))
+    head = w.head()
+    r = w.fleet_cmd("upgrade", "v1.1.0")
+    ok(r, 3)
+    assert f"the agent home {w.agents / 'bob'} holds 2 install manifests" in r.stderr, r.stderr
+    assert w.head() == head and not w.calls("leak_gate"), r.stderr
+    # Control: with the second manifest gone, bob's list is judged and refuses.
+    (w.agents / "bob/second/.claude/fleet.json").unlink()
+    refused_upgrade(w, ["v1.1.0"], "leak backstop found 1 finding(s)")
 
 
 @case

@@ -40,7 +40,7 @@ skills yet. It:
    fetches into the clone already there (`git -C ~/agent-fleet fetch --tags
    origin`), and checks out the newest release tag, which `git describe --tags
    --abbrev=0 --match 'v[0-9]*' origin/HEAD` names (a clone `fleet install`
-   made read-only moves with `fleet upgrade <tag>` instead); `git` is all this
+   made read-only moves with `fleet upgrade <tag>` instead, section 9); `git` is all this
    needs, and when it is missing the session installs it, asking first;
 2. reads `~/agent-fleet/.claude/skills/install-agent-fleet/SKILL.md` and
    follows it: from its first step to install, its Upgrade section to upgrade.
@@ -108,8 +108,10 @@ python3 ~/agent-fleet/bin/fleet install --agents-root ~/agents --units none
 ~/.local/bin/fleet link --config-dir ~/.claude --install <your checkout of the project>
 ```
 
-`~/agent-fleet` is then read-only, and moves to a newer release with `fleet
-upgrade <tag>`.
+`~/agent-fleet` is then read-only, and moves to a newer release with
+`FLEET_CONTEXT_ROOT=<your checkout of the project> fleet upgrade <tag>`: the
+upgrade judges the release by the project's deny list, and your checkout is
+not under `~/agents`, where it looks for installs.
 
 **Without Claude Code**, on the machine the fleet will run on, with nothing
 installed yet:
@@ -665,13 +667,16 @@ fleet upgrade <tag> --rollback   # to an older tag
 Run it at a login shell of the checkout's owner, where `fleet install` put
 `fleet` (section 3). A command sent over SSH (`ssh <host> '<command>'`) runs
 without the login profile, so there it is `<fleet>/bin/fleet upgrade <tag>`.
-It needs no environment variable: its leak check judges the release's
-commits in one run by the private deny lists of every install under the agents
-root (`upstream.deny_list`) together, printing which `deny#` lines are whose,
-and by the public patterns alone only where no install has a list (each sets
-it to null or declares no `upstream`), saying which. No install in sight, a
-list the checkout's owner cannot read, or an install that declares `upstream`
-without `deny_list` stops it with nothing changed.
+It needs no environment variable when the installs are under the agents
+root: its leak check judges the release's commits in one run by the private
+deny lists of every install there (`upstream.deny_list`) together, printing
+which `deny#` lines are whose, and by the public patterns alone only where no
+install has a list (each sets it to null or declares no `upstream`), saying
+which. No install in sight (one outside the agents root is named with
+`FLEET_CONTEXT_ROOT=<its checkout>`), an agent home holding two installs, a
+list the gate refuses on its own (no entry) or the checkout's owner cannot
+read, or an install that declares `upstream` without `deny_list` stops it with
+nothing changed.
 
 The upgrade runs the code of the release the checkout is on, so a checkout at
 v4.4.0 or older takes one upgrade the long way, as the checkout's owner: that
@@ -680,17 +685,18 @@ installs neither `fleet` nor gitleaks for the administrator.
 
 ```bash
 mkdir -p ~/.local/bin && bash <fleet>/tools/leak-gate/install-gitleaks.sh ~/.local/bin
-awk 1 <each install's deny list> > /tmp/fleet-upgrade-deny.txt
-FLEET_LEAK_DENY_FILE=/tmp/fleet-upgrade-deny.txt <fleet>/bin/fleet upgrade <tag>
-rm /tmp/fleet-upgrade-deny.txt
+f=$(mktemp) && awk 1 <each install's deny list> > "$f"
+FLEET_LEAK_DENY_FILE="$f" <fleet>/bin/fleet upgrade <tag>
+rm -f "$f"
 <fleet>/bin/fleet install --agents-root <agents-root> --part checkout
 ```
 
-`awk 1` joins the lists line by line (`upstream.deny_list` in each
+`mktemp` makes a file only you can read, which the joined private values
+need. `awk 1` joins the lists line by line (`upstream.deny_list` in each
 install's `.claude/fleet.json`, relative to the install). On a host whose
 installs have no list, the joined file is one line that matches nothing:
-`printf 'sub:no-commit-says-this\n' > /tmp/fleet-upgrade-deny.txt`. With no
-administrator the last line has no `--part checkout`. It ends with a
+`printf 'sub:no-commit-says-this\n' > "$f"`. With no administrator the last
+line has no `--part checkout`. It ends with a
 `FINDING:` when your login shell does not find `fleet` (section 3); after the
 line it names and a new login, `fleet upgrade <tag>` is the whole command.
 
