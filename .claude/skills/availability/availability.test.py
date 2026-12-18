@@ -87,6 +87,10 @@ def window_around_now():
             end.strftime("%Y-%m-%dT%H:%MZ"))
 
 
+# The window an install with availability opens (INSTRUCTION.md step 4).
+OPEN_WINDOW = {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "start": "00:00", "end": "23:59"}
+
+
 class World:
     """One hermetic install and host. `run` executes the script as an agent."""
 
@@ -102,7 +106,7 @@ class World:
         self.host = _testkit.write_json(self.tmp / "host.json", {
             "schema": 1, "agents_root": str(self.agents), "fleet_checkout": str(FLEET_ROOT),
             "claims_dir": str(self.claims)})
-        self.install = _testkit.make_install(self.tmp / "install")
+        self.install = _testkit.make_install(self.tmp / "install", self.manifest(OPEN_WINDOW))
         self.context = self.install / ".claude" / "skills" / "availability"
         self.hours = self.tmp / "kb" / "people" / "working-hours.md"
         self.absences = self.agents / writer / "state" / "availability" / "absences.json"
@@ -110,6 +114,16 @@ class World:
         self.write_rows(ROWS if rows is None else rows)
         _testkit.write_json(self.absences, {"absences": []})
         self.write_config(default or CHICAGO_WEEK)
+
+    @staticmethod
+    def manifest(chase=None):
+        """The test manifest: availability listed, with `chase` as its
+        house_rules.blocker_chase when given (None leaves the fleet default)."""
+        m = json.loads(json.dumps(_testkit.MINIMAL))
+        m["skills"] = m["skills"] + ["availability"]
+        if chase is not None:
+            m["house_rules"] = {"blocker_chase": chase}
+        return m
 
     def write_config(self, default, **over):
         cfg = {"hours": {"file": str(self.hours)},
@@ -676,6 +690,35 @@ class InstallCheck(Case):
         rc, lines, err = self.run_check(w)
         self.assertEqual(rc, 2, (lines, err))
         self.assertTrue(lines[0].startswith("NOT INSTALLED: "), lines)
+
+    def test_check_names_a_narrower_chase_window(self):
+        """Each narrowed key, and the fleet default (no blocker_chase at all), is
+        exit 1 naming EXACTLY the narrowed keys; the days are judged as a set, so a
+        reordered full week is open. An unreadable manifest is NO VERDICT."""
+        w = World(self)
+        week = OPEN_WINDOW["days"]
+        cases = [
+            (dict(OPEN_WINDOW, days=week[:6]), ["days"]),
+            (dict(OPEN_WINDOW, start="08:00"), ["start"]),
+            (dict(OPEN_WINDOW, end="22:00"), ["end"]),
+            (None, ["days", "start", "end"]),
+            (dict(OPEN_WINDOW, days=list(reversed(week))), []),
+        ]
+        for chase, narrowed in cases:
+            with self.subTest(chase=chase):
+                _testkit.make_install(w.install, w.manifest(chase))
+                rc, lines, err = self.run_check(w)
+                if not narrowed:
+                    self.assertEqual(rc, 0, (lines, err))
+                    continue
+                self.assertEqual(rc, 1, (lines, err))
+                self.assertTrue(lines[0].startswith("NOT CURRENT (version "), lines)
+                named = [k for k in ("days", "start", "end") if f"house_rules.blocker_chase.{k} is" in lines[0]]
+                self.assertEqual(named, narrowed, lines)
+        (w.install / ".claude" / "fleet.json").write_text("{", encoding="utf-8")
+        rc, lines, err = self.run_check(w)
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertTrue(lines[0].startswith("NO VERDICT: the install manifest's blocker_chase window"), lines)
 
     def test_check_refuses_the_example_config_and_runs_under_bash(self):
         w = World(self)
