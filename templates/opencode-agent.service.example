@@ -1,0 +1,166 @@
+# TEMPLATE - the unit that runs ONE long-running agent on the opencode harness:
+# a fleet supervisor (systemd/agent-daemons.py's opencode mode) that runs the
+# agent's own private opencode server, writes its settings, and delivers its
+# scheduler and chat watcher lines to its session as messages. One unit per
+# agent, claude-agent-<agent-name>.service, the same name a Claude Code agent's
+# unit has, because every reader in the fleet derives it. The harness, its paths
+# and what the supervisor posts: systemd/opencode/README.md. Two forms:
+#
+#   system form  /etc/systemd/system/, run by the system manager as
+#                User=<agents-user> and installed by the administrator, so the
+#                agents user can neither stop, disable nor edit it - nor raise
+#                the spend limits below. Every install with an administrator
+#                uses it (SETUP.md, "The two users").
+#   user form    ~/.config/systemd/user/, run by the agents user's own manager
+#                (`systemctl --user`) and installed without sudo, for an install
+#                whose only user has no sudo; that user controls the unit.
+#
+# TWO FORMS, ONE FILE. A line that begins `#system: ` belongs to the system form
+# only, and one that begins `#user: ` to the user form only: the render keeps
+# one form's lines without the marker and deletes the other's (adding-an-agent
+# section 5 step 6, its `form=`). A line with no marker is in both. The marked
+# lines are the whole difference - User= and the boot target - because the unit
+# names no runtime directory.
+#
+# Lingering keeps the agents user's own manager running with nobody logged in, in
+# both forms: the daemons are that user's user units, and in the user form so is
+# this one. `loginctl show-user <agents-user> -p Linger` must say Linger=yes.
+# Linux only: there is no launchd form, and the supervisor refuses to start under
+# launchd (exit 2).
+#
+# Placeholders - replace every one. adding-an-agent section 5 step 6 fills them
+# with one sed line, proves none is left and verifies the result:
+#
+#   <agent-name>        the agent's lowercase name: its home directory, its
+#                       charter (.claude/agents/<agent-name>.md) and this unit
+#   <Agent-Name>        the name as people read it: letters, digits, spaces and
+#                       hyphens only, because ExecStart passes it single-quoted
+#   <agents-root>       the directory holding every agent home (host.json agents_root)
+#   <fleet>             the host fleet checkout (host.json fleet_checkout)
+#   <project-dir>       the install checkout's directory name inside every agent home
+#   <watch-job>         the working chat transport's watch.job in its transport.json
+#                       (slack-watch for Slack)
+#   <watch-config-env>  the same file's watch.config_env (SLACK_WATCH_CONFIG for Slack)
+#   <agents-user>       the name of the user every agent runs as (`id -un`): the
+#                       system form's User=
+#   <port>              the TCP port of the agent's opencode server on 127.0.0.1,
+#                       1024 to 65535, no other agent's; adding-an-agent picks the
+#                       lowest free one from 47800 to 47899
+#   <model>             the pinned model, provider/model-id in lowercase provider
+#                       letters, digits and hyphens: an entry of
+#                       systemd/opencode/models.json, whose provider
+#                       systemd/opencode/providers.json names; the agent's server
+#                       knows no other model, so the start refuses one not
+#                       declared there
+#   <variant>           the model variant - for an OpenAI model the reasoning level -
+#                       lowercase letters, one of the variants the model's
+#                       models.json entry lists; EMPTY for none
+#   <spend-limits>      the agent's spend limits, in US dollars by opencode's own
+#                       price estimate: WINDOW=DOLLARS pairs joined by commas, each
+#                       WINDOW one of daily, weekly, monthly or total and named at
+#                       most once, each DOLLARS 1 to 7 digits with at most 2
+#                       decimals and not 0 - total=2300, or daily=50,total=2300;
+#                       EMPTY for no limit. A window left out has no limit
+#
+# Before the first start: the agent's home, its empty config directory and its
+# credential file exist (adding-an-agent section 3), its charter is on the branch
+# its checkout tracks, and its daemon user units are enabled. There is no
+# separate first run: the supervisor's first start is the first run.
+#
+# CHANGING THIS UNIT NEVER RESTARTS THE SERVICE. Install the new file,
+# `systemctl daemon-reload` (`systemctl --user daemon-reload` for the user form),
+# and the new values apply at the next restart. A restart while the agent is in a
+# turn cuts the tool call that is running, which the model then reads as
+# cancelled or interrupted; a restart while it is idle or held cuts nothing.
+
+[Unit]
+Description=<Agent-Name> - a long-running opencode agent (own home, own server)
+# Ordering for the system form. The user's manager has no network-online.target,
+# so under it these two lines name nothing and order nothing.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The supervisor is the main process and stays in the foreground for the whole
+# life of the agent's server, which it starts in the supervisor's own process
+# group.
+Type=simple
+# Who runs the agent in the system form. A user unit runs as the user whose
+# manager runs it, so the user form has no such line.
+#system: User=<agents-user>
+# The agent's OWN checkout of the install repository: the supervisor starts the
+# server here, and the agent's session belongs to this directory.
+WorkingDirectory=<agents-root>/<agent-name>/<project-dir>
+# The agent's identity, on both harnesses: the fleet derives the agent's home
+# from it, and the scheduler, the watcher and `fleet link` all use that home. The
+# supervisor refuses to start (exit 2) when it is not exactly this path.
+Environment=CLAUDE_CONFIG_DIR=<agents-root>/<agent-name>/.claude
+# Which harness runs the agent. A session unit without this line is a Claude Code
+# agent; every reader outside the session asks fleetlib.services.harness().
+Environment=FLEET_AGENT_HARNESS=opencode
+# An opencode agent pays per token on its provider key.
+Environment=FLEET_AGENT_AUTH=api-key
+# The per-agent opencode values, none of them secret, each read by the supervisor
+# at start, which refuses a malformed one (exit 2, one OPENCODE-CONFIG journal
+# line naming it). A wrong model is refused too: the supervisor checks that the
+# server resolves exactly this model and variant before the first turn, because
+# opencode falls back to another model silently.
+Environment=FLEET_OPENCODE_PORT=<port>
+Environment=FLEET_OPENCODE_MODEL=<model>
+Environment=FLEET_OPENCODE_VARIANT=<variant>
+# The spend limits live here, not in a file of the agent's: in the system form
+# this unit is root's, so the agent cannot raise its own limit, and `systemctl
+# show -p Environment` shows the value to anyone. Only the supervisor reads it. A
+# limit is raised or removed by editing this line, installing the unit again and
+# restarting it (systemd/opencode/README.md, "Spend limits").
+Environment=FLEET_OPENCODE_SPEND_LIMITS=<spend-limits>
+# The provider key: KEY=value lines under `# fleet-` header lines, mode 600, in the
+# agent's personal secrets. The file is required, without a `-` prefix: a missing
+# one fails the start naming the file. It keeps the Claude Code agents' file name
+# so that the revival and health skills read an agent's credential the same way on
+# both harnesses. The supervisor hands its variables to the server and removes
+# them from the agent's own shell.
+EnvironmentFile=<agents-root>/<agent-name>/secrets/personal/claude-auth.env
+# The daemons' configs, named to the session so a skill run from it (adding a
+# scheduled task, claiming a request) reads the same files the daemon units read.
+# Neither has a fallback that resolves: a missing line fails naming the file
+# instead of quietly using another agent's configuration.
+Environment=SCHED_CONFIG=<agents-root>/<agent-name>/config/scheduler.json
+Environment=<watch-config-env>=<agents-root>/<agent-name>/config/<watch-job>.json
+# No Python the supervisor or the agent runs writes bytecode: the fleet checkout
+# is the administrator's and read-only to the agents, so a __pycache__ it tried to
+# write there would be refused or, where it could write, would be code the agents
+# user put into the tree that supervises it. The daemon units set the same.
+Environment=PYTHONDONTWRITEBYTECODE=1
+# The supervisor's lines (OPENCODE-HOLD, OPENCODE-SPEND-HOLD, OPENCODE-CONFIG and
+# the rest) reach the journal the moment they are written, not when a buffer fills.
+Environment=PYTHONUNBUFFERED=1
+#
+# Each --follow names a daemon job whose log the supervisor delivers to the
+# session, so the agent has no follower to arm. The display name is single-quoted
+# because it may hold spaces, and therefore may not hold an apostrophe. There is no
+# percent sign in this line, and there must never be one: systemd reads it as a
+# specifier.
+ExecStart=/usr/bin/python3 <fleet>/systemd/agent-daemons.py opencode <agent-name> --name '<Agent-Name>' --follow sched --follow <watch-job>
+#
+# The server exiting makes the supervisor exit 1, and this restarts the agent 5 s
+# later with a boot message. Exit 3 is a fault of the host (the pinned opencode's
+# models file missing mid-upgrade, no login PATH) and is retried every 5 s the same
+# way, so it clears by itself once the host does.
+Restart=always
+RestartSec=5
+# Exit 2 is a configuration error - a malformed unit value, a credential file not
+# mode 600 or with no variable, a missing charter, a model that does not resolve,
+# a bridge.json that cannot be parsed - and stops the unit with one journal line naming the
+# cause, where a restart loop would change nothing. Fix the cause, then start it.
+RestartPreventExitStatus=2
+# On stop the supervisor sends SIGTERM to the server, waits up to 20 s and then
+# kills it; this leaves it that time before systemd's own kill. Whatever a cut tool
+# call left running is stopped with the unit's control group.
+TimeoutStopSec=30
+
+[Install]
+# The system manager reaches multi-user.target at boot; the user's manager starts
+# default.target once lingering is on.
+#system: WantedBy=multi-user.target
+#user: WantedBy=default.target

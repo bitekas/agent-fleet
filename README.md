@@ -219,7 +219,8 @@ it is.
   `websockets` 15 or newer (`python3-websockets` from apt on a Debian/Ubuntu
   system python, else `slack-communication/installation/requirements.txt`),
   and without it the watcher polls; a watcher not configured for Socket Mode
-  needs nothing. Node 22 for the skills that carry a Node sub-package.
+  needs nothing. Node 22 with npm, for the Node sub-packages `fleet install`
+  installs: a skill's, and the pinned opencode in `systemd/opencode`.
 - Claude Code, on the agents' user's login PATH.
 - `gh`, signed in, for `fleet upgrade`, which reads a tag's CI result through
   it.

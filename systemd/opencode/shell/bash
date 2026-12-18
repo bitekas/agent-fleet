@@ -1,0 +1,85 @@
+#!/bin/bash
+# shell/bash - the shell an opencode agent's model runs its commands in.
+#
+# opencode runs `<this file> -c <command>` for every shell call the model makes:
+# foreground commands, background commands and subagents alike. The opencode
+# config names this file as its `shell` (lib/fleetlib/opencode_home.py), and the
+# file is called `bash` because opencode shows the shell's file name to the
+# model ("Commands run on Linux using bash").
+#
+# What it does: it replaces the server's environment with the agent's own and
+# runs /bin/bash. The agent's environment is the file $FLEET_OPENCODE_SHELL_ENV
+# names: NUL-separated NAME=value records that opencode_home.write_shell_env
+# writes at every supervisor start (the unit's Environment= lines without the
+# credential variables, the login PATH, the agents user's HOME, and
+# FLEET_OPENCODE_URL). Six names pass through from opencode's own environment,
+# because opencode sets them per call: PASS below.
+#
+# Why each part is load-bearing:
+#   env -i   clears the server's environment. Without it every model command
+#            inherits the provider key, OPENCODE_PASSWORD and the server's
+#            relocated XDG_* directories; `env` in any tool call prints the key.
+#            That is hygiene, not a boundary: the same uid can read the
+#            credential file and /proc/<pid>/environ. bash.test.sh's negative
+#            control runs a copy of this file with `-i` removed and must see the
+#            names leak.
+#   the record check refuses a record with no `=` or a name that is not a shell
+#            name: env takes its first argument without `=` as the COMMAND to
+#            run, so a malformed record would run instead of the model's command,
+#            and a record starting with `-` would be read as one of env's
+#            options. The check is what makes a `--` after -i unnecessary.
+#   exit 126 with one stderr line when the file is missing, unreadable or
+#            malformed: the model sees a shell that refuses, never a shell that
+#            runs with the server's environment or with none.
+#
+# The records sit on env's argv for the instant between this exec and env's
+# own exec of /bin/bash. That is acceptable only because shell.env holds no
+# secret, by construction (write_shell_env removes the credential names).
+#
+# Portable bash 3.2 (macOS /bin/bash): no mapfile, no ${!name@}; "${recs[@]}" of
+# an empty array is safe here because set -u is never turned on.
+
+PASS="OPENCODE_SESSION_ID OPENCODE_TERMINAL TERM AGENT AI_AGENT OPENCODE"
+
+f="${FLEET_OPENCODE_SHELL_ENV:-}"
+if [ -z "$f" ]; then
+  echo "opencode shell wrapper: FLEET_OPENCODE_SHELL_ENV is not set, so there is no agent environment to run with" >&2
+  exit 126
+fi
+if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+  echo "opencode shell wrapper: environment file missing or unreadable: $f" >&2
+  exit 126
+fi
+
+recs=()
+i=0
+while IFS= read -r -d '' rec || [ -n "$rec" ]; do
+  i=$((i + 1))
+  [ -n "$rec" ] || continue
+  ok=1
+  case "$rec" in
+    *=*) ;;
+    *) ok=0 ;;
+  esac
+  case "${rec%%=*}" in
+    '' | [0-9]* | *[!A-Za-z0-9_]*) ok=0 ;;
+  esac
+  if [ "$ok" -ne 1 ]; then
+    echo "opencode shell wrapper: record $i of $f is not NAME=value; the file is damaged, restart the agent to rewrite it" >&2
+    exit 126
+  fi
+  recs[${#recs[@]}]="$rec"
+done < "$f"
+
+# A name passes only when it is in this process's ENVIRONMENT (declare's x
+# attribute), not merely set: bash sets TERM=dumb as a plain shell variable when
+# the environment has none, and "${!n+x}" would forward that as opencode's.
+for n in $PASS; do
+  d="$(declare -p "$n" 2>/dev/null)"
+  flags="${d#declare -}"
+  case "${flags%% *}" in
+    *x*) recs[${#recs[@]}]="$n=${!n}" ;;
+  esac
+done
+
+exec /usr/bin/env -i "${recs[@]}" /bin/bash "$@"

@@ -36,7 +36,15 @@ H. The session job (`agent-plist`, from templates/claude-agent.plist.example).
    that PATH a bare tmux and a bare claude are the block's own stand-ins. Without
    claude, or without tmux, on the block's PATH the block prints ONE `NOT
    RENDERED` line naming it, no command, and writes no plist: a session whose
-   PATH reaches no claude never starts.
+   PATH reaches no claude never starts. In the system form, the display names
+   outside question 1's grammar (A-Z a-z 0-9, space and `-`, not empty) that
+   units.test.py's A refuses - a backslash before `n` followed by
+   `ExecStartPre=+/usr/bin/id`, `Ada$HOME`, the empty name - each exit 1 with
+   the name guard's own NOT RENDERED line, print no command and write no plist,
+   neither in the config directory nor where launchd loads it; `Ada Lovelace-2`
+   renders with its ONE root command. render-plist.py XML-escapes the name, so
+   here the guard keeps the grammar the session's boot message needs rather
+   than closing an injection; controls K6-K8 remove it.
 I. The watchdog job (`watchdog-plist`). System form: ONE root command that
    installs the staged config to /etc/agent-fleet/stall-watchdog/<agent>.json
    (root's) and the rendered LaunchDaemon, and bootstraps it; the rendered job
@@ -60,6 +68,11 @@ or the run is NO VERDICT (exit 3):
   K3 an agents root whose socket path macOS cannot bind -> NOT RENDERED
   K4 the system form's login refusal disarmed in the block -> the refusal check
   K5 a placeholder planted in the watchdog example     -> NOT RENDERED, no root command
+  K6 the agent-plist block without its `case "$n"` guard, the display name a
+     backslash before `n` followed by ExecStartPre=+/usr/bin/id -> H's name refusal check
+  K7 the same, the display name `Ada$HOME`             -> H's name refusal check
+  K8 the same, the display name empty                  -> H's name refusal check
+     (K6-K8: the run renders the plist and prints its root command)
 
 Exit codes: 0 every check passed and every control went red; 1 a check failed;
 3 NO VERDICT.
@@ -159,7 +172,7 @@ def bin_without(base, missing):
     return d
 
 
-def run(info, fleet, tmp, name, form, auth="token", root_name="agents", edit=None, missing=None):
+def run(info, fleet, tmp, name, form, auth="token", root_name="agents", edit=None, missing=None, display=None):
     sysdir = os.path.join(tmp, "w-" + name, "LaunchDaemons")
     env = {"FLEET_SERVICE_BACKEND": "launchd", "FLEET_LAUNCHD_SYSTEM_DIR": sysdir,
            "FLEET_HOST_CONFIG": os.path.join(FLEET, "tests", "fixtures", "host.json"),
@@ -177,8 +190,21 @@ def run(info, fleet, tmp, name, form, auth="token", root_name="agents", edit=Non
     if missing:
         env["PATH"] = bin_without(base, missing)
     p, base, home, agents = U.run_block(info, fleet, tmp, name, auth=auth, form=form, root_name=root_name,
-                                        edit=edit, env_extra=env)
+                                        edit=edit, env_extra=env, display=display)
     return p, base, home, agents, sysdir
+
+
+def name_refusal_findings(p, home, agents, sysdir, value):
+    """The agent-plist block's refusal of display name `value`: units.test.py's
+    judge (exit 1, the guard's own line, no root command), no launchctl command
+    in either form, and no plist where the block renders it or launchd loads it."""
+    label = f"{PREFIX}.session.{AGENT}"
+    out = U.name_refusal_findings(p, value, [os.path.join(agents, AGENT, "config", f"{label}.plist"),
+                                             os.path.join(sysdir, f"{label}.plist"),
+                                             os.path.join(home, "Library", "LaunchAgents", f"{label}.plist")])
+    if any("launchctl" in ln for ln in p.stdout.splitlines()):
+        out.append("the block printed a launchctl command")
+    return out
 
 
 def load(path):
@@ -343,6 +369,19 @@ def main():
                 U.check(False, f"H no {cmd}: {f}")
             U.check(not found, f"H system form, no {cmd} on the block's PATH: NOT RENDERED naming {cmd}, "
                                f"no command, no plist")
+        # The display name: question 1's grammar, enforced by the block's own guard
+        # before render-plist.py, which XML-escapes the name and checks nothing.
+        for label, value in U.NAME_REFUSALS:
+            p, base, home, agents, sysdir = run("agent-plist", FLEET, tmp, "s-" + label, "system", display=value)
+            found = name_refusal_findings(p, home, agents, sysdir, value)
+            for f in found:
+                U.check(False, f"H n={value!r}: {f}")
+            U.check(not found, f"H system form, n={value!r}: NOT RENDERED naming it, exit 1, no command, no plist")
+        p, base, home, agents, sysdir = run("agent-plist", FLEET, tmp, "s-name-ok", "system", display=U.NAME_ADMITTED)
+        found = session_findings(p, home, agents, sysdir, "system")
+        for f in found:
+            U.check(False, f"H n={U.NAME_ADMITTED!r}: {f}")
+        U.check(not found, f"H system form, n={U.NAME_ADMITTED!r}: renders, ONE root command")
         print("I. the watchdog job, from the watchdog-plist block")
         for form in ("system", "user"):
             p, base, home, agents, sysdir = run("watchdog-plist", FLEET, tmp, f"w-{form}", form)
@@ -371,12 +410,17 @@ def main():
             ("K5", "watchdog-plist", "system", "token", dict(mutate=(WD_PLIST, "<key>RunAtLoad</key>",
                                                                      "<zz-left><key>RunAtLoad</key>")),
              "does not parse"),
+            # K6-K8: H's display-name runs with the block's name guard removed.
+            *[(f"K{6 + i}", "agent-plist", "system", "token", dict(edit=(U.NAME_GUARD, ""), display=value),
+               "did not print NOT RENDERED") for i, (_, value) in enumerate(U.NAME_REFUSALS)],
         ]
         for cid, info, form, auth, how, needle in controls:
             fleet = fleet_copy(tmp, "fleet-" + cid, how.get("mutate")) if "mutate" in how else FLEET
             p, base, home, agents, sysdir = run(info, fleet, tmp, cid, form, auth,
-                                                root_name=how.get("root_name", "agents"), edit=how.get("edit"))
-            found = (session_findings(p, home, agents, sysdir, form, auth) if info == "agent-plist"
+                                                root_name=how.get("root_name", "agents"), edit=how.get("edit"),
+                                                display=how.get("display"))
+            found = (name_refusal_findings(p, home, agents, sysdir, how["display"]) if "display" in how
+                     else session_findings(p, home, agents, sysdir, form, auth) if info == "agent-plist"
                      else watchdog_findings(p, home, agents, sysdir, form))
             hit = [f for f in found if needle in f]
             print(f"{'red   ' if hit else 'GREEN '}{cid}: {hit[0][:160] if hit else found or 'no finding'}")

@@ -185,6 +185,17 @@ python3 <fleet>/systemd/agent-daemons.py follow <agent> slack-watch \
 The script finds its tree through `realpath`, so it runs the same when invoked
 through a symlink from another directory.
 
+**An agent on the opencode harness arms no follower.** Its session unit runs the
+`opencode` mode, `python3 <fleet>/systemd/agent-daemons.py opencode <agent>
+--name '<Agent-Name>' --follow sched --follow <watch.job>`: the session
+supervisor, which starts the agent's own opencode server and posts every line a
+follower of each `--follow` job would print into the agent's session, with the
+follower's cursor, filter and backlog cap, and holds `<log>.follow.lock` for as
+long as it runs. The scheduler and the watcher still run as the units above. The
+`opencode-facts` mode, `python3 <fleet>/systemd/agent-daemons.py opencode-facts
+<agent>`, prints that agent's state as one JSON object. Both modes, the paths
+they use and the agent's unit are described in `systemd/opencode/README.md`.
+
 ## Refresh - code changes go live, and a daily restart
 
 `Restart=always` alone would keep a process running old code forever after an

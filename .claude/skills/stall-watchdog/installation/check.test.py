@@ -27,6 +27,13 @@ for the second, where it is right. A state file hand-written here would pin a sh
 the daemon may no longer write; the pair is the contract between the two files.
 The second needs a tmux binary; without one the run is NO VERDICT.
 
+AN OPENCODE WATCHDOG (capture.kind opencode) is run the same way, before the tmux
+cases: the real watchdog.py --once against lib/fleetlib/opencode.test.py's stub of
+the API writes the state the OK line is read from, and against a port nothing
+listens on writes the capture_error of kind opencode the BLIND line is read from. The
+OK must name opencode.url and the session file, and the tmux OK line is pinned byte
+for byte beside the control, because both are built by one statement.
+
 Run: python3 .claude/skills/stall-watchdog/installation/check.test.py
 Exits 0 when every case passes, 1 on a failure, 3 on NO VERDICT.
 """
@@ -161,6 +168,22 @@ class Rig:
                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
 
 
+def opencode_kit():
+    """(Stub, free_port) from lib/fleetlib/opencode.test.py - the stub of the opencode
+    API the client's own tests answer through, so there is one stub, not two - or None
+    when it does not load."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "fleetlib_opencode_test", os.path.join(REPO, "lib", "fleetlib", "opencode.test.py"))
+        kit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kit)
+        return kit.Stub, kit.free_port
+    except Exception as e:  # noqa: BLE001 - reported as NO VERDICT by the caller
+        print(f"the stub does not load: {type(e).__name__}: {e}")
+        return None
+
+
 def main():
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="wdc.", dir="/tmp"))
     rig = None
@@ -181,6 +204,14 @@ def main():
             return 3
         print("[PASS] control: a LaunchDaemon job, running and capturing, recorded, exits 0 with OK")
         check("the OK names the launchd label it found by the config's path", LABEL in last, last)
+        # The opencode backend changed how the OK line is built: a tmux watchdog's must
+        # not have moved by a character.
+        with open(rig.config, encoding="utf-8") as f:
+            tc = json.load(f)
+        check("a tmux watchdog's OK line is exactly the one it always was",
+              last == f"OK: installed and current (version {declared_version()}) on {socket.gethostname()} - "
+                      f"{LABEL} active, watching {tc['tmux']['target']} in {rig.tmux_dir}, stall "
+                      f"{float(tc['stall']['stall_secs']):.0f}s, state {rig.state_file}", last)
 
         rig.fresh_state(age=3600)
         rc, last, _ = rig.run()
@@ -234,6 +265,84 @@ def main():
         check("no plist names this config: exit 2, naming the plist example",
               rc == 2 and "no launchd job names STALL_WATCHDOG_CONFIG" in last
               and "agent-stall-watchdog.plist.example" in last, f"rc={rc} last={last!r}")
+
+        # AN OPENCODE WATCHDOG (capture.kind opencode): its own config, job and install
+        # record, its state written by the real watchdog.py --once as every blind case
+        # here is - against a stub of the API for OK, and against a port nothing listens
+        # on for BLIND. Placed before the tmux cases, so it runs on a host without tmux.
+        kit = opencode_kit()
+        if kit is None:
+            print("NO VERDICT: lib/fleetlib/opencode.test.py's Stub does not load, so no opencode "
+                  "watchdog can be run")
+            return 3
+        stub_cls, free_port = kit
+        oc_home = os.path.join(tmp, "oc-home")
+        pw_file = os.path.join(oc_home, "secrets", "personal", "opencode-password")
+        sess_file = os.path.join(oc_home, "state", "opencode", "session-id")
+        for d in (os.path.dirname(pw_file), os.path.dirname(sess_file)):
+            os.makedirs(d)
+        with open(pw_file, "w") as f:
+            f.write("pw-FAKE-check\n")
+        os.chmod(pw_file, 0o600)    # as the supervisor makes it: read_password refuses a mode the group or others share
+        with open(sess_file, "w") as f:
+            f.write("ses_fleet_ada_20261217T120000\n")
+        stub = stub_cls(lambda m, p, q: (200, {"data": {"id": "ses_fleet_ada_20261217T120000",
+                                                         "location": {"directory": tmp}}}, {})
+                        if p.startswith("/api/session/") else (200, {"data": []}, {}))
+        oc_state = os.path.join(tmp, "state-oc")
+        os.makedirs(oc_state, mode=0o700)
+        oc_config = os.path.join(tmp, "stall-watchdog-oc.json")
+
+        def oc_write(url):
+            oc = dict(tc, capture={"kind": "opencode"}, state=dict(tc["state"], dir=oc_state),
+                      opencode={"url": url, "password_file": pw_file, "session_file": sess_file})
+            oc.pop("tmux")
+            with open(oc_config, "w", encoding="utf-8") as f:
+                json.dump(oc, f)
+
+        def oc_once():
+            env = dict(rig.env, STALL_WATCHDOG_CONFIG=oc_config)
+            env.pop("TMUX", None)
+            return subprocess.run([sys.executable, os.path.join(SKILL, "watchdog.py"), "--once"], env=env,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+        record = os.path.join(tmp, "install", ".claude", "skills", "stall-watchdog", "installation",
+                              ".install-state.json")
+        with open(record, encoding="utf-8") as f:
+            rec = json.load(f)
+        rec["hosts"][socket.gethostname()][oc_config] = {"version": declared_version()}
+        with open(record, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        tmux_config = rig.config
+        try:
+            rig.config = oc_config
+            rig.reset()
+            rig.load(rig.plist(rig.system_dir), "system", rig.sleeper.pid)
+            oc_write(stub.url)
+            p = oc_once()
+            rc, last, _ = rig.run()
+            check("an opencode watchdog whose poll reached its server: exit 0, the OK naming opencode.url and "
+                  "the session file instead of a tmux target",
+                  rc == 0 and last == f"OK: installed and current (version {declared_version()}) on "
+                                      f"{socket.gethostname()} - {LABEL} active, watching opencode at {stub.url}, "
+                                      f"session file {sess_file}, stall {float(tc['stall']['stall_secs']):.0f}s, "
+                                      f"state {os.path.join(oc_state, tc['state']['prefix'] + '.json')}",
+                  f"rc={rc} last={last!r} watchdog stderr={p.stderr.strip()!r}")
+            oc_write(f"http://127.0.0.1:{free_port()}")
+            p = oc_once()
+            rc, last, _ = rig.run()
+            m = re.fullmatch(
+                rf"STALE: {re.escape(LABEL)} is up and BLIND: its last call to the agent's opencode server "
+                rf"failed, \d+s ago \((.+)\)\. Either the session is not running \(this clears at the first "
+                rf"poll after it is back\), or opencode\.url and opencode\.password_file do not match the "
+                rf"agent's unit\.", last)
+            check("an opencode watchdog that cannot reach its server: exit 1, the opencode BLIND line with the "
+                  "daemon's own error, never its PATH and never a tmux cause",
+                  rc == 1 and m is not None and "unreachable" in m.group(1) and "PATH=" not in last
+                  and "tmux" not in last.lower(), f"rc={rc} last={last!r} watchdog stderr={p.stderr.strip()!r}")
+        finally:
+            rig.config = tmux_config
+            stub.close()
 
         # BLIND, recorded by the real watchdog.py (see the header).
         tmux = shutil.which("tmux")

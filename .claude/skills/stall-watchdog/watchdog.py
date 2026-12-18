@@ -21,6 +21,12 @@ This process sits OUTSIDE that session, reads its terminal with
 `tmux capture-pane`, and when it finds a prompt that has sat untouched past the
 timeout it answers **no** and tells the agent what it did.
 
+On an agent that runs on opencode (`capture.kind: opencode`) there is no terminal:
+it reads the pending permission requests and forms at the session's location from
+the agent's own opencode server, and answers no by rejecting each one with the
+notice, which the model receives as its tool's error. The same clock and the same
+decide() time them, and it starts no program (capture_asks()).
+
 ⚠️ IT ALWAYS ANSWERS NO, AND THAT IS THE WHOLE DESIGN. Auto-approving would
 defeat a guard that exists for a reason, and would do it unsupervised, which is
 the worst possible combination. Answering no preserves the guard exactly - the
@@ -65,7 +71,7 @@ Usage:
   python3 watchdog.py             # poll loop - arm under a Monitor or systemd
   python3 watchdog.py --probe     # print what it sees right now, take no action
   python3 watchdog.py --once      # single evaluation, no loop
-  python3 watchdog.py doctor      # resolved config + tmux reachability
+  python3 watchdog.py doctor      # resolved config + tmux (or opencode) reachability
 """
 import fcntl
 import hashlib
@@ -117,14 +123,46 @@ def cfg(path, default=_MISSING):
     return _strip_comments(cur)
 
 
-TMUX_TMPDIR = cfg("tmux.tmpdir")
-TMUX_TARGET = cfg("tmux.target")
+def cfg_path(path):
+    """A required key that names a file: a non-empty string, `~` expanded, absolute.
+    A relative one would resolve against the cwd, which is / under the service manager
+    and anything at all in the shell a person checks it from."""
+    value = cfg(path)
+    if not isinstance(value, str) or not value:
+        sys.exit(f"WATCHDOG-CONFIG {CONFIG_FILE}: '{path}' must name a file, not {value!r}")
+    value = os.path.expanduser(value)
+    if not os.path.isabs(value):
+        sys.exit(f"WATCHDOG-CONFIG {CONFIG_FILE}: '{path}' is {value!r}; it must be an absolute path")
+    return os.path.normpath(value)
+
+
+# How the session is read: its terminal through tmux, or the agent's own opencode
+# server through its web API. An absent key is tmux, so every config written before
+# the opencode backend reads exactly as it did.
+CAPTURE_KIND = cfg("capture.kind", default="tmux")
+if CAPTURE_KIND not in ("tmux", "opencode"):
+    sys.exit(f"WATCHDOG-CONFIG {CONFIG_FILE}: capture.kind is {CAPTURE_KIND!r}; it is 'tmux' or 'opencode'")
+OPENCODE = CAPTURE_KIND == "opencode"
+
+if OPENCODE:
+    # ⚠️ None, NEVER UNDEFINED: installation/check and `doctor` read these two names
+    # whatever the backend, and an AttributeError there would read "does not load".
+    TMUX_TMPDIR = TMUX_TARGET = None
+    OPENCODE_URL = cfg("opencode.url")
+    OPENCODE_PASSWORD_FILE = cfg_path("opencode.password_file")
+    OPENCODE_SESSION_FILE = cfg_path("opencode.session_file")
+else:
+    TMUX_TMPDIR = cfg("tmux.tmpdir")
+    TMUX_TARGET = cfg("tmux.target")
+    OPENCODE_URL = OPENCODE_PASSWORD_FILE = OPENCODE_SESSION_FILE = None
 STALL_SECS = float(cfg("stall.stall_secs", default=3600))
 POLL_SECS = float(cfg("stall.poll_secs", default=30))
-PROMPT_PATTERNS = [re.compile(p, re.M) for p in cfg("stall.prompt_patterns")]
-IDLE_PATTERNS = [re.compile(p, re.M) for p in cfg("stall.idle_patterns")]
+# The terminal's signatures mean nothing to an API: under opencode they are not read,
+# so a config without them loads and no pattern can ever fire there.
+PROMPT_PATTERNS = [] if OPENCODE else [re.compile(p, re.M) for p in cfg("stall.prompt_patterns")]
+IDLE_PATTERNS = [] if OPENCODE else [re.compile(p, re.M) for p in cfg("stall.idle_patterns")]
 IDLE_TAIL_LINES = int(cfg("stall.idle_tail_lines", default=6))
-KNOWN_PROMPTS = [
+KNOWN_PROMPTS = [] if OPENCODE else [
     {**k, "_re": re.compile(k["match"], re.M)}
     for k in cfg("stall.known_prompts", default=[])
     if isinstance(k, dict) and not str(k.get("name", "")).startswith("_")
@@ -134,6 +172,33 @@ NOTICE = cfg("action.notice")
 STATE_DIR = os.path.expanduser(cfg("state.dir"))
 STATE_PREFIX = cfg("state.prefix", default="stall-watchdog")
 OWNER_CONFIG_DIR = cfg("owner.claude_config_dir", default=None)
+
+if OPENCODE:
+    # fleetlib from THIS tree's lib, found by realpath as pool_pick.py finds it: the
+    # unit runs this file from the host fleet checkout, and that checkout's client is
+    # the one its supervisor speaks to. Imported only here, so a tmux watchdog never
+    # needs a lib beside it (watchdog.test.py section 6 runs a lone copy of this file).
+    _LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__))))), "lib")
+    sys.path.insert(0, _LIB)
+    try:
+        import fleetlib
+        from fleetlib import opencode as _opencode
+    except ImportError as e:
+        sys.exit(f"WATCHDOG-CONFIG {CONFIG_FILE}: capture.kind is opencode, and fleetlib.opencode "
+                 f"does not import from {_LIB} ({e})")
+    # ⚠️ THE PASSWORD IS READ BY fleetlib.opencode.read_password(home), NEVER HERE. It
+    # strips the whitespace a supervisor-written file ends in; a second reader with a
+    # rule of its own is how one reader sends a password the server refuses, a 401 on
+    # every poll. That function takes a home, so the configured file must be the one it
+    # reads in that home, or the watchdog would read a file other than the one named.
+    OPENCODE_HOME = os.path.dirname(os.path.dirname(os.path.dirname(OPENCODE_PASSWORD_FILE)))
+    if str(_opencode.paths(OPENCODE_HOME).password_file) != OPENCODE_PASSWORD_FILE:
+        sys.exit(f"WATCHDOG-CONFIG {CONFIG_FILE}: opencode.password_file is {OPENCODE_PASSWORD_FILE}; "
+                 f"it must be <home>/secrets/personal/opencode-password, the file the agent's "
+                 f"supervisor writes and fleetlib.opencode.read_password reads")
+else:
+    OPENCODE_HOME = None
 
 
 def log(kind, msg):
@@ -366,6 +431,10 @@ class CaptureError(RuntimeError):
       exit     tmux ran and failed (no server, no such session): the message is
                tmux's own stderr. A session that is simply down reads this way
                too, so the cause named for it is one of two.
+      opencode a poll of the agent's opencode server failed: the session file or the
+               password could not be read, the server did not answer, or it answered
+               an error or a shape this cannot read. The message is fleetlib's, or
+               names the file. Again a session that is simply down reads this way.
 
     ⚠️ IT IS RECORDED IN THE STATE FILE ON EVERY FAILED POLL (`capture_error`), AND
     THAT IS WHAT MAKES A BLIND WATCHDOG LOUD. Without the record a failed capture
@@ -432,6 +501,104 @@ def searched_path() -> str:
 
 def capture_pane() -> str:
     return _tmux("capture-pane", "-p", "-t", TMUX_TARGET)
+
+
+# --------------------------------------------------------------------------
+# The opencode backend: the same clock and decide(), the session read through
+# the agent's own opencode server. It starts no program and sends no keys.
+# --------------------------------------------------------------------------
+
+def _opencode_client():
+    """A client for the agent's server. The password is read on every poll, never
+    once at start: the supervisor writes the file when the session starts, which may
+    be after this does, and a password kept from an earlier start is a 401 for ever."""
+    try:
+        return _opencode.Client(OPENCODE_URL, _opencode.read_password(OPENCODE_HOME), timeout=20)
+    except fleetlib.FleetError as e:
+        raise CaptureError("opencode", str(e)) from None
+
+
+def _session_id() -> str:
+    """The id in the session file the supervisor writes: one line, one word."""
+    try:
+        with open(OPENCODE_SESSION_FILE, encoding="utf-8") as fh:
+            sid = fh.read().strip()
+    except FileNotFoundError:
+        raise CaptureError("opencode", f"the session file {OPENCODE_SESSION_FILE} does not exist: the "
+                                       f"agent's opencode supervisor writes it when the session starts") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise CaptureError("opencode", f"the session file {OPENCODE_SESSION_FILE} cannot be read "
+                                       f"({getattr(e, 'strerror', None) or type(e).__name__})") from None
+    if not sid or len(sid.split()) != 1:
+        raise CaptureError("opencode", f"the session file {OPENCODE_SESSION_FILE} does not hold one session id")
+    return sid
+
+
+def capture_asks():
+    """(session id, its directory, the asks pending there): what one poll reads.
+
+    The session's location is read on EVERY poll, so a session moved to another
+    directory is followed. Client.pending_asks() lists the permission requests and the
+    forms at that location, which is where the session's subagents ask too. Any
+    failure is a CaptureError of kind `opencode`, so main() records it as it records a
+    tmux failure, and installation/check prints it.
+    """
+    sid = _session_id()
+    client = _opencode_client()
+    try:
+        session = client.get_session(sid)
+        location = session.get("location") if isinstance(session, dict) else None
+        directory = location.get("directory") if isinstance(location, dict) else None
+        if not isinstance(directory, str) or not directory:
+            raise CaptureError("opencode", f"opencode's session {sid} has no location.directory "
+                                           f"({json.dumps(session)[:200]})")
+        return sid, directory, client.pending_asks(directory)
+    except fleetlib.FleetError as e:
+        raise CaptureError("opencode", str(e)) from None
+    except (KeyError, TypeError, AttributeError) as e:
+        # A list entry without sessionID or id: not what the pinned server answers.
+        raise CaptureError("opencode", f"opencode answered an ask list this cannot read "
+                                       f"({type(e).__name__}: {e})") from None
+
+
+def asks_digest(asks) -> str:
+    """The sha256 of the sorted ask ids: what the stall clock times under opencode.
+
+    ⚠️ SORTED, because the server's order is not a fact about the asks: the same asks
+    listed in another order must be the same digest, or the clock restarts on a
+    reordering and a stall is never answered. And ONLY the ids: each ask has its own,
+    so an ask raised again after a person answered it is a new digest with a fresh
+    clock, which is what the tmux backend has to infer from the pane's history.
+    """
+    return hashlib.sha256("\n".join(sorted(a.id for a in asks)).encode()).hexdigest()
+
+
+def answer_asks(asks, notice: str) -> list:
+    """Reject every ask with `notice`, which the model receives as its tool's error, so
+    no separate notice is sent. Returns [(ask, True when rejected here, False when it
+    was already settled)]: a permission answered 404, or a form answered 409
+    FormAlreadySettledError, lost a race to another hand and is not a failure.
+
+    ⚠️ EVERY ASK IS TRIED BEFORE A FAILURE IS RAISED. Stopping at the first leaves the
+    rest blocking their turns. A failure then fails the poll as a CaptureError: main()
+    keeps the cursor from before it, so the asks still pending are answered again at
+    the next poll, or, when the set changed because some were rejected, after a full
+    stall_secs of their own - later, never sooner.
+    """
+    client = _opencode_client()
+    done, failed = [], []
+    for ask in asks:
+        try:
+            rejected = client.reject(ask, notice)
+        except fleetlib.FleetError as e:
+            failed.append(f"{ask.kind} {ask.id}: {e}")
+            log("ASK", f"| {ask.kind} {ask.session_id} {ask.id}: reject FAILED ({e})")
+            continue
+        done.append((ask, rejected))
+        log("ASK", f"| {ask.kind} {ask.session_id} {ask.id}: {'rejected' if rejected else 'already settled'}")
+    if failed:
+        raise CaptureError("opencode", f"{len(failed)} of {len(asks)} reject(s) failed: {'; '.join(failed)}")
+    return done
 
 
 def format_notice(notice: str, stalled_for: float) -> str:
@@ -559,8 +726,23 @@ def maybe_reexec(recorded, path: str = SELF, execv=os.execv) -> bool:
 
 
 def evaluate_once(state: dict, now: float) -> dict:
-    pane = capture_pane()
-    whole = pane_digest(pane)
+    if OPENCODE:
+        # ⚠️ THE WHOLE CAPTURE AND WHAT THE CLOCK TIMES ARE ONE VALUE HERE: the asks
+        # are all there is, there are no lines around them. So `since` and
+        # `pane_since` restart together and the doubled window below never engages:
+        # an ask is answered stall_secs after the set last changed. The doubling exists
+        # because a terminal cannot tell a dialog from an identical one raised after a
+        # person answered it; under opencode each ask has its own id, so that new one
+        # is a new digest with a fresh clock of its own. watchdog.test.py section 7
+        # pins both halves.
+        session_id, directory, asks = capture_asks()
+        whole = digest = asks_digest(asks)
+        is_prompt = bool(asks)
+    else:
+        pane = capture_pane()
+        whole = pane_digest(pane)
+        is_prompt = looks_like_prompt(pane)
+        digest = pane_digest(prompt_region(pane)) if is_prompt else whole
     if state.get("pane_digest") != whole:
         # ⚠️ AFTER AN ANSWER, ANY CHANGE OF THE PANE RELEASES THE LATCH. The clock
         # times the dialog's text, and the same dialog raised again - a retried
@@ -574,8 +756,6 @@ def evaluate_once(state: dict, now: float) -> dict:
         pane_since = now
     else:
         pane_since = state.get("pane_since", now)
-    is_prompt = looks_like_prompt(pane)
-    digest = pane_digest(prompt_region(pane)) if is_prompt else whole
     # ⚠️ WHILE THE PANE HAS MOVED WITHIN stall_secs, THE PROMPT MUST BE UNCHANGED FOR
     # TWICE stall_secs. The prompt's text cannot tell one dialog from an identical
     # one raised after a PERSON answered it (a retried command, the next of several
@@ -594,7 +774,17 @@ def evaluate_once(state: dict, now: float) -> dict:
     stall = STALL_SECS if now - pane_since >= STALL_SECS else 2 * STALL_SECS
     action, state = decide(state, digest, is_prompt, now, stall)
     state.update(pane_digest=whole, pane_since=pane_since)
-    if action == "deny":
+    if action == "deny" and OPENCODE:
+        stalled_for = int(now - state.get("since", now))
+        # Logged BEFORE acting, as the pane is: the only record of what was refused.
+        log("STALL", f"{len(asks)} ask(s) unchanged {stalled_for}s in session {session_id} at "
+                     f"{directory} - rejecting each:")
+        answered = answer_asks(asks, format_notice(NOTICE, now - state.get("since", now)))
+        settled = sum(1 for _, rejected in answered if not rejected)
+        emit(f"stall-denied after {stalled_for}s - rejected {len(answered) - settled} opencode ask(s)"
+             + (f" ({settled} already settled)" if settled else "")
+             + ", the notice sent as each tool's error")
+    elif action == "deny":
         stalled_for = int(now - state.get("since", now))
         known = match_known_prompt(pane)
         verb = f"answering '{known['name']}'" if known else "answering no"
@@ -618,10 +808,27 @@ def main() -> None:
     argv = sys.argv[1:]
     if "doctor" in argv:
         print(f"config          {CONFIG_FILE}")
-        print(f"tmux target     {TMUX_TARGET}  (TMUX_TMPDIR={TMUX_TMPDIR})")
+        if OPENCODE:
+            print(f"opencode        {OPENCODE_URL}  (session file {OPENCODE_SESSION_FILE}, "
+                  f"password file {OPENCODE_PASSWORD_FILE})")
+        else:
+            print(f"tmux target     {TMUX_TARGET}  (TMUX_TMPDIR={TMUX_TMPDIR})")
         print(f"stall_secs      {STALL_SECS:.0f}  poll_secs {POLL_SECS:.0f}")
-        print(f"deny key        {DENY_KEY}")
+        if OPENCODE:
+            print("deny            reject every pending ask through the API, with action.notice")
+        else:
+            print(f"deny key        {DENY_KEY}")
         print(f"state           {os.path.join(STATE_DIR, STATE_PREFIX + '.json')}")
+        if OPENCODE:
+            try:
+                sid, directory, asks = capture_asks()
+            except CaptureError as e:
+                print(f"opencode        UNREACHABLE: {e}")
+                sys.exit(1)
+            print(f"opencode        reachable, session {sid} at {directory}, {len(asks)} ask(s) pending")
+            for a in asks:
+                print(f"  {a.kind:<10} {a.session_id}  {a.id}")
+            return
         print(f"patterns        {[p.pattern for p in PROMPT_PATTERNS]}")
         try:
             pane = capture_pane()
@@ -633,6 +840,19 @@ def main() -> None:
         except Exception as e:
             print(f"tmux            UNREACHABLE: {e}")
             sys.exit(1)
+        return
+
+    if "--probe" in argv and OPENCODE:
+        try:
+            sid, directory, asks = capture_asks()
+        except CaptureError as e:
+            sys.exit(f"WATCHDOG-ERROR {e}")
+        print(f"--- asks ({len(asks)} pending in session {sid}'s location {directory}) ---")
+        for a in asks:
+            print(f"{a.kind:<10} {a.session_id}  {a.id}")
+        print("--- verdict ---")
+        print(f"digest        {asks_digest(asks)}  (what the stall clock times: the sorted ask ids)")
+        print(f"prompt match  {bool(asks)}  (true while at least one ask is pending)")
         return
 
     if "--probe" in argv:
@@ -676,7 +896,8 @@ def main() -> None:
     started_mtime = self_mtime()
     if not once:
         _lock = acquire_singleton_lock()  # noqa: F841 - held for process lifetime
-    log("INFO", f"watchdog up - target={TMUX_TARGET} stall={STALL_SECS:.0f}s poll={POLL_SECS:.0f}s")
+    target = f"opencode {OPENCODE_URL} session file {OPENCODE_SESSION_FILE}" if OPENCODE else TMUX_TARGET
+    log("INFO", f"watchdog up - target={target} stall={STALL_SECS:.0f}s poll={POLL_SECS:.0f}s")
 
     state = load_state()
     while True:

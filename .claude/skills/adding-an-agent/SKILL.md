@@ -8,7 +8,9 @@ description: >
   personality and who it answers to, one question at a time; write its charter
   from a persona template and prove no placeholder is left; give it a home
   directory, an empty Claude Code config directory and a sign-in (a long-lived
-  token by default, a full login, or an API key); create its Slack app from a
+  token by default, a full login, or an API key), or run it on the opencode
+  harness on a provider's API key with optional daily, weekly, monthly and
+  total spend limits; create its Slack app from a
   generated manifest at the scope tier the person picks; take every secret in
   without printing it; install and start its daemons as user units of the
   agents user, and its own session and its stall watchdog as system units the
@@ -82,7 +84,8 @@ LaunchDaemons with `UserName` the agents user, installed root:wheel 644 into
 /Library/LaunchDaemons by one root command each, and the user form's are
 LaunchAgents in the agents user's own GUI session, which that user controls
 (step 10 reports them UNPROTECTED). **A macOS agent in the system form signs in
-only with a token or an API key** (question 6).
+only with a token or an API key** (question 6), and a macOS target runs no
+opencode agent (question 6, D) in either form.
 
 **Root on the target** is ONE `sudo` command at a time, run as `ssh
 <admin-target> '<command>'`, for three steps only: the agent's session unit in
@@ -100,9 +103,10 @@ command themselves. Claude never writes under /etc any other way.
 **The person's part, and nothing else:**
 
 1. answering the interview, one question at a time (section 1);
-2. the agent's Claude Code sign-in: running `claude setup-token` here and
-   handing over the token (the default), approving a sign-in in their browser
-   and sending back its code once, or handing over an API key (section 3 step 4);
+2. the agent's sign-in: running `claude setup-token` here and handing over the
+   token (the default), approving a sign-in in their browser and sending back
+   its code once, or handing over an API key - the Claude Console's, or for an
+   opencode agent its provider's (section 3 step 4);
 3. creating the Slack app from the generated manifest, installing it, and
    handing over its bot token and its app-level token (section 4.3 steps 1 to 3);
 4. inviting the bot to a channel and posting the test message there (section 6).
@@ -191,10 +195,12 @@ next:
    the charter file, the bot - so it must match `^[a-z][a-z0-9-]{1,30}$`, and
    neither `<agents-root>/<agent-name>` on the target nor the install's
    `.claude/agents/<agent-name>.md` may exist yet. Ask also how people should
-   read it (`Ada` for `ada`), the display name: letters, digits, spaces and
-   hyphens only, because the agent unit types it inside its boot message, where
-   an apostrophe or a dollar sign changes the command (the unit template's
-   comment says why).
+   read it (`Ada` for `ada`), the display name: only the ASCII letters A-Z and
+   a-z, the digits, spaces and hyphens, and not empty. A name with an accented
+   letter is refused; it is a display name, and the lowercase agent name keys
+   everything else. The agent unit types it inside its boot message, where an
+   apostrophe or a dollar sign changes the command (the unit template's comment
+   says why), and the blocks that write it refuse any other name.
 2. **Role.** What it does, in one line. Offer the persona templates in the
    fleet tree's `templates/personas/` as starting points - lead engineer, health
    doctor, root orchestrator - each with one line on what it is built for.
@@ -204,13 +210,18 @@ next:
    the chat address where it reaches them.
 5. **The Slack scope tier** (section 4), when the install's transports include
    Slack (`fleet settings transports.enabled`).
-6. **How its Claude Code signs in** (section 3 step 4), default A:
+6. **Its harness and how it signs in** (section 3 step 4), default A. A, B and
+   C run Claude Code; D runs opencode:
    - **A, a long-lived token** - the person runs `claude setup-token` here
      (one browser approval) and hands the token over. Model requests only: no
      Remote Control and no claude.ai connectors.
    - **B, a full login** - for Remote Control: the person approves a sign-in in
      their browser here and sends back its code once.
    - **C, an API key** - billed per token, from the Claude Console.
+   - **D, opencode with an API key** - the agent runs on the opencode harness
+     (`<fleet>/systemd/opencode/README.md`), on a Linux target only, with a
+     model provider's API key. It is billed per token by that provider, with
+     no subscription plan, so no plan usage windows, and no account pool.
 
    **On a macOS target with an administrator (the system form) only A or C.**
    The session is a LaunchDaemon, which has no window server and no login
@@ -218,6 +229,40 @@ next:
    block refuses B in that form, and `/agent-revive` and the health agent then
    treat the agent as token-only - an account switch restarts it on another
    token, never through a browser. Say this when asking, and offer A and C only.
+   **On any macOS target, no D**: the opencode harness runs on Linux only.
+
+   **D asks five more questions**, one at a time, each added to the running
+   total once D is the answer:
+
+   1. the provider (`openai`), the part of the model name before the `/`;
+   2. the variable its key goes in: the one
+      `<fleet>/systemd/opencode/providers.json` names in that provider's `env`
+      (`OPENAI_API_KEY` for OpenAI), because the agent's server reads the key
+      from that variable only. Read it there and tell the person; it is not
+      theirs to pick. A provider that file does not name cannot be chosen,
+      because the agent's start refuses its model;
+   3. the model, `<provider>/<model id>`: an entry of
+      `<fleet>/systemd/opencode/models.json`, the models the fleet declares to
+      the opencode it pins. They are the only models the agent's server knows,
+      its subagents included: opencode's own catalog is replaced by an empty
+      one, so the agent's start refuses a model not declared there;
+   4. the variant, which for an OpenAI model is the reasoning level: one of
+      the `variants` that model's `models.json` entry lists, or none;
+   5. **the spend limits**: for each of daily, weekly, monthly and total, an
+      amount in US dollars, or none. Say what the person is choosing: each
+      limit is checked against opencode's own price estimate of what the agent
+      spent, between model turns, so the turn that crosses it finishes; a day,
+      a week (Monday to Sunday) and a month run on UTC calendar boundaries; a
+      reached daily, weekly or monthly limit lifts by itself when the next
+      window starts, and a reached total lifts only when a person raises it; a
+      held agent tells its person once, and the lines that arrive wait for the
+      lift; and the provider's own spend cap is a separate setting in the
+      provider's console, which these limits do not replace. The answers become
+      one value, `<spend-limits>`: each window that has a limit as
+      `<window>=<dollars>`, joined by commas (`total=2300`, or
+      `daily=50,total=2300`), or empty for none. An amount has at most 7
+      digits and 2 decimals, and is never 0: a window without a limit is left
+      out.
 7. **The stall watchdog.** A system service that watches the agent's session
    from outside and, when a confirmation prompt has sat unanswered with nobody
    at the terminal, answers it NO, so the session does not hang for ever
@@ -231,9 +276,11 @@ is ALLOWED to do in the workspace, which a skill never decides
 (`/claude-skill` section 1, rule 2): present the three tiers with what each
 permits and what each costs, and, where you have one, your recommendation
 with its reason (`/talking-to-humans` rule 2); the person picks. The watchdog
-question is answered the same way. Question 6 carries a default because it is
-a technical choice: A, unless the person needs Remote Control or bills by API
-key.
+question is answered the same way. Question 6 carries a default among A, B and
+C because that is a technical choice: A, unless the person needs Remote Control
+or bills by API key. Whether the agent runs on opencode (D), and its spend
+limits, are the person's alone: present D's cost model and what each limit
+does, as above, and choose neither for them.
 
 ## 2. The charter [here]
 
@@ -353,6 +400,13 @@ key.
      `<home>/secrets/personal/claude-credential`, and the credential file is
      made from it below. Every request is billed to that Console account, and
      the agent is in no account pool.
+   - **D, `api-key` on opencode.** The person hands over the provider's API
+     key as `<home>/secrets/personal/claude-credential`, and the credential
+     file is made from it below, the key in the variable question 6 named
+     (`OPENAI_API_KEY`). Every request is billed to that provider account, and
+     the agent is in no account pool. The file keeps the Claude agents' name:
+     the unit names it, and `/agent-health` and `/agent-revive` read every
+     agent's credential there.
 
    **The credential file** is what `/agent-health` and `/agent-revive` read to
    tell the account an agent runs as: header lines first, then the variable and
@@ -403,15 +457,16 @@ key.
    prints one "N agents share account X" line per shared account: Claude tells
    the person each one. `pool_pick.py`'s header documents every exit.
 
-   **Without a pool, and for B and C**, this block writes the same format from
-   the handed-over file, with the value in no command's arguments (`tr` reads it
-   on standard input, `printf` is a shell builtin), and removes the bare copy;
-   for B it writes the file empty. Fill the FIRST line and run it on the target:
+   **Without a pool, and for B, C and D**, this block writes the same format
+   from the handed-over file, with the value in no command's arguments (`tr`
+   reads it on standard input, `printf` is a shell builtin), and removes the
+   bare copy; for B it writes the file empty. Fill the FIRST line and run it on
+   the target:
 
    ```bash auth-file
-   home='<home>' auth=<auth-mode> account='<account>'
+   home='<home>' auth=<auth-mode> account='<account>' keyvar='<key-variable>'
    src="$home/secrets/personal/claude-credential"; dst="$home/secrets/personal/claude-auth.env"
-   case "$auth" in token) var=CLAUDE_CODE_OAUTH_TOKEN ;; api-key) var=ANTHROPIC_API_KEY ;; *) var= ;; esac
+   case "$auth" in token) var=CLAUDE_CODE_OAUTH_TOKEN ;; api-key) var=${keyvar:-ANTHROPIC_API_KEY} ;; *) var= ;; esac
    if [ "$auth" = login ]; then
      (umask 077 && : > "$dst")
    elif [ -z "$var" ] || [ ! -s "$src" ] || { [ "$auth" = token ] && [ -z "$account" ]; }; then
@@ -422,8 +477,15 @@ key.
    ls -l "$dst"
    ```
 
-   `<account>` is the Claude account the token belongs to, and empty for B and
-   C. The last line shows `-rw-------`, with a size above 0 for A and C.
+   `<account>` is the Claude account the token belongs to, and empty for B, C
+   and D. `<auth-mode>` is `api-key` for D, and `<key-variable>` is D's key
+   variable (`OPENAI_API_KEY`), empty for A, B and C: C's key goes in
+   `ANTHROPIC_API_KEY`. The last line shows `-rw-------`, with a size above 0
+   for A, C and D.
+
+   **For D there is no first run and no status line**: skip the `first-run`
+   and `status-line` blocks below. The supervisor's first start is the first
+   run, and opencode has no status line.
 
    **The first run** meets, on its own terminal, every dialog the unit's start
    would otherwise meet and nobody would answer. Fill the FIRST line and run the
@@ -710,25 +772,48 @@ too, and only the watchdog needs root.
    does neither, and a follower armed after the start never sees its first lines.
    Each log there is written only by its unit: never edit it in place (`sed -i`
    or any rewrite), move, truncate or delete it; read it, or copy it.
-6. **The agent's own unit** [systemd], from
-   `<fleet>/templates/claude-agent.service.example`, in the install's form
-   (*The two users* above): `system`, a system unit the administrator installs,
-   or `user`, a user unit installed without sudo. Fill the FIRST line of this
-   block and run it on the target as one block; every other line runs as
-   written:
+6. **The agent's own unit** [systemd], from the template of its harness -
+   `<fleet>/templates/claude-agent.service.example` for A, B and C,
+   `<fleet>/templates/opencode-agent.service.example` for D - in the install's
+   form (*The two users* above): `system`, a system unit the administrator
+   installs, or `user`, a user unit installed without sudo.
+
+   **For D, first pick the port** its opencode server listens on: the lowest
+   from 47800 to 47899 that no `claude-agent-*.service` on the target names as
+   `FLEET_OPENCODE_PORT`, in either form, and that nothing listens on. Run this
+   block on the target as written; it prints `port <n>`, or `NO PORT` naming
+   why:
+
+   ```bash opencode-port
+   units=$(cat /etc/systemd/system/claude-agent-*.service "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/claude-agent-*.service 2>/dev/null)
+   listening=$(ss -ltnH) || { echo "NO PORT: ss -ltnH failed, so the ports in use are unknown"; exit 1; }
+   taken=" $(printf '%s\n' "$units" | sed -n 's/^Environment=FLEET_OPENCODE_PORT=//p' | tr '\n' ' ') $(printf '%s\n' "$listening" | awk '{print $4}' | sed 's/.*://' | tr '\n' ' ') "
+   for p in $(seq 47800 47899); do case "$taken" in *" $p "*) ;; *) echo "port $p"; exit 0 ;; esac; done
+   echo "NO PORT: every port from 47800 to 47899 is named by an agent unit or in use"; exit 1
+   ```
+
+   Then fill the FIRST line of this block and run it on the target as one
+   block; every other line runs as written:
 
    ```bash agent-unit
-   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form>
-   src="$fleet/templates/claude-agent.service.example"; me=$(id -un)
+   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form> harness='<harness>' port='<port>' model='<model>' variant='<variant>' limits='<spend-limits>'
+   LC_ALL=C
+   case "$harness" in claude-code) src="$fleet/templates/claude-agent.service.example" ;; opencode) src="$fleet/templates/opencode-agent.service.example" ;; *) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode"; exit 1 ;; esac; me=$(id -un)
    case "$form" in
      system) unit="$root/$a/config/claude-agent-$a.service" keep=system drop=user ;;
      user) unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/claude-agent-$a.service" keep=user drop=system ;;
      *) echo "NOT RENDERED: form=$form is neither system nor user"; exit 1 ;;
    esac
    install -d "${unit%/*}"
+   case "$n" in ""|*[!A-Za-z0-9\ -]*) echo "NOT RENDERED: n=$n is empty or holds a character outside question 1's A-Z a-z 0-9 space -"; exit 1 ;; esac
+   case "$port" in *[!0-9]*) echo "NOT RENDERED: port=$port holds a character outside 0-9"; exit 1 ;; esac
+   case "$model" in *[!A-Za-z0-9._:/-]*) echo "NOT RENDERED: model=$model holds a character outside A-Z a-z 0-9 . _ : / -"; exit 1 ;; esac
+   case "$variant" in *[!a-z]*) echo "NOT RENDERED: variant=$variant holds a character outside a-z"; exit 1 ;; esac
+   case "$limits" in *[!a-z0-9=.,]*) echo "NOT RENDERED: limits=$limits holds a character outside a-z 0-9 = . ,"; exit 1 ;; esac
    sed -e "/^#$drop: /d" -e "s/^#$keep: //" -e "s|<agent-name>|$a|g" -e "s|<Agent-Name>|$n|g" -e "s|<agents-root>|$root|g" \
        -e "s|<fleet>|$fleet|g" -e "s|<project-dir>|$proj|g" -e "s|<watch-job>|$job|g" -e "s|<agents-user>|$me|g" \
-       -e "s|<watch-config-env>|$var|g" -e "s|<auth-mode>|$auth|g" -e "s|<uid>|$(id -u)|g" "$src" > "$unit"
+       -e "s|<watch-config-env>|$var|g" -e "s|<auth-mode>|$auth|g" -e "s|<uid>|$(id -u)|g" \
+       -e "s|<port>|$port|g" -e "s|<model>|$model|g" -e "s|<variant>|$variant|g" -e "s|<spend-limits>|$limits|g" "$src" > "$unit"
    command grep -cE '<[A-Za-z][A-Za-z0-9-]*>' "$src"                       # control: MUST print a number above 0
    command grep -nE '<[A-Za-z][A-Za-z0-9-]*>|^#(user|system): ' "$unit"   # must print NOTHING
    echo "rendered $unit"
@@ -747,9 +832,36 @@ too, and only the watchdog needs root.
    target's host settings file; `<watch-job>` and `<watch-config-env>` are the
    transport job's name and config variable in `agent-daemons.py jobs --json`;
    `<auth-mode>` is the one section 3 step 4 used; `<unit-form>` is `system`
-   or `user`. The two greps are section 2 step 4's check, and the second also
-   finds a form marker the render left: when the control prints 0 the pattern
-   is blind, and the second line's silence means nothing. The template's
+   or `user`; `<harness>` is `claude-code` for A, B and C and `opencode` for D.
+   For D, `<port>` is the one the `opencode-port` block printed, `<model>` and
+   `<variant>` are question 6's answers (`<variant>` empty for none), and
+   `<spend-limits>` is the value question 6 built, empty for no limit; for A, B
+   and C all four are empty, and the Claude template has none of their
+   placeholders. These four and `<harness>` are single-quoted on the first
+   line because a space in an unquoted value runs the word after it as a
+   command in the operator's shell; a single quote inside a value ends that
+   quoting before any line below runs, so no value is filled in holding one.
+   The second line, `LC_ALL=C`, keeps every range in the guards ASCII whatever
+   the operator's locale: in a UTF-8 locale with bash's `globasciiranges` off
+   (bash 3.2 has no such option and behaves as off), `[!a-z]` admits `B` and
+   an accented letter. It is a plain assignment, not exported, so a command
+   the block runs sees it only where the operator's shell had already
+   exported `LC_ALL`.
+   Before the `sed`, one `case` per value refuses a character outside its set.
+   The display name's guard enforces question 1's grammar where the name is
+   written, for every harness: a name that is empty, or holds a character
+   outside `A-Z a-z 0-9`, space and `-`, is refused. The other four refuse
+   `port` outside `0-9`, `model` outside `A-Z a-z 0-9 . _ : / -`, `variant`
+   outside `a-z` and `limits` outside `a-z 0-9 = . ,`, and an empty value
+   passes each of them. The `sed` replacement reads `|`, `&`, `\` and a
+   newline as its own syntax, where one can empty the unit or write a line of
+   its own (in the system form an `ExecStartPre=+` line runs as root) while
+   the block still prints `rendered`. The rest of each grammar is the
+   supervisor's to check when the agent starts, so D's read-back after the
+   start is what proves the values well formed. The two greps are section 2
+   step 4's check, and the second also finds a form marker the render left:
+   when the control prints 0 the pattern is blind, and the second grep's
+   silence means nothing. The template's
    `#system: ` and `#user: ` lines are the whole difference between the forms
    (its header). The system form is rendered into the agent's config directory
    and printed with ONE root command, refused unless the unit holds exactly
@@ -826,12 +938,64 @@ too, and only the watchdog needs root.
    a follower nobody has armed: read the pane for what the session did with its
    first turn.
 
+   **For D, from the read-back on**, the unit has no tmux, no boot handshake
+   and no follower to arm: its supervisor delivers the daemons' lines itself
+   (`<fleet>/systemd/opencode/README.md`). `verify` and the load are as above;
+   the read-back is
+
+   ```bash
+   ssh <target> 'systemctl --user show claude-agent-<agent-name>.service -p LoadState -p Environment'
+   ssh <target> 'systemctl --user show claude-agent-<agent-name>.service -p ExecStart --value'
+   ```
+
+   `LoadState=loaded`; the environment names `FLEET_AGENT_HARNESS=opencode`,
+   `FLEET_AGENT_AUTH=api-key`, `FLEET_OPENCODE_PORT=<port>`,
+   `FLEET_OPENCODE_MODEL=<model>`, `FLEET_OPENCODE_VARIANT=<variant>` and
+   `FLEET_OPENCODE_SPEND_LIMITS=<spend-limits>`, the last two with nothing
+   after the `=` when empty; and the `ExecStart` value's argv is
+   `/usr/bin/python3 <fleet>/systemd/agent-daemons.py opencode <agent-name>
+   --name <Agent-Name> --follow sched --follow <watch-job>`. There is no
+   `TimeoutStartUSec`, `TMUX_TMPDIR` or `ExecStartPost` to check. Before the
+   start: the charter exists, the credential file exists, mode 600, and
+   `python3 <fleet>/.claude/skills/agent-health/pool_pick.py --read-auth-file
+   <home>/secrets/personal/claude-auth.env` names `"auth": "api-key"`, and step
+   5 enabled the daemons. Start it as above - the printed root command in the
+   system form, the `enable --now --no-block` line in the user form - and then
+   read the agent's own facts:
+
+   ```bash
+   ssh <target> 'python3 <fleet>/systemd/agent-daemons.py opencode-facts <agent-name>'
+   ```
+
+   Re-run it every 10 seconds until it prints `"answers": true`, a `version`
+   equal to `pinned`, `"problem": null`, and a `spend.limit_dollars` whose four
+   values are the spend limits question 6 gave (`null` for none), at most 90
+   seconds after the start. A null `problem` means every `model` reading
+   matched the pinned model and variant. Right after the start a reading can
+   differ for under a second while the server loads its configuration, which
+   is why this polls. No answer in 90 seconds: read
+   `journalctl --user -u claude-agent-<agent-name>.service -n 20 --no-pager`.
+   A refused value stops the unit with one `OPENCODE-CONFIG` line naming it (a
+   malformed spend limit reads `OPENCODE-CONFIG FLEET_OPENCODE_SPEND_LIMITS:`
+   and the reason), a model the server does not resolve with one
+   `OPENCODE-MODEL refused` line, and a host fault repeats one
+   `OPENCODE-ENVIRONMENT` line every 5 seconds. Correct the answer and run the
+   `agent-unit` block again with it; in the system form its printed root
+   command installs the unit again, reloads and starts it, and in the user form
+   `systemctl --user daemon-reload` and then `systemctl --user restart
+   claude-agent-<agent-name>.service` do.
+
+   **[launchd] D is refused**: the opencode harness runs on Linux only, so a
+   macOS target has no opencode agent and the block below renders Claude Code
+   agents alone.
+
    **[launchd] The agent's own job**, from `<fleet>/templates/claude-agent.plist.example`
    (its header: the system form is a LaunchDaemon, the user form a LaunchAgent).
    Fill the FIRST line and run the block on the target as one block:
 
    ```bash agent-plist
    a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form>
+   LC_ALL=C
    me=$(id -un)
    svc() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleetlib import services as s; print(s.prefix() if sys.argv[2] == "prefix" else s.unit_dir(sys.argv[2]))' "$fleet/lib" "$1"; }
    prefix=$(svc prefix) || { echo "NOT RENDERED: fleetlib names no launchd prefix"; exit 1; }
@@ -842,6 +1006,7 @@ too, and only the watchdog needs root.
      user) dest="$(svc user)/$label.plist" ;;
      *) echo "NOT RENDERED: form=$form is neither system nor user"; exit 1 ;;
    esac
+   case "$n" in ""|*[!A-Za-z0-9\ -]*) echo "NOT RENDERED: n=$n is empty or holds a character outside question 1's A-Z a-z 0-9 space -"; exit 1 ;; esac
    out="$root/$a/config/$label.plist"
    sock="$root/run/claude-tmux-$a/tmux-$(id -u)/default"
    [ ${#sock} -lt 104 ] || { echo "NOT RENDERED: the session's socket $sock is ${#sock} bytes and macOS holds at most 103; use a shorter agents root"; exit 1; }
@@ -886,7 +1051,12 @@ too, and only the watchdog needs root.
    every plist in ~/Library/LaunchAgents at the next login, a refused one
    included. The supervisor creates
    `<agents-root>/run/claude-tmux-<agent-name>`, mode 700, at the start; its log is
-   `<home>/state/session.log`.
+   `<home>/state/session.log`. The `LC_ALL=C` line and the display-name guard
+   are the `agent-unit` block's, for the same reasons: the line keeps the
+   guard's ranges ASCII whatever the operator's locale, and the guard enforces
+   question 1's grammar where the name is written. `render-plist.py` XML-escapes
+   the name, so here the guard keeps the grammar the boot message needs rather
+   than closing an injection.
 
    Before the start, the same as above (charter, first run, credential file,
    daemons). Start it - in the system form by running the printed root command
@@ -917,7 +1087,8 @@ too, and only the watchdog needs root.
    starts the unit:
 
    ```bash watchdog-unit
-   a=<agent-name> root='<agents-root>' fleet='<fleet>' proj=<project-dir> form=<unit-form>
+   a=<agent-name> root='<agents-root>' fleet='<fleet>' proj=<project-dir> form=<unit-form> harness='<harness>' port='<port>'
+   LC_ALL=C
    skill="$fleet/.claude/skills/stall-watchdog"; name="claude-agent-$a-stall-watchdog.service"
    out="$root/$a/config/$name"; staged="$root/$a/config/stall-watchdog.json"; state="$root/$a/state/stall-watchdog"
    case "$form" in
@@ -925,22 +1096,54 @@ too, and only the watchdog needs root.
      user) dir="/run/user/$(id -u)/claude-tmux-$a"; cfg="$staged"; put="" ;;
      *) echo "NOT RENDERED: form=$form is neither system nor user; no root command"; exit 1 ;;
    esac
+   case "$harness" in
+     claude-code) cut= want=3 ;;
+     opencode) cut="/<tmux-dir>/d" want=1 ;;
+     *) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode; no root command"; exit 1 ;;
+   esac
+   case "$port" in *[!0-9]*) echo "NOT RENDERED: port=$port holds a character outside 0-9"; exit 1 ;; esac
    install -d -m 700 "$state"
    install -m 600 "$skill/config.example.json" "$staged"
-   python3 -c 'import json, sys; p, d, t, s = sys.argv[1:]; c = json.load(open(p, encoding="utf-8")); c["tmux"].update(tmpdir=d, target=t); c["state"]["dir"] = s; open(p, "w").write(json.dumps(c, indent=2) + "\n")' "$staged" "$dir" "claude-$a:0" "$state"
-   sed -e "s|<tmux-dir>|$dir|g" -e "s|^Environment=STALL_WATCHDOG_CONFIG=.*|Environment=STALL_WATCHDOG_CONFIG=$cfg|" \
+   python3 -c 'import json, sys; p, d, t, s, h, u, o = sys.argv[1:]; c = json.load(open(p, encoding="utf-8")); c["tmux"].update(tmpdir=d, target=t); c["state"]["dir"] = s; (c.pop("tmux"), c.update(capture={"kind": "opencode"}, opencode={"url": u, "password_file": o + "/secrets/personal/opencode-password", "session_file": o + "/state/opencode/session-id"})) if h == "opencode" else None; open(p, "w").write(json.dumps(c, indent=2) + "\n")' "$staged" "$dir" "claude-$a:0" "$state" "$harness" "http://127.0.0.1:$port" "$root/$a"
+   sed ${cut:+-e "$cut"} -e "s|<tmux-dir>|$dir|g" -e "s|^Environment=STALL_WATCHDOG_CONFIG=.*|Environment=STALL_WATCHDOG_CONFIG=$cfg|" \
        -e "s|<agent>|$a|g" -e "s|<user>|$(id -un)|g" -e "s|<checkout>|$root/$a/$proj|g" -e "s|<fleet>|$fleet|g" \
        -e "s|<agents-root>|$root|g" -e "s|<state dir>|$state|g" "$skill/installation/agent-stall-watchdog.service.example" > "$out"
    case "$out$staged" in *[!A-Za-z0-9._/@+-]*) safe= ;; *) safe=1 ;; esac
-   if [ -n "$safe" ] && [ "$(command grep -cxE "(Environment=TMUX_TMPDIR|ReadWritePaths)=$dir|Environment=STALL_WATCHDOG_CONFIG=$cfg" "$out")" = 3 ] \
+   if [ -n "$safe" ] && [ "$(command grep -cxE "(Environment=TMUX_TMPDIR|ReadWritePaths)=$dir|Environment=STALL_WATCHDOG_CONFIG=$cfg" "$out")" = "$want" ] \
+      && { [ "$harness" = claude-code ] || ! command grep -q '^Environment=TMUX_TMPDIR=' "$out"; } \
       && ! command grep -nE '<[A-Za-z][A-Za-z0-9 -]*>' "$out"; then
      echo "sudo sh -c \"${put}install -m 644 $out /etc/systemd/system/$name && systemctl daemon-reload && systemctl enable --now $name\""
    else
-     echo "NOT RENDERED: $out holds a placeholder or a character outside A-Z a-z 0-9 . _ / @ + -, or does not name the tmux directory $dir and the config $cfg; no root command"
+     echo "NOT RENDERED: $out holds a placeholder or a character outside A-Z a-z 0-9 . _ / @ + -, or does not carry exactly the $harness watchdog's lines (the config $cfg, and for claude-code the tmux directory $dir); no root command"
    fi
    ```
 
-   `<unit-form>` is step 6's. Why each part is there:
+   `<unit-form>`, `<harness>` and `<port>` are step 6's (`<port>` empty for A,
+   B and C). Why each part is there:
+
+   - **The first line, `LC_ALL=C` and the port guard are the `agent-unit`
+     block's.** `<harness>` and `<port>` are single-quoted, so a space in one
+     cannot run a word in the operator's shell; `LC_ALL=C` keeps the guard's
+     range ASCII whatever the operator's locale; and the `port` guard, word for
+     word the `agent-unit` block's, refuses a port holding a character outside
+     `0-9` before anything is written, where it would otherwise reach the
+     staged config's `opencode.url`. An empty port passes, as A, B and C fill it.
+
+   - **For D the watchdog reads the agent's opencode server, not a pane.** The
+     block writes the staged config's `capture` as `{"kind": "opencode"}` and
+     an `opencode` object - the server's `url`, `http://127.0.0.1:<port>`, and
+     the agent's `password_file` and `session_file` - in place of its `tmux`
+     key. Its `sed` deletes every line of the example that names `<tmux-dir>`,
+     `Environment=TMUX_TMPDIR=` and the tmux `ReadWritePaths=` among them, and
+     that expression comes BEFORE the substitution, which would otherwise have
+     filled those lines first and left nothing for it to match. The `if` then
+     expects the one `STALL_WATCHDOG_CONFIG=` line and no `TMUX_TMPDIR` line.
+     The example keeps both tmux lines without a `-` prefix on purpose (its
+     comment), so they are deleted rather than made optional: an opencode
+     agent has no tmux directory at all. Its watchdog therefore starts at
+     once, without the 226/NAMESPACE wait below; while the agent's server
+     does not answer, its polls fail and say so, and the first poll after the
+     server is back clears that.
 
    - **The tmux directory is the session's.** The example's `<tmux-dir>` is
      filled with the form's: `/run/claude-tmux-<agent-name>`, where a system
@@ -1038,7 +1241,13 @@ too, and only the watchdog needs root.
    Before the root command runs, run `/stall-watchdog` step 5 against the live
    session on the target, with `STALL_WATCHDOG_CONFIG=<the staged config>`: the
    offline test, `doctor` (tmux reachable) and `--probe`, whose `prompt match
-   False` and `exclusion ARMED` are both required. Then run the printed command
+   False` and `exclusion ARMED` are both required. For D, `doctor` and `--probe`
+   read the agent's opencode server instead of a pane: on an idle agent
+   `doctor` must print `reachable, session <session id> at <directory>, 0
+   ask(s) pending` (it prints `UNREACHABLE` and exits 1 when the server does
+   not answer), and `--probe` must print `prompt match  False`, which there
+   means that no ask is pending. There is no idle-exclusion reading to take.
+   Then run the printed command
    on the target by *Root on the target* above - or, when the person prefers to
    run it themselves, send them the paths of the rendered unit and the staged
    config, to read first, and the printed line, to run on the target. Once it
@@ -1083,7 +1292,9 @@ too, and only the watchdog needs root.
     Read only; one line per fact and a verdict line; its header says what each
     check is and what it does not claim. On a macOS target the same commands
     check the launchd jobs: the session and the watchdog as LaunchDaemons with
-    `UserName` the agents user and plists it cannot change. Exit 0 PROTECTED is done. Exit 1 is a
+    `UserName` the agents user and plists it cannot change. For D the
+    watchdog's PATH and tmux check reads `n/a`: an opencode agent's watchdog
+    starts no program by name. Exit 0 PROTECTED is done. Exit 1 is a
     FAIL line - sudo for the agents user (without `--sudo-by-choice`), a unit file, the watchdog's config,
     program or interpreter, the tmux its PATH reaches or a directory searched
     before it, anything in the fleet checkout or the identities `fleet upgrade`
@@ -1135,7 +1346,11 @@ refused while the agent's follower holds the log's lock.
 
    The cursor's `offset` reaches that size within 60 seconds. One that stays
    below it is a session that did not receive the line: its follower is not
-   armed, which step 6 of section 5 checks.
+   armed, which step 6 of section 5 checks. For D the agent's supervisor is
+   the follower: it moves the cursor once the agent's opencode server has
+   accepted the line, or has refused it for good, which its journal records as
+   `OPENCODE-BRIDGE dropped`; a cursor that stays below is a server that does
+   not answer, which `opencode-facts` shows.
 5. **Nothing in 10 minutes**: `systemctl --user is-active
    agent-<watch-job>@<agent-name>` on the target, the last lines of the
    watcher's log (`WATCH-CONFIG`, `WATCH-GUARD` and `WATCH-ERROR` name their
@@ -1156,11 +1371,16 @@ One message to the person (`/talking-to-humans`), covering:
   <target> '~/.local/bin/fleet attach <agent-name>'` (on macOS `ssh -t <target>
   'PATH=<tools-path>:$PATH fleet attach <agent-name>'`): detach with the tmux
   prefix then `d` (`Ctrl-b d` by default), and add `--read-only` to look without
-  typing into the agent's prompt;
+  typing into the agent's prompt; for D, `fleet attach` does not reach an
+  opencode agent, which is looked at with `python3
+  <fleet>/systemd/agent-daemons.py opencode-facts <agent-name>` and its unit's
+  journal;
 - the privilege check's verdict line, and every line of it that is not ok;
-- how it signs in (A, B or C), and for A when the token expires (one year
+- how it signs in (A, B, C or D), and for A when the token expires (one year
   from `claude setup-token`) and that a new one replaces the credential file
-  the same way;
+  the same way; for D its model and variant, and its spend limits as
+  `opencode-facts` read them back, with how each lifts
+  (`<fleet>/systemd/opencode/README.md`, "Spend limits");
 - the test message: the watcher's line and the time it arrived, and the cursor
   that shows the agent received it;
 - the stall watchdog: installed and capturing, or declined;
@@ -1180,7 +1400,9 @@ One message to the person (`/talking-to-humans`), covering:
   agents user (on macOS: its session job is running, a LaunchDaemon with
   `UserName` the agents user or in the user form a LaunchAgent, with automatic
   login on for the agents user), its boot message was sent, and both follower
-  cursors are fresh;
+  cursors are fresh; for D, instead of the last two, `opencode-facts` read
+  back `"answers": true`, `version` equal to `pinned`, `"problem": null` and
+  the spend limits the person gave;
 - the privilege check (section 5 step 10) exits 0, or 4 in the user form, which
   the report states as UNPROTECTED, or 5 where the person gave the agents user
   sudo, which the report states as SUDO ACCEPTED;
