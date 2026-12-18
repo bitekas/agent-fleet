@@ -132,9 +132,10 @@ class World:
                    CLAUDE_CONFIG_DIR=str(cfg), HOME=str(self.tmp / "home"))
         return env
 
-    def run(self, *args, agent="scout", script=SCRIPT):
+    def run(self, *args, agent="scout", script=SCRIPT, extra_env=None):
+        env = dict(self.env(agent), **(extra_env or {}))
         p = subprocess.run([sys.executable, "-B", str(script), *args], capture_output=True, text=True,
-                           env=self.env(agent), cwd=self.tmp, timeout=120)
+                           env=env, cwd=self.tmp, timeout=120)
         return p.returncode, p.stdout.strip().splitlines(), p.stderr
 
     def popen(self, *args, agent):
@@ -411,7 +412,9 @@ class Faults(Case):
         w.claims.rmdir()
         rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
         self.assertEqual(rc, 3, (lines, err))
-        self.assertIn("`fleet install` creates it", lines[0])
+        # claim.py's own message, kept: the remedy names the command that creates it.
+        self.assertEqual(lines, [f"NO VERDICT: NO CLAIMS DIR {w.claims} - "
+                                 f"`fleet install --agents-root {w.tmp}` creates it"])
 
     def test_a_crash_is_exit_3_never_1(self):
         """The real main() with evaluate() made to raise, and made to return an OFF
@@ -612,6 +615,46 @@ class DefaultHours(Case):
         # Chicago midnight: the default hours' zone keys the whole days.
         self.assertEqual((entry["id"], entry["from"], entry["until"]),
                          ("zed-example-2027-01-04", "2027-01-04T06:00Z", "2027-01-09T06:00Z"))
+
+
+class ClaimsDir(Case):
+    def test_resolves_the_directory_claim_py_resolves(self):
+        """availability.py and chat-transport's claim.py read ONE host.json and must
+        name ONE claims directory, or marks land where claim.py's prune and every
+        check of the directory never look. The claims_dir value is built so that
+        each plausible second parser names a DIFFERENT EXISTING directory, so a
+        drifted copy writes its mark there rather than failing loudly: `~` (both
+        expand it), a symlink followed by `..` (claim.py normalises lexically; the
+        unnormalised path resolves beside the link's target) and a `$VAR` (claim.py
+        leaves it; an expandvars would not). claim.py's answer is read from claim.py
+        itself, never restated here; the first assertion pins this case's premise,
+        so a claim.py that changed its expansion reds here, not as a false pass."""
+        w = World(self)
+        home = w.tmp / "home"
+        (home / "real" / "deep").mkdir(parents=True)
+        (home / "link").symlink_to(home / "real" / "deep")
+        lexical = home / "claims-$AVAILABILITY_TEST_VAR"
+        physical = home / "real" / "claims-$AVAILABILITY_TEST_VAR"
+        expanded = home / "claims-expanded"
+        for d in (lexical, physical, expanded):
+            d.mkdir(mode=0o700)
+        _testkit.write_json(w.host, {"schema": 1, "agents_root": str(w.agents), "fleet_checkout": str(FLEET_ROOT),
+                                     "claims_dir": "~/link/../claims-$AVAILABILITY_TEST_VAR"})
+        extra = {"AVAILABILITY_TEST_VAR": "expanded"}
+        p = subprocess.run([sys.executable, "-B", "-c",
+                            "import importlib.util, sys\n"
+                            "s = importlib.util.spec_from_file_location('fleet_claim', sys.argv[1])\n"
+                            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                            "print(m.require_dir(m.configured_dir()))", str(CLAIM)],
+                           capture_output=True, text=True, env=dict(w.env("scout"), **extra), timeout=120)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, str(lexical)), p.stderr)
+        rc, lines, err = w.run("presence", "set", "Dee Example", "--question", Q, extra_env=extra)
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertTrue(lines and lines[0].startswith("MARKED "), lines)
+        landed = sorted(str(d) for d in (lexical, physical, expanded, w.claims)
+                        if (d / "presence" / "dee-example.json").exists())
+        self.assertEqual(landed, [str(lexical)])
+        self.expect(w.run("validate", extra_env=extra), 0, "VALID")
 
 
 class InstallCheck(Case):

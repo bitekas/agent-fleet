@@ -73,8 +73,10 @@ agent named in `absences.writer`**; every other agent reads it.
 ### Offline marks (`<claims_dir>/presence/<key>.json`)
 
 Any agent writes them, through the script only. `claims_dir` is the host-wide
-claims directory in the host settings (`/chat-transport`, the claims directory);
-`presence/` is created mode 700 by the first `presence set`. A mark:
+claims directory in the host settings (`/chat-transport`, the claims directory),
+and the script resolves it through chat-transport's `claim.py`, so the marks and
+the claims are always in one directory; `presence/` is created mode 700 by the
+first `presence set`. A mark:
 
 ```json
 {"person": "Ada Example", "since": "2026-12-18T15:00Z", "set_by": "scout",
