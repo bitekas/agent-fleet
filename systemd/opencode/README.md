@@ -15,7 +15,8 @@ with AVX2 and glibc.
 | Facts | `python3 <fleet>/systemd/agent-daemons.py opencode-facts <agent>`: one JSON object; exit 0 when the server answers, 1 when it does not, 2 on a usage error or an agent that is not on opencode |
 | Unit | `claude-agent-<agent>.service`, the name every agent's session unit has, from `templates/opencode-agent.service.example` |
 | Pin | `package.json` and `package-lock.json` here; the binary is `node_modules/@opencode/cli-linux-<arch>/bin/opencode` in this directory, on no PATH |
-| Declared models | `models.json`: each model the fleet runs, keyed `<provider>/<id>`, with opencode's catalog entry and its prices |
+| Declared models | `models.json`: each model the fleet runs, keyed `<provider>/<id>`, with opencode's catalog entry and its prices. opencode's own catalog is replaced by an empty one, so these are the only models an agent's server knows, its subagents included |
+| Declared providers | `providers.json`: each provider of a declared model, keyed by provider id, with `env`, the variables its key is read from (`OPENAI_API_KEY` for `openai`) |
 | Shell | `shell/bash`: the shell the model's commands run in |
 | Tests | `python3 systemd/opencode/contract.test.py` (the pinned binary against `fakemodel.py`), `bash systemd/opencode/shell/bash.test.sh`; the unit is rendered by `.claude/skills/adding-an-agent/units.test.py` |
 | Selected by | `FLEET_AGENT_HARNESS=opencode` in the session unit's `Environment=`; a unit without it is a Claude Code agent's |
@@ -30,8 +31,10 @@ is the fleet checkout.
 1. **The host.** Linux, x64 or arm64, with AVX2 and glibc; hosts without AVX2
    and musl hosts are not supported. `fleet install` and `fleet upgrade` run
    `npm ci` here, which installs the one platform package that matches the host.
-2. **The answers.** The provider; the variable its key goes in (for OpenAI,
-   `OPENAI_API_KEY`); the model, `<provider>/<id>`, one `models.json` declares;
+2. **The answers.** The provider; the variable its key goes in, the one
+   `providers.json` names for it (for OpenAI, `OPENAI_API_KEY`), because the
+   server reads the key from that variable only; the model, `<provider>/<id>`,
+   one `models.json` declares;
    the variant, the reasoning level, one of that model's `variants` in
    `models.json`, or empty for none; and the spend limits, or none.
 3. **The home, the charter and the daemons**, as for any agent. The charter is
@@ -82,6 +85,7 @@ names; nothing builds an opencode path itself.
 | `supervisor_pid` | `<root>/supervisor.pid` |
 | `lock` | `<root>/supervisor.lock` |
 | `shell_env` | `<root>/shell.env` (the model shell's environment, mode 600, no secret in it) |
+| `catalog_file` | `<root>/catalog.json` (`{}`: the model catalog the server reads in place of opencode's bundled one, through `OPENCODE_MODELS_PATH`) |
 | `xdg_config`, `xdg_data`, `xdg_state`, `xdg_cache` | `<root>/xdg/config`, `<root>/xdg/data`, `<root>/xdg/state`, `<root>/xdg/cache` |
 | `tmp`, `pty` | `<root>/tmp`, `<root>/pty` (mode 700) |
 | `skills` | `<root>/skills` (the agent's skills, rendered for opencode) |
@@ -89,9 +93,9 @@ names; nothing builds an opencode path itself.
 | `agents_dir` | `<xdg_config>/opencode/agents` (the install's charters, rendered: the agent's own as the primary agent, every other one as a subagent) |
 | `database` | `<xdg_data>/opencode/opencode.db` (opencode's sessions and messages) |
 
-The supervisor renders `config_file`, `agents_dir`, `skills` and `shell_env` at
-every start, writing a file only when its content changed, and renders `skills`
-again every 300 s. The rendered files are not edited by hand.
+The supervisor renders `catalog_file`, `config_file`, `agents_dir`, `skills` and
+`shell_env` at every start, writing a file only when its content changed, and
+renders `skills` again every 300 s. The rendered files are not edited by hand.
 
 ## What the bridge posts
 
@@ -331,7 +335,8 @@ reads the ledger and never writes it.
 An opencode upgrade is a fleet release: it changes every version in
 `package.json` together and regenerates `package-lock.json`, and it lands only
 when `contract.test.py` and the supervisor's end-to-end test pass on the new
-binary. Adding a model is a release that adds one entry to `models.json`, which
+binary. Adding a model is a release that adds one entry to `models.json`, and
+its provider's entry to `providers.json` when the provider is new, which
 `contract.test.py` proves resolves.
 
 `fleet upgrade` installs the new binary (`npm ci` here). A running server keeps

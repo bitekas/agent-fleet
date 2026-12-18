@@ -1,5 +1,6 @@
 """What an opencode agent's home needs at each start: the opencode config, the
-rendered charters, the skills tree and the agent's shell environment.
+empty model catalog, the rendered charters, the skills tree and the agent's
+shell environment.
 
 The session supervisor (`agent-daemons.py opencode`) calls render() once at
 every start and render_skills() again every 300 s. Every agent-home path comes
@@ -30,7 +31,8 @@ Refusals: RenderRefused (exit 2, the unit's RestartPreventExitStatus) for input
 the unit or the agent's checkout got wrong - it is a fleetlib.Refused AND a
 ValueError, the type design 3.4 names for a variant typo; EnvironmentFault
 (exit 3) when the fleet checkout or the host cannot supply what is needed (a
-missing or malformed models.json, no login PATH, no passwd entry).
+missing or malformed models.json or providers.json, a pinned model whose
+provider providers.json does not name, no login PATH, no passwd entry).
 
 A charter's frontmatter is read by fleetlib.frontmatter, the one parser of the
 YAML subset the fleet's frontmatter uses, which the frontmatter gate
@@ -100,6 +102,17 @@ SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 LOGIN_PATH_MARK = "FLEET-LOGIN-PATH-c41e"
 
+# The model catalog render() writes to paths().catalog_file at every call, and
+# the supervisor names in OPENCODE_MODELS_PATH (design 3.3 step 4, 3.4, R10).
+# opencode reads it in place of its bundled catalog (73 OpenAI models), so the
+# only models it can resolve are the ones the config declares: that is what
+# refuses a `subagent` tool call naming any other model, before any request. It
+# is EXACTLY an empty object. Anything else that parses as an object becomes the
+# whole catalog; a missing or unparseable file is ignored silently and brings
+# the bundled catalog back (opencode 2.5.1, ModelsDev.populate). So it is
+# written at every start, before the server starts, on every path.
+CATALOG = b"{}\n"
+
 
 def _log(message):
     print(f"opencode_home: {message}", file=sys.stderr, flush=True)
@@ -107,24 +120,55 @@ def _log(message):
 
 # ------------------------------------------------------------------ the fleet
 
-def declared_model(fleet, model):
-    """The `models.json` entry for `model` ("<provider>/<id>"), or None when the
-    file does not declare it. A missing or malformed file is the fleet checkout's
-    fault (EnvironmentFault): the file ships with every release that ships this
-    module, and without it the pinned model would start with no declared entry -
-    no prices for the spend figures, no variants to pin."""
-    path = Path(fleet) / PIN_DIR / "models.json"
+# The release files, under <fleet>/systemd/opencode (design 3.5): the models the
+# fleet declares to the opencode it pins, and the variables each provider's key
+# is read from.
+MODELS_FILE = "models.json"
+PROVIDERS_FILE = "providers.json"
+
+def _release_file(fleet, name, what):
+    """(path, the JSON object) of `<fleet>/systemd/opencode/<name>`, one of the
+    release files that declare to opencode what the fleet runs (`what` names it
+    in a message). A missing or malformed file is the fleet checkout's fault
+    (EnvironmentFault): each ships with every release that ships this module."""
+    path = Path(fleet) / PIN_DIR / name
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise EnvironmentFault(f"cannot read the declared models {path}: {e.strerror}") from None
+        raise EnvironmentFault(f"cannot read the declared {what} {path}: {e.strerror}") from None
     except ValueError as e:
-        raise EnvironmentFault(f"the declared models {path} are not JSON: {e}") from None
+        raise EnvironmentFault(f"the declared {what} {path} are not JSON: {e}") from None
     if not isinstance(data, dict):
-        raise EnvironmentFault(f"the declared models {path} are not one JSON object")
+        raise EnvironmentFault(f"the declared {what} {path} are not one JSON object")
+    return path, data
+
+
+def declared_model(fleet, model):
+    """The `models.json` entry for `model` ("<provider>/<id>"), or None when the
+    file does not declare it. Without the file the pinned model would start with
+    no declared entry - no prices for the spend figures, no variants to pin."""
+    path, data = _release_file(fleet, MODELS_FILE, "models")
     entry = data.get(model)
     if entry is not None and not isinstance(entry, dict):
         raise EnvironmentFault(f"the entry {model!r} of {path} is not an object")
+    return entry
+
+
+def declared_provider(fleet, provider):
+    """The `providers.json` entry for `provider`, or None when the file does not
+    name it (design 3.5). Its `env` lists the variables that hold the provider's
+    key: with the model catalog emptied (render(), CATALOG) the config is the only
+    place opencode learns them, and a provider without `env` sends every request
+    with no key at all (R10). An entry whose `env` is not a non-empty list of
+    variable names is the release's fault, like a malformed file."""
+    path, data = _release_file(fleet, PROVIDERS_FILE, "providers")
+    entry = data.get(provider)
+    if entry is None:
+        return None
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not (isinstance(env, list) and env and all(isinstance(n, str) and n for n in env)):
+        raise EnvironmentFault(f"the entry {provider!r} of {path} is not an object whose \"env\" is a "
+                               f"non-empty list of variable names")
     return entry
 
 
@@ -361,12 +405,18 @@ def _check_variant(config, provider, model_id, variant):
 
 def render(home, agent, fleet, project_dir, model, port, *, variant=None, overlay=None, subagents=True,
            login_path=None):
-    """Write the opencode config, the charters, the skills tree and the shell
-    environment for `agent` (design 3.4). Returns the paths it changed; a second
-    call with the same inputs returns [].
+    """Write the empty model catalog (CATALOG), the opencode config, the
+    charters, the skills tree and the shell environment for `agent` (design
+    3.4). Returns the paths it changed; a second call with the same inputs
+    returns [].
+
+    A model models.json declares is written under `providers`, with its
+    provider's `env` from providers.json and its variants reduced to `variant`
+    ([] for None): with the empty catalog it is the only model opencode knows.
 
     home         the agent home (<agents_root>/<agent>)
-    fleet        the fleet checkout: models.json and the shell wrapper
+    fleet        the fleet checkout: models.json, providers.json and the shell
+                 wrapper
     project_dir  the agent's checkout, a directory name under `home`
     model        "<provider>/<model id>", the unit's FLEET_OPENCODE_MODEL
     port         the unit's FLEET_OPENCODE_PORT
@@ -392,6 +442,10 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
     p = opencode_paths(home)
 
     entry = declared_model(fleet, model)
+    keys = declared_provider(fleet, provider)
+    if entry is not None and keys is None:
+        raise EnvironmentFault(f"{fleet / PIN_DIR / PROVIDERS_FILE} declares no provider {provider!r}, "
+                               f"which {MODELS_FILE}'s {model!r} needs")
     model_ref = {"providerID": provider, "model": model_id}
     if variant is not None:
         model_ref["variant"] = variant
@@ -413,7 +467,13 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
         "enabled_providers": [provider],
     }
     if entry is not None:
-        config["providers"] = {provider: {"models": {model_id: entry}}}
+        # The pinned entry, its variants reduced to the pinned one ([] with none
+        # pinned, written even when the source lists none), so the subagent
+        # tool's `<model>#<variant>` form cannot pick another (R10). A kept
+        # variant is copied whole: its settings carry the reasoningEffort.
+        kept = [v for v in entry.get("variants") or [] if isinstance(v, dict) and v.get("id") == variant]
+        config["providers"] = {provider: {"env": list(keys["env"]),
+                                          "models": {model_id: dict(entry, variants=kept)}}}
     config.update({
         "skills": [str(p.skills)],
         "instructions": [str(f) for f in instructions if f.is_file()],
@@ -434,6 +494,8 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
     _passwd_home()
 
     changed = []
+    if _write(p.catalog_file, CATALOG):
+        changed.append(str(p.catalog_file))
     if _write(p.config_file, (json.dumps(config, indent=2) + "\n").encode("utf-8")):
         changed.append(str(p.config_file))
     changed += _sync_files(p.agents_dir, charters)

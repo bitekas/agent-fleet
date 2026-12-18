@@ -2153,7 +2153,10 @@ class Supervisor:
                     "XDG_CONFIG_HOME": str(p.xdg_config), "XDG_DATA_HOME": str(p.xdg_data),
                     "XDG_STATE_HOME": str(p.xdg_state), "XDG_CACHE_HOME": str(p.xdg_cache),
                     "TMPDIR": str(p.tmp), "OPENCODE_PTY_SOCKET_DIR": str(p.pty),
-                    "OPENCODE_PASSWORD": self.password, "FLEET_OPENCODE_SHELL_ENV": str(p.shell_env)})
+                    "OPENCODE_PASSWORD": self.password, "FLEET_OPENCODE_SHELL_ENV": str(p.shell_env),
+                    # The empty catalog render() wrote: the only models the server
+                    # knows are the ones the config declares (design 3.3 step 4, R10).
+                    "OPENCODE_MODELS_PATH": str(p.catalog_file)})
         env.update(dict.fromkeys(OPENCODE_SWITCHES, "1"))
         signal.signal(signal.SIGTERM, self._signal)
         signal.signal(signal.SIGINT, self._signal)
@@ -2698,11 +2701,18 @@ def opencode_facts(agent: str, now: float):
                     created = (rec.get("time") or {}).get("created")
                     facts["last_compaction"] = {"status": rec["status"], "reason": rec.get("reason"),
                                                 "at": utc_iso(created / 1000) if _number(created) else None}
+            family = session_family(c, sid, root_session, failed) if sid else []
             for k, v in readings.items():
                 facts["model"][k] = model_text(v, variant=k != "default")
             if pin:
                 off = [f"{k} {facts['model'][k]}" for k, v in readings.items()
                        if not model_matches(v, pin, variant=k != "default")]
+                try:
+                    start = int(os.stat(p.supervisor_pid).st_mtime)
+                except OSError:
+                    start = None
+                if start is not None:
+                    off += subagents_off_pin(family, sid, pin, start)
                 if off:
                     problems.append(f"model readings differ from the pin {model_text(pin)}: {', '.join(off)}")
             if project:
@@ -2711,29 +2721,56 @@ def opencode_facts(agent: str, now: float):
                 except failed:
                     pass
             if sid:
-                facts["tokens_total"] = session_tokens(c, sid, root_session, failed)
+                facts["tokens_total"] = session_tokens(family)
     facts["problem"] = "; ".join(problems) or None
     return facts, 0 if facts["answers"] else 1
 
 
-def session_tokens(c, sid, root_session, failed):
-    """The tokens of the root session and its descendants among the newest 50
-    sessions (sessions()): a liveness reading, not an account."""
+def session_family(c, sid, root_session, failed):
+    """The root session `sid` and every descendant of it among the newest 50
+    sessions (sessions()), root first, each once: the one family tokens_total
+    adds up and the subagent readings compare (design 3.9). The root as read by
+    id (`root_session`) stands in for its listed copy; a root that is in
+    neither is left out."""
     try:
         listed = {s["id"]: s for s in c.sessions() or [] if isinstance(s, dict) and isinstance(s.get("id"), str)}
     except failed:
         listed = {}
     if root_session:
         listed[sid] = root_session
-    family, grew = {sid}, True
+    ids, grew = [sid], True
     while grew:
         grew = False
         for s in listed.values():
-            if s.get("parentID") in family and s["id"] not in family:
-                family.add(s["id"])
+            if s.get("parentID") in ids and s["id"] not in ids:
+                ids.append(s["id"])
                 grew = True
+    return [listed[i] for i in ids if i in listed]
+
+
+def subagents_off_pin(family, sid, pin, start):
+    """`subagent <id> <model>` for each member of `family` but the root whose
+    `time.updated` (epoch ms) is at or after `start` (epoch s, the supervisor's
+    start) and whose model is not the pin, variant included (design 3.9, R10:
+    a child given the pinned model without its variant runs with none). The
+    start bound keeps out the children of an earlier pin, which a pin change
+    leaves on their old model; a child with no `time.updated` is not read."""
+    off = []
+    for s in family:
+        t = s.get("time") if isinstance(s.get("time"), dict) else {}
+        updated = t.get("updated")
+        if s.get("id") == sid or not _number(updated):
+            continue
+        if updated / 1000 >= start and not model_matches(s.get("model"), pin):
+            off.append(f"subagent {s['id']} {model_text(s.get('model'))}")
+    return off
+
+
+def session_tokens(family):
+    """The tokens of a session family (session_family()): a liveness reading,
+    not an account."""
     total = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write"), 0)
-    for s in (listed[i] for i in family if i in listed):
+    for s in family:
         t = s.get("tokens") if isinstance(s.get("tokens"), dict) else {}
         cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
         for k, v in (("input", t.get("input")), ("output", t.get("output")), ("reasoning", t.get("reasoning")),

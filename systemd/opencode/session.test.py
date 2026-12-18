@@ -83,6 +83,19 @@ CHECKS (plan T9's numbers):
       recorded (FACT); the session reads `high`, not `default`; the start logs
       no OPENCODE-MODEL line; and opencode-facts' readings are fake/m1 with
       #high where opencode reports a variant.
+  17  the `subagent` tool's `model` parameter (plan T4b, the T15 finding, R10),
+      in a home of its own pinned to fake/m1#high, with an OpenAI key in the
+      credential file and the openai provider enabled and declaring the
+      models.json entry, every OpenAI baseURL the fake's: the shape in which
+      the bundled catalog let a child run on any of its OpenAI models.
+      (a) a call naming openai/gpt-6.2-sol-healthcare: its tool part reads
+      status error, `Model "openai/gpt-6.2-sol-healthcare" is not available`,
+      and GET /api/session lists no child of the root. The listing is what
+      separates the fixed tree from the unfixed one, which lists a child on
+      that model; the fake's log cannot, because a child on an OpenAI model
+      posts to /v1/responses, whose body the fake does not read as messages.
+      (b) a call naming fake/m1 without its variant: the child runs with none,
+      and within 15 s opencode-facts' problem names `subagent <child> fake/m1`.
 
 NEGATIVE CONTROLS (each must FAIL its check):
   3   the same home layout with `"shell": null` added to the overlay: the
@@ -95,6 +108,10 @@ NEGATIVE CONTROLS (each must FAIL its check):
       separates them, and this control proves the predicate needs it.
   13  the same lines with FLEET_OPENCODE_SPEND_LIMITS empty: no FLEET-SPEND-LIMIT
       request, and the further line reaches the model within 5 s.
+  17b the same call with no `model` key, made BEFORE (b) in the same home
+      (a child of (b) would stay off the pin and be named in every later
+      reading): its child runs on fake/m1#high, and in (b)'s own 15 s window
+      problem names it never and stays null.
   15  a second home run through the same reset that also deletes bridge.json:
       there the estimate falls below `before` and equals the new database's
       costs.
@@ -437,9 +454,12 @@ class Home:
     """One agent home under the run's agents root, its fake model, its unit, and
     the supervisor started on demand."""
 
-    def __init__(self, run, agent, display, limits="", overlay_edit=None, variant=""):
+    def __init__(self, run, agent, display, limits="", overlay_edit=None, variant="", keys=None):
         self.run, self.agent, self.display, self.limits = run, agent, display, limits
         self.variant = variant
+        # fake keys beside FAKE_API_KEY: in the credential file and, as the
+        # unit's EnvironmentFile= would put them, in the supervisor's environment
+        self.keys = dict(keys or {})
         self.home = run.agents / agent
         self.p = opencode.paths(self.home)
         self.checkout = self.home / "project"
@@ -477,7 +497,8 @@ class Home:
         self.p.credential_file.parent.mkdir(parents=True, mode=0o700)
         fd = os.open(self.p.credential_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write(f"# session.test.py: a fake key, never a real one\nFAKE_API_KEY={self.key}\n")
+            f.write(f"# session.test.py: a fake key, never a real one\nFAKE_API_KEY={self.key}\n"
+                    + "".join(f"{k}={v}\n" for k, v in self.keys.items()))
         self.sched = self.home / "state" / "daemons" / "sched.log"
         self.sched.parent.mkdir(parents=True)
         self.sched.write_text("")
@@ -514,7 +535,7 @@ class Home:
     def start(self):
         self.starts += 1
         self.out = self.run.root / f"supervisor-{self.agent}-{self.starts}.log"
-        env = {**self.run.base_env, **self.unit_env(), "FAKE_API_KEY": self.key}
+        env = {**self.run.base_env, **self.unit_env(), "FAKE_API_KEY": self.key, **self.keys}
         with open(self.out, "wb") as out:
             self.t_start = time.time()
             self.sup = self.run.spawn(self.argv(), cwd=str(self.checkout), env=env, stdout=out,
@@ -1053,6 +1074,111 @@ def pinned_variant(run, homes):
     check("#16 the supervisor exits 0", rc == 0, rc)
 
 
+SUBAGENT_OFF = "openai/gpt-6.2-sol-healthcare"   # in opencode's bundled catalog, in no config here
+
+
+def subagent_call(prompt, model=None):
+    args = {"agent": "general", "description": "t17", "prompt": prompt}
+    if model is not None:
+        args["model"] = model
+    return "CALL subagent " + json.dumps(args, separators=(",", ":"))
+
+
+def off_pin_items(problem):
+    """The `<reading> <model>` items of opencode-facts' model problem, each whole."""
+    head = "model readings differ from the pin "
+    for part in (problem or "").split("; "):
+        if part.startswith(head) and ": " in part:
+            return part.split(": ", 1)[1].split(", ")
+    return []
+
+
+def subagent_model(run, homes):
+    """#17, the T15 finding in production's shape (design 3.4, 3.9, R10): the
+    `subagent` tool's `model` parameter must not run a child off the pin. The
+    home pins fake/m1#high and carries an OpenAI key, with the openai provider
+    enabled and declaring the models.json entry, so on the bundled catalog any
+    of its 73 OpenAI models would resolve (T15). Every OpenAI baseURL, the
+    provider's and the entry's, is the fake model's: nothing leaves loopback."""
+    entry = json.loads((HERE / "models.json").read_text(encoding="utf-8"))["openai/gpt-6.3-astra"]
+
+    def edit(o, fake):
+        url = f"http://127.0.0.1:{fake.port}/v1"
+        o["provider"]["fake"]["models"]["m1"]["variants"] = {"high": {}}
+        o["enabled_providers"] = ["fake", "openai"]
+        o["providers"] = {"openai": {"env": ["OPENAI_API_KEY"], "settings": {"baseURL": url},
+                                     "models": {"gpt-6.3-astra": dict(entry, settings=dict(entry["settings"],
+                                                                                          baseURL=url))}}}
+    h = Home(run, "t9sub", "T9 Sub", overlay_edit=edit, variant="high",
+             keys={"OPENAI_API_KEY": "sk-FAKE-session-test-t9sub-openai"})
+    homes.append(h)
+    h.start()
+    h.wait_boot()
+    h.wait_ready()
+    c, sid = h.client(), h.sid()
+
+    def children():
+        return {s["id"]: s for s in c.sessions() or [] if isinstance(s, dict) and s.get("parentID") == sid}
+
+    def call(prompt, model=None):
+        """Post the call through sched.log and wait for its subagent part to
+        settle: (the part, the children that appeared)."""
+        before = set(children())
+        h.line(f"T17 {subagent_call(prompt, model)}")
+        part = h.tool_part(lambda p: p.get("name") == "subagent"
+                           and ((p.get("state") or {}).get("input") or {}).get("prompt") == prompt
+                           and (p.get("state") or {}).get("status") in ("completed", "error"))
+        wait_for(h.quiet, 60, 0.2)
+        return part, {k: v for k, v in children().items() if k not in before}
+
+    def problem_names(child, timeout):
+        """opencode-facts' problem lists `subagent <child> fake/m1` within `timeout` s: (it does, last facts)."""
+        last = {}
+
+        def named():
+            nonlocal last
+            _, last = h.facts()
+            return f"subagent {child} {MODEL}" in off_pin_items(last.get("problem"))
+        return bool(wait_for(named, timeout, 0.5)), last
+
+    # (a) a model the config does not declare: refused before any child exists
+    part, new = call("CHILD17a", SUBAGENT_OFF)
+    st = (part or {}).get("state") or {}
+    err = st.get("error") if isinstance(st.get("error"), dict) else {}
+    fact("#17a the subagent part's status and error (API)", {"status": st.get("status"), "error": err})
+    fact("#17a children of the root after the call (id: model)", {k: v.get("model") for k, v in new.items()})
+    # A child on an OpenAI model posts a /v1/responses body (no `messages`):
+    # counted here, it shows where such a request went - to the fake, on loopback.
+    fact("#17a requests the fake model received with no `messages`",
+         sum(1 for r in h.fake.requests() if r.get("n_msgs") == 0))
+    check('#17a a subagent call naming openai/gpt-6.2-sol-healthcare fails "Model ... is not available"',
+          st.get("status") == "error" and f'Model "{SUBAGENT_OFF}" is not available' in str(err.get("message")),
+          {"status": st.get("status"), "error": err})
+    check("#17a ...and GET /api/session lists no child of the root (the listing separates RED from GREEN)",
+          part is not None and not new, {k: v.get("model") for k, v in new.items()})
+
+    # control for (b), before (b): a child on the pin is not named
+    part, new = call("CHILD17c")
+    child = next(iter(new), None)
+    on_pin = child is not None and new[child].get("model") == {"providerID": "fake", "id": "m1", "variant": "high"}
+    named, last = problem_names(child, 15) if child else (False, {})
+    fact("#17 control: the child with no model key (id: model), and the problem", [
+        {k: v.get("model") for k, v in new.items()}, last.get("problem")])
+    control("#17b: the same call with no `model` key (a child on fake/m1#high)", on_pin,
+            named or last.get("problem") is not None, f"problem {last.get('problem')!r}")
+
+    # (b) the pinned model without its variant: the one way off the pin left, reported
+    part, new = call("CHILD17b", MODEL)
+    child = next(iter(new), None)
+    fact("#17b the child (id: model)", {k: v.get("model") for k, v in new.items()})
+    named, last = problem_names(child, 15) if child else (False, {})
+    fact("#17b opencode-facts problem", last.get("problem"))
+    check("#17b a child on fake/m1 without its variant: within 15 s opencode-facts problem names "
+          "`subagent <child id> fake/m1`", child is not None and named, last.get("problem"))
+    rc = h.stop()
+    check("#17 the supervisor exits 0", rc == 0, rc)
+
+
 def m2_start(run, homes):
     def edit(o, fake):
         o["provider"] = fake.provider(("m1", "m2"))
@@ -1109,6 +1235,7 @@ def main():
         control_home(run, homes)
         shell_null_control(run, homes)
         pinned_variant(run, homes)
+        subagent_model(run, homes)
         before, after, settled, costs, waited, sid, old = ledger_reset(main_home, delete_bridge=False)
         fact("#15 the home of 1-11", {"before": before, "after at busy false": after, "settled": settled,
                                       "new costs": costs, "sessions": [old, sid]})
