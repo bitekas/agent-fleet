@@ -56,9 +56,11 @@ jobs:
     # buttons: share.test.mjs proves side buttons 6-8 cannot reach X, and on 0.9.16
     # its control cannot deliver them at all, so the test (correctly) issues no verdict.
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
-    # The suite runs one test at a time, about 18 minutes on an idle runner host,
-    # and the runner shares its host with other work.
-    timeout-minutes: 30
+    # The suite runs one test at a time and the runner shares its host with other
+    # work: on the throwaway runners the job took 21 to 29 minutes, and twice ran
+    # past 30 with every test passed (84 tests, 1774 s; measured 2026-12-18). A
+    # cancelled job is no verdict, and `fleet upgrade` refuses its commit.
+    timeout-minutes: 45
     steps:
       - name: Runner contract (CONTRIBUTING.md section 9)
         # A job runs without sudo, so what the tests need from the system is on the
