@@ -25,7 +25,7 @@
     "install-agent-fleet", "safe-box", "figma-workspace", "machine-setup",
     "software-development", "definition-of-done", "worktree-workflow", "tooling-index",
     "architecture-map", "e2e-suite", "repo-and-environments", "release", "device-emulators",
-    "ui-design"
+    "ui-design", "availability", "canning"
   ],
   "transports": { "enabled": ["slack"], "default": "slack" },
   "conventions": {

@@ -175,10 +175,13 @@ it is.
   session), `machine-setup` (what keeps a Linux host from breaking the agents
   on it, and a check that judges a host against what the install declares).
 - **Agent rules and writing:** `agent`, `talking-to-humans`, `knowledge-base`,
-  `claude-skill`.
+  `claude-skill`, `availability` (whether a person is at work now and until
+  when, from the hours each person stated, a dated absences file and the
+  offline marks agents share).
 - **Keeping a session running and reachable:** `scheduled-tasks`,
   `stall-watchdog`, `self-compact`, `restart`, `soft-restart` (restart one
-  agent's own session onto the Claude binary already installed).
+  agent's own session onto the Claude binary already installed), `canning`
+  (put a task, or all of an agent's work, away in a can and restore it).
 - **Chat:** `chat-transport` (the interface every transport implements, and
   the claim helper that decides which one agent acts on a request several
   could take); `slack-communication` (the working transport);
