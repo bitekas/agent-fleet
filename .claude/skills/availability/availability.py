@@ -24,14 +24,33 @@ a 1 whose lines are not OFF lines, and a result line that cannot be written is a
 script that does not run at all (a SyntaxError in a mid-merge copy), which is why
 SKILL.md tells every caller to read it as 3. Every line goes to stdout.
 
-ONE FUNCTION DECIDES WHOSE HOURS APPLY: resolve_person(). A name that matches no
-row is a person on the install's default hours (`default_hours`), keyed by the
-name's slug; a chat id that matches no row is refused, because only a name can
-key such a person's mark and absences. A later ruling about default hours is an
-edit there and nowhere else. A name matches a row when their slugs are equal: the
-slug is the one key of a person (the mark file's name, the prefix of an absence
-id), so two spellings with one slug are one person, and case-insensitive equality
-is the special case of it.
+ONE FUNCTION DECIDES WHOSE HOURS APPLY: resolve_person(). A name or a chat id
+that matches no row is a person on the install's default hours (`default_hours`),
+keyed by what was given; a later ruling about default hours is an edit there and
+nowhere else. A name matches a row when their slugs are equal, so two spellings
+with one slug are one person and case-insensitive equality is the special case of
+it; a chat id matches a row that lists it, exactly.
+
+A PERSON HAS A SET OF KEYS (Person.keys, from key_of()): a row person's name slug
+first, then one chat_key() per chat id in their row; a default-hours person the
+one key of what was given. Marks and absences are WRITTEN under the first key and
+FOUND under any of them. That is what makes a row added later replace the default
+hours with nothing to migrate even for a person first known by a chat id: the
+row lists that chat id, so the mark and absences keyed by it are still theirs. A
+chat id's key keeps its case and escapes every character outside [A-Za-z0-9.-]:
+slug() would casefold it and fold `/`, `_` and a leading `-` into hyphens, and
+`telegram:-100123` and `telegram:100123` would be one key.
+
+A DEFECT BLOCKS ONLY WHAT IT COULD CONCERN. The hours table and the absences
+file are read into good items, bad items and structural faults (read_table,
+read_absences). A structural fault (no readable file, no table, no header or
+separator, not {"absences": [...]}) is a 3 for every lookup. A bad row is a 3
+only for a lookup it could concern (World.person): a name with its Person key, a
+chat id in its raw Chat ids cell, or anyone when it has no Person. A bad entry is
+a 3 only for the person it names (World.absences_of), or anyone when it names
+nobody readable. Every other lookup answers: one person's typo is not a fleet
+outage. Writes keep a bad entry exactly as read (write_absences), and `remove
+<id>` deletes one, the writer's repair; a tombstone of it would stay malformed.
 
 THE TIME MODEL. A row's ranges are wall-clock times in its zone. Each range on
 each working local date maps to the UTC interval [resolve(start), resolve(end)),
@@ -60,9 +79,18 @@ O_EXCL temp file, fsynced, then os.replace(). The LOCK is what keeps the first o
 two simultaneous sets: os.replace() alone lets both setters read "no mark" and
 both write, and the second overwrites the first's set_by, which is the agent whose
 hourly reminder must still reach the person. The TEMP-THEN-REPLACE is what keeps
-a reader (check takes no lock) from ever seeing a torn file. Every presence write
+a reader (check takes no lock) from ever seeing a torn file. THE CLOCK of a
+presence write is read INSIDE that lock, never before it: a writer that waited
+on the lock with an earlier reading judges a mark written while it waited as
+"not yet live" (its since is after the reading), so a second set overwrote the
+first setter and a clear missed a standing mark. Every presence write
 also deletes the marks that are past their `ends` (sweep_expired), so the next
-working day starts unmarked and the directory does not grow. The directory is a
+working day starts unmarked and the directory does not grow. A mark with no
+`ends` (set while the person's hours never ended) lives only while their CURRENT
+hours, row or default, still never end; once those hours have an end it has
+lapsed exactly like a mark past its `ends`. Without that, a person who stated
+bounded hours after being marked stayed OFF at every hour of every day until an
+agent happened to clear them. The directory is a
 child of the claims directory, which claim.py's prune never recurses into: it
 deletes only regular files at the top level whose names are claim names.
 
@@ -82,10 +110,23 @@ delegation reds ClaimsDir.test_resolves_the_directory_claim_py_resolves.
 
 THE ABSENCES FILE: written only by the agent named in `absences.writer`, under an
 exclusive flock of `<file>.lock` for the whole read-modify-write, through a temp
-file then os.replace(); each write drops entries that ended more than 30 days
-before. A replayed `absence add` (same person, span, kind and source) prints
-UNCHANGED and writes nothing, because the writer re-reads its channel after
-downtime and would otherwise record each absence twice.
+file then os.replace(). EVERY WRITE IS KEYED BY ITS SOURCE, the address of the
+post that asked for it, because the writer re-reads its channel after downtime
+and replays every post it finds, in any order, any number of times:
+  - `add` from a source that already added an absence for this person (by any
+    of their keys) is UNCHANGED, whether that entry is live, ended or removed. A
+    match on the span instead revived an absence that had been ended or removed
+    since (the replayed add found no equal entry and wrote a fresh one). One post
+    may announce several people, so the key is the source AND the person.
+  - `end` from a source already in the entry's `ended_by` (every end's source,
+    in order) is UNCHANGED, so a replayed stale end never undoes a later
+    correction; an end from a new source applies, and is appended.
+  - `remove` keeps the entry as a TOMBSTONE (`removed_at`, `removed_by`) that
+    check and list ignore and that a replayed add still matches; a second remove
+    is UNCHANGED.
+Each write drops entries 30 days after they stop mattering: a tombstone 30 days
+after its removal, any other entry 30 days after its `until`; an open one never.
+That is also how long a replay of their posts stays UNCHANGED.
 
 Stdlib only, plus the fleet's own lib/ (fleetlib) for the install context, the
 host settings and the caller's name. Run from any working directory.
@@ -130,6 +171,8 @@ KINDS = ("vacation", "sick", "holiday", "time-off", "other")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HEADER = ("Person", "Chat ids", "Time zone", "Days", "Hours")
 ENTRY_KEYS = ("id", "person", "kind", "from", "until", "source", "note")
+# Written on every entry; read as absent = never ended, never removed.
+ENTRY_HISTORY = {"ended_by": [], "removed_at": None, "removed_by": None}
 MARK_KEYS = ("person", "since", "set_by", "question", "ends")
 
 # The chat-transport address grammar (/chat-transport "Address grammar"), shape
@@ -221,6 +264,12 @@ def claims_dir():
 
 
 # --- time ------------------------------------------------------------------------
+
+def clock():
+    """The real clock, to the second. The one seam the tests patch: a presence
+    write reads it again INSIDE its lock (see THE CLOCK in the header)."""
+    return datetime.now(UTC).replace(microsecond=0)
+
 
 def iso(t):
     """ISO 8601 UTC, minute precision unless the instant carries seconds."""
@@ -364,6 +413,12 @@ def spans(hours, lo, hi):
     return merged
 
 
+def hours_endless(hours, t):
+    """Whether `hours` never end from `t`: the span holding `t` reaches the horizon."""
+    span = span_at(spans(hours, t, t + HORIZON), t)
+    return span is not None and span[1] >= t + HORIZON
+
+
 def span_at(sp, t):
     for s, e in sp:
         if s <= t < e:
@@ -380,6 +435,21 @@ def slug(name):
     return re.sub(r"[\W_]+", "-", s).strip("-")
 
 
+def chat_key(chat_id):
+    """A chat id's key: case kept, the transport's `:` made `-`, and every other
+    character outside [A-Za-z0-9.-] written as `_` and its UTF-8 bytes in hex, so
+    two ids that differ only in case, sign or punctuation never share a key and
+    no key can name a path. `slack:U0ABC` -> `slack-U0ABC`."""
+    transport, user = chat_id.split(":", 1)
+    return transport + "-" + re.sub(r"[^A-Za-z0-9.-]", lambda m: "_" + m.group().encode("utf-8").hex(), user)
+
+
+def key_of(text):
+    """The key of whatever names a person in a stored entry or mark: a chat id (it
+    holds `:`) or a name. The one place the two key forms are told apart."""
+    return chat_key(text) if ":" in text else slug(text)
+
+
 @dataclass(frozen=True)
 class Row:
     person: str
@@ -392,43 +462,45 @@ class Row:
 @dataclass(frozen=True)
 class Person:
     name: str
-    key: str
+    key: str  # the key marks and absences are written under: keys[0]
     hours: Hours
     default: bool
+    keys: tuple  # every key their marks and absences are found under
+    chat_ids: tuple = ()  # the chat ids they are known by
+
+
+def row_person(r):
+    return Person(r.person, r.key, r.hours, False, tuple(dict.fromkeys((r.key, *map(chat_key, r.chat_ids)))),
+                  r.chat_ids)
 
 
 def resolve_person(arg, rows, default_hours):
     """THE ONE PLACE that decides which hours apply to a person (see the header).
 
     An argument holding `:` is a chat id, matched exactly against every row's
-    Chat ids; no row is a refusal. Anything else is a name, matched by slug; no
-    row is a person on the default hours, keyed by that name as given."""
+    Chat ids; anything else is a name, matched by slug. Either, matching no row,
+    is a person on the default hours keyed by what was given."""
     arg = (arg or "").strip()
     if ":" in arg:
         if not CHAT_ID.fullmatch(arg):
             raise Refused(f"{arg!r} is not a chat id (<transport>:<user id>) and a name cannot hold ':'")
         hits = [r for r in rows if arg in r.chat_ids]
-        if not hits:
-            raise Refused(f"the chat id {arg} matches no row of the hours table; only a name can key "
-                          f"a person on the default hours")
-        if len(hits) > 1:
-            raise Refused(f"the chat id {arg} matches {len(hits)} rows of the hours table "
-                          f"(lines {', '.join(str(r.line) for r in hits)})")
-        r = hits[0]
-        return Person(r.person, r.key, r.hours, False)
-    key = slug(arg)
-    if not key:
-        raise Refused(f"{arg!r} is not a person: it has no letter or digit to key them by")
-    if len(key.encode("utf-8")) > 120:
-        raise Refused(f"the name {arg[:40]!r}... is too long to key a person by")
-    hits = [r for r in rows if r.key == key]
+        what = f"the chat id {arg}"
+        key = chat_key(arg)
+    else:
+        key = slug(arg)
+        if not key:
+            raise Refused(f"{arg!r} is not a person: it has no letter or digit to key them by")
+        hits = [r for r in rows if r.key == key]
+        what = f"the name {arg!r}"
     if len(hits) > 1:
-        raise Refused(f"the name {arg!r} matches {len(hits)} rows of the hours table "
+        raise Refused(f"{what} matches {len(hits)} rows of the hours table "
                       f"(lines {', '.join(str(r.line) for r in hits)})")
     if hits:
-        r = hits[0]
-        return Person(r.person, r.key, r.hours, False)
-    return Person(arg, key, default_hours, True)
+        return row_person(hits[0])
+    if len(key.encode("utf-8")) > 120:
+        raise Refused(f"{arg[:40]!r}... is too long to key a person by")
+    return Person(arg, key, default_hours, True, (key,), (arg,) if ":" in arg else ())
 
 
 # --- the three data sources ------------------------------------------------------
@@ -514,16 +586,27 @@ def cells(line):
     return tuple(c.strip() for c in s[1:-1].split("|"))
 
 
+@dataclass(frozen=True)
+class BadRow:
+    """A table row that does not parse, and what it could concern: lookups of a
+    name with its Person key, and of a chat id found in its raw Chat ids cell.
+    key None (no Person to read) concerns every lookup."""
+    key: Optional[str]
+    chat_cell: str
+    findings: tuple
+
+
 def read_table(path):
-    """(rows, findings): the first table outside a code block (fenced, or
-    indented four spaces) whose header is exactly HEADER; it runs to the first
-    blank line."""
+    """(rows, bad rows, structural findings): the first table outside a code
+    block (fenced, or indented four spaces) whose header is exactly HEADER; it
+    runs to the first blank line. A structural finding (no readable file, no
+    table, no separator) concerns everyone; a bad row only its own person."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return [], [f"no hours file {path}: create it with the table header (installation/INSTRUCTION.md)"]
+        return [], [], [f"no hours file {path}: create it with the table header (installation/INSTRUCTION.md)"]
     except (OSError, UnicodeDecodeError) as e:
-        return [], [f"the hours file {path} cannot be read ({type(e).__name__}: {e})"]
+        return [], [], [f"the hours file {path} cannot be read ({type(e).__name__}: {e})"]
     lines = text.splitlines()
     fence, at = None, None
     for i, line in enumerate(lines):
@@ -540,22 +623,23 @@ def read_table(path):
             at = i
             break
     if at is None:
-        return [], [f"{path}: no table whose header is exactly | {' | '.join(HEADER)} |"]
-    findings = []
+        return [], [], [f"{path}: no table whose header is exactly | {' | '.join(HEADER)} |"]
     sep = cells(lines[at + 1]) if at + 1 < len(lines) else None
     if sep is None or len(sep) != len(HEADER) or not all(re.fullmatch(r":?-{3,}:?", c) for c in sep):
-        findings.append(f"{path}:{at + 2}: the line under the table header is not its |---| separator")
-    rows = []
+        return [], [], [f"{path}:{at + 2}: the line under the table header is not its |---| separator"]
+    rows, bad = [], []
     i = at + 2
     while i < len(lines) and lines[i].strip():
         where = f"{path}:{i + 1}"
         c = cells(lines[i])
         if c is None or len(c) != len(HEADER):
-            findings.append(f"{where}: not a table row of {len(HEADER)} cells between pipes")
+            c = c or ()
+            bad.append(BadRow(slug(c[0]) or None if c else None, c[1] if len(c) > 1 else "",
+                              (f"{where}: not a table row of {len(HEADER)} cells between pipes",)))
             i += 1
             continue
         person, ids, zone, days, hours = c
-        before = len(findings)
+        findings = []
         if not person or not slug(person):
             findings.append(f"{where}: no Person")
         elif ":" in person:
@@ -567,10 +651,12 @@ def read_table(path):
             if bad:
                 findings.append(f"{where}: Chat ids {bad!r} are not <transport>:<user id>")
         h = parse_hours(zone, days, hours, where, findings)
-        if len(findings) == before:
+        if findings:
+            bad.append(BadRow(slug(person) or None, ids, tuple(findings)))
+        else:
             rows.append(Row(person, slug(person), chat, h, i + 1))
         i += 1
-    return rows, findings
+    return rows, bad, []
 
 
 def table_consistency(rows):
@@ -598,10 +684,32 @@ class Absence:
     start: datetime
     end: Optional[datetime]
     raw: dict
+    ended_by: tuple = ()
+    removed_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class BadEntry:
+    """An absence entry that does not parse, kept exactly as it is. It concerns
+    the person it names (key), or everyone when no person can be read (key None);
+    `id` is its id when readable, so `absence remove <id>` can delete it."""
+    id: Optional[str]
+    key: Optional[str]
+    findings: tuple
+    raw: object
+
+
+def person_key(value):
+    """The key of a stored `person` value, or None when it is not a name or a chat id."""
+    if not isinstance(value, str) or (":" in value and not CHAT_ID.fullmatch(value)):
+        return None
+    return key_of(value) or None
 
 
 def read_absences(path):
-    """(absences, findings)."""
+    """(entries in file order, each an Absence or a BadEntry; structural findings).
+    A structural finding (no readable file, not {"absences": [...]}) concerns
+    everyone; a bad entry only the person it names."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -611,20 +719,42 @@ def read_absences(path):
         return [], [f"the absences file {path} cannot be read as JSON ({type(e).__name__}: {e})"]
     if not isinstance(data, dict) or set(data) != {"absences"} or not isinstance(data["absences"], list):
         return [], [f"{path} is not {{\"absences\": [...]}}"]
-    out, findings, ids = [], [], set()
-    for n, e in enumerate(data["absences"]):
+    out, ids = [], set()
+    for n, raw in enumerate(data["absences"]):
         where = f"{path}: absence {n + 1}"
-        if not isinstance(e, dict):
+        e = raw if isinstance(raw, dict) else {}
+        rid = e.get("id") if isinstance(e.get("id"), str) and e.get("id") else None
+        findings = []
+
+        def bad():
+            out.append(BadEntry(rid, person_key(e.get("person")), tuple(findings), raw))
+        if not isinstance(raw, dict):
             findings.append(f"{where} is not an object")
+            bad()
             continue
-        before = len(findings)
-        if set(e) != set(ENTRY_KEYS):
-            findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)}")
+        if not set(ENTRY_KEYS) <= set(e) <= set(ENTRY_KEYS) | set(ENTRY_HISTORY):
+            findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)} "
+                            f"(and optionally {sorted(ENTRY_HISTORY)})")
+            bad()
             continue
-        if not isinstance(e["id"], str) or not e["id"] or e["id"] in ids:
+        e = {**ENTRY_HISTORY, **e}
+        if not isinstance(e["ended_by"], list) or not all(isinstance(x, str) and ADDRESS.fullmatch(x)
+                                                          for x in e["ended_by"]):
+            findings.append(f"{where}: ended_by is not a list of addresses")
+        removed_at = None
+        if (e["removed_at"] is None) != (e["removed_by"] is None):
+            findings.append(f"{where}: removed_at and removed_by are not both set or both null")
+        elif e["removed_at"] is not None:
+            try:
+                removed_at = parse_iso(e["removed_at"])
+            except ValueError as x:
+                findings.append(f"{where}: removed_at: {x}")
+            if not isinstance(e["removed_by"], str) or not ADDRESS.fullmatch(e["removed_by"]):
+                findings.append(f"{where}: removed_by {e['removed_by']!r} is not an address")
+        if rid is None or rid in ids:
             findings.append(f"{where}: id {e['id']!r} is empty, not a string or not unique")
-        if not isinstance(e["person"], str) or not slug(e["person"]):
-            findings.append(f"{where}: person {e['person']!r} is not a name")
+        if person_key(e["person"]) is None:
+            findings.append(f"{where}: person {e['person']!r} is not a name or a chat id")
         if e["kind"] not in KINDS:
             findings.append(f"{where}: kind {e['kind']!r} is not one of {', '.join(KINDS)}")
         if not isinstance(e["source"], str) or not ADDRESS.fullmatch(e["source"]):
@@ -644,11 +774,14 @@ def read_absences(path):
             else:
                 if start is not None and end <= start:
                     findings.append(f"{where}: until is not after from")
-        if len(findings) == before:
-            ids.add(e["id"])
-            out.append(Absence(e["id"], slug(e["person"]), e["kind"], start, end, e))
-    out.sort(key=lambda a: (a.start, a.id))
-    return out, findings
+        if rid is not None:
+            ids.add(rid)
+        if findings:
+            bad()
+        else:
+            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, raw,
+                               tuple(e["ended_by"]), removed_at))
+    return out, []  # in file order: a write keeps every entry where it was
 
 
 @dataclass(frozen=True)
@@ -660,8 +793,12 @@ class Mark:
     ends: Optional[datetime]
     raw: dict
 
-    def live(self, t):
-        return self.since <= t and (self.ends is None or t < self.ends)
+    def live(self, t, endless):
+        """Set at or before `t` and not past its end. A mark with no end (set on a
+        person whose hours never ended) lives only while `endless`: while the
+        person's CURRENT hours still never end. Once they have an end, it lapses
+        like a mark past its end."""
+        return self.since <= t and (t < self.ends if self.ends is not None else endless)
 
 
 def read_mark(path):
@@ -685,8 +822,8 @@ def read_mark(path):
         m = json.loads(raw.decode("utf-8"))
         if not isinstance(m, dict) or set(m) != set(MARK_KEYS):
             raise ValueError(f"keys are not {list(MARK_KEYS)}")
-        if not isinstance(m["person"], str) or not slug(m["person"]):
-            raise ValueError("person is not a name")
+        if not isinstance(m["person"], str) or not key_of(m["person"]):
+            raise ValueError("person is not a name or a chat id")
         if not isinstance(m["set_by"], str) or not fl.paths.AGENT_NAME.fullmatch(m["set_by"]):
             raise ValueError("set_by is not an agent name")
         if not isinstance(m["question"], str) or not ADDRESS.fullmatch(m["question"]):
@@ -764,21 +901,39 @@ class World:
         if findings:
             raise Fault(*findings)
         self.config = cfg
-        self.rows, findings = read_table(cfg.hours_file)
-        if findings:
-            raise Fault(*findings)
-        self._absences = None
+        self.rows, self.bad_rows, structural = read_table(cfg.hours_file)
+        if structural:
+            raise Fault(*structural)
+        self._entries = None
 
-    def absences(self):
-        if self._absences is None:
-            got, findings = read_absences(self.config.absences_file)
-            if findings:
-                raise Fault(*findings)
-            self._absences = got
-        return self._absences
+    def entries(self):
+        """Every entry of the absences file, in file order; a structural fault is a 3."""
+        if self._entries is None:
+            got, structural = read_absences(self.config.absences_file)
+            if structural:
+                raise Fault(*structural)
+            self._entries = got
+        return self._entries
+
+    def absences_of(self, p):
+        """`p`'s standing absences, by start (tombstones are for replays only). A
+        malformed entry naming `p`, or naming nobody readable, is a 3 for them."""
+        blocking = [b for b in self.entries() if isinstance(b, BadEntry) and (b.key is None or b.key in p.keys)]
+        if blocking:
+            raise Fault(*[f for b in blocking for f in b.findings])
+        return sorted((a for a in self.entries() if isinstance(a, Absence) and a.removed_at is None
+                       and a.key in p.keys), key=lambda a: (a.start, a.id))
 
     def person(self, arg):
-        return resolve_person(arg, self.rows, self.config.default_hours)
+        """resolve_person(), unless a row that does not parse could be this
+        person's: then a 3 naming it, and every other lookup still answers."""
+        p = resolve_person(arg, self.rows, self.config.default_hours)
+        name_key = slug(p.name) if ":" not in p.name else None
+        blocking = [b for b in self.bad_rows
+                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_cell for c in p.chat_ids)]
+        if blocking:
+            raise Fault(*[f for b in blocking for f in b.findings])
+        return p
 
     def require_writer(self):
         me = caller()
@@ -788,7 +943,12 @@ class World:
 
 
 def mine(person, absences):
-    return [a for a in absences if a.key == person.key]
+    return [a for a in absences if a.key in person.keys]
+
+
+def marks_of(pdir, person):
+    """The person's marks under each of their keys (None where there is none)."""
+    return [read_mark(pdir / f"{k}.json") for k in person.keys]
 
 
 def covering(absences, t):
@@ -835,8 +995,9 @@ class Verdict:
     absence: Optional[Absence] = None
 
 
-def evaluate(person, absences, mark, t):
-    """The verdict at `t`: absence, then outside hours, then a live mark."""
+def evaluate(person, absences, marks, t):
+    """The verdict at `t`: absence, then outside hours, then a live mark (the
+    first live one among the person's marks, in key order)."""
     own = mine(person, absences)
     sp = spans(person.hours, t, t + HORIZON)
     a = covering(own, t)
@@ -845,7 +1006,9 @@ def evaluate(person, absences, mark, t):
     span = span_at(sp, t)
     if span is None:
         return Verdict(False, back_at(sp, own, t), "outside hours")
-    if mark is not None and mark.live(t):
+    endless = span[1] >= t + HORIZON
+    mark = next((m for m in marks if m is not None and m.live(t, endless)), None)
+    if mark is not None:
         return Verdict(False, mark.ends, f"marked offline since {iso(mark.since)}, set by {mark.set_by}")
     return Verdict(True, working_until(span, own, t))
 
@@ -882,11 +1045,13 @@ def presence_dir(create):
     return p
 
 
-def sweep_expired(pdir, now):
-    """Delete every well-formed mark past its `ends`, and every temp file of this
-    script older than an hour (a writer killed between its write and its
-    replace). A file that is not a mark is left for check to report when that
-    person is asked about."""
+def sweep_expired(pdir, now, person_of):
+    """Delete every well-formed mark that has lapsed: past its `ends`, or with no
+    end while its person's current hours (resolved by `person_of`) have one; and
+    every temp file of this script older than an hour (a writer killed between
+    its write and its replace). A file that is not a mark, or a mark whose person
+    cannot be resolved now, is left for check to report when that person is
+    asked about."""
     for name in os.listdir(pdir):
         p = pdir / name
         if TEMP_NAME.fullmatch(name):
@@ -901,7 +1066,16 @@ def sweep_expired(pdir, now):
             m = read_mark(p)
         except Fault:
             continue
-        if m is not None and m.ends is not None and now >= m.ends:
+        if m is None:
+            continue
+        if m.ends is None:
+            try:
+                lapsed = not hours_endless(person_of(m.person).hours, now)
+            except Answer:
+                continue
+        else:
+            lapsed = now >= m.ends
+        if lapsed:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(p)
 
@@ -914,10 +1088,10 @@ def mode_check(args, now):
     w = World(now)
     p = w.person(args.person)
     with about(p):
-        absences = w.absences()
+        absences = w.absences_of(p)
         pdir = presence_dir(create=False)
-        mark = read_mark(pdir / f"{p.key}.json") if pdir else None
-        v = evaluate(p, absences, mark, t)
+        marks = marks_of(pdir, p) if pdir else []
+        v = evaluate(p, absences, marks, t)
     return Result(0 if v.working else 1, [(line_of(p, v), p)])
 
 
@@ -926,9 +1100,10 @@ def mode_validate(args, now):
     cfg, f = read_config()
     findings += f
     if cfg is not None:
-        rows, f = read_table(cfg.hours_file)
-        findings += f + table_consistency(rows)
-        findings += read_absences(cfg.absences_file)[1]
+        rows, bad, structural = read_table(cfg.hours_file)
+        findings += structural + [f for b in bad for f in b.findings] + table_consistency(rows)
+        entries, structural = read_absences(cfg.absences_file)
+        findings += structural + [f for b in entries if isinstance(b, BadEntry) for f in b.findings]
     try:
         pdir = presence_dir(create=False)
         for name in sorted(os.listdir(pdir)) if pdir else []:
@@ -964,8 +1139,18 @@ def moment(text, tz, flag, last_day=False):
         raise Refused(f"bad {flag} {text!r} ({e}): give YYYY-MM-DD, YYYY-MM-DDTHH:MM or ISO 8601 with a zone")
 
 
+def stale(a, now):
+    """Whether entry `a` stopped mattering more than DROP_AFTER ago (see the header)."""
+    if a.removed_at is not None:
+        return a.removed_at < now - DROP_AFTER
+    return a.end is not None and a.end < now - DROP_AFTER
+
+
 def write_absences(path, entries, now):
-    keep = [e for e in entries if e["until"] is None or parse_iso(e["until"]) >= now - DROP_AFTER]
+    """`entries` (Absence, BadEntry, or a new entry's dict), in order, the stale
+    ones dropped. A BadEntry is written back exactly as it was read: only its
+    writer, through `absence remove <id>`, takes it out."""
+    keep = [e if isinstance(e, dict) else e.raw for e in entries if not (isinstance(e, Absence) and stale(e, now))]
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
@@ -987,22 +1172,25 @@ def mode_absence_add(args, now):
         if end is not None and end <= start:
             raise Refused(f"--until {args.until} is not after --from {args.start}")
         path = w.config.absences_file
-        w.absences()  # a missing file is named as one, not as a lock that cannot be opened
+        w.entries()  # a missing file is named as one, not as a lock that cannot be opened
         with locked(Path(f"{path}.lock")):
-            absences, findings = read_absences(path)
-            if findings:
-                raise Fault(*findings)
-            for a in absences:
-                if (a.key, a.start, a.end, a.kind, a.raw["source"]) == (p.key, start, end, args.kind, args.source):
+            entries, structural = read_absences(path)
+            if structural:
+                raise Fault(*structural)
+            blocking = [b for b in entries if isinstance(b, BadEntry) and (b.key is None or b.key in p.keys)]
+            if blocking:
+                raise Fault(*[f for b in blocking for f in b.findings])
+            for a in entries:
+                if isinstance(a, Absence) and a.key in p.keys and a.raw["source"] == args.source:
                     return Result(0, [(f"UNCHANGED {a.id}", p)])
             base = f"{p.key}-{start.astimezone(p.hours.tz).date().isoformat()}"
-            taken = {a.id for a in absences}
+            taken = {a.id for a in entries}
             new_id, n = base, 2
             while new_id in taken:
                 new_id, n = f"{base}-{n}", n + 1
             entry = {"id": new_id, "person": p.name, "kind": args.kind, "from": iso(start),
-                     "until": iso(end), "source": args.source, "note": args.note}
-            write_absences(path, [a.raw for a in absences] + [entry], now)
+                     "until": iso(end), "source": args.source, "note": args.note, **ENTRY_HISTORY}
+            write_absences(path, entries + [entry], now)
     return Result(0, [(f"ADDED {dumps(entry)}", p)])
 
 
@@ -1012,48 +1200,83 @@ def mode_absence_change(args, now):
     w.require_writer()
     check_address(args.source, "--source")
     path = w.config.absences_file
-    w.absences()  # a missing file is named as one, not as a lock that cannot be opened
+    w.entries()  # a missing file is named as one, not as a lock that cannot be opened
     with locked(Path(f"{path}.lock")):
-        absences, findings = read_absences(path)
-        if findings:
-            raise Fault(*findings)
-        hit = next((a for a in absences if a.id == args.id), None)
-        if hit is None:
+        absences, structural = read_absences(path)
+        if structural:
+            raise Fault(*structural)
+        if not any(a.id == args.id for a in absences):
             raise Refused(f"no absence {args.id} in {path}")
+        broken = [b for b in absences if isinstance(b, BadEntry) and b.id == args.id]
+        if args.change == "remove" and broken:
+            # The writer's sanctioned repair: a malformed entry is deleted outright
+            # (a tombstone of it would still be malformed, and still block).
+            write_absences(path, [a for a in absences if a not in broken], now)
+            return Result(0, [(f"REMOVED {dumps(b.raw)}", None) for b in broken])
+        if broken:
+            raise Fault(*[f for b in broken for f in b.findings],
+                        f"`absence remove {args.id}` deletes it; then add the absence again")
+        hit = next(a for a in absences if a.id == args.id)
+        if args.change == "remove":
+            try:
+                p = w.person(hit.raw["person"])
+            except Answer:
+                p = None  # only the line's suffix needs the person; the removal does not
+            at = absences.index(hit)
+            if hit.removed_at is not None:
+                return Result(0, [(f"UNCHANGED {hit.id}", p)])
+            entry = {**ENTRY_HISTORY, **hit.raw, "removed_at": iso(now), "removed_by": args.source}
+            write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
+            return Result(0, [(f"REMOVED {dumps(entry)}", p)])
         p = w.person(hit.raw["person"])
         with about(p):
-            rest = [a.raw for a in absences if a is not hit]
-            if args.change == "remove":
-                write_absences(path, rest, now)
-                return Result(0, [(f"REMOVED {dumps(hit.raw)}", p)])
+            at = absences.index(hit)
+            if args.source in hit.ended_by:
+                return Result(0, [(f"UNCHANGED {hit.id}", p)])
+            if hit.removed_at is not None:
+                raise Refused(f"absence {hit.id} was removed (by {hit.raw['removed_by']}); there is "
+                              f"nothing to end")
             t = now if args.at == "now" else moment(args.at, p.hours.tz, "--at")
             if t <= hit.start:
                 raise Refused(f"--at {args.at} is not after the absence's start {iso(hit.start)}; "
                               f"`absence remove {hit.id}` deletes it")
-            entry = dict(hit.raw, until=iso(t))
-            write_absences(path, rest + [entry], now)
+            entry = {**ENTRY_HISTORY, **hit.raw, "until": iso(t), "ended_by": [*hit.ended_by, args.source]}
+            write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
             return Result(0, [(f"ENDED {dumps(entry)}", p)])
 
 
+def absence_line(a, p):
+    tz = p.hours.tz
+
+    def local(t):
+        return t.astimezone(tz).isoformat(timespec="minutes")
+    note = f" note: {a.raw['note']}" if a.raw["note"] else ""
+    return (f"ABSENCE {a.id} {a.kind} {p.name} from {local(a.start)} until "
+            f"{local(a.end) if a.end else 'open'} ({p.hours.zone}){note}", p)
+
+
 def mode_absence_list(args, now):
+    """One person's current and future absences, or everyone's. Everyone's lists
+    every readable entry and then one NO VERDICT line per entry it could not
+    read or place, and exits 3 when there is any: the list is then incomplete."""
     w = World(now)
-    absences = [a for a in w.absences() if a.end is None or a.end > now]
-    who = None
     if args.person is not None:
         who = w.person(args.person)
-        absences = mine(who, absences)
-    lines = []
-    with about(who):
-        for a in absences:
-            p = w.person(a.raw["person"])
-            tz = p.hours.tz
-
-            def local(t):
-                return t.astimezone(tz).isoformat(timespec="minutes")
-            note = f" note: {a.raw['note']}" if a.raw["note"] else ""
-            lines.append((f"ABSENCE {a.id} {a.kind} {p.name} from {local(a.start)} until "
-                          f"{local(a.end) if a.end else 'open'} ({p.hours.zone}){note}", p))
-    return Result(0, lines or [("NONE", who)])
+        with about(who):
+            lines = [absence_line(a, who) for a in w.absences_of(who) if a.end is None or a.end > now]
+        return Result(0, lines or [("NONE", who)])
+    lines, unread = [], []
+    standing = sorted((a for a in w.entries() if isinstance(a, Absence) and a.removed_at is None
+                       and (a.end is None or a.end > now)), key=lambda a: (a.start, a.id))
+    for a in standing:
+        try:
+            lines.append(absence_line(a, w.person(a.raw["person"])))
+        except Answer as e:
+            unread += [f"absence {a.id}: {m}" for m in e.messages]
+    unread += [f for b in w.entries() if isinstance(b, BadEntry) for f in b.findings]
+    if unread:
+        return Result(3, lines + [(f"NO VERDICT: {m}", None) for m in unread])
+    return Result(0, lines or [("NONE", None)])
 
 
 def mode_presence_set(args, now):
@@ -1062,12 +1285,13 @@ def mode_presence_set(args, now):
     with about(p):
         check_address(args.question, "--question")
         me = caller()
-        absences = w.absences()
+        absences = w.absences_of(p)
         pdir = presence_dir(create=True)
         path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
-            sweep_expired(pdir, now)
-            v = evaluate(p, absences, read_mark(path), now)
+            now = clock()
+            sweep_expired(pdir, now, w.person)
+            v = evaluate(p, absences, marks_of(pdir, p), now)
             if v.absence is not None:
                 return Result(0, [(f"SKIPPED {p.name}: {v.reason}", p)])
             if not v.working and v.reason == "outside hours":
@@ -1088,14 +1312,19 @@ def mode_presence_clear(args, now):
         pdir = presence_dir(create=False)
         if pdir is None:
             return Result(0, [(f"UNCHANGED {p.name}", p)])
-        path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
-            sweep_expired(pdir, now)
-            m = read_mark(path)
-            if m is None or not m.live(now):
+            now = clock()
+            sweep_expired(pdir, now, w.person)
+            gone = []
+            endless = hours_endless(p.hours, now)
+            for k in p.keys:
+                m = read_mark(pdir / f"{k}.json")
+                if m is not None and m.live(now, endless):
+                    os.unlink(pdir / f"{k}.json")
+                    gone.append(m)
+            if not gone:
                 return Result(0, [(f"UNCHANGED {p.name}", p)])
-            os.unlink(path)
-    return Result(0, [(f"CLEARED {dumps(m.raw)}", p)])
+    return Result(0, [(f"CLEARED {dumps(m.raw)}", p) for m in gone])
 
 
 # --- the command line -------------------------------------------------------------
@@ -1153,7 +1382,7 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parser().parse_args(argv)
-        res = args.fn(args, datetime.now(UTC).replace(microsecond=0))
+        res = args.fn(args, clock())
     except SystemExit as e:
         if e.code in (0, None):  # --help
             raise

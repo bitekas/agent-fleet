@@ -56,7 +56,7 @@ wall-clock ranges `HH:MM-HH:MM`, comma-separated.
 A person with no row works `default_hours` (`time_zone`, `days`, `hours`, in the
 table's grammar) **in every respect**: `check`, the mark, its `ends`. Their own
 row replaces it the moment it is written, with nothing to migrate: marks and
-absences are keyed by the person's name, not by their hours. **Every line the
+absences are keyed by the person (below), not by their hours. **Every line the
 script prints about such a person ends ` [default hours]`**, which is how a
 caller tells that the hours it was given are the install's and not the person's.
 
@@ -66,9 +66,12 @@ JSON, machine-facing, every time ISO 8601 UTC. `absences.example.json` beside
 this file is the format. Each entry: `id` (the person's key, then the local
 start date, with `-2`, `-3` on a clash), `person`, `kind` (`vacation`, `sick`,
 `holiday`, `time-off`, `other`), `from`, `until` (exclusive; `null` is
-open-ended), `source` (the address of the message that reported it) and
-`note`. **Only `availability.py` writes it, and only when the caller is the
-agent named in `absences.writer`**; every other agent reads it.
+open-ended), `source` (the address of the message that reported it), `note`,
+`ended_by` (the address of every message that ended or corrected it, in order),
+and `removed_at` and `removed_by` (set when it was removed: a removed entry stays
+as a tombstone that `check` and `list` ignore). **Only `availability.py` writes
+it, and only when the caller is the agent named in `absences.writer`**; every
+other agent reads it.
 
 ### Offline marks (`<claims_dir>/presence/<key>.json`)
 
@@ -87,15 +90,23 @@ first `presence set`. A mark:
 that `check` printed as WORKING at the moment the mark was set: the end of the
 person's working span, or the start of their next absence. For a person whose
 hours never end that is `open`, so `ends` is `null` and the mark lasts until it
-is cleared. `check` ignores a mark past `ends`, and the next presence write (for
-any person) deletes it, so the person's next working day starts unmarked. **A
+is cleared, or until their hours (row or default) gain an end. `check` ignores a
+mark past `ends`, or a `null` one whose person's hours now end, and the next
+presence write (for any person) deletes it, so the person's next working day
+starts unmarked. **A
 second `set` while a mark stands keeps the first**, so `set_by` stays the agent
 that set it.
 
-**A person's key** is their name casefolded, with every run of characters that
-are not letters or digits made one hyphen (`Ada Example` is `ada-example`). It
-names the mark file and starts every absence id. A name matches a row when their
-keys are equal.
+**A person's keys.** A name's key is the name casefolded, with every run of
+characters that are not letters or digits made one hyphen (`Ada Example` is
+`ada-example`); a name matches a row when their keys are equal. A chat id's key
+is the chat id with its `:` made `-`, case kept (`slack:UEXAMPLEADA` is
+`slack-UEXAMPLEADA`). A person with a row has their name's key and one key per
+chat id in the row; a person on the default hours has the key of the name or
+chat id they were looked up by. Marks and absences are written under the first
+key, which names the mark file and starts every absence id, and found under any
+of them, so a row that lists a chat id takes over the marks and absences
+recorded under that chat id.
 
 ---
 
@@ -111,33 +122,42 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 |---|---|
 | `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
 | `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
-| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when the same person, span, kind and source are already there (a replay) |
-| `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`) |
-| `absence remove <id> --source <address>` | `0 REMOVED <entry json>` |
-| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none |
+| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` is in the file, live, ended or removed (a replay) |
+| `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
+| `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
+| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
 | `presence set <person> --question <address>` | `0 MARKED <mark json>`; `0 UNCHANGED <person>` when a live mark stands; `0 SKIPPED <person>: outside their hours`; `0 SKIPPED <person>: absence <id> <kind>` |
 | `presence clear <person> --source <address>` | `0 CLEARED <mark json>`; `0 UNCHANGED <person>` when there is no live mark |
 
 Every mode also has `2 refusing: <why>` (nothing was written) and
 `3 NO VERDICT: <why>` (a file missing, unreadable or malformed, the claims
 directory missing, a lock held past 30 seconds, or the script itself failing).
+**A defect blocks only what it could concern.** A row that does not parse is a
+3 for a name with its Person's key and for a chat id in its Chat ids cell, and a
+malformed absence entry for the person it names; every other person still gets
+an answer. A row or entry that names nobody readable, an unreadable file, a
+missing table or header, and a bad config are a 3 for everyone. `absence add`,
+`end` and `remove` work beside a malformed entry they do not touch and keep it
+exactly as it is; `absence remove <id>` on a malformed entry deletes it, which is
+the writer's repair.
 Every line about a person on the default hours ends ` [default hours]`.
 
-- **`<person>`** is a name or a chat id. A value holding `:` is a chat id
-  (`<transport>:<user id>`), matched exactly against every row's `Chat ids`; one
-  that matches no row is refused, because only a name can key a person on the
-  default hours. Anything else is a name, matched by key; a name that matches no
-  row is a person on the default hours, keyed by that name as given. A name
-  matching two rows, or a chat id in two rows, is refused (`validate` lists
-  both rows). **Quote a name with a space**: an unquoted second word is refused
+- **`<person>`** is a name or a chat id; **pass the chat id whenever you have
+  it.** A value holding `:` is a chat id (`<transport>:<user id>`), matched
+  exactly against every row's `Chat ids`. Anything else is a name, matched by
+  key. Either, matching no row, is a person on the default hours, keyed by what
+  was given. A name matching two rows, or a chat id in two rows, is refused
+  (`validate` lists both rows). **Quote a name with a space**: an unquoted second word is refused
   as an extra argument rather than read as a different person.
 - **`<d>`** is `YYYY-MM-DD` (the whole day in the person's zone: on `--from` and
   `--at` its start, on `--until` the LAST day off, inclusive), `YYYY-MM-DDTHH:MM`
   (a time on the person's own clock), or ISO 8601 with a zone.
 - **`<address>`** is an address in the chat-transport grammar (`/chat-transport`,
-  "Address grammar"), checked for its shape. `--source` on `end`, `remove` and
-  `clear` is checked and not stored: the entry or the mark it would go with is
-  changed or gone.
+  "Address grammar"), checked for its shape. **Every absence write is keyed by
+  its `--source`**, the post that asked for it: `add` stores it as `source`,
+  `end` in `ended_by`, `remove` as `removed_by`, and the same write from the
+  same source again changes nothing. `--source` on `presence clear` is checked
+  and not stored.
 - **`--at`** judges another instant, for `check` only. A write is always judged
   at the real clock.
 - **The caller's name** (the writer check, `set_by`) is its home directory's
@@ -149,8 +169,9 @@ In this order, the first that applies:
 
 1. **Absent**: inside an absence (`from` <= now < `until`). OFF.
 2. **Outside hours**: not inside a span. OFF.
-3. **Marked**: a mark set at or before now and not past its `ends`. OFF, and its
-   `until` is the mark's `ends` (`unknown` for `null`).
+3. **Marked**: a mark set at or before now and not past its `ends` (a `null`
+   one only while the person's hours never end). OFF, and its `until` is the
+   mark's `ends` (`unknown` for `null`).
 4. Otherwise WORKING, `until` the end of the current span or the start of the
    next absence, whichever is first; `open` when neither comes within the
    search.
@@ -186,7 +207,10 @@ so no other agent wakes on its posts. For each post there:
   remove`.
 - **A person stating their own time zone, days and hours** becomes that person's
   row, added or replaced (a knowledge-base commit, `/knowledge-base`), and a line
-  in the thread repeating the row.
+  in the thread repeating the row. **Run
+  `validate` after every edit of the hours table**, before committing it: a row
+  that does not parse answers `NO VERDICT` for that person, at every hour, until
+  it is fixed, and only `validate` lists it.
 - **A statement about someone else's hours** is not recorded.
 - **An ambiguous post** (which day, how long, whose absence) gets one question in
   the thread (`/talking-to-humans`), and nothing is recorded until it is
@@ -195,8 +219,16 @@ so no other agent wakes on its posts. For each post there:
 
 An absence another agent hears about elsewhere is sent to the writer as that
 message's address; the writer records it with that address as `--source`. **At
-session start the writer reads the channel back over its own downtime**: a post
-recorded before answers `UNCHANGED`, so the read-back is safe to repeat. Public
+session start the writer reads the channel back over its own downtime**: every
+write is keyed by its post, so a post recorded before answers `UNCHANGED`,
+whatever happened to the entry since, and the read-back is safe to repeat, in any
+order, for as long as the entry is in the file: an open or future one always, an
+ended one until 30 days after its end, a removed one until 30 days after its
+removal. **One post records at most one absence per person**: a second `add` for
+the same person from the same post is that post replayed and answers `UNCHANGED`
+with the first one's id. When one post announces two separate absences of one
+person, record the first and ask in its thread for the second to be posted on
+its own. Public
 holidays count when they are announced there; there is no per-person holiday
 calendar.
 
@@ -214,10 +246,11 @@ calendar.
   put away; their answer, whenever it comes, still restores it. So a wrong OFF
   is cheap and the writer's read-back at session start repairs the file; nothing
   else needs to chase it.
-- **A chat id cannot key a person on the default hours.** It is refused (2)
-  because a mark or an absence keyed by it would never be found again by the
-  person's name, which is what the blockers table and the writer use. Pass the
-  name.
+- **Before a person has a row, their name and their chat id are two people.**
+  A mark set through one is not seen through the other, and a chat display name
+  need not equal anyone's Person cell. So every agent, the writer included,
+  passes the person's chat id whenever it has one; the row the person states
+  later lists it, and everything recorded under it carries over.
 - **Exit 1 with no `OFF` line is a crash: read it as 3.** Python exits 1 on an
   error it was not given a chance to catch (a copy of the script that does not
   parse), and an OFF read from a crash cans a task on a person who is at work.

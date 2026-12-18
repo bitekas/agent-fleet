@@ -91,6 +91,22 @@ def window_around_now():
 OPEN_WINDOW = {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "start": "00:00", "end": "23:59"}
 
 
+def in_process(case, w, agent="scout"):
+    """availability.py loaded as a module, with `w`'s environment as the process
+    environment for the rest of the case (restored at cleanup): the seam for the
+    cases that must patch a function or interleave two callers."""
+    spec = importlib.util.spec_from_file_location("availability_under_test", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m  # dataclasses read their module from sys.modules
+    case.addCleanup(sys.modules.pop, spec.name, None)
+    spec.loader.exec_module(m)
+    saved = dict(os.environ)
+    case.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+    os.environ.clear()
+    os.environ.update(w.env(agent))
+    return m
+
+
 class World:
     """One hermetic install and host. `run` executes the script as an agent."""
 
@@ -252,7 +268,7 @@ class Hours(Case):
         self.assertIn("09:00-09:00", lines[0])
         self.assertIn("ambiguous", lines[0])
         self.assertIn("24:00-06:00", lines[1])
-        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("check", "Eq Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
 
     def test_hours_that_never_end(self):
         w = World(self)
@@ -283,6 +299,25 @@ class Hours(Case):
                     "WORKING Dee Example until open")
 
 
+    def test_never_ending_mark_lapses_when_the_hours_gain_an_end(self):
+        """A null-end mark lives only while the person's current hours never end:
+        once their row has an end, check ignores it (even days later, inside the
+        new hours) and the next presence write, for anyone, deletes it."""
+        hours, ends = window_around_now()
+        w = World(self, rows={"Dee Example": ROWS["Dee Example"],
+                              "Eve Example": ("", hours["time_zone"], hours["days"], hours["hours"])})
+        self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q, agent="scout"), 0, "MARKED ")
+        self.expect_start(w.run("check", "Dee Example"), 1, "OFF Dee Example until unknown (marked offline")
+        w.write_rows({"Dee Example": ("", hours["time_zone"], hours["days"], hours["hours"]),
+                      "Eve Example": ("", hours["time_zone"], hours["days"], hours["hours"])})
+        self.expect(w.run("check", "Dee Example"), 0, f"WORKING Dee Example until {ends}")
+        week = (datetime.now(UTC) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%MZ")
+        self.expect_start(w.run("check", "Dee Example", "--at", week), 0, "WORKING Dee Example until ")
+        self.assertTrue(w.mark_path("dee-example").exists())
+        self.expect_start(w.run("presence", "set", "Eve Example", "--question", Q, agent="ranger"), 0, "MARKED ")
+        self.assertFalse(w.mark_path("dee-example").exists())
+
+
 class Absences(Case):
     def test_until_is_inclusive_of_its_last_day(self):
         w = World(self)
@@ -291,7 +326,8 @@ class Absences(Case):
         self.assertEqual(rc, 0, (lines, err))
         self.assertEqual(json.loads(lines[0][len("ADDED "):]), {
             "id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
-            "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing"})
+            "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing",
+            "ended_by": [], "removed_at": None, "removed_by": None})
         # Friday the 8th, 11:00 Berlin: the last day off is off.
         self.expect(w.run("check", "Ada Example", "--at", "2027-01-08T10:00Z"), 1,
                     "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
@@ -356,17 +392,74 @@ class Absences(Case):
         self.assertTrue(lines[0].endswith(SUFFIX), lines)
         self.assertEqual(json.loads(lines[0][len("ENDED "):-len(SUFFIX)])["until"], at(12))
         self.assertEqual([e["id"] for e in w.entries()], ["recent", "ahead"])
-        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 0, "REMOVED ")
-        self.assertEqual([e["id"] for e in w.entries()], ["recent"])
-        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 2,
-                          "refusing: no absence ahead")
+        lines = self.expect_start(w.run("absence", "remove", "ahead", "--source", Q, agent="scribe"), 0,
+                                  "REMOVED ")
+        self.assertEqual(json.loads(lines[0][len("REMOVED "):-len(SUFFIX)])["removed_by"], Q)
+        # Kept as a tombstone, which list ignores; a second remove changes nothing.
+        self.assertEqual([e["id"] for e in w.entries()], ["recent", "ahead"])
+        self.expect(w.run("absence", "list"), 0, "NONE")
+        self.expect(w.run("absence", "remove", "ahead", "--source", Q, agent="scribe"), 0,
+                    f"UNCHANGED ahead{SUFFIX}")
+        self.expect_start(w.run("absence", "remove", "nothing-here", "--source", SRC, agent="scribe"), 2,
+                          "refusing: no absence nothing-here")
+        # A tombstone goes 30 days after its removal, not its until.
+        entries = w.entries()
+        entries[1]["removed_at"] = at(-31)
+        entries.append(dict(entries[1], id="removed-lately", removed_at=at(-29)))
+        _testkit.write_json(w.absences, {"absences": entries})
+        self.expect_start(w.run("absence", "add", "Ada Example", "--from", "2030-01-01", "--until", "2030-01-01",
+                                "--kind", "other", "--source", SRC + "9", agent="scribe"), 0, "ADDED ")
+        self.assertEqual([e["id"] for e in w.entries()], ["recent", "removed-lately", "ada-example-2030-01-01"])
+
+    def test_replayed_writes_change_nothing(self):
+        """Every absence write is keyed by its source. The writer's read-back replays
+        the posts it finds in any order: an add replayed after its absence was
+        ended or removed must not revive it, an end replayed after a correction
+        must not undo it, and a second remove is no error."""
+        w = World(self)
+        src = [f"slack:channel:CEXAMPLEOFF:17670000{n:02d}.000100" for n in range(10)]
+        add = ("absence", "add", "Dee Example", "--from", "2026-12-01", "--until", "open", "--kind", "sick",
+               "--source", src[0])
+        self.expect_start(w.run(*add, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-10",
+                                "--source", src[1], agent="scribe"), 0, "ENDED ")
+        self.expect(w.run(*add, agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.expect(w.run("absence", "end", "dee-example-2026-12-01", "--at", "now", "--source", src[1],
+                          agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.assertEqual([(e["until"], e["ended_by"]) for e in w.entries()], [("2026-12-10T00:00Z", [src[1]])])
+        # A correction from another post applies; the stale end replayed after it does not undo it.
+        self.expect_start(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-12",
+                                "--source", src[2], agent="scribe"), 0, "ENDED ")
+        self.expect(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-10", "--source", src[1],
+                          agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.assertEqual(w.entries()[0]["until"], "2026-12-12T00:00Z")
+        self.expect(w.run("check", "Dee Example", "--at", "2026-12-15T00:00Z"), 0, "WORKING Dee Example until open")
+        # Removed, then the add, the remove and an end replayed.
+        later = ("absence", "add", "Dee Example", "--from", "2027-03-01", "--until", "2027-03-05",
+                 "--kind", "vacation", "--source", src[3])
+        self.expect_start(w.run(*later, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "remove", "dee-example-2027-03-01", "--source", src[4],
+                                agent="scribe"), 0, "REMOVED ")
+        self.expect(w.run(*later, agent="scribe"), 0, "UNCHANGED dee-example-2027-03-01")
+        self.expect(w.run("absence", "remove", "dee-example-2027-03-01", "--source", src[4], agent="scribe"), 0,
+                    "UNCHANGED dee-example-2027-03-01")
+        self.expect_start(w.run("absence", "end", "dee-example-2027-03-01", "--at", "2027-03-03",
+                                "--source", src[5], agent="scribe"), 2,
+                          "refusing: absence dee-example-2027-03-01 was removed")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-03-02T12:00Z"), 0, "WORKING Dee Example until open")
+        self.assertEqual(len(w.entries()), 2)
+        # One post may announce two people: each is recorded.
+        for who in ("Ada Example", "Ben Example"):
+            self.expect_start(w.run("absence", "add", who, "--from", "2027-04-02", "--until", "2027-04-02",
+                                    "--kind", "holiday", "--source", src[6], agent="scribe"), 0, "ADDED ")
+        self.assertEqual(len(w.entries()), 4)
 
 
 class Faults(Case):
     def test_malformed_hours_table(self):
         w = World(self)
         w.write_rows(dict(ROWS, **{"Bad Example": ("", "Mars/Olympus", "mon-fri", "09:00-17:00")}))
-        rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
+        rc, lines, err = w.run("check", "Bad Example", "--at", "2027-01-04T10:00Z")
         self.assertEqual(rc, 3, (lines, err))
         self.assertIn("Mars/Olympus", lines[0])
         w.hours.write_text("# Working hours\n\nNo table here.\n", encoding="utf-8")
@@ -386,6 +479,66 @@ class Faults(Case):
         self.assertEqual(rc, 3)
         self.assertIn("not a table row of 5 cells", lines[0])
 
+    def test_a_bad_row_blocks_only_the_lookups_it_could_concern(self):
+        """A row that does not parse is a 3 for a name with its Person key and for a
+        chat id in its raw Chat ids cell; every other lookup answers, and validate
+        still names it. A row whose Person cannot be read could be anyone's: a 3
+        for every lookup. A structural fault is a 3 for every lookup."""
+        w = World(self)
+        bad = "slack:UEXAMPLEBAD"
+        w.write_rows(dict(ROWS, **{"Bad Example": (bad, "Gotham", "mon-fri", "09:00-17:00")}))
+        for who in ("Bad Example", "bad example", bad):
+            rc, lines, err = w.run("check", who, "--at", "2027-01-04T10:00Z")
+            self.assertEqual(rc, 3, (who, lines, err))
+            self.assertIn("time zone 'Gotham'", lines[0])
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T16:30Z")
+        self.expect(w.run("check", "Zed Example", "--at", "2027-01-04T16:00Z"), 0,
+                    f"WORKING Zed Example until 2027-01-05T00:00Z{SUFFIX}")
+        self.expect(w.run("presence", "clear", "Dee Example", "--source", SRC), 0, "UNCHANGED Dee Example")
+        self.expect_start(w.run("validate"), 3, "NO VERDICT: ")
+        w.write_rows(dict(ROWS, **{"": ("slack:UEXAMPLENOBODY", "UTC", "mon-fri", "09:00-17:00")}))
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+
+    def test_a_bad_absence_blocks_only_its_person(self):
+        """A malformed entry is a 3 for the person it names, and for everyone when it
+        names nobody readable. The writer's add, end and remove succeed beside it
+        and keep it exactly as it is, and `remove <id>` deletes it: the repair."""
+        w = World(self)
+        broken = {"id": "dee-example-2027-01-04", "person": "Dee Example", "kind": "vacation",
+                  "from": "2027-01-04", "until": None, "source": SRC, "note": ""}
+        good = {"id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
+                "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": ""}
+        _testkit.write_json(w.absences, {"absences": [good, broken]})
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-05T10:00Z"), 1,
+                    "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
+        rc, lines, err = w.run("check", "Dee Example", "--at", "2027-01-05T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("carries no zone", lines[0])
+        self.expect_start(w.run("absence", "list", "Ada Example"), 0, "ABSENCE ada-example-2027-01-04 ")
+        rc, lines, err = w.run("absence", "list")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertEqual([ln.split()[0] for ln in lines], ["ABSENCE", "NO"], lines)
+        # The writer works beside it, and keeps it where and as it was.
+        self.expect_start(w.run("absence", "add", "Ben Example", "--from", "2027-02-01", "--until", "2027-02-02",
+                                "--kind", "holiday", "--source", Q, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "end", "ada-example-2027-01-04", "--at", "2027-01-06", "--source", Q,
+                                agent="scribe"), 0, "ENDED ")
+        self.assertEqual(w.entries()[1], broken)
+        self.expect_start(w.run("absence", "add", "Dee Example", "--from", "2027-02-01", "--until", "2027-02-02",
+                                "--kind", "holiday", "--source", Q, agent="scribe"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("absence", "end", broken["id"], "--at", "2027-01-06", "--source", Q,
+                                agent="scribe"), 3, "NO VERDICT: ")
+        self.expect(w.run("absence", "remove", broken["id"], "--source", Q, agent="scribe"), 0,
+                    f"REMOVED {json.dumps(broken, separators=(', ', ': '))}")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-05T10:00Z"), 0, "WORKING Dee Example until open")
+        self.expect(w.run("validate"), 0, "VALID")
+        # An entry naming nobody readable could be anyone's.
+        _testkit.write_json(w.absences, {"absences": w.entries() + [dict(broken, id="who", person=42)]})
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-05T10:00Z"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("absence", "remove", "who", "--source", Q, agent="scribe"), 0, "REMOVED ")
+        self.expect(w.run("validate"), 0, "VALID")
+
     def test_malformed_absences_file(self):
         w = World(self)
         w.absences.write_text("{\"absences\": [", encoding="utf-8")
@@ -399,14 +552,33 @@ class Faults(Case):
         w.absences.unlink()
         self.expect_start(w.run("validate"), 3, "NO VERDICT: no absences file")
 
-    def test_chat_id_matching_no_row_refused(self):
-        w = World(self)
+    def test_chat_id_with_no_row_is_a_default_hours_person(self):
+        """A chat id matching no row answers from the default hours, keyed by that
+        chat id; when a row listing it is written later, the person's mark and
+        absences keyed by the chat id are still theirs, under the row's name. A chat
+        id differing only in case is another person."""
+        hours, ends = window_around_now()
+        w = World(self, default=hours)
+        nora = "slack:UEXAMPLENORA"
         self.expect(w.run("check", ADA_ID, "--at", "2027-01-04T10:00Z"), 0,
                     "WORKING Ada Example until 2027-01-04T16:30Z")
-        self.expect_start(w.run("check", "slack:UNOBODY", "--at", "2027-01-04T10:00Z"), 2,
-                          "refusing: the chat id slack:UNOBODY matches no row")
-        self.expect_start(w.run("presence", "set", "slack:UNOBODY", "--question", Q), 2,
-                          "refusing: the chat id slack:UNOBODY matches no row")
+        self.expect(w.run("check", nora), 0, f"WORKING {nora} until {ends}{SUFFIX}")
+        lines = self.expect_start(w.run("presence", "set", nora, "--question", Q), 0, "MARKED ")
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
+        self.assertTrue((w.claims / "presence" / "slack-UEXAMPLENORA.json").is_file())
+        self.expect_start(w.run("check", nora), 1, f"OFF {nora} until {ends} (marked offline since ")
+        self.expect(w.run("check", "slack:uexamplenora"), 0, f"WORKING slack:uexamplenora until {ends}{SUFFIX}")
+        later = (datetime.now(UTC) + timedelta(days=40)).strftime("%Y-%m-%d")
+        self.expect_start(w.run("absence", "add", nora, "--from", later, "--until", later, "--kind", "holiday",
+                                "--source", SRC, agent="scribe"), 0, f"ADDED {{\"id\": \"slack-UEXAMPLENORA-{later}\"")
+        w.write_rows(dict(ROWS, **{"Nora Example": (nora, hours["time_zone"], hours["days"], hours["hours"])}))
+        for who in (nora, "Nora Example"):
+            self.expect_start(w.run("check", who), 1, "OFF Nora Example until ")
+        rc, lines, err = w.run("absence", "list", "Nora Example")
+        self.assertEqual((rc, [ln.split()[1] for ln in lines]), (0, [f"slack-UEXAMPLENORA-{later}"]), err)
+        lines = self.expect_start(w.run("presence", "clear", "Nora Example", "--source", SRC), 0, "CLEARED ")
+        self.assertFalse((w.claims / "presence" / "slack-UEXAMPLENORA.json").exists())
+        self.expect(w.run("check", "Nora Example"), 0, f"WORKING Nora Example until {ends}")
 
     def test_name_matching_two_rows_refused(self):
         w = World(self, rows={"Ada Example": ROWS["Ada Example"], "ada  example": ("", "UTC", "mon-fri",
@@ -486,21 +658,13 @@ class Marks(Case):
         """Two setters whose read-decide-write window is widened to 0.3 s: without
         the lock both read "no mark" and both print MARKED."""
         w = World(self)
-        spec = importlib.util.spec_from_file_location("availability_under_test", SCRIPT)
-        m = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = m  # dataclasses read their module from sys.modules
-        self.addCleanup(sys.modules.pop, spec.name, None)
-        spec.loader.exec_module(m)
+        m = in_process(self, w)
         real_read = m.read_mark
 
         def slow_read(path):
             got = real_read(path)
             time.sleep(0.3)
             return got
-        saved = dict(os.environ)
-        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        os.environ.clear()
-        os.environ.update(w.env("scout"))
         m.read_mark = slow_read
         m.caller = lambda: threading.current_thread().name
         results = {}
@@ -517,6 +681,27 @@ class Marks(Case):
         self.assertEqual(len(results), 2, results)
         self.assertEqual(len(marked), 1, results)
         self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], marked[0])
+
+    def test_clock_is_read_inside_the_presence_lock(self):
+        """The reviewer's interleaving, made deterministic through the clock seam: a
+        writer's pre-lock reading is S; while it waited, another agent wrote a mark
+        with since S+1. Judged at S that mark is "not yet live", so set would
+        overwrite it and clear would miss it; judged at the in-lock reading S+1 it
+        stands."""
+        w = World(self)
+        m = in_process(self, w)
+        s0 = datetime.now(UTC).replace(microsecond=0)
+        m.clock = lambda: s0 + timedelta(seconds=1)
+        theirs = {"person": "Dee Example", "since": (s0 + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "set_by": "ranger", "question": Q, "ends": None}
+        w.mark_path("dee-example").parent.mkdir(mode=0o700, exist_ok=True)
+        w.mark_path("dee-example").write_text(json.dumps(theirs) + "\n", encoding="utf-8")
+        ns = m.parser().parse_args(["presence", "set", "Dee Example", "--question", Q])
+        self.assertEqual(m.mode_presence_set(ns, s0).lines[0][0], "UNCHANGED Dee Example")
+        self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], "ranger")
+        ns = m.parser().parse_args(["presence", "clear", "Dee Example", "--source", SRC])
+        self.assertTrue(m.mode_presence_clear(ns, s0).lines[0][0].startswith("CLEARED "))
+        self.assertFalse(w.mark_path("dee-example").exists())
 
     def test_mark_past_ends_is_ignored_then_deleted_by_the_next_write(self):
         w = World(self)
