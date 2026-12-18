@@ -160,10 +160,10 @@ to do work the floor is actually doing:
   a long window (floor 95) the cut-off is 10 %/h. In that range the projection
   is strictly dominated by the floor it is meant to improve on.
 - **Where it does fire, it fires with `h - c` of runway** (30 minutes at
-  `c = 0.5 h`), and step 7 alone budgets up to 30 minutes for the sentinel,
-  before step 8's five and the sign-in. For the projection to buy anything the
-  horizon has to exceed **cadence + handover duration**, i.e. ~120 minutes at a
-  30-minute cadence, not 60.
+  `c = 0.5 h`), and step 7 alone budgets canning's bound plus 15 minutes for
+  the sentinel, before step 8's five and the sign-in. For the projection to buy
+  anything the horizon has to exceed **cadence + handover duration**, i.e.
+  ~120 minutes at a 30-minute cadence, not 60.
 - **The floor's own claim is cadence-bound too.** A 90% floor catches a short
   window before 100% only while `v <= (100 - 90) / c` (20 %/h at `c = 0.5 h`);
   at 36 %/h and that cadence a window moves 18 points between sweeps, so
@@ -573,12 +573,23 @@ agent's own `state/cans/`, the slug `account-handover`, not existing yet. The
 can's manifest, `<dir>/can.md`, is the handover package: the file step 9 passes
 to a token agent's switch.
 
-> STOP EVERYTHING NOW - account handover. Your session is about to be signed into a different account, so: (1) start nothing new, and stop every monitor you have armed - your daemon followers included, but NOT the daemon services (agent-sched@ and agent-slack-watch@ keep running and their lines queue in the logs for after the hold; never stop or disable them); (2) can your agent state (/canning, agent level) into <dir>: each task in flight first, which stops your whole subagent tree and waits for every subagent's report, then can.py new account-handover --level agent --dir <dir>, with every placeholder filled and every monitor and follower you stopped recorded with its command; (3) run can.py verify <dir> until it prints VERIFIED <dir>; (4) then print exactly one line, HANDOVER-READY <dir>/can.md, and nothing after it; (5) you are ON HOLD from this moment until the switch is done and the hold is explicitly released - take NO new task from any surface meanwhile, not a Slack message, not a scheduled fire, not a person in session: acknowledge it in one line if a person is waiting, note it under Hold intake in the can, and start nothing. Do nothing else until you are told to continue.
+> STOP EVERYTHING NOW - account handover. Your session is about to be signed into a different account, so: (1) start nothing new - the hold in (5) starts now; (2) can your agent state (/canning, agent level) into <dir>: each task in flight first, opening every task's can before you send any stop instruction and then sending them all in one round, so one canning bound covers your whole subagent tree, and keep your daemon followers armed meanwhile, because that bound is a scheduled fire and reaches you only through your scheduler follower (acting on it is part of this canning, not new work); once every subagent has reported or been stopped at that bound, finish each task can, then can.py new account-handover --level agent --dir <dir>, with every placeholder filled and every monitor and follower recorded with its command; (3) then stop every monitor you have armed - your daemon followers included, but NOT the daemon services (agent-sched@ and agent-slack-watch@ keep running and their lines queue in the logs for after the hold; never stop or disable them) - and run can.py verify <dir> until it prints VERIFIED <dir>; (4) then print exactly one line, HANDOVER-READY <dir>/can.md, and nothing after it; (5) you are ON HOLD from this moment until the switch is done and the hold is explicitly released - take NO new task from any surface meanwhile, not a Slack message, not a scheduled fire, not a person in session: acknowledge it in one line if a person is waiting, note it under Hold intake in the can, and start nothing. Do nothing else until you are told to continue.
 
-**Clause (1) keeps the followers apart from the services.** The canning skill
-records a follower's command; it is this clause that stops it, and the hold in
-step 7 depends on that: a follower left running delivers a chat line or a due
-task into a session that is being moved to another account.
+**The followers stop last, in clause (3), and both halves of that are
+load-bearing.** Canning's bound on a subagent that never reports (`/canning`
+section 4) is a one-shot scheduled task, and a fire reaches the session only
+through its scheduler follower (`/scheduled-tasks` section 8). Stopped before
+the canning, the follower leaves that fire in the log with nothing to wake the
+agent, which waits for a report that never comes and never prints the
+sentinel. Left running past the sentinel, a follower delivers a chat line or a
+due task into a session that is being moved to another account, which breaks
+the hold in step 7. The canning skill records a follower's command; clause (3)
+is what stops it.
+
+**One instruction round for the whole tree.** Sent task by task, each task
+waits out its own canning bound in turn, and step 7's bound, which allows for
+one, no longer covers the stop. Every task's can is opened first because the
+instruction names the note path inside it.
 
 ### 7. Wait for the sentinel
 
@@ -588,9 +599,17 @@ The agent signals readiness with one line in its pane:
 HANDOVER-READY <dir>/can.md
 ```
 
-Poll the pane capture for it. **Bound the wait: 30 minutes.** Stopping a
-subagent tree cleanly takes minutes, not seconds, and a tree with a long
-running command in it takes longer.
+Poll the pane capture for it. **Bound the wait: canning's bound on a subagent
+that never reports (`/canning` section 4), plus 15 minutes, from step 6's
+send.** That bound starts only when the agent sends its stop instructions,
+after it has read step 6, loaded `/canning` and opened its task cans; after the
+bound fires the agent still stops the silent subagent, finishes the cans, stops
+its followers and verifies. The 15 minutes cover the time before the bound and
+the work after it. The bound itself is written once, in
+`/canning`; read it there rather than copying the number here, where it would
+go stale the day that one changes. Stopping a subagent tree cleanly takes
+minutes, not seconds, and a tree with a long running command in it takes
+longer.
 
 **The line names the can's manifest, a FILE, never the can's directory.** Step
 9 hands that path to a token agent's switch, and `token_switch.py` refuses a
