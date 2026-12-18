@@ -162,8 +162,8 @@ W. The opencode watchdog (`watchdog-unit`, `harness=opencode port=47800`), in
    run sees as the word `x` run. `harness` holds no space in any run, so W
    reads its quoting where it is written: the first line single-quotes
    `harness` and `port` once each. Control C48 unquotes `harness` there.
-L. The locale, in two checks. The statement check runs on every host and is
-   what binds in CI: in the agent-unit, watchdog-unit and agent-plist blocks
+L. The locale, in two checks. The statement check runs on every host: in the
+   agent-unit, watchdog-unit and agent-plist blocks
    the line after the first is exactly `LC_ALL=C`, a plain assignment, and no
    line exports LC_ALL (`export`, `declare -x` or `typeset -x` naming it).
    Without the line, in a UTF-8 locale with bash's `globasciiranges` off (bash
@@ -176,12 +176,15 @@ L. The locale, in two checks. The statement check runs on every host and is
    lists under which that bash puts `B` inside `[a-z]` (C.UTF-8 does not
    collate), with `variant='B'`: it must be refused, with nothing written.
    Control C47 removes the block's `LC_ALL=C` line and must let `B` through
-   under the same locale and shell. On a host with no such locale - CI's Linux
-   runner image has no `locales` package - neither runs: the check prints
-   `[NOT RUN] no collating en_* UTF-8 locale on this host: ...`, which is a
-   check not run, never a pass of it, and the exit code comes from the checks
-   that ran. There the statement check holds the line, and design 3.10 holds
-   the measurement of what the line does.
+   under the same locale and shell. The statement check alone cannot tell the
+   line's work from its absence, so the behavioural check is required: on a
+   host with no such locale, or whose `locale -a` does not run, it cannot run,
+   and a check that cannot run FAILS - one FAIL line naming the missing locale,
+   why there is none, and LOCALE_FIX, the command that generates it; the run
+   exits 1 and every other check still runs. CI's Linux image carries
+   en_US.UTF-8 and a `locale` a job can run (the runner contract,
+   CONTRIBUTING.md section 9). units-locale.test.py holds that branch: forced
+   with a `locale` that lists no such locale and with one that exits 127.
 K. The credential file of an opencode agent (`auth-file` with `auth=api-key
    keyvar=OPENAI_API_KEY`): sourcing it sets OPENAI_API_KEY to the handed-over
    value, and pool_pick.py --read-auth-file names "auth": "api-key".
@@ -268,8 +271,8 @@ back:
   C46 the watchdog-unit block's first line writing port=<port> unquoted, the
       guard kept, port='47800 x' -> W's refusal check sees the word x run
   C47 the agent-unit block without its `LC_ALL=C` line, variant='B' under L's
-      locale and shell -> L's refusal check (B passes `[!a-z]`); NOT RUN, with
-      the check it controls, on a host with no collating locale
+      locale and shell -> L's refusal check (B passes `[!a-z]`); planted only
+      where L has its locale, since without one L itself fails
   C48 the watchdog-unit block's first line writing harness=<harness> unquoted
       -> W's statement check
   C49 the agent-plist block without its `LC_ALL=C` line      -> L's statement check
@@ -281,7 +284,7 @@ back:
       -> L's statement check, its export finding
   C54 the same in the watchdog-unit block                    -> the export finding
   C55 the same in the agent-plist block                      -> the export finding
-      (C49, C51-C55 run nothing and bind on every host, CI's included)
+      (C49, C51-C55 run nothing and bind on every host)
 
 `systemd-analyze verify` checks that every Exec command exists. A host without
 /usr/bin/tmux cannot pass the real agent unit for that reason alone, so there
@@ -293,8 +296,8 @@ watchdog unit already needs, so it is verified as rendered, with no stub.
 
 Exit codes: 0 every check passed and every control went red; 1 a check failed;
 3 NO VERDICT (a control stayed green, a block is missing or ambiguous, a first
-line kept a placeholder, or systemd-analyze is not installed). A check printed
-`[NOT RUN]` is neither: it did not run, and the exit code comes from the rest.
+line kept a placeholder, or systemd-analyze is not installed). A check that
+cannot run is a FAIL line and exit 1, never a pass (L with no collating locale).
 """
 import glob
 import json
@@ -705,13 +708,14 @@ def quoting_findings(body, info="agent-unit"):
 
 # The blocks whose second line is `LC_ALL=C`, a plain assignment: it keeps every
 # bracket range in their guards ASCII whatever the operator's locale (design
-# 3.10). This statement check is the half of L that runs on every host and binds
-# in CI, whose runner image has no collating locale: only the agent-unit block's
-# line is also run under one, and only where the host has one.
+# 3.10). This statement check is the half of L that reads all three blocks; the
+# agent-unit block's line is also run under a collating locale, which every
+# host running this file must have (LOCALE_FIX generates one on Ubuntu, and
+# CI's image carries it).
 LC_ALL_BLOCKS = ("agent-unit", "watchdog-unit", "agent-plist")
 LC_ALL_EXPORT = re.compile(r"(?:\bexport\b|\b(?:declare|typeset)\s+-[A-Za-z]*x)[^#]*\bLC_ALL\b")
-NOT_RUN_LOCALE = ("[NOT RUN] no collating en_* UTF-8 locale on this host: the statement check above holds the "
-                  "LC_ALL=C line; design 3.10 holds the measurement")
+LOCALE_FIX = ("sudo apt-get install -y locales && sudo localedef -i en_US -f UTF-8 en_US.UTF-8 "
+              "(the runner contract, CONTRIBUTING.md section 9)")
 
 
 def lc_all_findings(info, body):
@@ -767,10 +771,15 @@ def collating_locale():
     """The first `en_*` UTF-8 locale `locale -a` lists under which bash with
     `globasciiranges` off puts `B` inside `[a-z]`, and why there is none."""
     try:
-        listed = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=30,
-                                stdin=subprocess.DEVNULL).stdout.split()
+        p = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
         return None, f"locale -a did not run: {e}"
+    if p.returncode:
+        # Read as an empty list, a `locale` that cannot run (a job container's
+        # AppArmor exit 127) would be reported as a host with no locale.
+        tail = (p.stderr.strip().splitlines() or ["no message"])[-1]
+        return None, f"locale -a exited {p.returncode}: {tail}"
+    listed = p.stdout.split()
     for loc in (ln for ln in listed if re.fullmatch(r"en_\S*\.utf-?8", ln, re.I)):
         p = subprocess.run(["bash", "+O", "globasciiranges", "-c", 'case B in [a-z]) echo inside ;; esac'],
                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": loc},
@@ -1296,13 +1305,12 @@ def main():
             check(not found, f"L the {info} block's second line is LC_ALL=C and no line exports LC_ALL")
         loc, why = collating_locale()
         if loc is None:
-            # No collating locale (CI's runner image has no `locales` package):
-            # nothing here can tell the line's work from its absence, so the
-            # check and C47 do not run, and this is no pass of them. The
-            # statement check above is what binds here; the exit code comes from
-            # the checks that ran.
-            print(NOT_RUN_LOCALE)
-            print(f"          ({why})")
+            # Nothing here can tell the line's work from its absence, so neither
+            # the check nor C47 can run: a FAIL, never a pass of either. Printing
+            # a skip and exiting from the checks that ran would let this file pass
+            # on every host without a collating locale (CI's image lacked one).
+            check(False, f"L the behavioural check cannot run: no collating en_* UTF-8 locale ({why}), so "
+                         f"nothing shows the LC_ALL=C line keeps variant='B' out; generate en_US.UTF-8: {LOCALE_FIX}")
         else:
             p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-locale", bash_opts=("+O", "globasciiranges"),
                                               env_extra={"LC_ALL": loc}, **dict(OC_SYSTEM_RUN, variant="B"))

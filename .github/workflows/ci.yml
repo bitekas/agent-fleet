@@ -70,8 +70,12 @@ jobs:
         # systemd-analyze (units.test.py), git (a checkout without it has no .git),
         # curl (install-gitleaks.sh), jq (tmux_triage.sh, which token_switch.py and
         # agent-revive's installation check run), lsof (web-hierarchy-server's
-        # installation check). Without one, its tests fail or exit NO VERDICT, both
+        # installation check), and a `locale -a` that runs and lists en_US.UTF-8, under
+        # which bash with globasciiranges off puts B inside [a-z] (adding-an-agent's
+        # units.test.py, check L). Without one, its tests fail or exit NO VERDICT, both
         # of which run-all.sh counts as a failure; this step names the command instead.
+        # A here-string, not a pipe, feeds grep: -q may close a pipe early, and pipefail
+        # would read the writer's SIGPIPE as a missing locale.
         run: |
           missing=""
           for c in git curl xvfb-run Xvfb xauth x11vnc websockify xinput xprop xwd convert stdbuf tmux systemd-analyze jq lsof; do
@@ -80,8 +84,18 @@ jobs:
           for c in $missing; do
             echo "::error::the Linux runner has no '$c' on PATH: see the runner contract, CONTRIBUTING.md section 9"
           done
+          if ! locales="$(locale -a 2>&1)"; then
+            echo "::error::the Linux runner's 'locale -a' does not run (${locales##*$'\n'}): see the runner contract, CONTRIBUTING.md section 9"
+            missing="$missing locale"
+          elif ! grep -qix 'en_us\.utf-\?8' <<< "$locales"; then
+            echo "::error::the Linux runner has no en_US.UTF-8 locale ('locale -a' lists: $(echo $locales)): see the runner contract, CONTRIBUTING.md section 9"
+            missing="$missing en_US.UTF-8"
+          elif ! LC_ALL=en_US.UTF-8 bash +O globasciiranges -c 'case B in [a-z]) exit 0 ;; esac; exit 1'; then
+            echo "::error::the Linux runner's en_US.UTF-8 does not put B inside [a-z], so units.test.py's check L cannot run under it"
+            missing="$missing en_US.UTF-8-collation"
+          fi
           [ -z "$missing" ] || exit 1
-          echo "runner contract: every command the tests need is on PATH"
+          echo "runner contract: every command the tests need is on PATH, and en_US.UTF-8 collates"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -19,6 +19,11 @@
       "reason": "verifies the systemd units with systemd-analyze, which macOS does not have; the launchd jobs are tested on both systems by systemd/agent-session.test.py (every *.plist.example) and adding-an-agent/plists.test.py (this skill's [launchd] blocks)"
     },
     {
+      "path": ".claude/skills/adding-an-agent/units-locale.test.py",
+      "only": "linux",
+      "reason": "runs adding-an-agent/units.test.py whole, which verifies the systemd units with systemd-analyze, which macOS does not have"
+    },
+    {
       "path": "systemd/opencode/contract.test.py",
       "only": "linux",
       "reason": "runs the pinned opencode binary, and systemd/opencode/package.json pins Linux builds only"

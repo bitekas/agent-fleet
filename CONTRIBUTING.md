@@ -64,13 +64,14 @@ Some tests need dependencies from outside the repository. On CI the runner carri
 ```bash
 python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt \
   -r .claude/skills/slack-communication/installation/requirements.txt
-sudo apt-get install -y xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick
+sudo apt-get install -y xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick locales
+sudo localedef -i en_US -f UTF-8 en_US.UTF-8
 npm ci --prefix .claude/skills/agent-revive/signin_driver
 cd .claude/skills/agent-revive/signin_driver
 PLAYWRIGHT_BROWSERS_PATH="$PWD/browsers" npx playwright install --with-deps chromium
 ```
 
-The last command is the Chromium build the sign-in driver's tests drive. Without it, `profiles.test.mjs` and `share.test.mjs` exit 3 (NO VERDICT), and `run-all.sh` counts each as a failure. `node_modules/` and `browsers/` are gitignored, so a fresh worktree needs them again. On macOS, `brew install tmux` stands in for the `apt-get` line: the share test, the one that needs X11, runs on Linux only.
+The last command is the Chromium build the sign-in driver's tests drive. Without it, `profiles.test.mjs` and `share.test.mjs` exit 3 (NO VERDICT), and `run-all.sh` counts each as a failure. The `localedef` line generates the collating locale `adding-an-agent/units.test.py`'s check L runs the skill's case guards under; a host with no such locale fails that file, because a check that cannot run is a failure. `node_modules/` and `browsers/` are gitignored, so a fresh worktree needs them again. On macOS, `brew install tmux` stands in for the `apt-get` and `localedef` lines: the share test, the one that needs X11, and `units.test.py` run on Linux only.
 
 **Every fleet shell script runs on both systems the installer supports**: Linux (`linux_x64` and `linux_arm64`, a current bash and GNU userland) and macOS (`darwin_arm64`, `/bin/bash` 3.2 and BSD userland). So no associative arrays, `mapfile`, `readarray`, `${x,,}` or `${x^^}`, `|&` or `&>>`, no apostrophe in the word of a double-quoted `${x:-word}` (bash 3.2 does not parse the file), no `"${a[@]}"` of an array that may be empty while `set -u` is on (bash before 4.4 calls it unbound), and no `grep -P`, `stat -c`, `sed -i`, `date -d`, `find -printf`, or `timeout`, `setsid` or `flock` as a command. The `portable-shell` gate refuses each of those in a shell script or a `bash` block of a Markdown file (`tests/gates/gates.py`); a line that runs only on Linux carries `# linux-only: <reason>`, and `stat -c ... || stat -f ...` is the portable form of a file's mode. The `test-macos` check (`.github/workflows/ci-macos.yml`, section 9) runs the whole suite on the macOS runner under `/bin/bash` 3.2.
 
