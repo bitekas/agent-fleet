@@ -3599,10 +3599,15 @@ class OC:
         return out
 
     def wait(self, pred, secs=15.0):
+        """`pred()` once it is truthy, or its last value at `secs`, or as soon as
+        the supervisor has exited: everything it caused is written by then (it
+        stops the stub before it exits), so waiting on a dead one only turns a
+        fast red into a slow one. No caller reads a timed-out wait as a pass."""
         end = time.monotonic() + secs
         while True:
+            done = getattr(self, "proc", None) is not None and self.proc.poll() is not None
             v = pred()
-            if v or time.monotonic() >= end:
+            if v or done or time.monotonic() >= end:
                 return v
             time.sleep(0.05)
 
@@ -3684,7 +3689,9 @@ class OC:
     def refused(self, *extra, secs=20.0):
         """(exit code, output lines, whether a server started) of a start expected to refuse."""
         self.start(*extra)
-        rc = self.code(secs)
+        # A server start already decides it: the start was not refused.
+        self.wait(lambda: self.starts(), secs)
+        rc = self.proc.poll()
         self.kill()
         return rc, self.lines(), bool(self.starts())
 
@@ -3788,13 +3795,20 @@ def oc_charter_text(oc):
 def oc_line_pending(oc):
     """Item 5: a line the stub answers 503 is tried again with the same id while
     the cursor stays; once the stub recovers it is posted with that id and the
-    cursor moves past it. (end, tried, stayed, recovered, moved)."""
+    cursor moves past it. (tried, stayed, recovered, moved)."""
+    # 503 first: a pass between the append and the switch would deliver the
+    # line at once, and the check would red at random.
+    oc.set(post_status=503)
     end = oc.line("line two")
     lid = oc.line_id(end)
     before = oc.cursor()["offset"]
-    oc.set(post_status=503)
-    tried = oc.wait(lambda: len(oc.posts(lid)) >= 2, 10)
+    # A cursor past the line already decides it: it was counted as delivered.
+    oc.wait(lambda: len(oc.posts(lid)) >= 2 or oc.cursor()["offset"] == end, 10)
+    tried = len(oc.posts(lid)) >= 2
     stayed = oc.cursor()["offset"] == before and all(p["status"] == 503 for p in oc.posts(lid))
+    if not (tried and stayed):
+        oc.set(post_status=200)
+        return tried, stayed, False, False
     oc.set(post_status=200)
     recovered = bool(oc.wait(lambda: oc.posts(lid, ok=True), 20))
     moved = bool(oc.wait(lambda: oc.cursor()["offset"] == end, 5))
@@ -4247,7 +4261,9 @@ def oc_section():
 
     def sticky(oc):
         oc.start()
-        rc = oc.code(20)
+        # A BOOT already decides it: the start went on.
+        oc.wait(lambda: oc.posts("_boot_"), 20)
+        rc = oc.proc.poll()
         return rc == 2 and "15" in oc.signals() and any(
             line.startswith("OPENCODE-MODEL refused: session openai/gpt-6.2-sol-healthcare") for line in oc.lines()), \
             (rc, oc.lines())
@@ -4403,8 +4419,13 @@ def oc_section():
         oc.start()
         oc.booted()
         cid = f"msg_fleet_{stamp}_compaction_cmp1"
-        tried = oc.wait(lambda: len(oc.posts(cid)) >= 2)
-        unseen = "msg_cmp1" not in (oc.bridge() or {}).get("seen_compactions", [])
+        seen = lambda: "msg_cmp1" in (oc.bridge() or {}).get("seen_compactions", [])  # noqa: E731
+        # The record in seen_compactions before any post was accepted already decides it.
+        oc.wait(lambda: len(oc.posts(cid)) >= 2 or seen())
+        tried = len(oc.posts(cid)) >= 2
+        unseen = not seen()
+        if not (tried and unseen):
+            return False, (tried, unseen)
         oc.set(post_status_match={})
         accepted = oc.wait(lambda: oc.posts(cid, ok=True))
         joined = oc.wait(lambda: "msg_cmp1" in (oc.bridge() or {}).get("seen_compactions", []))
