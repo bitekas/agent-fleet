@@ -374,8 +374,16 @@ whole chase. In the turn that first sends the question, arm both as one-shot
 scheduled tasks (`/scheduled-tasks`, `--max-fires 1`), and keep working on any
 part of the task that needs no answer. An answer cancels both.
 
-At `wait_minutes` with no answer, run `availability.py check <From>`
-(`/availability`; `<From>` and `<Where>` are the row's cells, below):
+**`<person>` in every `availability.py` command here is the person's chat id**
+(`<transport>:<user id>`), taken from the conversation: the sender of the
+message you are answering, or the person you addressed. Use the row's `From`
+only when you have no id: a display name need not equal the `Person` of their
+hours row, and one that differs reads as another person, on the default hours,
+whose mark a clear by their real name never finds. `<Where>` is the row's cell
+(below).
+
+At `wait_minutes` with no answer, run `availability.py check <person>`
+(`/availability`):
 
 **Offline person: canned in 10 minutes.** `OFF` is outside their hours (the
 install's default hours while they have stated none), absent, or marked offline
@@ -386,10 +394,11 @@ task now (`/canning`) and cancel the second timer.
 hold the task, stopping nothing of it and starting nothing for it. At
 `can_minutes` with no answer, can it and, in the same turn, mark the person
 offline for every agent:
-`availability.py presence set <From> --question <Where>` (`UNCHANGED` or
-`SKIPPED` means a mark already stands or they are off anyway). A `NO VERDICT`
-(exit 3, or exit 1 with no `OFF` line) judges nothing: hold as for `WORKING`,
-and fix what it names.
+`availability.py presence set <person> --question <Where>` (`UNCHANGED` or
+`SKIPPED` means a mark already stands or they are off anyway). A refusal (exit
+2) or a `NO VERDICT` (exit 3, or exit 1 with no `OFF` line) judges nothing:
+hold as for `WORKING`, and fix what it names (a refusal, usually by passing the
+chat id).
 
 Either way, at `wait_minutes` start the next task that needs no person, in
 another subagent: the oldest item in the record of open work your charter names,
@@ -400,9 +409,9 @@ requester is the person you wait on: what you wait for, from whom, and `check`'s
 verdict with its `until` in section 4's time format.
 
 **Any message from the person to any agent marks them online again.** When one
-reaches you, on any surface, run `availability.py presence clear "<their display
-name>" --source <its address>` (`UNCHANGED` when no mark stands); a reaction is
-not a message. The agent that set a mark also clears it when its row leaves the
+reaches you, on any surface, run `availability.py presence clear <person>
+--source <its address>` (`UNCHANGED` when no mark stands); a reaction is not a
+message. The agent that set a mark also clears it when its row leaves the
 table unanswered.
 
 **The answer resumes the task.** A held task continues at once. A canned one is
@@ -491,10 +500,11 @@ question goes out only once this one is resolved.
 
 **Every agent reminds during working hours as defined by the person.** When the
 install lists `availability` (`fleet settings skills`), each fire runs
-`availability.py check <From>` per row and pings a person who is `WORKING`:
-inside the hours that person defined, or the install's default hours while they
-have defined none. Every other row is skipped with `Last pinged` untouched -
-`OFF`, and `NO VERDICT` until you fix what it names - with one exception: **a
+`availability.py check <person>` per row (`<person>` as at the wait) and pings a
+person who is `WORKING`: inside the hours that person defined, or the install's
+default hours while they have defined none. Every other row is skipped with
+`Last pinged` untouched - `OFF`, and a refusal or a `NO VERDICT` until you fix
+what it names - with one exception: **a
 person marked offline is reminded only by the agent that set the mark** (`set
 by` in the `OFF` line), once per fire as before; every other agent skips them
 until the mark clears. A mark ends with the person's working span, so the
