@@ -114,12 +114,15 @@ file then os.replace(). EVERY WRITE IS KEYED BY ITS SOURCE, the address of the
 post that asked for it, because the writer re-reads its channel after downtime
 and replays every post it finds, in any order, any number of times:
   - `add` is UNCHANGED when an entry of this person (by any of their keys) has
-    the same source and was added with the same from, until and kind, whether
-    that entry is live, ended or removed: `end` changes `until`, so the add's
-    own until is kept as `until_as_added`. A match on the current span revived
-    an absence ended or removed since. The person is in the key because one post
-    may announce several people; the from, until and kind are, because a post
-    EDITED to new dates or kind keeps its address and is a new absence (the
+    the same source and was added with the same --from, --until and --kind, AS
+    TYPED, whether that entry is live, ended or removed. The typed strings are
+    kept on the entry (`from_as_typed`, `until_as_typed`; `kind` is never
+    changed): the stored instants are not the key, because `end` changes
+    `until`, and a date re-resolved in the person's CURRENT zone moves when their
+    row changes zone or a person with no row gains one, which made an identical
+    replay a new absence and revived an ended one. The person is in the key
+    because one post may announce several people; the arguments are, because a
+    post EDITED to new dates or kind keeps its address and is a new absence (the
     writer removes the old entry with the same source).
   - `end` from a source already in the entry's `ended_by` (every end's source,
     in order) is UNCHANGED, so a replayed stale end never undoes a later
@@ -176,10 +179,10 @@ HEADER = ("Person", "Chat ids", "Time zone", "Days", "Hours")
 ENTRY_KEYS = ("id", "person", "kind", "from", "until", "source", "note")
 # Written on every entry; read as absent = never ended, never removed.
 ENTRY_HISTORY = {"ended_by": [], "removed_at": None, "removed_by": None}
-# Written on every entry by `add`: its own --until, which `end` never changes (it
-# changes `until`). `from` and `kind` are never changed by any write, so they are
-# their own record. Read as absent = the entry's `until`.
-ADDED_UNTIL = "until_as_added"
+# Written on every entry by `add`: its --from and --until exactly as typed, the
+# replay key with the source, the person and the kind (see the header). Read as
+# absent = the stored `from`, and the stored `until` or `open`.
+TYPED = ("from_as_typed", "until_as_typed")
 MARK_KEYS = ("person", "since", "set_by", "question", "ends")
 
 # The chat-transport address grammar (/chat-transport "Address grammar"), shape
@@ -698,11 +701,10 @@ class Absence:
     raw: dict
     ended_by: tuple = ()
     removed_at: Optional[datetime] = None
-    added_end: Optional[datetime] = None  # the add's own --until (None: open)
 
     def added_as(self):
-        """What the add that wrote it asked for, at the stored precision."""
-        return self.raw["source"], iso(self.start), iso(self.added_end), self.kind
+        """The add that wrote it: source, --from and --until as typed, --kind."""
+        return self.raw["source"], self.raw["from_as_typed"], self.raw["until_as_typed"], self.kind
 
 
 @dataclass(frozen=True)
@@ -749,7 +751,8 @@ def read_absences(path):
             findings.append(f"{where} is not an object")
             bad()
             continue
-        optional = {**ENTRY_HISTORY, ADDED_UNTIL: e.get("until")}
+        optional = {**ENTRY_HISTORY, TYPED[0]: e.get("from"),
+                    TYPED[1]: "open" if e.get("until") is None else e.get("until")}
         if not set(ENTRY_KEYS) <= set(e) <= set(ENTRY_KEYS) | set(optional):
             findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)} "
                             f"(and optionally {sorted(optional)})")
@@ -792,19 +795,16 @@ def read_absences(path):
             else:
                 if start is not None and end <= start:
                     findings.append(f"{where}: until is not after from")
-        added_end = None
-        if e[ADDED_UNTIL] is not None:
-            try:
-                added_end = parse_iso(e[ADDED_UNTIL])
-            except ValueError as x:
-                findings.append(f"{where}: {ADDED_UNTIL}: {x}")
+        for k in TYPED:
+            if not isinstance(e[k], str) or not e[k]:
+                findings.append(f"{where}: {k} {e[k]!r} is not the typed argument")
         if rid is not None:
             ids.add(rid)
         if findings:
             bad()
         else:
             out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, e,
-                               tuple(e["ended_by"]), removed_at, added_end))
+                               tuple(e["ended_by"]), removed_at))
     return out, []  # in file order: a write keeps every entry where it was
 
 
@@ -1204,7 +1204,7 @@ def mode_absence_add(args, now):
             blocking = [b for b in entries if isinstance(b, BadEntry) and (b.key is None or b.key in p.keys)]
             if blocking:
                 raise Fault(*[f for b in blocking for f in b.findings])
-            asked = (args.source, iso(start), iso(end), args.kind)
+            asked = (args.source, args.start, args.until, args.kind)
             for a in entries:
                 if isinstance(a, Absence) and a.key in p.keys and a.added_as() == asked:
                     return Result(0, [(f"UNCHANGED {a.id}", p)])
@@ -1214,7 +1214,8 @@ def mode_absence_add(args, now):
             while new_id in taken:
                 new_id, n = f"{base}-{n}", n + 1
             entry = {"id": new_id, "person": p.name, "kind": args.kind, "from": iso(start),
-                     "until": iso(end), "source": args.source, "note": args.note, ADDED_UNTIL: iso(end),
+                     "until": iso(end), "source": args.source, "note": args.note,
+                     TYPED[0]: args.start, TYPED[1]: args.until,
                      **ENTRY_HISTORY}
             write_absences(path, entries + [entry], now)
     return Result(0, [(f"ADDED {dumps(entry)}", p)])

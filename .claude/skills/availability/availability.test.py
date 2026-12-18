@@ -327,7 +327,8 @@ class Absences(Case):
         self.assertEqual(json.loads(lines[0][len("ADDED "):]), {
             "id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
             "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing",
-            "until_as_added": "2027-01-08T23:00Z", "ended_by": [], "removed_at": None, "removed_by": None})
+            "from_as_typed": "2027-01-04", "until_as_typed": "2027-01-08",
+            "ended_by": [], "removed_at": None, "removed_by": None})
         # Friday the 8th, 11:00 Berlin: the last day off is off.
         self.expect(w.run("check", "Ada Example", "--at", "2027-01-08T10:00Z"), 1,
                     "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
@@ -430,11 +431,9 @@ class Absences(Case):
         self.expect_start(w.run("absence", "add", "Ada Example", "--kind", "sick", "--source", SRC, "--from",
                                 "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0, "ADDED ")
         self.expect_start(w.run(*add, "--from", "2027-02-09", "--until", "2027-02-10", agent="scribe"), 0, "ADDED ")
-        # The same add again, the same instant written another way, and the first
-        # (removed) one replayed: all replays.
+        # The same add again and the first (removed) one replayed: replays. The key
+        # is the arguments as typed, so the same instant written another way is not.
         self.expect(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0,
-                    "UNCHANGED ada-example-2027-02-08")
-        self.expect(w.run(*add, "--from", "2027-02-08T00:00", "--until", "2027-02-10", agent="scribe"), 0,
                     "UNCHANGED ada-example-2027-02-08")
         self.expect(w.run(*add, "--from", "2027-02-01", "--until", "2027-02-03", agent="scribe"), 0,
                     "UNCHANGED ada-example-2027-02-01")
@@ -444,6 +443,36 @@ class Absences(Case):
         self.expect(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0,
                     "UNCHANGED ada-example-2027-02-08")
         self.assertEqual(len(w.entries()), 5)
+        self.expect_start(w.run(*add, "--from", "2027-02-08T00:00", "--until", "2027-02-10", agent="scribe"), 0,
+                          "ADDED ")
+
+    def test_a_replay_survives_a_change_of_time_zone(self):
+        """The replay key is the add's arguments as typed, not the instants they
+        resolve to in the person's current zone: a row that changes zone, or a
+        person with no row who gains one, must not turn an identical replay into
+        a new absence that revives an ended one."""
+        w = World(self)
+        add = ("absence", "add", "Ada Example", "--from", "2026-12-10", "--until", "open", "--kind", "sick",
+               "--source", SRC)
+        w.write_rows(dict(ROWS, **{"Ada Example": (ADA_ID, "America/Denver", "mon-fri", "09:00-17:30")}))
+        self.expect_start(w.run(*add, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "end", "ada-example-2026-12-10", "--at", "2026-12-14",
+                                "--source", Q, agent="scribe"), 0, "ENDED ")
+        w.write_rows(dict(ROWS, **{"Ada Example": (ADA_ID, "Europe/London", "mon-fri", "09:00-17:30")}))
+        self.expect(w.run(*add, agent="scribe"), 0, "UNCHANGED ada-example-2026-12-10")
+        self.expect(w.run("check", "Ada Example", "--at", "2026-12-15T10:00Z"), 0,
+                    "WORKING Ada Example until 2026-12-15T17:30Z")
+        # A person with no row (default hours) who then gains a row in another zone.
+        new = ("absence", "add", "slack:UEXAMPLENEW", "--from", "2026-12-10", "--until", "open",
+               "--kind", "sick", "--source", SRC)
+        lines = self.expect_start(w.run(*new, agent="scribe"), 0, "ADDED ")
+        new_id = json.loads(lines[0][len("ADDED "):-len(SUFFIX)])["id"]
+        self.expect_start(w.run("absence", "end", new_id, "--at", "2026-12-14", "--source", Q, agent="scribe"), 0,
+                          "ENDED ")
+        w.write_rows(dict(ROWS, **{"New Example": ("slack:UEXAMPLENEW", "Pacific/Auckland", "mon-sun",
+                                                   "00:00-24:00")}))
+        self.expect(w.run(*new, agent="scribe"), 0, f"UNCHANGED {new_id}")
+        self.assertEqual(len(w.entries()), 2)
 
     def test_replayed_writes_change_nothing(self):
         """Every absence write is keyed by its source. The writer's read-back replays

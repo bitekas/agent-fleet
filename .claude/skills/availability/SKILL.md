@@ -67,7 +67,8 @@ this file is the format. Each entry: `id` (the person's key, then the local
 start date, with `-2`, `-3` on a clash), `person`, `kind` (`vacation`, `sick`,
 `holiday`, `time-off`, `other`), `from`, `until` (exclusive; `null` is
 open-ended), `source` (the address of the message that reported it), `note`,
-`until_as_added` (the `until` the add wrote, which `end` leaves as it was),
+`from_as_typed` and `until_as_typed` (the add's `--from` and `--until` exactly
+as given, which no later write changes),
 `ended_by` (the address of every message that ended or corrected it, in order),
 and `removed_at` and `removed_by` (set when it was removed: a removed entry stays
 as a tombstone that `check` and `list` ignore). **Only `availability.py` writes
@@ -123,7 +124,7 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 |---|---|
 | `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
 | `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
-| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` with the same `from`, `until_as_added` and `kind` is in the file, live, ended or removed (a replay) |
+| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` with the same `--from`, `--until` and `--kind` as typed is in the file, live, ended or removed (a replay) |
 | `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
 | `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
 | `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
@@ -221,9 +222,9 @@ so no other agent wakes on its posts. For each post there:
 An absence another agent hears about elsewhere is sent to the writer as that
 message's address; the writer records it with that address as `--source`. **At
 session start the writer reads the channel back over its own downtime**: every
-add is keyed by its post, its person and its own `from`, `until` and `kind`, so
-an add recorded before answers `UNCHANGED`, whatever happened to the entry
-since, and the read-back is safe to repeat, in any order, for as long as the
+add is keyed by its post, its person and its own `--from`, `--until` and
+`--kind` exactly as typed, so an add recorded before answers `UNCHANGED`,
+whatever happened to the entry or the person's time zone since, and the read-back is safe to repeat, in any order, for as long as the
 entry is in the file: an open or future one always, an ended one until 30 days
 after its end, a removed one until 30 days after its removal. One post may
 announce several absences, of several people or of one. **A post edited to new
@@ -232,7 +233,10 @@ then `absence add` of the new dates with the same `--source`**: the edited add
 is a new absence, and the old one stays until it is removed. An edit back to
 values the post had before answers `UNCHANGED` against that removed entry,
 because it cannot be told from a replay; ask in the thread for the dates to be
-posted again as a new message, and record that one. Public
+posted again as a new message, and record that one. **Give a post's dates the
+same way every time**: `--from` and `--until` as the post states them, a date as
+`YYYY-MM-DD` and a time only when the post gives one, because `2027-02-08` and
+`2027-02-08T00:00` are two different adds. Public
 holidays count when they are announced there; there is no per-person holiday
 calendar.
 

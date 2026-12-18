@@ -8,7 +8,8 @@
       "until": "2027-01-08T23:00Z",
       "source": "slack:channel:C0EXAMPLE01:1767000000.000100",
       "note": "skiing",
-      "until_as_added": "2027-01-08T23:00Z",
+      "from_as_typed": "2027-01-04",
+      "until_as_typed": "2027-01-08",
       "ended_by": [],
       "removed_at": null,
       "removed_by": null
@@ -21,7 +22,8 @@
       "until": null,
       "source": "slack:channel:C0EXAMPLE01:1767100000.000200",
       "note": "",
-      "until_as_added": null,
+      "from_as_typed": "2026-12-21T05:30",
+      "until_as_typed": "open",
       "ended_by": [],
       "removed_at": null,
       "removed_by": null
