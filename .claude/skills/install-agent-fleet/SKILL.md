@@ -686,7 +686,7 @@ named; the questions are here.
    login `fleet upgrade <newest>` is the same command). An install outside
    the agents root (a person's own computer, `SETUP.md` section 1) is named
    to it: `FLEET_CONTEXT_ROOT=<the install> <fleet>/bin/fleet upgrade
-   <newest>`. A checkout at v4.4.0 or older takes this one upgrade the long
+   <newest>`. A checkout at v5.0.0 or older takes this one upgrade the long
    way instead, the commands in `SETUP.md` section 9 [admin], because the
    release it is on runs it. It refuses, changing
    nothing (exit 2), a dirty or
