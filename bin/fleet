@@ -234,6 +234,15 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     refs, so any of them can tag an origin/main commit locally, and without
     the check that tag drives an upgrade to a release nobody published.
 
+  * THE CHECKOUT IS READABLE BY EVERY USER, WHATEVER THE CALLER'S UMASK. The
+    agents user reads the administrator's checkout as `other`, and git (fetch,
+    checkout, the index, the config) and npm write with the caller's umask: an
+    upgrade run under umask 077 left the files it changed 0400/0500, and every
+    agent got "Permission denied" on bin/fleet until a chmod. So `upgrade`, and
+    `install` for the checkout's part, set the umask to 022 before writing
+    anything (READABLE_UMASK), and restoring the read-only mode also grants
+    go+r, and go+x where the owner has x, on every tracked path (set_mode).
+
   * CHMOD SKIPS SYMLINKS. os.chmod follows a link, so making a tracked
     symlink read-only would change its TARGET's mode, possibly outside the tree.
 
@@ -748,10 +757,16 @@ def writable(tree):
     return out
 
 
+# The umask `upgrade` and the checkout's part write under (THE CHECKOUT IS
+# READABLE BY EVERY USER): nothing they write is closed to the agents user.
+READABLE_UMASK = 0o022
+
+
 def set_mode(tree, write):
-    """Lift (`write`: u+w) or remove (a-w) the write bits of every tracked file
-    and directory; symlinks are skipped (chmod would follow them). Returns how
-    many paths changed."""
+    """Lift (`write`: u+w) the write bits of every tracked file and directory,
+    or make each read-only and readable by every user (a-w, go+r, and go+x
+    where the owner has x); symlinks are skipped (chmod would follow them).
+    Returns how many paths changed."""
     files, dirs = tracked(tree)
     n = 0
     for p in [*files, *dirs]:
@@ -759,7 +774,7 @@ def set_mode(tree, write):
         if stat.S_ISLNK(st.st_mode):
             continue
         mode = stat.S_IMODE(st.st_mode)
-        new = mode | 0o200 if write else mode & ~0o222
+        new = mode | 0o200 if write else (mode & ~0o222) | 0o444 | (0o111 if mode & 0o100 else 0)
         if new != mode:
             os.chmod(p, new)
             n += 1
@@ -1271,6 +1286,8 @@ def cmd_install(a):
                "links would name a tree that disappears with the worktree")
     owner, me = os.stat(tree).st_uid, os.geteuid()
     checkout_part, agents_part = a.part in ("all", "checkout"), a.part in ("all", "agents")
+    if checkout_part:
+        os.umask(READABLE_UMASK)
     # the checkout's part, as its owner runs it: absolute, since that user's
     # working directory and home are not this one's
     owners_part = (f"{shlex.quote(str(tree / 'bin' / 'fleet'))} install --agents-root "
@@ -1600,6 +1617,7 @@ def leak_findings(hc, rng, lists, none):
 
 
 def cmd_upgrade(a):
+    os.umask(READABLE_UMASK)
     h = host()
     hc, agents_root = Path(h["fleet_checkout"]), h["agents_root"]
     if not is_fleet_tree(hc):

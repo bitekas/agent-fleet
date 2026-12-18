@@ -133,6 +133,23 @@ def chmod_tracked(tree, write_bits):
             os.chmod(p, m | 0o200 if write_bits else m & ~0o222)
 
 
+def closed_to_others(tree):
+    """Every path under `tree`, .git and untracked files included, that a user
+    other than its owner cannot read (a file without o+r, a directory without
+    o+rx): the agents user reads the administrator's checkout as `other`."""
+    out = []
+    for d, dirs, files in os.walk(tree):
+        for name in [*dirs, *files]:
+            p = os.path.join(d, name)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            need = 0o005 if stat.S_ISDIR(st.st_mode) else 0o004
+            if st.st_mode & need != need:
+                out.append(f"{stat.S_IMODE(st.st_mode):04o} {os.path.relpath(p, tree)}")
+    return sorted(out)
+
+
 def writable_tracked(tree):
     return [p for p in tracked_paths(tree)
             if not stat.S_ISLNK(os.lstat(p).st_mode) and os.lstat(p).st_mode & 0o222]
@@ -711,10 +728,10 @@ class World:
                 e[k] = str(v)
         return e
 
-    def fleet_cmd(self, *args, tree=None, cwd=None, **extra):
+    def fleet_cmd(self, *args, tree=None, cwd=None, umask=None, **extra):
         return subprocess.run([PY, str((tree or self.fleet) / "bin" / "fleet"), *map(str, args)],
                               cwd=cwd or self.root, env=self.env(**extra), capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=300)
+                              stdin=subprocess.DEVNULL, timeout=300, umask=-1 if umask is None else umask)
 
     def calls(self, tool):
         if not self.log.exists():
@@ -1502,6 +1519,47 @@ def fleet_reads_the_service_manager_through_the_librarys_public_functions_only()
     assert private_services_names(src + "\nservices._print('x', 'user')\n") == \
         sorted(set(private_services_names(src)) | {"_print"}), "control: the walk finds a planted services._print"
     assert private_services_names(src) == [], f"{SUBJECT} calls private services names: {private_services_names(src)}"
+
+
+@case
+def upgrade_leaves_the_checkout_readable_by_others_whatever_the_umask():
+    # The agents user reads the administrator's checkout as `other`. git (fetch,
+    # checkout, the index) and npm write with the caller's umask, so an upgrade
+    # run under umask 077 left the files it changed 0400/0500, its index and the
+    # new node_modules closed, and every agent got "Permission denied" until a
+    # chmod. Whatever the umask, the upgrade leaves the whole checkout, .git and
+    # node_modules included, readable by others. Controls: the scan finds a
+    # planted 0600 file, so its silence means something; and the upgrade changed
+    # files and ran npm ci, so there was something to write.
+    for umask in (0o077, 0o027):
+        w = World()
+        ok(w.fleet_cmd("upgrade", "v1.1.0", umask=umask))
+        assert w.head() == ORIGIN.A and git(w.fleet, "diff", "--name-only", "v1.0.0", "v1.1.0"), \
+            "control: the upgrade checked out changed files"
+        assert [c["argv"][:1] for c in w.calls("npm")] == [["ci"], ["exec"]], "control: npm ci ran"
+        assert closed_to_others(w.fleet) == [], f"umask {umask:03o}: {closed_to_others(w.fleet)[:8]}"
+        assert writable_tracked(w.fleet) == [], "the read-only mode was restored"
+        planted = w.fleet / Path(LOCK).parent / "node_modules" / "planted"
+        planted.write_text("x")
+        planted.chmod(0o600)
+        assert closed_to_others(w.fleet) == [f"0600 {planted.relative_to(w.fleet)}"], \
+            "control: the scan finds a closed file"
+
+
+@case
+def install_part_checkout_leaves_the_checkout_readable_by_others_whatever_the_umask():
+    # The same for the checkout owner's install part, which runs npm ci and
+    # writes the checkout's git config: under umask 077 node_modules and
+    # .git/config came out closed to the agents user. A tracked file the clone
+    # left closed (a clone made under umask 077) is opened by the read-only
+    # mode it sets.
+    w = World(host=False, readonly=False)
+    sub = w.fleet / Path(LOCK).parent
+    (sub / "node_modules" / ".fleet-lock.sha256").unlink()
+    (w.fleet / "bin" / "fleet").chmod(0o700)
+    ok(w.fleet_cmd("install", "--agents-root", w.agents, "--part", "checkout", umask=0o077))
+    assert [c["argv"][:1] for c in w.calls("npm")][:1] == [["ci"]], "control: npm ci ran"
+    assert closed_to_others(w.fleet) == [], closed_to_others(w.fleet)[:8]
 
 
 @case

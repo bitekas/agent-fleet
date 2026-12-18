@@ -679,9 +679,13 @@ read, or an install that declares `upstream` without `deny_list` stops it with
 nothing changed.
 
 The upgrade runs the code of the release the checkout is on, so a checkout at
-v4.4.0 or older takes one upgrade the long way, as the checkout's owner: that
+v5.0.0 or older takes one upgrade the long way, as the checkout's owner: that
 release finds no deny list from a plain login, and its `--part checkout`
-installs neither `fleet` nor gitleaks for the administrator.
+installs neither `fleet` nor gitleaks for the administrator. Up to v5.0.2 the
+upgrade also writes the checkout with your shell's umask, so run it from a
+shell with the default umask 022: under 077 every file it changes is closed to
+the agents user until a `chmod -R go+rX`. Later releases set the umask
+themselves.
 
 ```bash
 mkdir -p ~/.local/bin && bash <fleet>/tools/leak-gate/install-gitleaks.sh ~/.local/bin
