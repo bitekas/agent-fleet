@@ -386,7 +386,9 @@ class Absences(Case):
         self.assertEqual(rc, 0, err)
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("ABSENCE ahead holiday Zed Example from "), lines)
-        self.assertTrue(lines[0].endswith(f"until open (America/Chicago) note: a day{SUFFIX}"), lines)
+        # The source is printed: it is how the writer finds an edited post's old entry.
+        self.assertTrue(lines[0].endswith(f"until open (America/Chicago) source: {SRC} note: a day{SUFFIX}"),
+                        lines)
         self.expect(w.run("absence", "list", "Ada Example"), 0, "NONE")
         lines = self.expect_start(w.run("absence", "end", "ahead", "--at", at(12), "--source", SRC,
                                         agent="scribe"), 0, "ENDED ")

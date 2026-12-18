@@ -127,7 +127,7 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 | `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` with the same `--from`, `--until` and `--kind` as typed is in the file, live, ended or removed (a replay) |
 | `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
 | `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
-| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
+| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>) source: <address>[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
 | `presence set <person> --question <address>` | `0 MARKED <mark json>`; `0 UNCHANGED <person>` when a live mark stands; `0 SKIPPED <person>: outside their hours`; `0 SKIPPED <person>: absence <id> <kind>` |
 | `presence clear <person> --source <address>` | `0 CLEARED <mark json>`; `0 UNCHANGED <person>` when there is no live mark |
 
@@ -229,7 +229,8 @@ entry is in the file: an open or future one always, an ended one until 30 days
 after its end, a removed one until 30 days after its removal. One post may
 announce several absences, of several people or of one. **A post edited to new
 dates or a new kind is recorded as `absence remove <old id> --source <post>`,
-then `absence add` of the new dates with the same `--source`**: the edited add
+then `absence add` of the new dates with the same `--source`**; the old id is
+the `absence list <person>` line whose `source:` is that post. The edited add
 is a new absence, and the old one stays until it is removed. An edit back to
 values the post had before answers `UNCHANGED` against that removed entry,
 because it cannot be told from a replay; ask in the thread for the dates to be

@@ -1279,7 +1279,7 @@ def absence_line(a, p):
         return t.astimezone(tz).isoformat(timespec="minutes")
     note = f" note: {a.raw['note']}" if a.raw["note"] else ""
     return (f"ABSENCE {a.id} {a.kind} {p.name} from {local(a.start)} until "
-            f"{local(a.end) if a.end else 'open'} ({p.hours.zone}){note}", p)
+            f"{local(a.end) if a.end else 'open'} ({p.hours.zone}) source: {a.raw['source']}{note}", p)
 
 
 def mode_absence_list(args, now):
