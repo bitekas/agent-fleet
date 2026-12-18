@@ -99,10 +99,23 @@ delegation reds ClaimsDir.test_resolves_the_directory_claim_py_resolves.
 
 THE ABSENCES FILE: written only by the agent named in `absences.writer`, under an
 exclusive flock of `<file>.lock` for the whole read-modify-write, through a temp
-file then os.replace(); each write drops entries that ended more than 30 days
-before. A replayed `absence add` (same person, span, kind and source) prints
-UNCHANGED and writes nothing, because the writer re-reads its channel after
-downtime and would otherwise record each absence twice.
+file then os.replace(). EVERY WRITE IS KEYED BY ITS SOURCE, the address of the
+post that asked for it, because the writer re-reads its channel after downtime
+and replays every post it finds, in any order, any number of times:
+  - `add` from a source that already added an absence for this person (by any
+    of their keys) is UNCHANGED, whether that entry is live, ended or removed. A
+    match on the span instead revived an absence that had been ended or removed
+    since (the replayed add found no equal entry and wrote a fresh one). One post
+    may announce several people, so the key is the source AND the person.
+  - `end` from a source already in the entry's `ended_by` (every end's source,
+    in order) is UNCHANGED, so a replayed stale end never undoes a later
+    correction; an end from a new source applies, and is appended.
+  - `remove` keeps the entry as a TOMBSTONE (`removed_at`, `removed_by`) that
+    check and list ignore and that a replayed add still matches; a second remove
+    is UNCHANGED.
+Each write drops entries 30 days after they stop mattering: a tombstone 30 days
+after its removal, any other entry 30 days after its `until`; an open one never.
+That is also how long a replay of their posts stays UNCHANGED.
 
 Stdlib only, plus the fleet's own lib/ (fleetlib) for the install context, the
 host settings and the caller's name. Run from any working directory.
@@ -147,6 +160,8 @@ KINDS = ("vacation", "sick", "holiday", "time-off", "other")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HEADER = ("Person", "Chat ids", "Time zone", "Days", "Hours")
 ENTRY_KEYS = ("id", "person", "kind", "from", "until", "source", "note")
+# Written on every entry; read as absent = never ended, never removed.
+ENTRY_HISTORY = {"ended_by": [], "removed_at": None, "removed_by": None}
 MARK_KEYS = ("person", "since", "set_by", "question", "ends")
 
 # The chat-transport address grammar (/chat-transport "Address grammar"), shape
@@ -642,6 +657,8 @@ class Absence:
     start: datetime
     end: Optional[datetime]
     raw: dict
+    ended_by: tuple = ()
+    removed_at: Optional[datetime] = None
 
 
 def read_absences(path):
@@ -662,9 +679,24 @@ def read_absences(path):
             findings.append(f"{where} is not an object")
             continue
         before = len(findings)
-        if set(e) != set(ENTRY_KEYS):
-            findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)}")
+        if not set(ENTRY_KEYS) <= set(e) <= set(ENTRY_KEYS) | set(ENTRY_HISTORY):
+            findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)} "
+                            f"(and optionally {sorted(ENTRY_HISTORY)})")
             continue
+        e = {**ENTRY_HISTORY, **e}
+        if not isinstance(e["ended_by"], list) or not all(isinstance(x, str) and ADDRESS.fullmatch(x)
+                                                          for x in e["ended_by"]):
+            findings.append(f"{where}: ended_by is not a list of addresses")
+        removed_at = None
+        if (e["removed_at"] is None) != (e["removed_by"] is None):
+            findings.append(f"{where}: removed_at and removed_by are not both set or both null")
+        elif e["removed_at"] is not None:
+            try:
+                removed_at = parse_iso(e["removed_at"])
+            except ValueError as x:
+                findings.append(f"{where}: removed_at: {x}")
+            if not isinstance(e["removed_by"], str) or not ADDRESS.fullmatch(e["removed_by"]):
+                findings.append(f"{where}: removed_by {e['removed_by']!r} is not an address")
         if not isinstance(e["id"], str) or not e["id"] or e["id"] in ids:
             findings.append(f"{where}: id {e['id']!r} is empty, not a string or not unique")
         if not isinstance(e["person"], str) or not key_of(e["person"]) or (
@@ -691,9 +723,9 @@ def read_absences(path):
                     findings.append(f"{where}: until is not after from")
         if len(findings) == before:
             ids.add(e["id"])
-            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, e))
-    out.sort(key=lambda a: (a.start, a.id))
-    return out, findings
+            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, data["absences"][n],
+                               tuple(e["ended_by"]), removed_at))
+    return out, findings  # in file order: a write keeps every entry where it was
 
 
 @dataclass(frozen=True)
@@ -823,7 +855,8 @@ class World:
             got, findings = read_absences(self.config.absences_file)
             if findings:
                 raise Fault(*findings)
-            self._absences = got
+            # Tombstones are for replays only; evaluation reads by start.
+            self._absences = sorted((a for a in got if a.removed_at is None), key=lambda a: (a.start, a.id))
         return self._absences
 
     def person(self, arg):
@@ -1032,8 +1065,17 @@ def moment(text, tz, flag, last_day=False):
         raise Refused(f"bad {flag} {text!r} ({e}): give YYYY-MM-DD, YYYY-MM-DDTHH:MM or ISO 8601 with a zone")
 
 
-def write_absences(path, entries, now):
-    keep = [e for e in entries if e["until"] is None or parse_iso(e["until"]) >= now - DROP_AFTER]
+def stale(a, now):
+    """Whether entry `a` stopped mattering more than DROP_AFTER ago (see the header)."""
+    if a.removed_at is not None:
+        return a.removed_at < now - DROP_AFTER
+    return a.end is not None and a.end < now - DROP_AFTER
+
+
+def write_absences(path, absences, now):
+    """The entries of `absences` (Absence, or a new entry's dict), in order, the
+    stale ones dropped."""
+    keep = [a if isinstance(a, dict) else a.raw for a in absences if isinstance(a, dict) or not stale(a, now)]
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
@@ -1061,8 +1103,7 @@ def mode_absence_add(args, now):
             if findings:
                 raise Fault(*findings)
             for a in absences:
-                if a.key in p.keys and (a.start, a.end, a.kind, a.raw["source"]) == (start, end, args.kind,
-                                                                                    args.source):
+                if a.key in p.keys and a.raw["source"] == args.source:
                     return Result(0, [(f"UNCHANGED {a.id}", p)])
             base = f"{p.key}-{start.astimezone(p.hours.tz).date().isoformat()}"
             taken = {a.id for a in absences}
@@ -1070,8 +1111,8 @@ def mode_absence_add(args, now):
             while new_id in taken:
                 new_id, n = f"{base}-{n}", n + 1
             entry = {"id": new_id, "person": p.name, "kind": args.kind, "from": iso(start),
-                     "until": iso(end), "source": args.source, "note": args.note}
-            write_absences(path, [a.raw for a in absences] + [entry], now)
+                     "until": iso(end), "source": args.source, "note": args.note, **ENTRY_HISTORY}
+            write_absences(path, absences + [entry], now)
     return Result(0, [(f"ADDED {dumps(entry)}", p)])
 
 
@@ -1091,16 +1132,24 @@ def mode_absence_change(args, now):
             raise Refused(f"no absence {args.id} in {path}")
         p = w.person(hit.raw["person"])
         with about(p):
-            rest = [a.raw for a in absences if a is not hit]
+            at = absences.index(hit)
             if args.change == "remove":
-                write_absences(path, rest, now)
-                return Result(0, [(f"REMOVED {dumps(hit.raw)}", p)])
+                if hit.removed_at is not None:
+                    return Result(0, [(f"UNCHANGED {hit.id}", p)])
+                entry = {**ENTRY_HISTORY, **hit.raw, "removed_at": iso(now), "removed_by": args.source}
+                write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
+                return Result(0, [(f"REMOVED {dumps(entry)}", p)])
+            if args.source in hit.ended_by:
+                return Result(0, [(f"UNCHANGED {hit.id}", p)])
+            if hit.removed_at is not None:
+                raise Refused(f"absence {hit.id} was removed (by {hit.raw['removed_by']}); there is "
+                              f"nothing to end")
             t = now if args.at == "now" else moment(args.at, p.hours.tz, "--at")
             if t <= hit.start:
                 raise Refused(f"--at {args.at} is not after the absence's start {iso(hit.start)}; "
                               f"`absence remove {hit.id}` deletes it")
-            entry = dict(hit.raw, until=iso(t))
-            write_absences(path, rest + [entry], now)
+            entry = {**ENTRY_HISTORY, **hit.raw, "until": iso(t), "ended_by": [*hit.ended_by, args.source]}
+            write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
             return Result(0, [(f"ENDED {dumps(entry)}", p)])
 
 

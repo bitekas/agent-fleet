@@ -326,7 +326,8 @@ class Absences(Case):
         self.assertEqual(rc, 0, (lines, err))
         self.assertEqual(json.loads(lines[0][len("ADDED "):]), {
             "id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
-            "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing"})
+            "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing",
+            "ended_by": [], "removed_at": None, "removed_by": None})
         # Friday the 8th, 11:00 Berlin: the last day off is off.
         self.expect(w.run("check", "Ada Example", "--at", "2027-01-08T10:00Z"), 1,
                     "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
@@ -391,10 +392,67 @@ class Absences(Case):
         self.assertTrue(lines[0].endswith(SUFFIX), lines)
         self.assertEqual(json.loads(lines[0][len("ENDED "):-len(SUFFIX)])["until"], at(12))
         self.assertEqual([e["id"] for e in w.entries()], ["recent", "ahead"])
-        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 0, "REMOVED ")
-        self.assertEqual([e["id"] for e in w.entries()], ["recent"])
-        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 2,
-                          "refusing: no absence ahead")
+        lines = self.expect_start(w.run("absence", "remove", "ahead", "--source", Q, agent="scribe"), 0,
+                                  "REMOVED ")
+        self.assertEqual(json.loads(lines[0][len("REMOVED "):-len(SUFFIX)])["removed_by"], Q)
+        # Kept as a tombstone, which list ignores; a second remove changes nothing.
+        self.assertEqual([e["id"] for e in w.entries()], ["recent", "ahead"])
+        self.expect(w.run("absence", "list"), 0, "NONE")
+        self.expect(w.run("absence", "remove", "ahead", "--source", Q, agent="scribe"), 0,
+                    f"UNCHANGED ahead{SUFFIX}")
+        self.expect_start(w.run("absence", "remove", "nothing-here", "--source", SRC, agent="scribe"), 2,
+                          "refusing: no absence nothing-here")
+        # A tombstone goes 30 days after its removal, not its until.
+        entries = w.entries()
+        entries[1]["removed_at"] = at(-31)
+        entries.append(dict(entries[1], id="removed-lately", removed_at=at(-29)))
+        _testkit.write_json(w.absences, {"absences": entries})
+        self.expect_start(w.run("absence", "add", "Ada Example", "--from", "2030-01-01", "--until", "2030-01-01",
+                                "--kind", "other", "--source", SRC + "9", agent="scribe"), 0, "ADDED ")
+        self.assertEqual([e["id"] for e in w.entries()], ["recent", "removed-lately", "ada-example-2030-01-01"])
+
+    def test_replayed_writes_change_nothing(self):
+        """Every absence write is keyed by its source. The writer's read-back replays
+        the posts it finds in any order: an add replayed after its absence was
+        ended or removed must not revive it, an end replayed after a correction
+        must not undo it, and a second remove is no error."""
+        w = World(self)
+        src = [f"slack:channel:CEXAMPLEOFF:17670000{n:02d}.000100" for n in range(10)]
+        add = ("absence", "add", "Dee Example", "--from", "2026-12-01", "--until", "open", "--kind", "sick",
+               "--source", src[0])
+        self.expect_start(w.run(*add, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-10",
+                                "--source", src[1], agent="scribe"), 0, "ENDED ")
+        self.expect(w.run(*add, agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.expect(w.run("absence", "end", "dee-example-2026-12-01", "--at", "now", "--source", src[1],
+                          agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.assertEqual([(e["until"], e["ended_by"]) for e in w.entries()], [("2026-12-10T00:00Z", [src[1]])])
+        # A correction from another post applies; the stale end replayed after it does not undo it.
+        self.expect_start(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-12",
+                                "--source", src[2], agent="scribe"), 0, "ENDED ")
+        self.expect(w.run("absence", "end", "dee-example-2026-12-01", "--at", "2026-12-10", "--source", src[1],
+                          agent="scribe"), 0, "UNCHANGED dee-example-2026-12-01")
+        self.assertEqual(w.entries()[0]["until"], "2026-12-12T00:00Z")
+        self.expect(w.run("check", "Dee Example", "--at", "2026-12-15T00:00Z"), 0, "WORKING Dee Example until open")
+        # Removed, then the add, the remove and an end replayed.
+        later = ("absence", "add", "Dee Example", "--from", "2027-03-01", "--until", "2027-03-05",
+                 "--kind", "vacation", "--source", src[3])
+        self.expect_start(w.run(*later, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "remove", "dee-example-2027-03-01", "--source", src[4],
+                                agent="scribe"), 0, "REMOVED ")
+        self.expect(w.run(*later, agent="scribe"), 0, "UNCHANGED dee-example-2027-03-01")
+        self.expect(w.run("absence", "remove", "dee-example-2027-03-01", "--source", src[4], agent="scribe"), 0,
+                    "UNCHANGED dee-example-2027-03-01")
+        self.expect_start(w.run("absence", "end", "dee-example-2027-03-01", "--at", "2027-03-03",
+                                "--source", src[5], agent="scribe"), 2,
+                          "refusing: absence dee-example-2027-03-01 was removed")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-03-02T12:00Z"), 0, "WORKING Dee Example until open")
+        self.assertEqual(len(w.entries()), 2)
+        # One post may announce two people: each is recorded.
+        for who in ("Ada Example", "Ben Example"):
+            self.expect_start(w.run("absence", "add", who, "--from", "2027-04-02", "--until", "2027-04-02",
+                                    "--kind", "holiday", "--source", src[6], agent="scribe"), 0, "ADDED ")
+        self.assertEqual(len(w.entries()), 4)
 
 
 class Faults(Case):

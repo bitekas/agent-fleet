@@ -66,9 +66,12 @@ JSON, machine-facing, every time ISO 8601 UTC. `absences.example.json` beside
 this file is the format. Each entry: `id` (the person's key, then the local
 start date, with `-2`, `-3` on a clash), `person`, `kind` (`vacation`, `sick`,
 `holiday`, `time-off`, `other`), `from`, `until` (exclusive; `null` is
-open-ended), `source` (the address of the message that reported it) and
-`note`. **Only `availability.py` writes it, and only when the caller is the
-agent named in `absences.writer`**; every other agent reads it.
+open-ended), `source` (the address of the message that reported it), `note`,
+`ended_by` (the address of every message that ended or corrected it, in order),
+and `removed_at` and `removed_by` (set when it was removed: a removed entry stays
+as a tombstone that `check` and `list` ignore). **Only `availability.py` writes
+it, and only when the caller is the agent named in `absences.writer`**; every
+other agent reads it.
 
 ### Offline marks (`<claims_dir>/presence/<key>.json`)
 
@@ -119,9 +122,9 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 |---|---|
 | `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
 | `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
-| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when the same person, span, kind and source are already there (a replay) |
-| `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`) |
-| `absence remove <id> --source <address>` | `0 REMOVED <entry json>` |
+| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` is in the file, live, ended or removed (a replay) |
+| `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
+| `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
 | `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none |
 | `presence set <person> --question <address>` | `0 MARKED <mark json>`; `0 UNCHANGED <person>` when a live mark stands; `0 SKIPPED <person>: outside their hours`; `0 SKIPPED <person>: absence <id> <kind>` |
 | `presence clear <person> --source <address>` | `0 CLEARED <mark json>`; `0 UNCHANGED <person>` when there is no live mark |
@@ -142,9 +145,11 @@ Every line about a person on the default hours ends ` [default hours]`.
   `--at` its start, on `--until` the LAST day off, inclusive), `YYYY-MM-DDTHH:MM`
   (a time on the person's own clock), or ISO 8601 with a zone.
 - **`<address>`** is an address in the chat-transport grammar (`/chat-transport`,
-  "Address grammar"), checked for its shape. `--source` on `end`, `remove` and
-  `clear` is checked and not stored: the entry or the mark it would go with is
-  changed or gone.
+  "Address grammar"), checked for its shape. **Every absence write is keyed by
+  its `--source`**, the post that asked for it: `add` stores it as `source`,
+  `end` in `ended_by`, `remove` as `removed_by`, and the same write from the
+  same source again changes nothing. `--source` on `presence clear` is checked
+  and not stored.
 - **`--at`** judges another instant, for `check` only. A write is always judged
   at the real clock.
 - **The caller's name** (the writer check, `set_by`) is its home directory's
@@ -203,8 +208,16 @@ so no other agent wakes on its posts. For each post there:
 
 An absence another agent hears about elsewhere is sent to the writer as that
 message's address; the writer records it with that address as `--source`. **At
-session start the writer reads the channel back over its own downtime**: a post
-recorded before answers `UNCHANGED`, so the read-back is safe to repeat. Public
+session start the writer reads the channel back over its own downtime**: every
+write is keyed by its post, so a post recorded before answers `UNCHANGED`,
+whatever happened to the entry since, and the read-back is safe to repeat, in any
+order, for as long as the entry is in the file: an open or future one always, an
+ended one until 30 days after its end, a removed one until 30 days after its
+removal. **One post records at most one absence per person**: a second `add` for
+the same person from the same post is that post replayed and answers `UNCHANGED`
+with the first one's id. When one post announces two separate absences of one
+person, record the first and ask in its thread for the second to be posted on
+its own. Public
 holidays count when they are announced there; there is no per-person holiday
 calendar.
 
