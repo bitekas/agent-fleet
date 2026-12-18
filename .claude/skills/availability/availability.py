@@ -647,9 +647,9 @@ def read_table(path):
         chat = ()
         if ids and ids != "-":
             chat = tuple(dict.fromkeys(x.strip() for x in ids.split(",")))
-            bad = [x for x in chat if not CHAT_ID.fullmatch(x)]
-            if bad:
-                findings.append(f"{where}: Chat ids {bad!r} are not <transport>:<user id>")
+            bad_ids = [x for x in chat if not CHAT_ID.fullmatch(x)]
+            if bad_ids:
+                findings.append(f"{where}: Chat ids {bad_ids!r} are not <transport>:<user id>")
         h = parse_hours(zone, days, hours, where, findings)
         if findings:
             bad.append(BadRow(slug(person) or None, ids, tuple(findings)))

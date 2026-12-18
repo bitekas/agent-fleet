@@ -500,6 +500,31 @@ class Faults(Case):
         w.write_rows(dict(ROWS, **{"": ("slack:UEXAMPLENOBODY", "UTC", "mon-fri", "09:00-17:00")}))
         self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
 
+    def test_a_bad_row_before_a_row_with_chat_ids_still_blocks(self):
+        """The bad rows are collected in one list while each row is read; a later
+        good row with Chat ids must not lose it (a wrong answer that validate
+        then reports as VALID)."""
+        w = World(self)
+        w.write_rows({"Eve Example": ("", "Gotham", "mon-fri", "09:00-17:00"), **ROWS})
+        for case in (("check", "Eve Example", "--at", "2027-01-04T10:00Z"), ("validate",)):
+            rc, lines, err = w.run(*case)
+            self.assertEqual(rc, 3, (case, lines, err))
+            self.assertIn("time zone 'Gotham'", lines[0])
+
+    def test_a_malformed_chat_ids_cell_is_a_finding_not_a_crash(self):
+        w = World(self)
+        w.write_rows(dict(ROWS, **{"Fay Example": ("slackUEXAMPLEFAY", "UTC", "mon-fri", "09:00-17:00"),
+                                   "Gus Example": ("", "Gotham", "mon-fri", "09:00-17:00")}))
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-04T10:00Z"), 0, "WORKING Dee Example until open")
+        rc, lines, err = w.run("check", "Fay Example", "--at", "2027-01-04T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("Chat ids ['slackUEXAMPLEFAY']", lines[0])
+        self.expect_start(w.run("check", "Gus Example"), 3, "NO VERDICT: ")
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertEqual(len(lines), 2, lines)
+        self.assertNotIn("crashed", " ".join(lines))
+
     def test_a_bad_absence_blocks_only_its_person(self):
         """A malformed entry is a 3 for the person it names, and for everyone when it
         names nobody readable. The writer's add, end and remove succeed beside it
