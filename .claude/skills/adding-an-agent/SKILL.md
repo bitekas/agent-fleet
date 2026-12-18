@@ -1196,10 +1196,12 @@ too, and only the watchdog needs root.
    session on the target, with `STALL_WATCHDOG_CONFIG=<the staged config>`: the
    offline test, `doctor` (tmux reachable) and `--probe`, whose `prompt match
    False` and `exclusion ARMED` are both required. For D, `doctor` and `--probe`
-   read the agent's opencode server and print its pending asks instead of a
-   pane, so the pane's two readings do not apply: what is required is that the
-   server answers, which step 6's `opencode-facts` already showed, and that no
-   ask is pending on an idle agent. Then run the printed command
+   read the agent's opencode server instead of a pane: on an idle agent
+   `doctor` must print `reachable, session <session id> at <directory>, 0
+   ask(s) pending` (it prints `UNREACHABLE` and exits 1 when the server does
+   not answer), and `--probe` must print `prompt match  False`, which there
+   means that no ask is pending. There is no idle-exclusion reading to take.
+   Then run the printed command
    on the target by *Root on the target* above - or, when the person prefers to
    run it themselves, send them the paths of the rendered unit and the staged
    config, to read first, and the printed line, to run on the target. Once it

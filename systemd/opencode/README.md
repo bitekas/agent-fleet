@@ -62,7 +62,8 @@ is the fleet checkout.
 
 A start refused for a configuration fault exits 2 and stays stopped, with one
 journal line naming the cause: `OPENCODE-CONFIG` (the unit's values, the
-charter, the credential file, the spend limits, an unreadable `bridge.json`) or
+charter, the credential file, the spend limits, an unreadable `bridge.json`, a
+`session-id` that names no session of this agent) or
 `OPENCODE-MODEL refused` (the model did not resolve to the pin). A fault of the
 host exits 3 with `OPENCODE-ENVIRONMENT` and the unit tries again every 5 s.
 
@@ -74,7 +75,7 @@ names; nothing builds an opencode path itself.
 | field | path |
 |---|---|
 | `credential_file` | `<home>/secrets/personal/claude-auth.env` |
-| `password_file` | `<home>/secrets/personal/opencode-password` (mode 600, made by the supervisor at its first start) |
+| `password_file` | `<home>/secrets/personal/opencode-password` (mode 600, made by the supervisor at any start that finds it absent) |
 | `root` | `<home>/state/opencode` |
 | `session_file` | `<root>/session-id` (one line: the session id) |
 | `bridge_state` | `<root>/bridge.json` (the bridge's state and the spend ledger) |
@@ -119,8 +120,9 @@ for as long as it runs, so no second follower reads that log.
   next model step, and lines posted together to an idle session start one turn.
 - BOOT goes first, and nothing else is posted until it is done.
 - A post the server does not take (unreachable, or a 5xx) is posted again with
-  the same id, after a backoff from 1 s doubling to 30 s; the follower's cursor
-  moves only once the line is taken. A post answered with a 4xx is logged as
+  the same id: BOOT and a follower's line after a backoff from 1 s doubling to
+  30 s, and every other post at the next pass. The follower's cursor moves only
+  once the line is taken. A post answered with a 4xx is logged as
   `OPENCODE-BRIDGE dropped <id>: <status> <body>` and counts as done, because a
   retry would not change the answer and would stop every later line of its job.
 - A line posted again after a crash keeps its id: there is no duplicate, only
@@ -232,8 +234,8 @@ Environment=FLEET_OPENCODE_SPEND_LIMITS=total=2300
 the current calendar month; `total` everything since the ledger began.
 
 **When it is checked.** Every 5 s, after each batch of lines, and once at every
-start, between model turns. A window is reached when its spend is at or above
-its limit.
+start, whatever the session is doing. A window is reached when its spend is at
+or above its limit.
 
 **What a hold does.**
 

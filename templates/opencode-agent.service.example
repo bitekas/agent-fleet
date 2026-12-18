@@ -80,7 +80,8 @@ Wants=network-online.target
 
 [Service]
 # The supervisor is the main process and stays in the foreground for the whole
-# life of the agent's server, which it starts in its own process group.
+# life of the agent's server, which it starts in the supervisor's own process
+# group.
 Type=simple
 # Who runs the agent in the system form. A user unit runs as the user whose
 # manager runs it, so the user form has no such line.
