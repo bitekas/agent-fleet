@@ -1202,6 +1202,7 @@ for _d in (os.path.dirname(_OC_PWFILE), os.path.dirname(_OC_SESSFILE)):
 # server only through fleetlib.opencode.read_password's strip (the auth CONTROL below).
 with open(_OC_PWFILE, "w") as _fh:
     _fh.write(_OC_PW + "\n")
+os.chmod(_OC_PWFILE, 0o600)    # as the supervisor makes it: read_password refuses a mode the group or others share
 with open(_OC_SESSFILE, "w") as _fh:
     _fh.write(_OC_SID + "\n")
 
