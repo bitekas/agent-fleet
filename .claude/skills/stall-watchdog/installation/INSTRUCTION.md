@@ -26,3 +26,9 @@ What lives in this directory rather than in `SKILL.md`:
 `check` is per SESSION, not per machine: it takes the config path as an argument or
 reads `STALL_WATCHDOG_CONFIG`, and one agent's watchdog being healthy says nothing
 about another's.
+
+An agent on the opencode harness is installed by the same steps with an opencode
+config: `capture.kind` is `opencode`, the `opencode` object names the agent's own
+server (`url`, `password_file`, `session_file`), there is no `tmux` key, and its unit
+carries no tmux lines. `SKILL.md`, section "On an opencode agent", is the whole of what
+differs; `config.example.json` carries both keys with their explanation.

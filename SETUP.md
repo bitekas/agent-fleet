@@ -828,7 +828,10 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `stall.known_prompts[].keys`, `stall.known_prompts[].notice`,
       `state.dir`, `state.prefix`, `owner.claude_config_dir`; keep the
       example's value unless the terminal UI changed: `stall.prompt_patterns`,
-      `stall.idle_patterns`, `action.deny_key`, `action.notice`
+      `stall.idle_patterns`, `action.deny_key`, `action.notice`; for an agent
+      on the opencode harness, `capture.kind` set to opencode, `opencode.url`,
+      `opencode.password_file` and `opencode.session_file`, with the tmux keys
+      left out (the stall-watchdog skill, "On an opencode agent")
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `web-hierarchy-server` - `server.host`, `server.cap_kb`,
