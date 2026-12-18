@@ -12,7 +12,8 @@ Run: python3 <skill dir>/watchdog.test.py   (nonzero on failure)
 
 Hermetic: it forces the example config before importing watchdog.py, so it needs no
 install, no config of its own and no tmux server, and gives the same verdict on
-every machine.
+every machine. Section 7, the opencode backend, serves a stub of the opencode API on
+a loopback port it binds itself; it never starts or reaches a real opencode.
 """
 import importlib.util
 import json as _json
@@ -1161,6 +1162,417 @@ finally:
     _proc.kill()
     _proc.wait()
     _shutil.rmtree(_rx_tmp, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
+# 7. The opencode capture backend (capture.kind: opencode)
+# ---------------------------------------------------------------------------
+# ⚠️ AGAINST A STUB OF THE API, NEVER A REAL opencode, AND THROUGH THE REAL HTTP PATH.
+# The stub is lib/fleetlib/opencode.test.py's Stub, a loopback server on a bind(0)
+# port: one stub for both files, so it cannot drift from the one the client's own
+# tests answer through. In watchdog.py only emit and log are replaced: the capture,
+# the clock, decide() and every reject run as the daemon runs them, so no check here
+# can pass on a composition the daemon does not run (section 3b's argument). And
+# `subprocess` is replaced by a tripwire for the whole section: the backend starts
+# no program, which is what lets verify-privileges keep WATCHDOG_COMMANDS ("tmux",).
+#
+# The stub answers as the pinned server does where it matters: only
+# location[directory] selects a location (anything else is answered for the server's
+# own directory, where nothing is pending), Basic auth must carry the exact password,
+# and a second reject is 404 for a permission and 409 FormAlreadySettledError for a
+# form. Each CONTROL below is what stops the check beside it passing on a stub or a
+# config that could not have failed it.
+import base64 as _base64
+import contextlib as _contextlib
+import hashlib as _hashlib
+import io as _io
+
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(_SCRIPT)))))
+_oc_tmp = os.path.realpath(_tempfile.mkdtemp(prefix="wdo.", dir="/tmp"))
+_OC_PW = "pw-FAKE-watchdog-" + os.urandom(6).hex()
+_OC_AUTH = "Basic " + _base64.b64encode(f"opencode:{_OC_PW}".encode()).decode()
+_OC_HOME = os.path.join(_oc_tmp, "home")
+_OC_SID = "ses_fleet_ada_20261217T120000"
+_OC_SUB = "ses_fleet_ada_sub_20261217T120001"       # a subagent's session, same location
+_OC_PERM, _OC_FORM = ("permission", _OC_SID, "per_0001"), ("form", _OC_SUB, "frm_0001")
+_OC_PWFILE = os.path.join(_OC_HOME, "secrets", "personal", "opencode-password")
+_OC_SESSFILE = os.path.join(_OC_HOME, "state", "opencode", "session-id")
+for _d in (os.path.dirname(_OC_PWFILE), os.path.dirname(_OC_SESSFILE)):
+    os.makedirs(_d)
+# Both as a supervisor may leave them, a newline at the end: the password reaches the
+# server only through fleetlib.opencode.read_password's strip (the auth CONTROL below).
+with open(_OC_PWFILE, "w") as _fh:
+    _fh.write(_OC_PW + "\n")
+with open(_OC_SESSFILE, "w") as _fh:
+    _fh.write(_OC_SID + "\n")
+
+
+def _oc_kit():
+    """(Stub, free_port) from lib/fleetlib/opencode.test.py, or (None, None) with the
+    failure recorded: a stub that cannot load must read as NO VERDICT, not a traceback."""
+    try:
+        _spec_k = importlib.util.spec_from_file_location(
+            "fleetlib_opencode_test", os.path.join(_REPO, "lib", "fleetlib", "opencode.test.py"))
+        _kit = importlib.util.module_from_spec(_spec_k)
+        _spec_k.loader.exec_module(_kit)
+        return _kit.Stub, _kit.free_port
+    except Exception as _e:  # noqa: BLE001 - any failure here is the instrument's
+        check("the opencode stub loads from lib/fleetlib/opencode.test.py", False,
+              f"{type(_e).__name__}: {_e} - every check in section 7 is NO VERDICT")
+        return None, None
+
+
+class _OcApi:
+    """The agent's opencode server, for this section: one session at `directory`, the
+    asks pending there, and every reject it was sent as (kind, session, id, message)."""
+
+    def __init__(self, stub_cls):
+        self.directory = os.path.join(_oc_tmp, "checkout")
+        self.pending = []          # [(kind, session id, ask id)], in the order listed
+        self.rejects = []
+        self.settled = set()       # ask ids a reject took
+        self.status = {}           # ask id -> (status, body): its reject's answer instead
+        self.sticky = False        # a reject that does not take: the ask stays listed
+        self.stub = stub_cls(self.answer)
+        self.url = self.stub.url
+
+    def answer(self, method, path, query):
+        req = self.stub.requests[-1]
+        if req["headers"].get("Authorization") != _OC_AUTH:
+            return 401, {"_tag": "Unauthorized"}, {}
+        parts = path.strip("/").split("/")
+        if method == "GET" and parts == ["api", "session", _OC_SID]:
+            return 200, {"data": {"id": _OC_SID, "location": {"directory": self.directory}}}, {}
+        if method == "GET" and path in ("/api/permission/request", "/api/form"):
+            where = query.get("location[directory]", [_oc_tmp])[0]
+            kind = "form" if path == "/api/form" else "permission"
+            data = ([{"id": i, "sessionID": s} for k, s, i in self.pending if k == kind]
+                    if where == self.directory else [])
+            return 200, {"location": {"directory": where}, "data": data}, {}
+        if len(parts) >= 5 and parts[:2] == ["api", "session"] and (method, parts[3]) in (
+                ("POST", "permission"), ("DELETE", "form")):
+            kind, sid, aid = parts[3], parts[2], parts[4]
+            message = ((req["body"] or {}).get("message") if kind == "permission"
+                       else query.get("message", [None])[0])
+            self.rejects.append((kind, sid, aid, message))
+            if aid in self.status:
+                return self.status[aid] + ({},)
+            if (kind, sid, aid) not in self.pending:
+                return ((404, {"_tag": "PermissionNotFoundError"}, {}) if kind == "permission"
+                        else (409, {"_tag": "FormAlreadySettledError"}, {}))
+            if not self.sticky:
+                self.settled.add(aid)
+            return 204, None, {}
+        return 404, {"_tag": "NotFound"}, {}
+
+
+def _oc_config(name, url, edit=None):
+    """The example config as an opencode agent's: no tmux key and no terminal patterns
+    (the keys design 3.7 says are not required), the three opencode keys, its own state
+    directory. `edit` changes it further. Returns the path written."""
+    c = _json.loads(_json.dumps(_CFG_RAW))
+    c.pop("tmux")
+    for _k in ("prompt_patterns", "idle_patterns", "known_prompts"):
+        c["stall"].pop(_k)
+    c["capture"] = {"kind": "opencode"}
+    c["opencode"] = {"url": url, "password_file": _OC_PWFILE, "session_file": _OC_SESSFILE}
+    c["state"]["dir"] = os.path.join(_oc_tmp, "state-" + name)
+    c["owner"]["claude_config_dir"] = None
+    if edit:
+        edit(c)
+    path = os.path.join(_oc_tmp, name + ".json")
+    with open(path, "w", encoding="utf-8") as _fh:
+        _json.dump(c, _fh)
+    return path
+
+
+def _oc_load(path, name):
+    """watchdog.py imported afresh against `path` -> (module, None) or (None, its exit text)."""
+    _prev = os.environ["STALL_WATCHDOG_CONFIG"]
+    os.environ["STALL_WATCHDOG_CONFIG"] = path
+    try:
+        _sp = importlib.util.spec_from_file_location(f"stall_watchdog_{name}", _SCRIPT)
+        _m = importlib.util.module_from_spec(_sp)
+        _sp.loader.exec_module(_m)
+        return _m, None
+    except SystemExit as _e:
+        return None, str(_e.code)
+    finally:
+        os.environ["STALL_WATCHDOG_CONFIG"] = _prev
+
+
+class _NoSubprocess:
+    """Stands in for `subprocess` in the opencode module: any use of it is recorded."""
+    used = []
+
+    def __getattr__(self, name):
+        _NoSubprocess.used.append(name)
+        raise AssertionError(f"the opencode backend used subprocess.{name}")
+
+
+def _oc_walk(m, api, plan, n=_N, poll=_POLL, move=None):
+    """(the polls at which the real evaluate_once() of `m` sent rejects, the cursor
+    after the last poll, the exception a poll raised or None).
+
+    `plan` is [(ask, raised at poll, settled by a PERSON at poll or None)]: at poll i
+    the server lists every ask raised by then that neither a person nor a reject that
+    took has settled. `move`, a poll index, moves the session and its asks to another
+    directory from that poll on."""
+    real = {k: getattr(m, k) for k in ("emit", "log")}
+    answered, state, err = [], {}, None
+    api.rejects, api.settled = [], set()
+    try:
+        m.emit = m.log = lambda *a: None
+        for i in range(n):
+            if move is not None and i == move:
+                api.directory = os.path.join(_oc_tmp, "moved")
+            api.pending = [a for a, at, person in plan
+                           if at <= i and (person is None or i < person) and a[2] not in api.settled]
+            before = len(api.rejects)
+            try:
+                state = m.evaluate_once(state, i * poll)
+            except Exception as e:  # noqa: BLE001 - reported by the check that reads it
+                err = e
+                break
+            state = _json.loads(_json.dumps(state))
+            if len(api.rejects) > before:
+                answered.append(i)
+    finally:
+        for k, f in real.items():
+            setattr(m, k, f)
+        api.directory = os.path.join(_oc_tmp, "checkout")
+    return answered, state, err
+
+
+_Stub, _free_port = _oc_kit()
+_api = _OcApi(_Stub) if _Stub else None
+try:
+    # --- config loading: which keys are required follows capture.kind --------------
+    _url = _api.url if _api else "http://127.0.0.1:1"
+    wo, _why = _oc_load(_oc_config("oc", _url), "oc")
+    check("an opencode config with no tmux.* and no terminal patterns loads",
+          wo is not None, f"it exited: {_why}")
+    check("under opencode TMUX_TMPDIR and TMUX_TARGET are None, not undefined, and no pattern is armed",
+          wo is not None and wo.OPENCODE and wo.TMUX_TMPDIR is None and wo.TMUX_TARGET is None
+          and wo.PROMPT_PATTERNS == [] and wo.IDLE_PATTERNS == [] and wo.KNOWN_PROMPTS == [],
+          str(wo and (wo.OPENCODE, wo.TMUX_TMPDIR, wo.TMUX_TARGET)))
+    # CONTROL: the keys that config lacks ARE required under tmux, or the check above
+    # would pass on a loader that requires nothing.
+    _m, _why = _oc_load(_oc_config("oc-as-tmux", _url, lambda c: c["capture"].update(kind="tmux")), "t1")
+    check("CONTROL: the same config with capture.kind tmux exits on the missing tmux key",
+          _m is None and "missing required key 'tmux.tmpdir'" in (_why or ""), f"it said: {_why}")
+
+    def _no_target(c):
+        c["tmux"].pop("target")
+    _tc = _json.loads(_json.dumps(_CFG_RAW))
+    _no_target(_tc)
+    with open(os.path.join(_oc_tmp, "tmux-no-target.json"), "w", encoding="utf-8") as _fh:
+        _json.dump(_tc, _fh)
+    _m, _why = _oc_load(os.path.join(_oc_tmp, "tmux-no-target.json"), "t2")
+    check("capture.kind tmux without tmux.target still exits WATCHDOG-CONFIG ... missing required key",
+          _m is None and (_why or "").startswith("WATCHDOG-CONFIG")
+          and "missing required key 'tmux.target'" in _why, f"it said: {_why}")
+    _tc = _json.loads(_json.dumps(_CFG_RAW))
+    _tc.pop("capture", None)
+    with open(os.path.join(_oc_tmp, "tmux-no-capture.json"), "w", encoding="utf-8") as _fh:
+        _json.dump(_tc, _fh)
+    _m, _why = _oc_load(os.path.join(_oc_tmp, "tmux-no-capture.json"), "t3")
+    check("a config with no capture key at all is a tmux config, as every config before it was",
+          _m is not None and not _m.OPENCODE and _m.TMUX_TARGET == _CFG_RAW["tmux"]["target"], f"{_why}")
+    _m, _why = _oc_load(_oc_config("oc-kind", _url, lambda c: c["capture"].update(kind="screen")), "t4")
+    check("an unknown capture.kind exits naming it", _m is None and "capture.kind is 'screen'" in (_why or ""),
+          f"it said: {_why}")
+    _m, _why = _oc_load(_oc_config("oc-nosess", _url, lambda c: c["opencode"].pop("session_file")), "t5")
+    check("capture.kind opencode without opencode.session_file exits on the missing key",
+          _m is None and "missing required key 'opencode.session_file'" in (_why or ""), f"it said: {_why}")
+    _m, _why = _oc_load(_oc_config("oc-pw", _url, lambda c: c["opencode"].update(
+        password_file=os.path.join(_OC_HOME, "elsewhere"))), "t6")
+    check("a password_file that read_password(home) would not read is refused at start, never read past",
+          _m is None and "opencode.password_file" in (_why or "") and "read_password" in _why, f"it said: {_why}")
+    # A RELATIVE path is the one shape the check above cannot see: its home is '', so
+    # it names the very file read_password('') reads - relative to the cwd, which is /
+    # under the service manager and anything at all in a shell.
+    _m, _why = _oc_load(_oc_config("oc-rel", _url, lambda c: c["opencode"].update(
+        password_file="secrets/personal/opencode-password")), "t7")
+    check("a relative opencode file path is refused at start: the unit's cwd is not the shell's",
+          _m is None and "opencode.password_file" in (_why or "") and "absolute" in _why, f"it said: {_why}")
+
+    if wo is None or _api is None:
+        check("section 7 has an opencode module and a stub to drive", False,
+              "NO VERDICT: every check below needs both")
+    else:
+        wo.subprocess = _NoSubprocess()
+        _plan2 = [(_OC_PERM, 0, None), (_OC_FORM, 0, None)]
+
+        def _oc_try(fn, *args):
+            """(fn's result, None) or (None, what it raised - SystemExit included). ⚠️ Every
+            call into the opencode module outside _oc_walk goes through this: one that
+            raised would end the suite on a traceback with no summary, the "never ran"
+            state wearing a failure's clothes (measured: a 401 did exactly that)."""
+            try:
+                return fn(*args), None
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - reported by the caller's check
+                return None, e
+
+        def _poll(pending, state, now):
+            _api.pending = pending
+            st, e = _oc_try(wo.evaluate_once, _json.loads(_json.dumps(state)), now)
+            return st or {}, e
+
+        # --- the digest: the sorted ids, so the server's order is not a change -------
+        # ⚠️ TWO ASKS OF ONE KIND, REORDERED. pending_asks() lists every permission
+        # before every form, so swapping a permission and a form changes nothing the
+        # watchdog sees, and a digest that dropped sort() stayed green - measured.
+        _P2 = ("permission", _OC_SUB, "per_0002")
+        wo.emit = wo.log = lambda *a: None
+        _s1, _e1 = _poll([_OC_PERM, _P2], {}, 0.0)
+        _s2, _e2 = _poll([_P2, _OC_PERM], _s1, _POLL)
+        _s3, _e3 = _poll([_OC_PERM, ("permission", _OC_SUB, "per_0003")], _s2, 2 * _POLL)
+        _s4, _e4 = _poll([], {}, 0.0)
+        _errs = [e for e in (_e1, _e2, _e3, _e4) if e is not None]
+        check("two polls with the same asks, listed in another order, give the same digest and keep the clock",
+              not _errs and _s1.get("digest") == _s2.get("digest") and _s2.get("since") == 0.0,
+              f"{str(_s1.get('digest'))[:16]} / {str(_s2.get('digest'))[:16]}, since {_s2.get('since')}, "
+              f"errors {_errs}")
+        check("CONTROL: an ask set differing by one id is another digest and restarts the clock",
+              not _errs and _s3.get("digest") != _s2.get("digest") and _s3.get("since") == 2 * _POLL
+              and _s4.get("digest") != _s1.get("digest"), f"{str(_s3.get('digest'))[:16]}, since {_s3.get('since')}")
+        check("the digest is the sha256 of the sorted ask ids (design 3.7)",
+              _s1.get("digest") == _hashlib.sha256("\n".join(sorted(["per_0001", "per_0002"])).encode()).hexdigest(),
+              str(_s1.get("digest")))
+
+        # --- the clock: once, at stall_secs, and the doubled window never engages -----
+        _got, _st, _err = _oc_walk(wo, _api, _plan2)
+        _rejects = list(_api.rejects)
+        # NO VERDICT where stall_secs and twice it land on one poll: the check could not
+        # tell the doubled window from the plain one.
+        _apart = _MOVING != _EXPECTED_POLL
+        check(f"decide() fires once, at t={_STALL:.0f}s (poll {_EXPECTED_POLL}): never sooner, never again, "
+              "and not at twice stall_secs - under opencode the whole capture IS the timed digest",
+              _apart and _err is None and _got == [_EXPECTED_POLL],
+              ("" if _apart else f"NO VERDICT - stall_secs and twice it are both poll {_MOVING}. ")
+              + f"answered at polls {_got}, error {_err!r}")
+        _want = wo.format_notice(wo.NOTICE, _EXPECTED_POLL * _POLL)
+        check("every ask is rejected, each in its own session, with action.notice and its {duration} filled",
+              sorted(_rejects) == sorted([("permission", _OC_SID, "per_0001", _want),
+                                          ("form", _OC_SUB, "frm_0001", _want)])
+              and "{duration}" not in _want and "2 minutes" in _want,
+              f"{[(k, s, i, (msg or '')[:60]) for k, s, i, msg in _rejects]}")
+        # The latch: a reject that does not take leaves the same asks listed, and the
+        # watchdog must not reject them again every poll.
+        _api.sticky = True
+        _got, _, _err = _oc_walk(wo, _api, _plan2)
+        _api.sticky = False
+        check("the fired latch holds while the ask set stays exactly as it was answered",
+              _err is None and _got == [_EXPECTED_POLL], f"answered at polls {_got}")
+
+        # An ask raised again after a PERSON answered it: a new id, so a fresh clock of
+        # its own - the case the terminal backend needs the doubled window for.
+        _again = [(_OC_PERM, 0, 2), (("permission", _OC_SID, "per_0002"), 2, None)]
+        _got, _, _err = _oc_walk(wo, _api, _again)
+        check("an ask raised again after a person answered it gets a full stall_secs of its own",
+              _err is None and _got == [2 + _EXPECTED_POLL], f"answered at polls {_got}")
+        _more = [(_OC_PERM, 0, None), (_OC_FORM, 2, None)]
+        _got, _, _err = _oc_walk(wo, _api, _more)
+        check("a second ask restarts the clock, and the one answer then rejects both",
+              _err is None and _got == [2 + _EXPECTED_POLL] and len(_api.rejects) == 2,
+              f"answered at polls {_got}, rejects {len(_api.rejects)}")
+        _got, _, _err = _oc_walk(wo, _api, [], poll=HOUR)
+        check("TEETH: with no ask pending nothing is ever rejected, however long it idles",
+              _err is None and _got == [] and _api.rejects == [], f"answered at polls {_got}")
+        # The session moved: its location is read every poll. A watchdog that kept the
+        # first one would list nothing from poll 1 on, and never answer.
+        _got, _, _err = _oc_walk(wo, _api, _plan2, move=1)
+        check("a session moved to another directory is followed: its asks there are answered",
+              _err is None and _got == [_EXPECTED_POLL], f"answered at polls {_got}")
+
+        # --- the races a reject can lose are tolerated, and nothing else is -----------
+        _api.status = {"per_0001": (404, {"_tag": "PermissionNotFoundError"}),
+                       "frm_0001": (409, {"_tag": "FormAlreadySettledError"})}
+        _got, _, _err = _oc_walk(wo, _api, _plan2, n=_EXPECTED_POLL + 1)
+        check("a reject answered 404, or 409 FormAlreadySettledError for a form, is tolerated",
+              _err is None and _got == [_EXPECTED_POLL] and len(_api.rejects) == 2,
+              f"answered at polls {_got}, error {_err!r}")
+        _api.status = {"per_0001": (500, {"_tag": "Boom"})}
+        _got, _, _err = _oc_walk(wo, _api, _plan2, n=_EXPECTED_POLL + 1)
+        check("CONTROL: any other answer fails the poll as kind opencode - after the other asks were still tried",
+              isinstance(_err, wo.CaptureError) and _err.kind == "opencode" and "500" in str(_err)
+              and ("form", _OC_SUB, "frm_0001", _want) in _api.rejects,
+              f"error {_err!r}, rejects {[r[:3] for r in _api.rejects]}")
+        _api.status = {}
+
+        # --- auth, files, probe, doctor ---------------------------------------------
+        _api.pending = []
+        check("the password file ends in a newline, so the polls above went through read_password's strip",
+              open(_OC_PWFILE).read().endswith("\n"))
+        with open(_OC_PWFILE, "w") as _fh:
+            _fh.write("pw-FAKE-wrong\n")
+        _, _e401 = _oc_try(wo.capture_asks)
+        with open(_OC_PWFILE, "w") as _fh:
+            _fh.write(_OC_PW + "\n")
+        check("CONTROL: the stub refuses a wrong password, so the polls above could have failed on one",
+              isinstance(_e401, wo.CaptureError) and _e401.kind == "opencode" and "401" in str(_e401)
+              and _OC_PW not in str(_e401), repr(_e401))
+        os.rename(_OC_SESSFILE, _OC_SESSFILE + ".away")
+        _, _enf = _oc_try(wo.capture_asks)
+        os.rename(_OC_SESSFILE + ".away", _OC_SESSFILE)
+        check("a missing session file is a failed poll of kind opencode, naming the file",
+              isinstance(_enf, wo.CaptureError) and _enf.kind == "opencode" and _OC_SESSFILE in str(_enf),
+              repr(_enf))
+
+        def _main_out(*argv):
+            """What `watchdog.py <argv>` prints, and what it raised (None when it returned)."""
+            real_argv, out = sys.argv, _io.StringIO()
+            try:
+                sys.argv = [real_argv[0], *argv]
+                with _contextlib.redirect_stdout(out):
+                    _, e = _oc_try(wo.main)
+            finally:
+                sys.argv = real_argv
+            return out.getvalue() + ("" if e is None else f"\n[raised {e!r}]")
+
+        _api.pending, _api.rejects = [_OC_PERM, _OC_FORM], []
+        _said = _main_out("--probe")
+        check("--probe prints the asks and the digest, and rejects nothing",
+              "per_0001" in _said and "frm_0001" in _said and "prompt match  True" in _said
+              and _hashlib.sha256(b"frm_0001\nper_0001").hexdigest() in _said and _api.rejects == [],
+              _said[-300:])
+        _said = _main_out("doctor")
+        check("doctor names the server and the session file, and reports the asks it reached",
+              _api.url in _said and _OC_SESSFILE in _said and "reachable" in _said
+              and "2 ask(s) pending" in _said and "tmux" not in _said, _said[-300:])
+        _api.pending = []
+
+        # --- a failed poll is RECORDED, by the real loop in a real process ------------
+        def _once(name, url):
+            cfgp = _oc_config(name, url)
+            env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+            env["STALL_WATCHDOG_CONFIG"] = cfgp
+            r = _subprocess.run([sys.executable, _SCRIPT, "--once"], env=env, capture_output=True,
+                                text=True, timeout=60, stdin=_subprocess.DEVNULL)
+            try:
+                with open(os.path.join(_oc_tmp, "state-" + name, "stall-watchdog.json")) as fh:
+                    return _json.load(fh), r
+            except (OSError, ValueError):
+                return None, r
+
+        _saved, _r = _once("oc-down", f"http://127.0.0.1:{_free_port()}")
+        _cap = (_saved or {}).get("capture_error") or {}
+        check("an unreachable server is recorded: capture_error.kind == 'opencode', with its error and time",
+              _cap.get("kind") == "opencode" and "unreachable" in str(_cap.get("error"))
+              and isinstance(_cap.get("at"), (int, float)) and "path" in _cap,
+              f"state {_saved}, stderr {_r.stderr[-300:]!r}")
+        _saved, _r = _once("oc-up", _api.url)
+        check("CONTROL: the same run against the live stub records no capture_error and the empty set's digest",
+              _saved is not None and "capture_error" not in _saved
+              and _saved.get("digest") == _hashlib.sha256(b"").hexdigest(),
+              f"state {_saved}, stderr {_r.stderr[-300:]!r}")
+
+        check("the opencode backend started no program: subprocess was never touched",
+              _NoSubprocess.used == [], f"used {_NoSubprocess.used}")
+finally:
+    if _api is not None:
+        _api.stub.close()
+    _shutil.rmtree(_oc_tmp, ignore_errors=True)
 
 print()
 if _failures:

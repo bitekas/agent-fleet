@@ -7,6 +7,37 @@
     "answer. It ALWAYS answers no. See SKILL.md for why that is the only safe",
     "automatic answer."
   ],
+  "capture": {
+    "_comment": [
+      "How the watched session is read. 'tmux', the default and what an absent key means:",
+      "its terminal, through tmux capture-pane, answered with keys. 'opencode': an agent",
+      "that runs on the opencode harness, read through its own opencode server's web API -",
+      "the permission requests and forms pending at its session's location, each one",
+      "rejected with action.notice, which the model receives as its tool's error.",
+      "",
+      "With 'opencode' the keys tmux.*, stall.prompt_patterns, stall.idle_patterns and",
+      "stall.known_prompts are not read and may be absent, and the opencode object below",
+      "is required. SKILL.md, 'On an opencode agent'."
+    ],
+    "kind": "tmux"
+  },
+  "opencode": {
+    "_comment": [
+      "Read only when capture.kind is opencode. All three must name the agent's own server",
+      "and the files its session supervisor writes, as its session unit sets them:",
+      "url is http://127.0.0.1:<the unit's FLEET_OPENCODE_PORT>; password_file is",
+      "<home>/secrets/personal/opencode-password, the one file fleetlib.opencode reads the",
+      "password from (any other path is refused at start); session_file is",
+      "<home>/state/opencode/session-id, one line, the session id.",
+      "",
+      "⚠️ A wrong url or password_file does not fail the start: every poll fails instead,",
+      "the state file records capture_error kind 'opencode', and installation/check says",
+      "the watchdog is BLIND. The same is seen while the session is down."
+    ],
+    "url": "http://127.0.0.1:<port>",
+    "password_file": "<home>/secrets/personal/opencode-password",
+    "session_file": "<home>/state/opencode/session-id"
+  },
   "tmux": {
     "_comment": [
       "The session to watch. TMUX_TMPDIR must match the one the session was created",
