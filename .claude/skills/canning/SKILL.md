@@ -111,8 +111,9 @@ install has that skill, or what you knew at the time.
   or the session scratchpad, on its own line in one of three forms: a file
   copied into the can; a file over 100 MB, moved under `state/artifacts/` rather
   than copied; a file already under your home, which is safe where it is and is
-  only named. `verify` checks that every bullet is in one of these forms and
-  that the path to the right of every `->` exists.
+  only named. `verify` checks that every bullet is in one of these forms, that
+  the path to the right of every `->` exists, and that every referenced path
+  exists: a listed file that is gone is one the resume cannot find.
 
   ```
   - <original path> -> files/<name>
@@ -189,9 +190,8 @@ on Claude Code 2.1.349: every subagent of a session, at every depth, has
 transcript `<config dir>/projects/<cwd slug>/<session id>.jsonl`. The meta
 carries `agentType`, `description`, `spawnDepth`, `parentAgentId` (depth 2 and
 below) and `finished`. `CLAUDE_CODE_SESSION_ID` in a subagent's shell is the
-root session's id and names the transcript. The directory also holds entries
-that are not subagents (`model-calls/`); the inventory reads only
-`agent-<id>.meta.json`.
+root session's id and names the transcript. The directory also holds an entry
+that is not a subagent, `model-calls/`, and nothing else was seen there.
 
 **`finished` cannot tell a live subagent from a dead one.** It is `true` once a
 subagent finishes; a running one has no `finished` key, and one that died with
@@ -204,14 +204,17 @@ which subagents you are running.
 **A missing layout is `NO VERDICT`, never an empty list.** The layout is Claude
 Code's own and unpublished. An empty list reads as "nothing to stop", and a live
 subagent then dies mid-write at the restart. So `can.py` says `none` only when
-the subagents directory is there, can be listed, and holds no subagent entry;
-an unset `CLAUDE_CODE_SESSION_ID`, a transcript it cannot find, or a session
+the subagents directory is there, can be listed, and every entry in it is one
+it knows: `agent-<id>.meta.json`, `agent-<id>.jsonl` or `model-calls/`. An
+unset `CLAUDE_CODE_SESSION_ID`, a transcript it cannot find, or a session
 directory with no `subagents/` is `subagents: NO VERDICT`, and the section
 holds a placeholder for the tree you list by hand. A meta that does not parse
 or lacks one of the keys above is `NO VERDICT` for that entry, named, and so is
-an `agent-` entry in neither known form, so a renamed meta cannot read as
-`none`; the other entries are still listed. A session that never started a
-subagent has no `subagents/` directory either, which is why that case reads
+every entry it does not know, whatever its name: a renamed file
+(`subagent-<id>.jsonl`, `agent-<id>.info.json`) is the first sign the layout
+moved, and skipping it would read as `none`. The other entries are still
+listed. A session that never started a subagent has no `subagents/`
+directory either, which is why that case reads
 `NO VERDICT` too: write `none` by hand. And `none` covers what was on disk at
 that moment: a subagent you start after `new`, or one whose files are not
 written yet, is yours to add.
@@ -292,7 +295,7 @@ python3 "${CLAUDE_SKILL_DIR}/can.py" close <dir> --outcome restored|dropped [--n
 | Mode | Prints, and exits |
 |---|---|
 | `new` | `CAN <dir>` first, then `session:` and `transcript:` (each a value or `NO VERDICT: <why>`); at the task level `subagents: <n> unfinished, <n> finished`, `subagents: none (<n> finished)` or `subagents: NO VERDICT: <why>`, then `subagent <id>: NO VERDICT: <why>` per unreadable entry and `worktree: <path> <branch> <HEAD> uncommitted <n>` per worktree; at the agent level `task cans: <n> open` or `task cans: none`; last `fill: <n> placeholders ...`. Exit 0. A `NO VERDICT` line here is not a failure of `new`: the can exists, and its section holds a placeholder for what you list by hand. |
-| `verify` | `VERIFIED <dir>`, exit 0; or `INCOMPLETE <dir>` and one `- <finding>` line per finding, exit 1: a placeholder left, a header key or section missing or empty, a listed worktree missing or its HEAD not the recorded one, a subagent status outside the list, a note or copied file that is not there, a `stopped` subagent with no note, a task can that does not exist, and a bullet in Worktrees, Subagents or Files that is not in its entry form (it would otherwise go unchecked). |
+| `verify` | `VERIFIED <dir>`, exit 0; or `INCOMPLETE <dir>` and one `- <finding>` line per finding, exit 1: a placeholder left, a header key or section missing or empty, a listed worktree missing or its HEAD not the recorded one, a subagent status outside the list, a note, copied file or referenced file that is not there, a `stopped` subagent with no note, a task can that does not exist, and a bullet in Worktrees, Subagents or Files that is not in its entry form (it would otherwise go unchecked). |
 | `list` | one line per open can, oldest first: `CAN <dir> \| <level> \| <created> \| waiting on: <...> \| why: <...>`; `CAN <dir> \| NO VERDICT: <why>` for a can it cannot read, which a filter cannot exclude either; `NONE` when there is none. Exit 0. |
 | `close` | `CLOSED <name> <outcome>`, exit 0, after appending one `closed.log` line and removing the directory. |
 
