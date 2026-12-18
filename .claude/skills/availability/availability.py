@@ -1,0 +1,1163 @@
+#!/usr/bin/env python3
+"""Is this person working now, and until when? One answer for every agent.
+
+    availability.py check <person> [--at <ISO with zone>]
+    availability.py validate
+    availability.py absence add <person> --from <d> --until <d|open> --kind <kind> --source <address> [--note <text>]
+    availability.py absence end <id> --at <d|now> --source <address>
+    availability.py absence remove <id> --source <address>
+    availability.py absence list [<person>]
+    availability.py presence set <person> --question <address>
+    availability.py presence clear <person> --source <address>
+
+What each mode prints, line by line, is SKILL.md's "The script" section: the
+contract an agent reads. This header holds what the CODE must keep true, and why,
+so a later edit that looks like a simplification can see what it would break.
+
+EXIT CODES. 0 an answer (WORKING, VALID, ADDED, MARKED ...); 1 OFF, and only ever
+with its `OFF ` line; 2 refusing, nothing written; 3 NO VERDICT, nothing judged.
+EVERY unexpected exception is mapped to 3 in main(): Python's own status for an
+uncaught exception is 1, which is this script's OFF, and an OFF read from a crash
+makes an agent can a task on a person who is at work. main() also refuses to emit
+a 1 whose lines are not OFF lines, and a result line that cannot be written is a
+3. Do not narrow main()'s catch. Exit 1 with no OFF line can still come from a
+script that does not run at all (a SyntaxError in a mid-merge copy), which is why
+SKILL.md tells every caller to read it as 3. Every line goes to stdout.
+
+ONE FUNCTION DECIDES WHOSE HOURS APPLY: resolve_person(). A name that matches no
+row is a person on the install's default hours (`default_hours`), keyed by the
+name's slug; a chat id that matches no row is refused, because only a name can
+key such a person's mark and absences. A later ruling about default hours is an
+edit there and nowhere else. A name matches a row when their slugs are equal: the
+slug is the one key of a person (the mark file's name, the prefix of an absence
+id), so two spellings with one slug are one person, and case-insensitive equality
+is the special case of it.
+
+THE TIME MODEL. A row's ranges are wall-clock times in its zone. Each range on
+each working local date maps to the UTC interval [resolve(start), resolve(end)),
+where resolve(wall) is the FIRST instant at which the local clock reads at least
+`wall`: a wall time that occurs twice (the hour repeated when clocks go back) is
+its first occurrence, and one that never occurs (the hour skipped when clocks go
+forward) is the moment the clock jumps past it. So a range wholly inside a skipped
+hour is empty, and nobody re-enters their hours in a repeated one. Intervals that
+touch or overlap are one span. No offset is ever computed by hand: an offset taken
+at one instant and applied to another is right until the next daylight-saving
+change, and availability.test.py's DST cases are the measurement that catches it.
+
+THE SEARCH. `until` is searched 366 days ahead of the instant judged (HORIZON). A
+span reaching past the horizon has no end: that is the person whose hours never
+end (`mon-sun`, `00:00-24:00`), printed `open`. Every week with a single minute off
+ends its spans within seven days, so no ordinary person comes near the horizon.
+
+PRECEDENCE of the OFF reasons: an absence, then outside hours, then a mark. A mark
+can only turn a WORKING into an OFF, so a mark never keeps a person "reachable"
+outside the hours their row states, even when their row was written after it.
+
+MARKS: `<claims_dir>/presence/<slug>.json`, any agent writes them, through this
+script only. Every presence write (set and clear) holds an flock on
+`presence/.lock` for its whole read-decide-write, and the mark is published by an
+O_EXCL temp file, fsynced, then os.replace(). The LOCK is what keeps the first of
+two simultaneous sets: os.replace() alone lets both setters read "no mark" and
+both write, and the second overwrites the first's set_by, which is the agent whose
+hourly reminder must still reach the person. The TEMP-THEN-REPLACE is what keeps
+a reader (check takes no lock) from ever seeing a torn file. Every presence write
+also deletes the marks that are past their `ends` (sweep_expired), so the next
+working day starts unmarked and the directory does not grow. The directory is a
+child of the claims directory, which claim.py's prune never recurses into: it
+deletes only regular files at the top level whose names are claim names.
+
+THE ABSENCES FILE: written only by the agent named in `absences.writer`, under an
+exclusive flock of `<file>.lock` for the whole read-modify-write, through a temp
+file then os.replace(); each write drops entries that ended more than 30 days
+before. A replayed `absence add` (same person, span, kind and source) prints
+UNCHANGED and writes nothing, because the writer re-reads its channel after
+downtime and would otherwise record each absence twice.
+
+Stdlib only, plus the fleet's own lib/ (fleetlib) for the install context, the
+host settings and the caller's name. Run from any working directory.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import errno
+import fcntl
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+import unicodedata
+from dataclasses import dataclass
+from datetime import date, datetime, time as wall_time, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+# realpath, never abspath: through an agent's personal skill link abspath names
+# the link, and three parents above the link is not the fleet tree.
+HERE = Path(os.path.realpath(__file__)).parent
+FLEET_ROOT = HERE.parents[2]
+SKILL = "availability"
+EXAMPLE_CONFIG = HERE / "config.example.json"
+
+UTC = timezone.utc
+HORIZON = timedelta(days=366)
+DROP_AFTER = timedelta(days=30)
+LOCK_WAIT_SECS = 30.0
+MAX_MARK_BYTES = 64 * 1024
+DEFAULT_SUFFIX = " [default hours]"
+KINDS = ("vacation", "sick", "holiday", "time-off", "other")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HEADER = ("Person", "Chat ids", "Time zone", "Days", "Hours")
+ENTRY_KEYS = ("id", "person", "kind", "from", "until", "source", "note")
+MARK_KEYS = ("person", "since", "set_by", "question", "ends")
+
+# The chat-transport address grammar (/chat-transport "Address grammar"), shape
+# only: `session`, <transport>:<channel|dm>:<conversation>[:<thread>], and the
+# two legacy one-colon forms. The ids are not checked against a descriptor here.
+ADDRESS = re.compile(r"session|[a-z][a-z0-9-]*:(?:channel|dm):[^\s:]+(?::[^\s:]+)?|(?:slack|dm):[^\s:]+")
+CHAT_ID = re.compile(r"[a-z][a-z0-9-]*:[^\s,:|]+")
+RANGE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])-(?:([01][0-9]|2[0-3]):([0-5][0-9])|(24):00)")
+DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+LOCAL_MINUTE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}")
+FENCE = re.compile(r"(`{3,}|~{3,})")
+TEMP_NAME = re.compile(r"\..+\.[0-9]+\.[0-9a-f]{12}\.tmp")
+
+
+class Answer(Exception):
+    """An outcome that is not a result line: a refusal (2) or no verdict (3).
+    `person` is the person the line is about, when one was resolved."""
+    code = 3
+
+    def __init__(self, *messages, person=None):
+        super().__init__(*messages)
+        self.messages = list(messages)
+        self.person = person
+
+
+class Refused(Answer):
+    code = 2
+
+
+class Fault(Answer):
+    code = 3
+
+
+@contextlib.contextmanager
+def about(person):
+    """Tag a refusal or fault raised inside with the person it is about, so its
+    line carries that person's ` [default hours]` suffix."""
+    try:
+        yield
+    except Answer as e:
+        if e.person is None:
+            e.person = person
+        raise
+
+
+# --- fleetlib -------------------------------------------------------------------
+
+def fleetlib():
+    """The fleet's lib/, imported late so that a broken lib is a 3, never a
+    traceback's 1."""
+    lib = str(FLEET_ROOT / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import fleetlib as fl  # noqa: PLC0415
+    from fleetlib import configkeys, expand, paths  # noqa: F401,PLC0415
+    return fl
+
+
+def caller():
+    """The calling agent's name: its home directory's name (/agent section 3)."""
+    fl = fleetlib()
+    try:
+        return fl.paths.agent_home().name
+    except fl.FleetError as e:
+        raise Fault(f"the calling agent cannot be named: {e}")
+
+
+def claims_dir():
+    """`claims_dir` from the host settings, `~`-expanded, absolute, existing.
+    Never created here: `fleet install` creates it, and a mis-pointed path that
+    resolved into a fresh directory would split the marks into two places."""
+    fl = fleetlib()
+    try:
+        raw = fl.paths.host()["claims_dir"]
+    except fl.FleetError as e:
+        raise Fault(f"the host settings cannot be read: {e}")
+    p = os.path.expanduser(raw)
+    if not os.path.isabs(p):
+        raise Fault(f"claims_dir {raw!r} in the host settings is not an absolute path")
+    try:
+        st = os.stat(p)
+    except FileNotFoundError:
+        raise Fault(f"no claims directory {p}: `fleet install` creates it")
+    except OSError as e:
+        raise Fault(f"the claims directory {p} cannot be reached ({e.strerror})")
+    if not stat.S_ISDIR(st.st_mode):
+        raise Fault(f"the claims directory {p} is not a directory: `fleet install` creates it")
+    return Path(p)
+
+
+# --- time ------------------------------------------------------------------------
+
+def iso(t):
+    """ISO 8601 UTC, minute precision unless the instant carries seconds."""
+    if t is None:
+        return None
+    t = t.astimezone(UTC)
+    return t.strftime("%Y-%m-%dT%H:%MZ" if not (t.second or t.microsecond) else "%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(text):
+    """An ISO 8601 time WITH a zone, as an aware UTC datetime; ValueError else."""
+    if not isinstance(text, str):
+        raise ValueError(f"{text!r} is not a time")
+    t = datetime.fromisoformat(text)
+    if t.tzinfo is None:
+        raise ValueError(f"{text!r} carries no zone")
+    return t.astimezone(UTC)
+
+
+def resolve_wall(wall, tz):
+    """The first instant at which the clock in `tz` reads at least `wall` (naive).
+
+    An existing wall time: its instant; one that occurs twice: the earlier.
+    One that never occurs (inside a skipped hour): the moment the clock jumps
+    past it, found by bisection between the two readings PEP 495 offers.
+    """
+    a = wall.replace(tzinfo=tz, fold=0).astimezone(UTC)
+    b = wall.replace(tzinfo=tz, fold=1).astimezone(UTC)
+    lo, hi = (a, b) if a <= b else (b, a)
+    if lo.astimezone(tz).replace(tzinfo=None) == wall:
+        return lo
+    lo_s, hi_s = int(lo.timestamp()), int(hi.timestamp())
+    while hi_s - lo_s > 1:
+        mid = (lo_s + hi_s) // 2
+        if datetime.fromtimestamp(mid, tz).replace(tzinfo=None) >= wall:
+            hi_s = mid
+        else:
+            lo_s = mid
+    return datetime.fromtimestamp(hi_s, UTC)
+
+
+# --- hours -----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Hours:
+    zone: str
+    tz: object
+    days: frozenset
+    ranges: tuple  # ((start minute, end minute), ...); end < start runs past midnight; 1440 is 24:00
+
+
+def parse_zone(text):
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("no time zone")
+    try:
+        return text, ZoneInfo(text)
+    except Exception:  # noqa: BLE001 - ZoneInfoNotFoundError, ValueError, IsADirectoryError ...
+        raise ValueError(f"time zone {text!r} is not an IANA zone this machine knows")
+
+
+def parse_days(text):
+    """`mon-fri`, `sun-thu` (a range wraps the week), `mon,wed,fri`, or a comma list
+    mixing days and ranges."""
+    out = set()
+    items = [p.strip().lower() for p in (text or "").split(",")]
+    if not any(items):
+        raise ValueError("no days")
+    for item in items:
+        a, sep, b = item.partition("-")
+        if a not in DAYS or (sep and b not in DAYS):
+            raise ValueError(f"days {text!r}: {item!r} is not a day (mon..sun) or a range of two")
+        i, j = DAYS.index(a), DAYS.index(b) if sep else DAYS.index(a)
+        while True:
+            out.add(i)
+            if i == j:
+                break
+            i = (i + 1) % 7
+    return frozenset(out)
+
+
+def parse_ranges(text):
+    """`HH:MM-HH:MM`, comma-separated. 24:00 only as an end; an end equal to its
+    start is refused, because it reads as both an empty range and a whole day."""
+    out = []
+    items = [p.strip() for p in (text or "").split(",")]
+    if not any(items):
+        raise ValueError("no hours")
+    for item in items:
+        m = RANGE.fullmatch(item)
+        if not m:
+            raise ValueError(f"hours {text!r}: {item!r} is not HH:MM-HH:MM (24:00 only as an end)")
+        start = int(m.group(1)) * 60 + int(m.group(2))
+        end = 1440 if m.group(5) else int(m.group(3)) * 60 + int(m.group(4))
+        if end == start:
+            raise ValueError(f"hours {text!r}: {item!r} ends where it starts, which is ambiguous "
+                             f"(an empty range or a whole day); a whole day is 00:00-24:00")
+        out.append((start, end))
+    return tuple(out)
+
+
+def parse_hours(zone, days, hours, where, findings):
+    """An Hours, or None with one finding per faulty field appended."""
+    got = {}
+    for name, fn, value in (("zone", parse_zone, zone), ("days", parse_days, days),
+                            ("ranges", parse_ranges, hours)):
+        try:
+            got[name] = fn(value)
+        except ValueError as e:
+            findings.append(f"{where}: {e}")
+    if len(got) < 3:
+        return None
+    return Hours(got["zone"][0], got["zone"][1], got["days"], got["ranges"])
+
+
+def spans(hours, lo, hi):
+    """The working spans, merged, that intersect [lo - 2 days, hi + 1 day]."""
+    tz = hours.tz
+    d = lo.astimezone(tz).date() - timedelta(days=2)
+    last = hi.astimezone(tz).date() + timedelta(days=1)
+    out = []
+    while d <= last:
+        if d.weekday() in hours.days:
+            base = datetime.combine(d, wall_time())
+            for s, e in hours.ranges:
+                start = resolve_wall(base + timedelta(minutes=s), tz)
+                end_base = base if e > s else base + timedelta(days=1)
+                end = resolve_wall(end_base + timedelta(minutes=e), tz)
+                if end > start:
+                    out.append((start, end))
+        d += timedelta(days=1)
+    out.sort()
+    merged = []
+    for s, e in out:
+        if merged and s <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def span_at(sp, t):
+    for s, e in sp:
+        if s <= t < e:
+            return (s, e)
+    return None
+
+
+# --- people ----------------------------------------------------------------------
+
+def slug(name):
+    """A person's key: NFKC, casefolded, every run of other than letters and
+    digits one hyphen, no hyphen at either end. `Ada Example` -> `ada-example`."""
+    s = unicodedata.normalize("NFKC", name or "").casefold()
+    return re.sub(r"[\W_]+", "-", s).strip("-")
+
+
+@dataclass(frozen=True)
+class Row:
+    person: str
+    key: str
+    chat_ids: tuple
+    hours: Hours
+    line: int
+
+
+@dataclass(frozen=True)
+class Person:
+    name: str
+    key: str
+    hours: Hours
+    default: bool
+
+
+def resolve_person(arg, rows, default_hours):
+    """THE ONE PLACE that decides which hours apply to a person (see the header).
+
+    An argument holding `:` is a chat id, matched exactly against every row's
+    Chat ids; no row is a refusal. Anything else is a name, matched by slug; no
+    row is a person on the default hours, keyed by that name as given."""
+    arg = (arg or "").strip()
+    if ":" in arg:
+        if not CHAT_ID.fullmatch(arg):
+            raise Refused(f"{arg!r} is not a chat id (<transport>:<user id>) and a name cannot hold ':'")
+        hits = [r for r in rows if arg in r.chat_ids]
+        if not hits:
+            raise Refused(f"the chat id {arg} matches no row of the hours table; only a name can key "
+                          f"a person on the default hours")
+        if len(hits) > 1:
+            raise Refused(f"the chat id {arg} matches {len(hits)} rows of the hours table "
+                          f"(lines {', '.join(str(r.line) for r in hits)})")
+        r = hits[0]
+        return Person(r.person, r.key, r.hours, False)
+    key = slug(arg)
+    if not key:
+        raise Refused(f"{arg!r} is not a person: it has no letter or digit to key them by")
+    if len(key.encode("utf-8")) > 120:
+        raise Refused(f"the name {arg[:40]!r}... is too long to key a person by")
+    hits = [r for r in rows if r.key == key]
+    if len(hits) > 1:
+        raise Refused(f"the name {arg!r} matches {len(hits)} rows of the hours table "
+                      f"(lines {', '.join(str(r.line) for r in hits)})")
+    if hits:
+        r = hits[0]
+        return Person(r.person, r.key, r.hours, False)
+    return Person(arg, key, default_hours, True)
+
+
+# --- the three data sources ------------------------------------------------------
+
+@dataclass
+class Config:
+    path: Path
+    hours_file: Path
+    absences_file: Path
+    writer: str
+    default_hours: Hours
+    announcements: str
+
+
+def read_config():
+    """(Config or None, findings)."""
+    fl = fleetlib()
+    try:
+        path = fl.paths.skill_context(SKILL) / "config.json"
+    except fl.FleetError as e:
+        return None, [f"no install context for {SKILL}: {e}"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, [f"no {path}: copy config.example.json there and fill it in (installation/INSTRUCTION.md)"]
+    except (OSError, ValueError) as e:
+        return None, [f"{path} cannot be read as JSON ({type(e).__name__}: {e})"]
+    if not isinstance(data, dict):
+        return None, [f"{path} is not a JSON object"]
+    findings = []
+    try:
+        example = json.loads(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+        missing, unknown = fl.configkeys.compare(example, data)
+    except (OSError, ValueError, fl.FleetError) as e:
+        return None, [f"{EXAMPLE_CONFIG} cannot be read as the key set ({type(e).__name__}: {e})"]
+    findings += [f"{path} has no `{k}`" for k in missing]
+    findings += [f"{path} has `{k}`, which config.example.json does not" for k in unknown]
+    if findings:
+        return None, findings
+
+    def get(*keys):
+        v = data
+        for k in keys:
+            v = v[k]
+        return v
+
+    def file_key(*keys):
+        raw = get(*keys)
+        where = ".".join(keys)
+        if not isinstance(raw, str) or not raw:
+            findings.append(f"{path}: `{where}` is not a path")
+            return None
+        p = Path(fl.expand.value(raw))
+        if not p.is_absolute():
+            findings.append(f"{path}: `{where}` is {raw!r}, which is not an absolute path after expansion")
+            return None
+        return p
+
+    hours_file = file_key("hours", "file")
+    absences_file = file_key("absences", "file")
+    writer = get("absences", "writer")
+    if not isinstance(writer, str) or not fl.paths.AGENT_NAME.fullmatch(writer):
+        findings.append(f"{path}: `absences.writer` is {writer!r}, which is not an agent name")
+    dh = get("default_hours")
+    default = parse_hours(dh.get("time_zone"), dh.get("days"), dh.get("hours"),
+                          f"{path}: `default_hours`", findings) \
+        if all(isinstance(dh.get(k), str) for k in ("time_zone", "days", "hours")) else None
+    if default is None and not any("`default_hours`" in f for f in findings):
+        findings.append(f"{path}: `default_hours` needs the strings time_zone, days and hours")
+    address = get("announcements", "address")
+    if not isinstance(address, str) or not ADDRESS.fullmatch(address):
+        findings.append(f"{path}: `announcements.address` is {address!r}, which is not an address "
+                        f"(/chat-transport)")
+    if findings:
+        return None, findings
+    return Config(path, hours_file, absences_file, writer, default, address), []
+
+
+def cells(line):
+    s = line.strip()
+    if len(s) < 2 or not (s.startswith("|") and s.endswith("|")):
+        return None
+    return tuple(c.strip() for c in s[1:-1].split("|"))
+
+
+def read_table(path):
+    """(rows, findings): the first table outside a code block (fenced, or
+    indented four spaces) whose header is exactly HEADER; it runs to the first
+    blank line."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], [f"no hours file {path}: create it with the table header (installation/INSTRUCTION.md)"]
+    except (OSError, UnicodeDecodeError) as e:
+        return [], [f"the hours file {path} cannot be read ({type(e).__name__}: {e})"]
+    lines = text.splitlines()
+    fence, at = None, None
+    for i, line in enumerate(lines):
+        m = FENCE.match(line.strip())
+        if m:
+            mark = m.group(1)
+            if fence is None:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence):
+                fence = None
+            continue
+        # Four leading spaces or a tab make an indented code block, not a table.
+        if fence is None and not line.startswith(("    ", "\t")) and cells(line) == HEADER:
+            at = i
+            break
+    if at is None:
+        return [], [f"{path}: no table whose header is exactly | {' | '.join(HEADER)} |"]
+    findings = []
+    sep = cells(lines[at + 1]) if at + 1 < len(lines) else None
+    if sep is None or len(sep) != len(HEADER) or not all(re.fullmatch(r":?-{3,}:?", c) for c in sep):
+        findings.append(f"{path}:{at + 2}: the line under the table header is not its |---| separator")
+    rows = []
+    i = at + 2
+    while i < len(lines) and lines[i].strip():
+        where = f"{path}:{i + 1}"
+        c = cells(lines[i])
+        if c is None or len(c) != len(HEADER):
+            findings.append(f"{where}: not a table row of {len(HEADER)} cells between pipes")
+            i += 1
+            continue
+        person, ids, zone, days, hours = c
+        before = len(findings)
+        if not person or not slug(person):
+            findings.append(f"{where}: no Person")
+        elif ":" in person:
+            findings.append(f"{where}: Person {person!r} holds ':', which reads as a chat id")
+        chat = ()
+        if ids and ids != "-":
+            chat = tuple(dict.fromkeys(x.strip() for x in ids.split(",")))
+            bad = [x for x in chat if not CHAT_ID.fullmatch(x)]
+            if bad:
+                findings.append(f"{where}: Chat ids {bad!r} are not <transport>:<user id>")
+        h = parse_hours(zone, days, hours, where, findings)
+        if len(findings) == before:
+            rows.append(Row(person, slug(person), chat, h, i + 1))
+        i += 1
+    return rows, findings
+
+
+def table_consistency(rows):
+    """Findings that make a person unresolvable without making the table unreadable:
+    two rows with one key, one chat id in two rows. check refuses that person (2)."""
+    findings = []
+    seen, ids = {}, {}
+    for r in rows:
+        if r.key in seen:
+            findings.append(f"hours table lines {seen[r.key]} and {r.line} are one person "
+                            f"(key {r.key!r}); merge them")
+        seen.setdefault(r.key, r.line)
+        for c in r.chat_ids:
+            if c in ids:
+                findings.append(f"hours table lines {ids[c]} and {r.line} share the chat id {c}")
+            ids.setdefault(c, r.line)
+    return findings
+
+
+@dataclass(frozen=True)
+class Absence:
+    id: str
+    key: str
+    kind: str
+    start: datetime
+    end: Optional[datetime]
+    raw: dict
+
+
+def read_absences(path):
+    """(absences, findings)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], [f"no absences file {path}: create it holding {{\"absences\": []}} "
+                    f"(installation/INSTRUCTION.md)"]
+    except (OSError, ValueError) as e:
+        return [], [f"the absences file {path} cannot be read as JSON ({type(e).__name__}: {e})"]
+    if not isinstance(data, dict) or set(data) != {"absences"} or not isinstance(data["absences"], list):
+        return [], [f"{path} is not {{\"absences\": [...]}}"]
+    out, findings, ids = [], [], set()
+    for n, e in enumerate(data["absences"]):
+        where = f"{path}: absence {n + 1}"
+        if not isinstance(e, dict):
+            findings.append(f"{where} is not an object")
+            continue
+        before = len(findings)
+        if set(e) != set(ENTRY_KEYS):
+            findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)}")
+            continue
+        if not isinstance(e["id"], str) or not e["id"] or e["id"] in ids:
+            findings.append(f"{where}: id {e['id']!r} is empty, not a string or not unique")
+        if not isinstance(e["person"], str) or not slug(e["person"]):
+            findings.append(f"{where}: person {e['person']!r} is not a name")
+        if e["kind"] not in KINDS:
+            findings.append(f"{where}: kind {e['kind']!r} is not one of {', '.join(KINDS)}")
+        if not isinstance(e["source"], str) or not ADDRESS.fullmatch(e["source"]):
+            findings.append(f"{where}: source {e['source']!r} is not an address")
+        if not isinstance(e["note"], str):
+            findings.append(f"{where}: note is not a string")
+        start = end = None
+        try:
+            start = parse_iso(e["from"])
+        except ValueError as x:
+            findings.append(f"{where}: from: {x}")
+        if e["until"] is not None:
+            try:
+                end = parse_iso(e["until"])
+            except ValueError as x:
+                findings.append(f"{where}: until: {x}")
+            else:
+                if start is not None and end <= start:
+                    findings.append(f"{where}: until is not after from")
+        if len(findings) == before:
+            ids.add(e["id"])
+            out.append(Absence(e["id"], slug(e["person"]), e["kind"], start, end, e))
+    out.sort(key=lambda a: (a.start, a.id))
+    return out, findings
+
+
+@dataclass(frozen=True)
+class Mark:
+    person: str
+    since: datetime
+    set_by: str
+    question: str
+    ends: Optional[datetime]
+    raw: dict
+
+    def live(self, t):
+        return self.since <= t and (self.ends is None or t < self.ends)
+
+
+def read_mark(path):
+    """The mark at `path`, or None. O_NOFOLLOW and S_ISREG: a link or a FIFO named
+    like a mark is not one, and opening a FIFO would block."""
+    fl = fleetlib()
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Fault(f"the mark {path} cannot be opened ({errno.errorcode.get(e.errno, e.errno)}: "
+                    f"{e.strerror}); a link there is not a mark")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Fault(f"the mark {path} is not a regular file")
+        raw = os.read(fd, MAX_MARK_BYTES)
+    finally:
+        os.close(fd)
+    try:
+        m = json.loads(raw.decode("utf-8"))
+        if not isinstance(m, dict) or set(m) != set(MARK_KEYS):
+            raise ValueError(f"keys are not {list(MARK_KEYS)}")
+        if not isinstance(m["person"], str) or not slug(m["person"]):
+            raise ValueError("person is not a name")
+        if not isinstance(m["set_by"], str) or not fl.paths.AGENT_NAME.fullmatch(m["set_by"]):
+            raise ValueError("set_by is not an agent name")
+        if not isinstance(m["question"], str) or not ADDRESS.fullmatch(m["question"]):
+            raise ValueError("question is not an address")
+        since = parse_iso(m["since"])
+        ends = None if m["ends"] is None else parse_iso(m["ends"])
+    except (ValueError, UnicodeDecodeError) as e:
+        raise Fault(f"the mark {path} is malformed ({e}); remove it after reading it")
+    return Mark(m["person"], since, m["set_by"], m["question"], ends, m)
+
+
+# --- writing ---------------------------------------------------------------------
+
+@contextlib.contextmanager
+def locked(path):
+    """An exclusive flock on `path` (created 0600), waited for LOCK_WAIT_SECS at
+    most, then a fault: a hung writer must not hang every agent behind it."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        raise Fault(f"the lock {path} cannot be opened ({e.strerror})")
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Fault(f"the lock {path} is held for more than {LOCK_WAIT_SECS:.0f}s by "
+                                f"another process")
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def write_atomic(final, data, mode=0o600):
+    """`data` into a fresh O_EXCL temp file beside `final`, fsynced, then
+    os.replace(): a reader sees the old file whole or the new one whole."""
+    tmp = final.parent / f".{final.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except OSError as e:
+        raise Fault(f"{final.parent} cannot be written ({e.strerror})")
+    try:
+        try:
+            write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, final)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def dumps(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(", ", ": "))
+
+
+# --- the world one invocation reads ----------------------------------------------
+
+class World:
+    def __init__(self, now):
+        self.now = now
+        cfg, findings = read_config()
+        if findings:
+            raise Fault(*findings)
+        self.config = cfg
+        self.rows, findings = read_table(cfg.hours_file)
+        if findings:
+            raise Fault(*findings)
+        self._absences = None
+
+    def absences(self):
+        if self._absences is None:
+            got, findings = read_absences(self.config.absences_file)
+            if findings:
+                raise Fault(*findings)
+            self._absences = got
+        return self._absences
+
+    def person(self, arg):
+        return resolve_person(arg, self.rows, self.config.default_hours)
+
+    def require_writer(self):
+        me = caller()
+        if me != self.config.writer:
+            raise Refused(f"only {self.config.writer} writes the absences file (`absences.writer`); "
+                          f"this is {me}")
+
+
+def mine(person, absences):
+    return [a for a in absences if a.key == person.key]
+
+
+def covering(absences, t):
+    for a in absences:
+        if a.start <= t and (a.end is None or t < a.end):
+            return a
+    return None
+
+
+def working_until(span, absences, t):
+    """Where a WORKING person's span ends: its end, or the next absence's start,
+    whichever is first; None (`open`) when neither comes within the horizon."""
+    limit = t + HORIZON
+    cands = [span[1]] if span[1] < limit else []
+    cands += [a.start for a in absences if t < a.start < limit]
+    return min(cands) if cands else None
+
+
+def back_at(sp, absences, t):
+    """The first instant from `t` inside a span and outside every absence, within
+    the horizon; None (`unknown`) when there is none."""
+    limit = t + HORIZON
+    for s, e in sp:
+        if e <= t:
+            continue
+        c = max(s, t)
+        while c < e:
+            if c >= limit:
+                return None
+            a = covering(absences, c)
+            if a is None:
+                return c
+            if a.end is None:
+                return None
+            c = a.end
+    return None
+
+
+@dataclass
+class Verdict:
+    working: bool
+    until: Optional[datetime]
+    reason: str = ""
+    absence: Optional[Absence] = None
+
+
+def evaluate(person, absences, mark, t):
+    """The verdict at `t`: absence, then outside hours, then a live mark."""
+    own = mine(person, absences)
+    sp = spans(person.hours, t, t + HORIZON)
+    a = covering(own, t)
+    if a is not None:
+        return Verdict(False, back_at(sp, own, t), f"absence {a.id} {a.kind}", a)
+    span = span_at(sp, t)
+    if span is None:
+        return Verdict(False, back_at(sp, own, t), "outside hours")
+    if mark is not None and mark.live(t):
+        return Verdict(False, mark.ends, f"marked offline since {iso(mark.since)}, set by {mark.set_by}")
+    return Verdict(True, working_until(span, own, t))
+
+
+def line_of(person, v):
+    if v.working:
+        return f"WORKING {person.name} until {iso(v.until) or 'open'}"
+    return f"OFF {person.name} until {iso(v.until) or 'unknown'} ({v.reason})"
+
+
+# --- modes -----------------------------------------------------------------------
+
+class Result:
+    def __init__(self, code, lines):
+        self.code = code
+        self.lines = lines  # [(text, person or None)]
+
+
+def presence_dir(create):
+    """`<claims_dir>/presence`, mode 700, created on the first write; None when it
+    does not exist and `create` is False. A link or a file there is a fault."""
+    p = claims_dir() / "presence"
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        if not create:
+            return None
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(p, 0o700)
+            os.chmod(p, 0o700)
+        st = os.lstat(p)
+    if not stat.S_ISDIR(st.st_mode):
+        raise Fault(f"{p} is not a directory; remove what is there")
+    return p
+
+
+def sweep_expired(pdir, now):
+    """Delete every well-formed mark past its `ends`, and every temp file of this
+    script older than an hour (a writer killed between its write and its
+    replace). A file that is not a mark is left for check to report when that
+    person is asked about."""
+    for name in os.listdir(pdir):
+        p = pdir / name
+        if TEMP_NAME.fullmatch(name):
+            with contextlib.suppress(OSError):
+                st = os.lstat(p)
+                if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > 3600:
+                    os.unlink(p)
+            continue
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        try:
+            m = read_mark(p)
+        except Fault:
+            continue
+        if m is not None and m.ends is not None and now >= m.ends:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+
+
+def mode_check(args, now):
+    try:
+        t = now if args.at is None else parse_iso(args.at)
+    except ValueError as e:
+        raise Refused(f"bad --at: {e}; give ISO 8601 with a zone, e.g. 2027-01-04T09:00Z")
+    w = World(now)
+    p = w.person(args.person)
+    with about(p):
+        absences = w.absences()
+        pdir = presence_dir(create=False)
+        mark = read_mark(pdir / f"{p.key}.json") if pdir else None
+        v = evaluate(p, absences, mark, t)
+    return Result(0 if v.working else 1, [(line_of(p, v), p)])
+
+
+def mode_validate(args, now):
+    findings = []
+    cfg, f = read_config()
+    findings += f
+    if cfg is not None:
+        rows, f = read_table(cfg.hours_file)
+        findings += f + table_consistency(rows)
+        findings += read_absences(cfg.absences_file)[1]
+    try:
+        pdir = presence_dir(create=False)
+        for name in sorted(os.listdir(pdir)) if pdir else []:
+            if name.endswith(".json") and not name.startswith("."):
+                try:
+                    read_mark(pdir / name)
+                except Fault as e:
+                    findings += e.messages
+    except Fault as e:
+        findings += e.messages
+    if findings:
+        return Result(3, [(f"NO VERDICT: {f}", None) for f in findings])
+    return Result(0, [("VALID", None)])
+
+
+def check_address(value, flag):
+    if not ADDRESS.fullmatch(value or ""):
+        raise Refused(f"{flag} {value!r} is not an address (/chat-transport \"Address grammar\")")
+
+
+def moment(text, tz, flag, last_day=False):
+    """A `<d>`: YYYY-MM-DD (the start of that day in `tz`, or with `last_day` the
+    start of the day after it), YYYY-MM-DDTHH:MM (a wall time in `tz`), or ISO 8601
+    with a zone."""
+    try:
+        if DATE_ONLY.fullmatch(text):
+            d = date.fromisoformat(text) + timedelta(days=1 if last_day else 0)
+            return resolve_wall(datetime.combine(d, wall_time()), tz)
+        if LOCAL_MINUTE.fullmatch(text):
+            return resolve_wall(datetime.strptime(text, "%Y-%m-%dT%H:%M"), tz)
+        return parse_iso(text)
+    except ValueError as e:
+        raise Refused(f"bad {flag} {text!r} ({e}): give YYYY-MM-DD, YYYY-MM-DDTHH:MM or ISO 8601 with a zone")
+
+
+def write_absences(path, entries, now):
+    keep = [e for e in entries if e["until"] is None or parse_iso(e["until"]) >= now - DROP_AFTER]
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        mode = 0o644
+    write_atomic(path, (json.dumps({"absences": keep}, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+                 mode)
+
+
+def mode_absence_add(args, now):
+    w = World(now)
+    w.require_writer()
+    p = w.person(args.person)
+    with about(p):
+        if args.kind not in KINDS:
+            raise Refused(f"--kind {args.kind!r} is not one of {', '.join(KINDS)}")
+        check_address(args.source, "--source")
+        start = moment(args.start, p.hours.tz, "--from")
+        end = None if args.until == "open" else moment(args.until, p.hours.tz, "--until", last_day=True)
+        if end is not None and end <= start:
+            raise Refused(f"--until {args.until} is not after --from {args.start}")
+        path = w.config.absences_file
+        w.absences()  # a missing file is named as one, not as a lock that cannot be opened
+        with locked(Path(f"{path}.lock")):
+            absences, findings = read_absences(path)
+            if findings:
+                raise Fault(*findings)
+            for a in absences:
+                if (a.key, a.start, a.end, a.kind, a.raw["source"]) == (p.key, start, end, args.kind, args.source):
+                    return Result(0, [(f"UNCHANGED {a.id}", p)])
+            base = f"{p.key}-{start.astimezone(p.hours.tz).date().isoformat()}"
+            taken = {a.id for a in absences}
+            new_id, n = base, 2
+            while new_id in taken:
+                new_id, n = f"{base}-{n}", n + 1
+            entry = {"id": new_id, "person": p.name, "kind": args.kind, "from": iso(start),
+                     "until": iso(end), "source": args.source, "note": args.note}
+            write_absences(path, [a.raw for a in absences] + [entry], now)
+    return Result(0, [(f"ADDED {dumps(entry)}", p)])
+
+
+def mode_absence_change(args, now):
+    """`end` and `remove`."""
+    w = World(now)
+    w.require_writer()
+    check_address(args.source, "--source")
+    path = w.config.absences_file
+    w.absences()  # a missing file is named as one, not as a lock that cannot be opened
+    with locked(Path(f"{path}.lock")):
+        absences, findings = read_absences(path)
+        if findings:
+            raise Fault(*findings)
+        hit = next((a for a in absences if a.id == args.id), None)
+        if hit is None:
+            raise Refused(f"no absence {args.id} in {path}")
+        p = w.person(hit.raw["person"])
+        with about(p):
+            rest = [a.raw for a in absences if a is not hit]
+            if args.change == "remove":
+                write_absences(path, rest, now)
+                return Result(0, [(f"REMOVED {dumps(hit.raw)}", p)])
+            t = now if args.at == "now" else moment(args.at, p.hours.tz, "--at")
+            if t <= hit.start:
+                raise Refused(f"--at {args.at} is not after the absence's start {iso(hit.start)}; "
+                              f"`absence remove {hit.id}` deletes it")
+            entry = dict(hit.raw, until=iso(t))
+            write_absences(path, rest + [entry], now)
+            return Result(0, [(f"ENDED {dumps(entry)}", p)])
+
+
+def mode_absence_list(args, now):
+    w = World(now)
+    absences = [a for a in w.absences() if a.end is None or a.end > now]
+    who = None
+    if args.person is not None:
+        who = w.person(args.person)
+        absences = mine(who, absences)
+    lines = []
+    with about(who):
+        for a in absences:
+            p = w.person(a.raw["person"])
+            tz = p.hours.tz
+
+            def local(t):
+                return t.astimezone(tz).isoformat(timespec="minutes")
+            note = f" note: {a.raw['note']}" if a.raw["note"] else ""
+            lines.append((f"ABSENCE {a.id} {a.kind} {p.name} from {local(a.start)} until "
+                          f"{local(a.end) if a.end else 'open'} ({p.hours.zone}){note}", p))
+    return Result(0, lines or [("NONE", who)])
+
+
+def mode_presence_set(args, now):
+    w = World(now)
+    p = w.person(args.person)
+    with about(p):
+        check_address(args.question, "--question")
+        me = caller()
+        absences = w.absences()
+        pdir = presence_dir(create=True)
+        path = pdir / f"{p.key}.json"
+        with locked(pdir / ".lock"):
+            sweep_expired(pdir, now)
+            v = evaluate(p, absences, read_mark(path), now)
+            if v.absence is not None:
+                return Result(0, [(f"SKIPPED {p.name}: {v.reason}", p)])
+            if not v.working and v.reason == "outside hours":
+                return Result(0, [(f"SKIPPED {p.name}: outside their hours", p)])
+            if not v.working:
+                return Result(0, [(f"UNCHANGED {p.name}", p)])
+            mark = {"person": p.name, "since": iso(now), "set_by": me, "question": args.question,
+                    "ends": iso(v.until)}
+            write_atomic(path, (dumps(mark) + "\n").encode("utf-8"))
+    return Result(0, [(f"MARKED {dumps(mark)}", p)])
+
+
+def mode_presence_clear(args, now):
+    w = World(now)
+    p = w.person(args.person)
+    with about(p):
+        check_address(args.source, "--source")
+        pdir = presence_dir(create=False)
+        if pdir is None:
+            return Result(0, [(f"UNCHANGED {p.name}", p)])
+        path = pdir / f"{p.key}.json"
+        with locked(pdir / ".lock"):
+            sweep_expired(pdir, now)
+            m = read_mark(path)
+            if m is None or not m.live(now):
+                return Result(0, [(f"UNCHANGED {p.name}", p)])
+            os.unlink(path)
+    return Result(0, [(f"CLEARED {dumps(m.raw)}", p)])
+
+
+# --- the command line -------------------------------------------------------------
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Refused(f"{message} (usage: {' '.join(self.format_usage().split())})")
+
+
+def parser():
+    p = Parser(prog="availability.py", description="Is this person working, and until when? (SKILL.md)")
+    sub = p.add_subparsers(dest="mode", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("person")
+    c.add_argument("--at")
+    c.set_defaults(fn=mode_check)
+    sub.add_parser("validate").set_defaults(fn=mode_validate)
+
+    ab = sub.add_parser("absence").add_subparsers(dest="change", required=True)
+    add = ab.add_parser("add")
+    add.add_argument("person")
+    add.add_argument("--from", dest="start", required=True)
+    add.add_argument("--until", required=True)
+    add.add_argument("--kind", required=True)
+    add.add_argument("--source", required=True)
+    add.add_argument("--note", default="")
+    add.set_defaults(fn=mode_absence_add)
+    end = ab.add_parser("end")
+    end.add_argument("id")
+    end.add_argument("--at", required=True)
+    end.add_argument("--source", required=True)
+    end.set_defaults(fn=mode_absence_change)
+    rm = ab.add_parser("remove")
+    rm.add_argument("id")
+    rm.add_argument("--source", required=True)
+    rm.set_defaults(fn=mode_absence_change)
+    ls = ab.add_parser("list")
+    ls.add_argument("person", nargs="?")
+    ls.set_defaults(fn=mode_absence_list)
+
+    pr = sub.add_parser("presence").add_subparsers(dest="change", required=True)
+    st = pr.add_parser("set")
+    st.add_argument("person")
+    st.add_argument("--question", required=True)
+    st.set_defaults(fn=mode_presence_set)
+    cl = pr.add_parser("clear")
+    cl.add_argument("person")
+    cl.add_argument("--source", required=True)
+    cl.set_defaults(fn=mode_presence_clear)
+    return p
+
+
+def main(argv=None):
+    with contextlib.suppress(Exception):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        args = parser().parse_args(argv)
+        res = args.fn(args, datetime.now(UTC).replace(microsecond=0))
+    except SystemExit as e:
+        if e.code in (0, None):  # --help
+            raise
+        res = Result(3, [(f"NO VERDICT: availability.py exited {e.code!r} on its own", None)])
+    except Answer as e:
+        prefix = "refusing: " if e.code == 2 else "NO VERDICT: "
+        res = Result(e.code, [(prefix + m, e.person) for m in (e.messages or ["(no reason given)"])])
+    except BaseException as e:  # noqa: BLE001 - see the header: a crash must never read as OFF
+        res = Result(3, [(f"NO VERDICT: availability.py crashed ({type(e).__name__}: {e})", None)])
+    if res.code == 1 and not (res.lines and all(t.startswith("OFF ") for t, _ in res.lines)):
+        res = Result(3, [(f"NO VERDICT: availability.py produced exit 1 without an OFF line "
+                          f"({[t for t, _ in res.lines]!r})", None)])
+    try:
+        for text, who in res.lines:
+            print(text + (DEFAULT_SUFFIX if who is not None and who.default else ""))
+        sys.stdout.flush()
+    except Exception:  # noqa: BLE001 - an unwritten OFF must not exit 1
+        with contextlib.suppress(Exception):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 3
+    return res.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Regression guard for availability.py and installation/check.
+
+HERMETIC. Every case builds its own world in a tempfile.mkdtemp() it removes:
+a host.json whose agents_root and claims_dir are inside it (FLEET_HOST_CONFIG),
+an install root holding the skill's config.json (FLEET_CONTEXT_ROOT), an hours
+table, an absences file, and agent homes whose `.claude` directories stand for
+different callers (CLAUDE_CONFIG_DIR). tests/run-all.sh exports the repository's
+fixture host config, whose claims_dir is a shared path; every run here overrides
+it, and no case reads or writes the real claims directory.
+
+THE CLOCK. `check` takes --at, so every verdict about hours, DST and absences is
+judged at a fixed instant. `presence set` reads the real clock (it has no --at
+on purpose: a mark is set now, by whoever waited), so the cases that set a mark
+use hours that make the person WORKING at any real instant: all day every day, or
+a window built around the real clock (`window_around_now`).
+
+WHY THE DST CASES ARE BUILT THIS WAY. Each crosses a transition between the
+instant judged and the `until` printed, in a northern zone (Europe/Berlin) and a
+southern one (Australia/Sydney, whose clocks go back in April). A script that
+took the offset in force at --at and applied it to the other side of the
+transition prints an `until` one hour off, and only these cases see it. The
+Chicago cases put a range boundary inside the skipped hour and inside the
+repeated one, the two places where a wall time does not name exactly one
+instant.
+
+THE CONCURRENCY CASES. Two `presence set` calls at the same moment must leave
+exactly one MARKED. The subprocess case launches several at once through the
+real command line; its race window is small, so it can pass by luck on a script
+without the lock. The in-process case is the one that cannot: it widens the
+window between reading the mark and writing it (a sleep wrapped around
+read_mark) so two unlocked setters both read "no mark", and it requires one
+winner. Remove the lock and that case goes red every time.
+
+A case that cannot reach its subject FAILS: each run asserts the exit code AND
+the line, so a run that died before judging anything never reads as a pass.
+
+Run: python3 .claude/skills/availability/availability.test.py [-k <name>]
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+SCRIPT = HERE / "availability.py"
+CHECK = HERE / "installation" / "check"
+FLEET_ROOT = HERE.parents[2]
+CLAIM = FLEET_ROOT / ".claude" / "skills" / "chat-transport" / "claim.py"
+sys.path.insert(0, str(FLEET_ROOT / "lib"))
+from fleetlib import _testkit  # noqa: E402
+
+UTC = timezone.utc
+SCRUB = _testkit.SCRUB
+SUFFIX = " [default hours]"
+# Invented ids whose second character is not 0, so no line of this file trips the
+# leak gate's slack-id pattern; the example twins carry the realistic form.
+ADA_ID = "slack:UEXAMPLEADA"
+SRC = "slack:channel:CEXAMPLEOFF:1767000000.000100"
+Q = "slack:channel:CEXAMPLEOFF:1767000000.000200"
+HEADER = "| Person | Chat ids | Time zone | Days | Hours |\n|---|---|---|---|---|\n"
+ROWS = {
+    "Ada Example": (ADA_ID, "Europe/Berlin", "mon-fri", "09:00-17:30"),
+    "Ben Example": ("-", "Australia/Sydney", "mon-fri", "09:00-17:00"),
+    "Cy Example": ("", "America/Chicago", "sun-thu", "22:00-06:00"),
+    "Dee Example": ("", "UTC", "mon-sun", "00:00-24:00"),
+}
+CHICAGO_WEEK = {"time_zone": "America/Chicago", "days": "mon-fri", "hours": "09:00-18:00"}
+
+
+def window_around_now():
+    """Hours that make anyone WORKING now: UTC, every day, from an hour ago to two
+    hours ahead, and the instant that window ends (the `ends` a mark set now
+    gets). Minutes, not seconds, so the run's own duration cannot cross an edge."""
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    start, end = now - timedelta(hours=1), now + timedelta(hours=2)
+    return ({"time_zone": "UTC", "days": "mon-sun", "hours": f"{start:%H:%M}-{end:%H:%M}"},
+            end.strftime("%Y-%m-%dT%H:%MZ"))
+
+
+class World:
+    """One hermetic install and host. `run` executes the script as an agent."""
+
+    def __init__(self, case, rows=None, default=None, writer="scribe"):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="availability-test-")))
+        case.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        for d in (self.tmp, *self.tmp.parents):
+            if os.path.lexists(d / ".git"):
+                case.fail(f"the temporary root {self.tmp} lies inside the git tree {d}")
+        self.agents = self.tmp / "agents"
+        self.claims = self.tmp / "claims"
+        self.claims.mkdir(mode=0o700, parents=True)
+        self.host = _testkit.write_json(self.tmp / "host.json", {
+            "schema": 1, "agents_root": str(self.agents), "fleet_checkout": str(FLEET_ROOT),
+            "claims_dir": str(self.claims)})
+        self.install = _testkit.make_install(self.tmp / "install")
+        self.context = self.install / ".claude" / "skills" / "availability"
+        self.hours = self.tmp / "kb" / "people" / "working-hours.md"
+        self.absences = self.agents / writer / "state" / "availability" / "absences.json"
+        self.writer = writer
+        self.write_rows(ROWS if rows is None else rows)
+        _testkit.write_json(self.absences, {"absences": []})
+        self.write_config(default or CHICAGO_WEEK)
+
+    def write_config(self, default, **over):
+        cfg = {"hours": {"file": str(self.hours)},
+               "absences": {"file": str(self.absences), "writer": self.writer},
+               "default_hours": default,
+               "announcements": {"address": "slack:channel:CEXAMPLETIMEOFF"}}
+        cfg.update(over)
+        _testkit.write_json(self.context / "config.json", cfg)
+
+    def write_rows(self, rows, prose="# Working hours\n\nProse for people.\n\n"):
+        self.hours.parent.mkdir(parents=True, exist_ok=True)
+        body = "".join(f"| {p} | {i} | {z} | {d} | {h} |\n" for p, (i, z, d, h) in rows.items())
+        self.hours.write_text(prose + HEADER + body + "\nMore prose.\n", encoding="utf-8")
+
+    def env(self, agent):
+        env = {k: v for k, v in os.environ.items() if k not in SCRUB}
+        cfg = self.agents / agent / ".claude"
+        cfg.mkdir(parents=True, exist_ok=True)
+        env.update(FLEET_HOST_CONFIG=str(self.host), FLEET_CONTEXT_ROOT=str(self.install),
+                   CLAUDE_CONFIG_DIR=str(cfg), HOME=str(self.tmp / "home"))
+        return env
+
+    def run(self, *args, agent="scout", script=SCRIPT):
+        p = subprocess.run([sys.executable, "-B", str(script), *args], capture_output=True, text=True,
+                           env=self.env(agent), cwd=self.tmp, timeout=120)
+        return p.returncode, p.stdout.strip().splitlines(), p.stderr
+
+    def popen(self, *args, agent):
+        return subprocess.Popen([sys.executable, "-B", str(SCRIPT), *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=self.env(agent), cwd=self.tmp)
+
+    def mark_path(self, key):
+        return self.claims / "presence" / f"{key}.json"
+
+    def entries(self):
+        return json.loads(self.absences.read_text(encoding="utf-8"))["absences"]
+
+
+class Case(unittest.TestCase):
+    maxDiff = None
+
+    def expect(self, got, code, line):
+        """`got` is (exit, lines, stderr): exactly one line, equal to `line`."""
+        rc, lines, err = got
+        self.assertEqual((rc, lines), (code, [line]), f"stderr: {err}")
+
+    def expect_start(self, got, code, start):
+        rc, lines, err = got
+        self.assertEqual(rc, code, f"lines {lines}, stderr {err}")
+        self.assertTrue(lines and lines[0].startswith(start), f"lines {lines}, stderr {err}")
+        return lines
+
+
+class Hours(Case):
+    def test_dst_northern_both_transitions(self):
+        w = World(self)
+        # Friday 18:00 CET; clocks go forward on Sunday 2027-03-28: Monday 09:00 CEST is 07:00Z.
+        self.expect(w.run("check", "Ada Example", "--at", "2027-03-26T17:00Z"), 1,
+                    "OFF Ada Example until 2027-03-29T07:00Z (outside hours)")
+        self.expect(w.run("check", "Ada Example", "--at", "2027-03-29T07:30Z"), 0,
+                    "WORKING Ada Example until 2027-03-29T15:30Z")
+        # Friday 18:00 CEST; clocks go back on Sunday 2027-10-31: Monday 09:00 CET is 08:00Z.
+        self.expect(w.run("check", "Ada Example", "--at", "2027-10-29T16:00Z"), 1,
+                    "OFF Ada Example until 2027-11-01T08:00Z (outside hours)")
+
+    def test_dst_southern_both_transitions(self):
+        w = World(self)
+        # Sydney: Friday 18:00 AEDT; clocks go back on Sunday 2027-04-04: Monday 09:00 AEST is 23:00Z.
+        self.expect(w.run("check", "Ben Example", "--at", "2027-04-02T07:00Z"), 1,
+                    "OFF Ben Example until 2027-04-04T23:00Z (outside hours)")
+        # Friday 18:00 AEST; clocks go forward on Sunday 2027-10-03: Monday 09:00 AEDT is 22:00Z.
+        self.expect(w.run("check", "Ben Example", "--at", "2027-10-01T08:00Z"), 1,
+                    "OFF Ben Example until 2027-10-03T22:00Z (outside hours)")
+        self.expect(w.run("check", "Ben Example", "--at", "2027-10-03T22:30Z"), 0,
+                    "WORKING Ben Example until 2027-10-04T06:00Z")
+
+    def test_dst_skipped_and_repeated_hour(self):
+        w = World(self, rows={
+            "Night Example": ("", "America/Chicago", "mon-sun", "22:00-06:00"),
+            "Gap Example": ("", "America/Chicago", "mon-sun", "02:00-02:30"),
+            "Fold Example": ("", "America/Chicago", "mon-sun", "00:30-01:30"),
+        })
+        # Saturday 22:00 CST (04:00Z) to Sunday 06:00 CDT (11:00Z): 7 hours across the skipped hour.
+        self.expect(w.run("check", "Night Example", "--at", "2027-03-14T05:00Z"), 0,
+                    "WORKING Night Example until 2027-03-14T11:00Z")
+        # 02:00-02:30 on 2027-03-14 never shows on a Chicago clock: no working minute that night.
+        self.expect(w.run("check", "Gap Example", "--at", "2027-03-14T08:00Z"), 1,
+                    "OFF Gap Example until 2027-03-15T07:00Z (outside hours)")
+        # On 2027-11-07 01:00-01:59 shows twice; 01:30 is its FIRST showing (06:30Z), so 01:15 CST is off.
+        self.expect(w.run("check", "Fold Example", "--at", "2027-11-07T06:15Z"), 0,
+                    "WORKING Fold Example until 2027-11-07T06:30Z")
+        self.expect(w.run("check", "Fold Example", "--at", "2027-11-07T07:15Z"), 1,
+                    "OFF Fold Example until 2027-11-08T06:30Z (outside hours)")
+
+    def test_over_midnight_range_belongs_to_its_start_day(self):
+        w = World(self)
+        # Thursday 23:00 CST: Thursday's range runs to Friday 06:00.
+        self.expect(w.run("check", "Cy Example", "--at", "2027-01-08T05:00Z"), 0,
+                    "WORKING Cy Example until 2027-01-08T12:00Z")
+        # Friday 05:00 CST is still Thursday's range.
+        self.expect(w.run("check", "Cy Example", "--at", "2027-01-08T11:00Z"), 0,
+                    "WORKING Cy Example until 2027-01-08T12:00Z")
+        # Friday 23:00 CST: Friday is not a working day; Sunday 22:00 CST is next.
+        self.expect(w.run("check", "Cy Example", "--at", "2027-01-09T05:00Z"), 1,
+                    "OFF Cy Example until 2027-01-11T04:00Z (outside hours)")
+
+    def test_touching_ranges_are_one_span(self):
+        w = World(self, rows={
+            "Split Example": ("", "UTC", "mon-fri", "07:00-12:00, 12:00-17:00"),
+            "Late Example": ("", "UTC", "mon-sun", "20:00-24:00, 00:00-04:00"),
+        })
+        self.expect(w.run("check", "Split Example", "--at", "2027-01-04T08:00Z"), 0,
+                    "WORKING Split Example until 2027-01-04T17:00Z")
+        self.expect(w.run("check", "Late Example", "--at", "2027-01-04T23:00Z"), 0,
+                    "WORKING Late Example until 2027-01-05T04:00Z")
+
+    def test_24_00_accepted_and_equal_start_end_refused(self):
+        w = World(self)
+        self.expect(w.run("validate"), 0, "VALID")
+        w.write_rows(dict(ROWS, **{"Eq Example": ("", "UTC", "mon-fri", "09:00-09:00"),
+                                   "Late Example": ("", "UTC", "mon-fri", "24:00-06:00")}))
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3, lines)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("09:00-09:00", lines[0])
+        self.assertIn("ambiguous", lines[0])
+        self.assertIn("24:00-06:00", lines[1])
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+
+    def test_hours_that_never_end(self):
+        w = World(self)
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-20T10:00Z"), 0,
+                    "WORKING Dee Example until open")
+        self.expect_start(w.run("absence", "add", "Dee Example", "--from", "2027-02-01", "--until",
+                                "2027-02-03", "--kind", "time-off", "--source", SRC, agent="scribe"),
+                          0, "ADDED ")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-20T10:00Z"), 0,
+                    "WORKING Dee Example until 2027-02-01T00:00Z")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-02-02T10:00Z"), 1,
+                    "OFF Dee Example until 2027-02-04T00:00Z (absence dee-example-2027-02-01 time-off)")
+
+    def test_never_ending_mark_lasts_until_clear(self):
+        w = World(self, rows={"Dee Example": ROWS["Dee Example"]})
+        lines = self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q, agent="scout"),
+                                  0, "MARKED ")
+        mark = json.loads(lines[0][len("MARKED "):])
+        self.assertIsNone(mark["ends"], mark)
+        later = (datetime.now(UTC) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%MZ")
+        rc, lines, err = w.run("check", "Dee Example", "--at", later, agent="ranger")
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertEqual(lines, [f"OFF Dee Example until unknown (marked offline since {mark['since']}, "
+                                 f"set by scout)"])
+        self.expect_start(w.run("presence", "clear", "Dee Example", "--source", SRC, agent="ranger"),
+                          0, "CLEARED ")
+        self.expect(w.run("check", "Dee Example", "--at", later, agent="ranger"), 0,
+                    "WORKING Dee Example until open")
+
+
+class Absences(Case):
+    def test_until_is_inclusive_of_its_last_day(self):
+        w = World(self)
+        rc, lines, err = w.run("absence", "add", "Ada Example", "--from", "2027-01-04", "--until", "2027-01-08",
+                               "--kind", "vacation", "--source", SRC, "--note", "skiing", agent="scribe")
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(json.loads(lines[0][len("ADDED "):]), {
+            "id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
+            "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing"})
+        # Friday the 8th, 11:00 Berlin: the last day off is off.
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-08T10:00Z"), 1,
+                    "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-11T08:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-11T16:30Z")
+
+    def test_open_ended_absence(self):
+        w = World(self)
+        self.expect_start(w.run("absence", "add", "Ben Example", "--from", "2027-01-04", "--until", "open",
+                                "--kind", "sick", "--source", SRC, agent="scribe"), 0, "ADDED ")
+        self.expect(w.run("check", "Ben Example", "--at", "2027-06-01T01:00Z"), 1,
+                    "OFF Ben Example until unknown (absence ben-example-2027-01-04 sick)")
+
+    def test_absence_starting_inside_a_span_ends_it(self):
+        w = World(self)
+        self.expect_start(w.run("absence", "add", "Ada Example", "--from", "2027-01-04T13:00", "--until",
+                                "open", "--kind", "other", "--source", SRC, agent="scribe"), 0, "ADDED ")
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-04T09:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T12:00Z")
+
+    def test_non_writer_add_refused(self):
+        w = World(self)
+        before = w.absences.read_bytes()
+        rc, lines, err = w.run("absence", "add", "Ada Example", "--from", "2027-01-04", "--until", "2027-01-08",
+                               "--kind", "vacation", "--source", SRC, agent="scout")
+        self.assertEqual(rc, 2, (lines, err))
+        self.assertTrue(lines[0].startswith("refusing: only scribe writes"), lines)
+        self.assertEqual(w.absences.read_bytes(), before)
+
+    def test_replayed_add_is_unchanged(self):
+        w = World(self)
+        add = ("absence", "add", "Ada Example", "--from", "2027-01-04", "--until", "2027-01-08",
+               "--kind", "vacation", "--source", SRC)
+        self.expect_start(w.run(*add, agent="scribe"), 0, "ADDED ")
+        self.expect(w.run(*add, agent="scribe"), 0, "UNCHANGED ada-example-2027-01-04")
+        self.assertEqual(len(w.entries()), 1)
+        # Another source for the same span is another report, so another entry with the -2 id.
+        lines = self.expect_start(w.run(*add[:-1], Q, agent="scribe"), 0, "ADDED ")
+        self.assertEqual(json.loads(lines[0][len("ADDED "):])["id"], "ada-example-2027-01-04-2")
+
+    def test_end_remove_list_and_the_30_day_drop(self):
+        w = World(self)
+        now = datetime.now(UTC)
+
+        def at(days):
+            return (now + timedelta(days=days)).strftime("%Y-%m-%dT%H:%MZ")
+        _testkit.write_json(w.absences, {"absences": [
+            {"id": "old", "person": "Ada Example", "kind": "sick", "from": at(-50), "until": at(-40),
+             "source": SRC, "note": ""},
+            {"id": "recent", "person": "Ada Example", "kind": "sick", "from": at(-25), "until": at(-20),
+             "source": SRC, "note": ""},
+            {"id": "ahead", "person": "Zed Example", "kind": "holiday", "from": at(10), "until": None,
+             "source": SRC, "note": "a day"}]})
+        rc, lines, err = w.run("absence", "list")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("ABSENCE ahead holiday Zed Example from "), lines)
+        self.assertTrue(lines[0].endswith(f"until open (America/Chicago) note: a day{SUFFIX}"), lines)
+        self.expect(w.run("absence", "list", "Ada Example"), 0, "NONE")
+        lines = self.expect_start(w.run("absence", "end", "ahead", "--at", at(12), "--source", SRC,
+                                        agent="scribe"), 0, "ENDED ")
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
+        self.assertEqual(json.loads(lines[0][len("ENDED "):-len(SUFFIX)])["until"], at(12))
+        self.assertEqual([e["id"] for e in w.entries()], ["recent", "ahead"])
+        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 0, "REMOVED ")
+        self.assertEqual([e["id"] for e in w.entries()], ["recent"])
+        self.expect_start(w.run("absence", "remove", "ahead", "--source", SRC, agent="scribe"), 2,
+                          "refusing: no absence ahead")
+
+
+class Faults(Case):
+    def test_malformed_hours_table(self):
+        w = World(self)
+        w.write_rows(dict(ROWS, **{"Bad Example": ("", "Mars/Olympus", "mon-fri", "09:00-17:00")}))
+        rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("Mars/Olympus", lines[0])
+        w.hours.write_text("# Working hours\n\nNo table here.\n", encoding="utf-8")
+        self.expect_start(w.run("check", "Ada Example"), 3, "NO VERDICT: ")
+        # A table inside a code block is an example, not the table.
+        w.hours.write_text("```\n" + HEADER + "| Ada Example | - | UTC | mon-sun | 00:00-24:00 |\n```\n",
+                           encoding="utf-8")
+        self.expect_start(w.run("check", "Ada Example"), 3, "NO VERDICT: ")
+        indented = "".join("    " + ln + "\n" for ln in (HEADER + "| Ada Example | - | UTC | mon-sun | 00:00-24:00 |"
+                                                         ).splitlines())
+        w.hours.write_text("An example:\n\n" + indented + "\n" + HEADER + "| Ada Example | - | UTC | mon-fri | "
+                           "09:00-10:00 |\n", encoding="utf-8")
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-04T09:30Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T10:00Z")
+        w.hours.write_text(HEADER + "| Short | row |\n", encoding="utf-8")
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3)
+        self.assertIn("not a table row of 5 cells", lines[0])
+
+    def test_malformed_absences_file(self):
+        w = World(self)
+        w.absences.write_text("{\"absences\": [", encoding="utf-8")
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+        _testkit.write_json(w.absences, {"absences": [
+            {"id": "x", "person": "Ada Example", "kind": "nap", "from": "2027-01-03T23:00Z", "until": None,
+             "source": SRC, "note": ""}]})
+        rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("kind 'nap'", lines[0])
+        w.absences.unlink()
+        self.expect_start(w.run("validate"), 3, "NO VERDICT: no absences file")
+
+    def test_chat_id_matching_no_row_refused(self):
+        w = World(self)
+        self.expect(w.run("check", ADA_ID, "--at", "2027-01-04T10:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T16:30Z")
+        self.expect_start(w.run("check", "slack:UNOBODY", "--at", "2027-01-04T10:00Z"), 2,
+                          "refusing: the chat id slack:UNOBODY matches no row")
+        self.expect_start(w.run("presence", "set", "slack:UNOBODY", "--question", Q), 2,
+                          "refusing: the chat id slack:UNOBODY matches no row")
+
+    def test_name_matching_two_rows_refused(self):
+        w = World(self, rows={"Ada Example": ROWS["Ada Example"], "ada  example": ("", "UTC", "mon-fri",
+                                                                                  "09:00-17:00")})
+        self.expect_start(w.run("check", "ADA EXAMPLE", "--at", "2027-01-04T10:00Z"), 2,
+                          "refusing: the name 'ADA EXAMPLE' matches 2 rows")
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3)
+        self.assertIn("are one person", lines[0])
+
+    def test_bad_at_refused(self):
+        w = World(self)
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00"), 2, "refusing: bad --at")
+
+    def test_missing_claims_dir_names_fleet_install(self):
+        w = World(self)
+        w.claims.rmdir()
+        rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("`fleet install` creates it", lines[0])
+
+    def test_a_crash_is_exit_3_never_1(self):
+        """The real main() with evaluate() made to raise, and made to return an OFF
+        verdict as a WORKING-less non-OFF line: both must exit 3, never 1."""
+        w = World(self)
+        driver = w.tmp / "driver.py"
+        driver.write_text(
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('availability', {str(SCRIPT)!r})\n"
+            "m = importlib.util.module_from_spec(spec); sys.modules['availability'] = m\n"
+            "spec.loader.exec_module(m)\n"
+            "def boom(*a): raise RuntimeError('planted')\n"
+            "if sys.argv[1] == 'raise': m.evaluate = boom\n"
+            "else: m.line_of = lambda p, v: 'GARBLED ' + p.name\n"
+            "sys.exit(m.main(['check', 'Ada Example', '--at', '2027-01-04T18:00Z']))\n", encoding="utf-8")
+        for how in ("raise", "garble"):
+            rc, lines, err = w.run(how, script=driver)
+            self.assertEqual(rc, 3, (how, lines, err))
+            self.assertTrue(lines and lines[0].startswith("NO VERDICT: "), (how, lines))
+
+
+class Marks(Case):
+    def test_mark_set_by_one_agent_is_off_for_another(self):
+        hours, ends = window_around_now()
+        w = World(self, rows={"Eve Example": ("", hours["time_zone"], hours["days"], hours["hours"])})
+        lines = self.expect_start(w.run("presence", "set", "Eve Example", "--question", Q, agent="scout"),
+                                  0, "MARKED ")
+        mark = json.loads(lines[0][len("MARKED "):])
+        self.assertEqual((mark["set_by"], mark["ends"], mark["question"]), ("scout", ends, Q))
+        rc, lines, err = w.run("check", "Eve Example", agent="ranger")
+        self.assertEqual((rc, lines), (1, [f"OFF Eve Example until {ends} (marked offline since "
+                                           f"{mark['since']}, set by scout)"]), err)
+
+    def test_second_set_keeps_the_first_setter(self):
+        w = World(self)
+        self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q, agent="scout"), 0, "MARKED ")
+        self.expect(w.run("presence", "set", "Dee Example", "--question", SRC, agent="ranger"), 0,
+                    "UNCHANGED Dee Example")
+        self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], "scout")
+
+    def test_concurrent_sets_through_the_command_line(self):
+        w = World(self)
+        agents = ["scout", "ranger", "pilot", "warden", "scribe", "keeper"]
+        for a in agents:
+            w.env(a)
+        procs = [w.popen("presence", "set", "Dee Example", "--question", Q, agent=a) for a in agents]
+        outs = [(a, *p.communicate(timeout=120), p.returncode) for a, p in zip(agents, procs)]
+        winners = [a for a, out, err, rc in outs if out.startswith("MARKED ")]
+        losers = [a for a, out, err, rc in outs if out.strip() == "UNCHANGED Dee Example"]
+        self.assertEqual(len(winners), 1, outs)
+        self.assertEqual(len(losers), len(agents) - 1, outs)
+        self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], winners[0])
+
+    def test_concurrent_sets_in_process_widened_window(self):
+        """Two setters whose read-decide-write window is widened to 0.3 s: without
+        the lock both read "no mark" and both print MARKED."""
+        w = World(self)
+        spec = importlib.util.spec_from_file_location("availability_under_test", SCRIPT)
+        m = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = m  # dataclasses read their module from sys.modules
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(m)
+        real_read = m.read_mark
+
+        def slow_read(path):
+            got = real_read(path)
+            time.sleep(0.3)
+            return got
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update(w.env("scout"))
+        m.read_mark = slow_read
+        m.caller = lambda: threading.current_thread().name
+        results = {}
+
+        def setter(name):
+            ns = m.parser().parse_args(["presence", "set", "Dee Example", "--question", Q])
+            results[name] = m.mode_presence_set(ns, datetime.now(UTC)).lines[0][0]
+        threads = [threading.Thread(target=setter, args=(n,), name=n) for n in ("scout", "ranger")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        marked = [n for n, line in results.items() if line.startswith("MARKED ")]
+        self.assertEqual(len(results), 2, results)
+        self.assertEqual(len(marked), 1, results)
+        self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], marked[0])
+
+    def test_mark_past_ends_is_ignored_then_deleted_by_the_next_write(self):
+        w = World(self)
+        past = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%MZ")
+        long_ago = (datetime.now(UTC) - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%MZ")
+        (w.claims / "presence").mkdir(mode=0o700)
+        stale = {"person": "Dee Example", "since": long_ago, "set_by": "scout", "question": Q, "ends": past}
+        w.mark_path("dee-example").write_text(json.dumps(stale), encoding="utf-8")
+        self.expect(w.run("check", "Dee Example", agent="ranger"), 0, "WORKING Dee Example until open")
+        self.assertTrue(w.mark_path("dee-example").exists(), "check must not write")
+        # A write about ANOTHER person is the next write; it deletes the expired mark.
+        self.expect(w.run("presence", "clear", "Ada Example", "--source", SRC, agent="ranger"), 0,
+                    "UNCHANGED Ada Example")
+        self.assertFalse(w.mark_path("dee-example").exists())
+        # A temp file a killed writer left over an hour ago goes too; a fresh one stays.
+        orphan = w.claims / "presence" / ".dee-example.json.4242.0123456789ab.tmp"
+        fresh = w.claims / "presence" / ".dee-example.json.4243.0123456789ab.tmp"
+        for f in (orphan, fresh):
+            f.write_text("{", encoding="utf-8")
+        os.utime(orphan, (time.time() - 7200,) * 2)
+        self.expect(w.run("presence", "clear", "Ada Example", "--source", SRC), 0, "UNCHANGED Ada Example")
+        self.assertEqual((orphan.exists(), fresh.exists()), (False, True))
+
+    def test_clear_with_no_mark_is_unchanged(self):
+        w = World(self)
+        self.expect(w.run("presence", "clear", "Dee Example", "--source", SRC), 0, "UNCHANGED Dee Example")
+        self.assertFalse((w.claims / "presence").exists(), "a clear with nothing to clear creates nothing")
+        self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q), 0, "MARKED ")
+        self.expect_start(w.run("presence", "clear", "dee example", "--source", SRC), 0, "CLEARED ")
+        self.expect(w.run("presence", "clear", "Dee Example", "--source", SRC), 0, "UNCHANGED Dee Example")
+
+    def test_set_outside_hours_or_absent_is_skipped(self):
+        w = World(self, rows={"Nap Example": ("", "UTC", "mon-sun", "00:00-00:01")})
+        now = datetime.now(UTC)
+        if now.hour == 0 and now.minute == 0:
+            self.skipTest("the one working minute of the fixture is now")
+        self.expect(w.run("presence", "set", "Nap Example", "--question", Q), 0,
+                    "SKIPPED Nap Example: outside their hours")
+        w.write_rows({"Dee Example": ROWS["Dee Example"]})
+        self.expect_start(w.run("absence", "add", "Dee Example", "--from", "2026-01-01", "--until", "open",
+                                "--kind", "sick", "--source", SRC, agent="scribe"), 0, "ADDED ")
+        self.expect(w.run("presence", "set", "Dee Example", "--question", Q), 0,
+                    "SKIPPED Dee Example: absence dee-example-2026-01-01 sick")
+        self.assertFalse(w.mark_path("dee-example").exists())
+
+    def test_presence_directory_survives_claim_prune(self):
+        w = World(self)
+        self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q), 0, "MARKED ")
+        old = time.time() - 40 * 86400
+        claim = w.claims / "CEXAMPLEOFF-1767000000.000100"
+        claim.write_text("agent: scout\nclaimed: 2026-01-01T00:00:00Z\n", encoding="utf-8")
+        for p in (claim, w.claims / "presence", w.mark_path("dee-example")):
+            os.utime(p, (old, old))
+        env = w.env("scout")
+        p = subprocess.run([sys.executable, "-B", str(CLAIM), "prune", "--older-than", "1", "--dir",
+                            str(w.claims)], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "PRUNED 1"), p.stderr)
+        self.assertFalse(claim.exists(), "the control: prune ran and deleted the old claim")
+        self.assertTrue(w.mark_path("dee-example").is_file(), "prune deleted a mark")
+        self.expect_start(w.run("check", "Dee Example", agent="ranger"), 1, "OFF Dee Example until unknown")
+
+
+class DefaultHours(Case):
+    def test_default_hours_person_beside_a_row_person(self):
+        w = World(self, rows=dict(ROWS, **{"Row Example": ("", "America/Chicago", "mon-fri",
+                                                           "09:00-18:00")}))
+        # Monday 2027-01-04 10:00 Chicago; then 20:00.
+        for who, suffix in (("Zed Example", SUFFIX), ("Row Example", "")):
+            self.expect(w.run("check", who, "--at", "2027-01-04T16:00Z"), 0,
+                        f"WORKING {who} until 2027-01-05T00:00Z{suffix}")
+            self.expect(w.run("check", who, "--at", "2027-01-05T02:00Z"), 1,
+                        f"OFF {who} until 2027-01-05T15:00Z (outside hours){suffix}")
+        hours, ends = window_around_now()
+        w.write_config(hours)
+        w.write_rows(dict(ROWS, **{"Row Example": ("", hours["time_zone"], hours["days"], hours["hours"])}))
+        for who, suffix in (("Zed Example", SUFFIX), ("Row Example", "")):
+            rc, lines, err = w.run("presence", "set", who, "--question", Q, agent="scout")
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(lines[0].startswith("MARKED ") and lines[0].endswith(suffix), lines)
+            mark = json.loads(lines[0][len("MARKED "):len(lines[0]) - len(suffix)])
+            self.assertEqual(mark["ends"], ends)
+            self.expect(w.run("check", who, agent="ranger"), 1,
+                        f"OFF {who} until {ends} (marked offline since {mark['since']}, set by scout){suffix}")
+            self.expect(w.run("presence", "set", who, "--question", Q, agent="ranger"), 0,
+                        f"UNCHANGED {who}{suffix}")
+        stored = json.loads(w.mark_path("zed-example").read_text())
+        self.expect(w.run("presence", "clear", "zed example", "--source", SRC), 0,
+                    f"CLEARED {json.dumps(stored, separators=(', ', ': '))}{SUFFIX}")
+
+    def test_a_row_added_replaces_the_default_at_once(self):
+        w = World(self)
+        self.expect(w.run("check", "Eve Example", "--at", "2027-01-04T16:00Z"), 0,
+                    f"WORKING Eve Example until 2027-01-05T00:00Z{SUFFIX}")
+        w.write_rows(dict(ROWS, **{"Eve Example": ("", "Asia/Tokyo", "mon-fri", "09:00-17:00")}))
+        self.expect(w.run("check", "Eve Example", "--at", "2027-01-04T16:00Z"), 1,
+                    "OFF Eve Example until 2027-01-05T00:00Z (outside hours)")
+        self.expect(w.run("check", "eve example", "--at", "2027-01-05T01:00Z"), 0,
+                    "WORKING Eve Example until 2027-01-05T08:00Z")
+
+    def test_default_hours_lines_on_refusal_and_absences(self):
+        w = World(self)
+        self.expect(w.run("absence", "add", "Zed Example", "--from", "2027-01-04", "--until", "2027-01-03",
+                          "--kind", "vacation", "--source", SRC, agent="scribe"), 2,
+                    f"refusing: --until 2027-01-03 is not after --from 2027-01-04{SUFFIX}")
+        lines = self.expect_start(w.run("absence", "add", "Zed Example", "--from", "2027-01-04", "--until",
+                                        "2027-01-08", "--kind", "vacation", "--source", SRC, agent="scribe"),
+                                  0, "ADDED ")
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
+        entry = json.loads(lines[0][len("ADDED "):-len(SUFFIX)])
+        # Chicago midnight: the default hours' zone keys the whole days.
+        self.assertEqual((entry["id"], entry["from"], entry["until"]),
+                         ("zed-example-2027-01-04", "2027-01-04T06:00Z", "2027-01-09T06:00Z"))
+
+
+class InstallCheck(Case):
+    def run_check(self, w):
+        p = subprocess.run([sys.executable, "-B", str(CHECK)], capture_output=True, text=True,
+                           env=w.env("scout"), cwd=w.tmp, timeout=120)
+        return p.returncode, p.stdout.strip().splitlines(), p.stderr
+
+    def test_check_valid_broken_and_absent(self):
+        w = World(self)
+        rc, lines, err = self.run_check(w)
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertTrue(lines[0].startswith("OK: "), lines)
+        w.write_rows(dict(ROWS, **{"Bad Example": ("", "UTC", "mon-fri", "9-5")}))
+        rc, lines, err = self.run_check(w)
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertIn("'9-5' is not HH:MM-HH:MM", lines[0])
+        (w.context / "config.json").unlink()
+        rc, lines, err = self.run_check(w)
+        self.assertEqual(rc, 2, (lines, err))
+        self.assertTrue(lines[0].startswith("NOT INSTALLED: "), lines)
+
+    def test_check_refuses_the_example_config_and_runs_under_bash(self):
+        w = World(self)
+        shutil.copyfile(HERE / "config.example.json", w.context / "config.json")
+        rc, lines, err = self.run_check(w)
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertIn("Area/City", lines[0])
+        p = subprocess.run(["bash", str(CHECK)], capture_output=True, text=True, env=w.env("scout"),
+                           cwd=w.tmp, timeout=120)
+        self.assertEqual((p.returncode, p.stdout.strip().splitlines()), (rc, lines), p.stderr)
+
+    def test_example_twins_are_a_working_instance(self):
+        w = World(self)
+        shutil.copyfile(HERE / "working-hours.example.md", w.hours)
+        shutil.copyfile(HERE / "absences.example.json", w.absences)
+        self.expect(w.run("validate"), 0, "VALID")
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-05T10:00Z"), 1,
+                    "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
+        self.expect(w.run("check", "Cy Example", "--at", "2027-01-08T05:00Z"), 0,
+                    "WORKING Cy Example until 2027-01-08T12:00Z")
+        # Friday 19:30 in Kolkata (+05:30), inside the second of two ranges; then his open sick leave.
+        self.expect(w.run("check", "Ben Example", "--at", "2026-12-18T14:00Z"), 0,
+                    "WORKING Ben Example until 2026-12-18T18:00Z")
+        self.expect(w.run("check", "Ben Example", "--at", "2027-01-04T14:00Z"), 1,
+                    "OFF Ben Example until unknown (absence ben-example-2026-12-21 sick)")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
