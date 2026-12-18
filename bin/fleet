@@ -106,8 +106,17 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     login starts) what `command -v fleet` names, and compare that with the
     checkout's bin/fleet through realpath. Not found, or another fleet found
     first, is a finding (install exits 1, status prints DRIFT) naming the line
-    to add to the shell's profile; a shell that printed no answer is "not
-    known", never a pass. The install process's own PATH answers a different
+    to add to the shell's profile. An answer that is not known - no answer, no
+    exit within 60 s, `fleet` named as a function or alias - is never reported
+    as found: install prints it as a NOTE, status as an ok row saying it, as
+    status does for a ~/.local/bin it cannot read. The answer is read from a
+    file and the shell's process group is killed after it, so a job the profile
+    starts in the background neither holds the check nor outlives it, and the
+    check sets FLEET_LOGIN_PROBE, so a `fleet` the profile runs does not start
+    the check again (without it a profile running `fleet status` recurses
+    without end). `-l` reads the login profile only: PATH set in an
+    interactive rc file (~/.zshrc, ~/.bashrc past its non-interactive guard)
+    is not seen. The install process's own PATH answers a different
     question: on a first Ubuntu install it lacks ~/.local/bin (the shell began
     before the directory existed) while every later login has it, so install
     reads it only for a NOTE. The profile is the user's, so install names the
@@ -151,14 +160,22 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     from FLEET_CONTEXT_ROOT's install and FLEET_LEAK_DENY_FILE when they are
     set, so the set holds every list the gate alone would have read; the
     install CLAUDE_CONFIG_DIR names is one of the local installs) and runs the
-    gate once per distinct list content with FLEET_LEAK_DENY_FILE naming it.
-    A list that cannot be read, and an install that declares `upstream`
-    without `deny_list` (a contributor that stated nothing), are faults before
-    anything changes, never a skip. Only when no install has a list at all
-    (each sets it to null or declares no `upstream`, a non-contributor) does
-    the gate run once with --ci, the public half, and `upgrade` says which
-    installs supplied none. Every run must give a verdict, or the upgrade
-    faults.
+    gate ONCE, with every distinct list joined into one private temporary file
+    that FLEET_LEAK_DENY_FILE names, printing which deny# lines are whose. One
+    run, not one per list: the gate masks only by the list it was given, so a
+    run per list prints one install's value in clear wherever another list's
+    run reports the line it sits in. No install visible at all (a wrong agents
+    root, a host with no agent yet) is a fault, as the gate's own is on a fleet
+    host where no install resolves; so are a list that cannot be read, or is
+    not a regular file, and an install that declares `upstream` without
+    `deny_list` (a contributor that stated nothing), all before anything
+    changes, never a skip. A `~` in a list's path is the home of the user who
+    owns the install's manifest, as for the gate run in that user's sessions.
+    Only when no install has a list at all (each sets it to null or declares
+    no `upstream`, a non-contributor, which OUTSIDE WORK IS A CONTRIBUTING
+    HOST'S CHECK lets upgrade) does the gate run with --ci, the public half,
+    and `upgrade` says which installs supplied none. The run must give a
+    verdict, or the upgrade faults.
 
   * THE IDENTITIES UPGRADE TRUSTS ARE THE CHECKOUT OWNER'S FILE, NEVER A
     MANIFEST. An install manifest is the agents user's to edit, so an identity
@@ -312,6 +329,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -584,7 +602,7 @@ def install_command(tree, agents_root):
     except OSError:
         mine = (True, False)
     part = " --part agents" if not mine[0] else "" if mine[1] else " --part checkout"
-    return f"{Path(tree) / 'bin' / 'fleet'} install --agents-root {agents_root}{part}"
+    return f"{shlex.quote(str(Path(tree) / 'bin' / 'fleet'))} install --agents-root {shlex.quote(str(agents_root))}{part}"
 
 
 def login_shell():
@@ -615,21 +633,47 @@ def login_finds_fleet(tree, agents_root):
     """A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND: (True, text) when a
     fresh login of this user finds `tree`'s bin/fleet as `fleet`; (False, text
     naming the fix) when it finds none, or another first; (None, why) when the
-    shell gave no answer, which is no verdict."""
+    answer is not known: the shell did not answer, or named a function or alias."""
     shell, me = login_shell(), user_name(os.geteuid())
+    if os.environ.get("FLEET_LOGIN_PROBE"):
+        # a profile that runs `fleet status` would otherwise start this check
+        # again from inside it, without end
+        return None, "whether your login shell finds fleet is not checked from inside that check"
     want = os.path.realpath(Path(tree) / "bin" / "fleet")
-    env = {"HOME": str(Path.home()), "USER": me, "LOGNAME": me, "SHELL": shell, "PATH": LOGIN_PATH}
-    try:
-        p = subprocess.run([shell, "-l", "-c", f'printf "\\n{FOUND_MARK}%s\\n" "$(command -v fleet)"'],
-                           env=env, cwd=Path.home(), capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=60, start_new_session=True)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"whether your login shell ({shell}) finds fleet is not known: it did not run ({type(exc).__name__})"
-    answers = [ln[len(FOUND_MARK):].strip() for ln in p.stdout.splitlines() if ln.startswith(FOUND_MARK)]
+    env = {"HOME": str(Path.home()), "USER": me, "LOGNAME": me, "SHELL": shell, "PATH": LOGIN_PATH,
+           "FLEET_LOGIN_PROBE": "1"}
+    # The answer goes to a file, not a pipe: a job the profile starts in the
+    # background keeps a pipe open long after the shell has answered. The
+    # shell leads its own process group, which is killed once it has exited
+    # or timed out, so the check leaves nothing of the login running.
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.Popen([shell, "-l", "-c", f'printf "\\n{FOUND_MARK}%s\\n" "$(command -v fleet)"'],
+                                 env=env, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            return None, f"whether your login shell ({shell}) finds fleet is not known: it did not run ({exc.strerror or exc})"
+        try:
+            code = p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            code = None
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+        if code is None:
+            return None, f"whether your login shell ({shell}) finds fleet is not known: `{shell} -l -c` did not exit within 60 s"
+        out.seek(0)
+        answers = [ln[len(FOUND_MARK):].strip() for ln in out.read().decode(errors="replace").splitlines()
+                   if ln.startswith(FOUND_MARK)]
     if not answers:
         return None, (f"whether your login shell ({shell}) finds fleet is not known: `{shell} -l -c` "
-                      f"printed no answer (exit {p.returncode})")
+                      f"printed no answer (exit {code})")
     found = answers[-1]
+    if found and not found.startswith("/"):
+        return None, (f"whether your login shell ({shell}) finds fleet is not known: it names fleet as "
+                      f"{found!r}, a function or alias, which this check does not follow")
     if found and os.path.realpath(found) == want:
         return True, f"your login shell ({shell}) finds fleet: {found} -> {want}"
     seen = f"finds {found} first, which is not {want}" if found else "does not find fleet"
@@ -1200,6 +1244,10 @@ def cmd_install(a):
                "links would name a tree that disappears with the worktree")
     owner, me = os.stat(tree).st_uid, os.geteuid()
     checkout_part, agents_part = a.part in ("all", "checkout"), a.part in ("all", "agents")
+    # the checkout's part, as its owner runs it: absolute, since that user's
+    # working directory and home are not this one's
+    owners_part = (f"{shlex.quote(str(tree / 'bin' / 'fleet'))} install --agents-root "
+                   f"{shlex.quote(os.path.realpath(os.path.expanduser(a.agents_root)))} --part checkout")
     if checkout_part and owner != me:
         refuse(f"the fleet checkout {tree} belongs to {user_name(owner)}, not to you ({user_name(me)}): "
                + ("its part runs as that user" if a.part == "checkout" else
@@ -1213,14 +1261,14 @@ def cmd_install(a):
         if why:
             refuse(f"you ({user_name(me)}) {why}: the agents user must be able to change nothing in the fleet "
                    "checkout or above it; the administrator keeps it outside the agents root, its own and "
-                   f"read-only ({tree / 'bin' / 'fleet'} install --agents-root {a.agents_root} --part checkout)")
+                   f"read-only ({owners_part})")
         pending = ([f"npm ci in {sub.relative_to(tree)}" for sub in subpackages(tree) if npm_due(sub)]
                    + (["core.hooksPath"] if git(tree, "config", "--get", "core.hooksPath", check=False)
                       .stdout.strip() != ".githooks" else [])
                    + ([f"{len(writable(tree))} writable path(s)"] if writable(tree) else []))
         if pending:
             refuse(f"the checkout's part is not done ({', '.join(pending)}): {user_name(owner)} runs "
-                   f"{tree / 'bin' / 'fleet'} install --agents-root {a.agents_root} --part checkout first")
+                   f"{owners_part} first")
     agents_root = Path(os.path.realpath(os.path.expanduser(a.agents_root)))
     if agents_part and not agents_root.is_dir():
         refuse(f"--agents-root {a.agents_root}: not a directory")
@@ -1394,15 +1442,21 @@ def ci_refusal(repo, sha):
     return "; ".join(bad) or None
 
 
-def deny_lists(installs, hc):
-    """THE LEAK BACKSTOP JUDGES BY EVERY INSTALL'S DENY LIST: ([(path, [whose])]
-    one per distinct list content, [why an install supplies none]) from
+def deny_lists(installs, hc, agents_root):
+    """THE LEAK BACKSTOP JUDGES BY EVERY INSTALL'S DENY LIST: ([(path, [whose],
+    bytes)] one per distinct list content, [why an install supplies none]) from
     `installs`, (agent, install root, loaded manifest), and FLEET_CONTEXT_ROOT's
-    install and FLEET_LEAK_DENY_FILE when set. Faults, changing nothing, on a
-    list that cannot be read and on `upstream` without `deny_list`."""
+    install and FLEET_LEAK_DENY_FILE when set. Faults, changing nothing, when no
+    install is visible at all, on a list that cannot be read, and on `upstream`
+    without `deny_list`."""
     me = user_name(os.geteuid())
     sources = [(f"{agent}'s install", Path(root), m) for agent, root, m in installs]
-    ctx = os.environ.get("FLEET_CONTEXT_ROOT")
+    ctx, extra = os.environ.get("FLEET_CONTEXT_ROOT"), os.environ.get("FLEET_LEAK_DENY_FILE")
+    if not sources and not ctx and not extra:
+        fault(f"no install under the agents root {agents_root} is visible to {me}, so the leak backstop has no deny "
+              f"list to judge by; when {paths.host_config_path()} names the wrong agents root, {me} runs its part of "
+              "`fleet install` again with the right --agents-root (SETUP.md section 3); otherwise name the list "
+              "with FLEET_LEAK_DENY_FILE=<path> or the install with FLEET_CONTEXT_ROOT=<path>; nothing changed")
     if ctx:
         root = Path(os.path.realpath(os.path.expanduser(ctx)))
         if root not in {Path(os.path.realpath(r)) for _, r, _ in sources}:
@@ -1419,50 +1473,73 @@ def deny_lists(installs, hc):
         if m["upstream"]["deny_list"] is None:
             none.append(f"{who} sets upstream.deny_list to null")
             continue
-        path = Path(m["upstream"]["deny_list"]).expanduser()
+        value = m["upstream"]["deny_list"]
+        if value == "~" or value.startswith("~/"):
+            # ~ is the home of the user the list belongs to, as it is for the
+            # gate run in that user's own sessions, never the upgrader's
+            try:
+                value = pwd.getpwuid(os.stat(root / MANIFEST).st_uid).pw_dir + value[1:]
+            except (KeyError, OSError):
+                pass
+        path = Path(value).expanduser()
         files.append((who, path if path.is_absolute() else root / path))
-    if os.environ.get("FLEET_LEAK_DENY_FILE"):
-        files.append(("FLEET_LEAK_DENY_FILE", Path(os.environ["FLEET_LEAK_DENY_FILE"]).expanduser()))
+    if extra:
+        files.append(("FLEET_LEAK_DENY_FILE", Path(os.path.abspath(os.path.expanduser(extra)))))
     lists = {}
     for who, path in files:
         try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if not path.is_file():
+                raise OSError(0, "not a regular file" if path.exists() else "no such file")
+            data = path.read_bytes()
         except OSError as exc:
-            fault(f"the deny list of {who}, {path}, cannot be read by {me} ({exc.strerror or exc}), and the leak "
-                  "backstop gives no verdict without it; nothing changed")
-        lists.setdefault(digest, (path, []))[1].append(who)
+            fault(f"the deny list of {who}, {path}, cannot be read by {me} ({exc.strerror or exc}); the leak "
+                  f"backstop gives no verdict without it, and {me}, the checkout's owner, runs the upgrade, so the "
+                  "list must be readable by that user; nothing changed")
+        lists.setdefault(hashlib.sha256(data).hexdigest(), (path, [], data))[1].append(who)
     return list(lists.values()), none
 
 
 def leak_findings(hc, rng, lists, none):
-    """The leak backstop over `rng`, with the host checkout's CURRENT leak gate:
-    one run per deny list of deny_lists(), or one public-half run (--ci) when
-    there is none. Returns the finding lines; exit 3 when any run cannot judge."""
+    """The leak backstop over `rng`, with the host checkout's CURRENT leak gate,
+    run ONCE: with every list of deny_lists() joined into one private temporary
+    file, so the gate masks every install's values in every line it prints, or
+    with --ci (the public half) when there is no list. Returns the finding lines;
+    exit 3 when the gate cannot judge."""
     gate = Path(hc) / "tools" / "leak-gate" / "leak_gate.py"
     if not gate.is_file():
         fault(f"{gate} is missing; the leak backstop cannot run")
-    if not lists:
-        print("leak backstop: no private deny list on this host ("
-              + ("; ".join(none) if none else "no local install") + "): the public half only")
-    found = []
-    for path, whose in lists or [(None, [])]:
-        env = git_env()
-        if path is not None:
-            env["FLEET_LEAK_DENY_FILE"] = str(path)
-            print(f"leak backstop with the deny list of {', '.join(whose)}:")
-        p = subprocess.run([sys.executable, str(gate), "--range", rng, *([] if path else ["--ci"])], cwd=hc,
-                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
-        for line in (p.stdout + p.stderr).splitlines():
-            print(f"  {line}")
-        if p.returncode == 0:
-            continue
-        lines = [ln for ln in p.stdout.splitlines() if ln.strip() and not ln.startswith("leak-gate:")]
-        if p.returncode != 1 or not lines:
-            # exit 1 with no finding line is a crash (Python's exit for an uncaught
-            # exception), and an empty list would pass the range as clean
-            fault(f"the leak gate gave no verdict (exit {p.returncode}, {len(lines)} finding line(s)); "
-                  "nothing changed")
-        found += [ln for ln in lines if ln not in found]
+    env, args, union = git_env(), ["--range", rng], None
+    if lists:
+        fd, union = tempfile.mkstemp(prefix="fleet-upgrade-deny-", suffix=".txt")
+        first = 1
+        with os.fdopen(fd, "wb") as f:
+            for path, whose, data in lists:
+                data = data if data.endswith(b"\n") else data + b"\n"
+                last = first + data.count(b"\n") - 1
+                print(f"leak backstop: deny#{first}-{last} are lines 1-{last - first + 1} of {path} "
+                      f"({', '.join(whose)})")
+                f.write(data)
+                first = last + 1
+        env["FLEET_LEAK_DENY_FILE"] = union
+    else:
+        print("leak backstop: no private deny list on this host (" + "; ".join(none) + "): the public half only")
+        args.append("--ci")
+    try:
+        p = subprocess.run([sys.executable, str(gate), *args], cwd=hc, env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=900)
+    finally:
+        if union:
+            os.unlink(union)
+    for line in (p.stdout + p.stderr).splitlines():
+        print(f"  {line}")
+    if p.returncode == 0:
+        return []
+    found = [ln for ln in p.stdout.splitlines() if ln.strip() and not ln.startswith("leak-gate:")]
+    if p.returncode != 1 or not found:
+        # exit 1 with no finding line is a crash (Python's exit for an uncaught
+        # exception), and an empty list would pass the range as clean
+        fault(f"the leak gate gave no verdict (exit {p.returncode}, {len(found)} finding line(s)); "
+              "nothing changed")
     return found
 
 
@@ -1524,7 +1601,7 @@ def cmd_upgrade(a):
         refuse(f"{a.tag} is older than the current {cur_tag}; pass --rollback to go back")
     loaded = [(agent, root, manifest.load(root, skills_dir=hc / SKILLS)) for agent, root in local_installs(agents_root)]
     installs = [(agent, m) for agent, _, m in loaded]
-    lists, no_list = deny_lists(loaded, hc)
+    lists, no_list = deny_lists(loaded, hc, agents_root)
     claimed = manifest_identities(installs)
     trusted = read_identities()
     # OUTSIDE WORK IS A CONTRIBUTING HOST'S CHECK (docstring).

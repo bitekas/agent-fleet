@@ -666,11 +666,33 @@ Run it at a login shell of the checkout's owner, where `fleet install` put
 `fleet` (section 3). A command sent over SSH (`ssh <host> '<command>'`) runs
 without the login profile, so there it is `<fleet>/bin/fleet upgrade <tag>`.
 It needs no environment variable: its leak check judges the release's
-commits by the private deny list of every install under the agents root
-(`upstream.deny_list`), each distinct list once, and by the public patterns
-alone only where no install has a list (each sets it to null or declares no
-`upstream`), saying which. A list it cannot read, or an install that declares
-`upstream` without `deny_list`, stops it with nothing changed.
+commits in one run by the private deny lists of every install under the agents
+root (`upstream.deny_list`) together, printing which `deny#` lines are whose,
+and by the public patterns alone only where no install has a list (each sets
+it to null or declares no `upstream`), saying which. No install in sight, a
+list the checkout's owner cannot read, or an install that declares `upstream`
+without `deny_list` stops it with nothing changed.
+
+The upgrade runs the code of the release the checkout is on, so a checkout at
+v4.4.0 or older takes one upgrade the long way, as the checkout's owner: that
+release finds no deny list from a plain login, and its `--part checkout`
+installs neither `fleet` nor gitleaks for the administrator.
+
+```bash
+mkdir -p ~/.local/bin && bash <fleet>/tools/leak-gate/install-gitleaks.sh ~/.local/bin
+awk 1 <each install's deny list> > /tmp/fleet-upgrade-deny.txt
+FLEET_LEAK_DENY_FILE=/tmp/fleet-upgrade-deny.txt <fleet>/bin/fleet upgrade <tag>
+rm /tmp/fleet-upgrade-deny.txt
+<fleet>/bin/fleet install --agents-root <agents-root> --part checkout
+```
+
+`awk 1` joins the lists line by line (`upstream.deny_list` in each
+install's `.claude/fleet.json`, relative to the install). On a host whose
+installs have no list, the joined file is one line that matches nothing:
+`printf 'sub:no-commit-says-this\n' > /tmp/fleet-upgrade-deny.txt`. With no
+administrator the last line has no `--part checkout`. It ends with a
+`FINDING:` when your login shell does not find `fleet` (section 3); after the
+line it names and a new login, `fleet upgrade <tag>` is the whole command.
 
 Skill text takes effect at once in every running session, daemons at the
 refresh timer's next run, and watchdogs within one cycle; no session restarts.

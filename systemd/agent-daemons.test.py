@@ -2414,7 +2414,8 @@ print("--- 12. install (fake systemctl) ---")
 open(CALLS, "w").close()
 r = run(SCRIPT, "--install", "fake")
 check("install refuses (exit 2) while the units are not rendered, naming the fix, and "
-      "calls nothing", r.returncode == 2 and "fleet install --units all" in r.stderr
+      "calls nothing", r.returncode == 2 and "fleet install --agents-root /" in r.stderr
+      and " --units all, with --part agents where an administrator owns" in r.stderr
       and calls() == [], f"{r.returncode} {r.stderr} {calls()}")
 r = run(SCRIPT, "render-units", "--units", "all", "--out", UNITDIR)
 open(CALLS, "w").close()
@@ -2679,7 +2680,8 @@ check("under launchd --units refresh is one plist named by the host's prefix",
 age_all()
 r = run(SCRIPT, "--install", AGENT, env=ENV_L)
 check("--install refuses (exit 2) while the refresh plist is not rendered, and calls launchctl for "
-      "nothing", r.returncode == 2 and "fleet install --units" in r.stderr and lcalls() == [],
+      "nothing", r.returncode == 2 and "fleet install --agents-root /" in r.stderr
+      and " --units all" in r.stderr and lcalls() == [],
       f"{r.returncode} {r.stderr} {lcalls()}")
 r = run(SCRIPT, "render-units", "--units", "refresh", "--out", LA, env=ENV_L)
 rp = plistlib.load(open(os.path.join(LA, f"{RLABEL}.plist"), "rb")) if r.returncode == 0 else {}

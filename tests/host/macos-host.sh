@@ -534,9 +534,10 @@ r_p2() {
   local out rc pid0 pid1 cur
   mkdir -p "$A/$AG/.claude" "$W/.claude" "$A/$AG/config" "$A/$AG/state/daemons" "$A/$AG/secrets/personal"
   cp "$F/tests/fixtures/install/.claude/fleet.json" "$W/.claude/fleet.json"
-  # The deny list the manifest names: fleet upgrade judges a range by it.
+  # The deny list the manifest names: fleet upgrade judges a range by it, and
+  # the gate refuses one with no entry (the fixture's own list is comments only).
   mkdir -p "$W/.claude/fleet"
-  cp "$F/tests/fixtures/install/.claude/fleet/leak-deny.txt" "$W/.claude/fleet/leak-deny.txt"
+  echo "sub:deny-example-not-present-anywhere" > "$W/.claude/fleet/leak-deny.txt"
   "$PY" - "$W/.claude/fleet.json" <<'EOF'
 import json, sys
 p = sys.argv[1]
