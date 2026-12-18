@@ -528,7 +528,9 @@ the daemon writing to the old file while the follower reads one that never grows
 **The standing duty is therefore two checks and one arm, at session start and on every
 Monitor expiry:** the service is active (the service manager's own state, never "is
 there a child process"), and the follower is armed. Re-arming the follower is safe to do
-unconditionally: a second one on the same log refuses with one line.
+unconditionally: a second one on the same log refuses with one line. An agent on the
+opencode harness arms nothing: its session supervisor delivers these lines
+(`systemd/opencode/README.md`).
 
 The daemon's guards are an owner check against `owner.claude_config_dir` and
 an flock, **both exiting 0**. Under a service manager that exit is the one exit that must
