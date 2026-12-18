@@ -6,14 +6,20 @@ Standard library only; from fleetlib it imports `paths` and `services` alone.
   paths(home)            OpencodePaths: every opencode path in an agent home. No
                          caller builds one itself.
   pinned_version(fleet)  the version systemd/opencode/package.json pins.
+  SYSTEMS                the systems the harness runs on; binary() and the
+                         listener check both read it.
   binary(fleet)          the pinned binary for this host, or EnvironmentFault.
   read_password(home)    the server password, as every reader takes it.
+  own_uid()              the uid every listener on the server's port must have.
+  listener_uids(port)    the uids of the sockets that could take a connection to
+                         127.0.0.1:<port>, from the kernel's socket tables.
   Client                 HTTP Basic requests to one server (user `opencode`),
                          with one typed wrapper per endpoint the harness uses.
   Unreachable, ApiError  the two ways a call fails.
 
 ERRORS. Client.call() raises Unreachable when no answer came (connection
-refused or reset, a timeout, an answer cut off), and ApiError(status, body) for
+refused or reset, a timeout, an answer cut off) and when the listener check
+below refuses the port, and ApiError(status, body) for
 any status from 400 up. An answer that is not what the API documents (a 3xx,
 a 2xx whose body is not JSON, a 2xx without its `data` member) is also
 ApiError, with its status: no opencode server of the pinned version gives one,
@@ -33,6 +39,29 @@ ControlTest):
     Client carries the password or its base64 form: each message is redacted
     before the exception is built, and a body the server echoed is redacted
     before it is parsed. Control S.
+
+  * THE PASSWORD GOES ONLY TO A LISTENER OF THIS PROCESS'S OWN UID. Any local
+    user can listen on a free port above ip_unprivileged_port_start (1024 on a
+    stock kernel), so while an agent's server is down a listener of another uid
+    on its port would receive the Authorization header from the supervisor's
+    start, every watchdog poll and opencode-facts, and the password opens
+    POST /api/shell as the agents user. So before the header is added to any
+    request, _refusal() requires base_url to be http://127.0.0.1:<port>, reads
+    /proc/net/tcp and /proc/net/tcp6 (listener_uids), and requires at least one
+    socket in LISTEN that can take a connection to 127.0.0.1:<port>, every one
+    of them of own_uid(). Anything else is Unreachable, naming the port and the
+    cause, and no request is made. It runs on every request and caches nothing:
+    the server restarts under a long-lived Client. A listener of the caller's
+    own uid is accepted, because every process of that uid can read the
+    password file itself. On a system outside SYSTEMS no check exists, so every
+    request is refused unless FLEET_OPENCODE_TEST_UNCHECKED_LISTENER=1, the test
+    suites' seam (tests/run-all.sh exports it on every system but Linux);
+    inside SYSTEMS that variable is never read. Two residuals are accepted
+    (design 3.2): the check and the connect are two steps, so a server that
+    dies between them, with a squatter that binds in that gap, is not covered;
+    and a foreign `::` socket bound with IPV6_V6ONLY beside a live server reads
+    as a squatter and is refused, which stops the Client and leaks nothing.
+    Control Q.
 
   * NO PROXY. urllib's default opener sends a request through http_proxy,
     HTTP_PROXY or all_proxy when the environment sets one, and 127.0.0.1 is not
@@ -95,6 +124,31 @@ REDACTED = "<redacted>"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 # platform.machine() -> the arch part of opencode's npm platform package name.
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+# The systems (platform.system()) the harness runs on. binary() refuses any
+# other, and the listener check runs on these and on no other: one set, so the
+# two cannot disagree (design 3.2).
+SYSTEMS = frozenset({"Linux"})
+SYSTEMS_TEXT = " and ".join(sorted(SYSTEMS))
+# Outside SYSTEMS the Client refuses every request unless this is "1": the test
+# suites' seam for their same-uid stubs, never needed in production, where
+# binary() refuses and no server exists. Inside SYSTEMS it is never read.
+UNCHECKED = "FLEET_OPENCODE_TEST_UNCHECKED_LISTENER"
+LOOPBACK = "127.0.0.1"
+PROC_NET_TCP, PROC_NET_TCP6 = "/proc/net/tcp", "/proc/net/tcp6"
+LISTEN = "0A"
+# The local addresses, as the kernel prints them in field 2 (each 32-bit word in
+# host byte order), of a socket that can take a connection to 127.0.0.1:
+# 127.0.0.1 and 0.0.0.0 in tcp; ::, ::ffff:127.0.0.1 and ::ffff:0.0.0.0 in tcp6.
+# Read from live listeners on x86_64 (2026-12-18), where 127.0.0.2 prints
+# 0200007F and ::1 prints 00000000000000000000000001000000, and neither takes
+# that connection. ARCH admits little-endian machine types only.
+TCP_LOOPBACK = frozenset({"0100007F", "00000000"})
+TCP6_LOOPBACK = frozenset({"00000000000000000000000000000000", "0000000000000000FFFF00000100007F",
+                           "0000000000000000FFFF000000000000"})
+# One row of a socket table, at least ten fields: 1 the slot, 2 ADDRESS:PORT
+# (hex, the port 4 digits), 4 the state, 8 the uid; the others are not read.
+_ROW = re.compile(r"\s*[0-9]+:\s+(?P<address>[0-9A-Fa-f]+):(?P<port>[0-9A-Fa-f]{4})\s+\S+\s+"
+                  r"(?P<state>[0-9A-Fa-f]{2})\s+\S+\s+\S+\s+\S+\s+(?P<uid>[0-9]+)\s+\S+\s+\S+")
 
 
 # ------------------------------------------------------------------ paths
@@ -199,11 +253,12 @@ def pinned_version(fleet):
 def binary(fleet):
     """The pinned opencode binary for this host:
     `<fleet>/systemd/opencode/node_modules/@opencode/cli-linux-<arch>/bin/opencode`.
-    EnvironmentFault (exit 3) on any system but Linux, on a machine type with no
-    platform package, and when the file is missing or not executable."""
+    EnvironmentFault (exit 3) on a system outside SYSTEMS, on a machine type with
+    no platform package, and when the file is missing or not executable."""
     system = platform.system()
-    if system != "Linux":
-        raise EnvironmentFault(f"the opencode harness runs on Linux only in this release (this host runs {system})")
+    if system not in SYSTEMS:
+        raise EnvironmentFault(f"the opencode harness runs on {SYSTEMS_TEXT} only in this release "
+                               f"(this host runs {system})")
     machine = platform.machine()
     arch = ARCH.get(machine.lower())
     if arch is None:
@@ -217,6 +272,76 @@ def binary(fleet):
         raise EnvironmentFault(f"the pinned opencode at {path} is not executable "
                                f"(`fleet upgrade` reinstalls it)")
     return path
+
+
+# ------------------------------------------------------------------ the listener check
+
+def own_uid():
+    """The uid every listener on the server's port must have: this process's,
+    os.getuid(). The check reads it here and nowhere else; the tests replace
+    this function, and nothing in production changes what it returns."""
+    return os.getuid()
+
+
+def listener_uids(port, tcp=PROC_NET_TCP, tcp6=PROC_NET_TCP6):
+    """The uid of every socket in LISTEN on `port` whose local address can take
+    a connection to 127.0.0.1 (TCP_LOOPBACK, TCP6_LOOPBACK), one per socket,
+    read from the kernel's socket tables `tcp` and `tcp6`. They list the reading
+    process's network namespace, the one its connect() uses. OSError when a
+    file cannot be read; ValueError, naming the file and the line, when one does
+    not parse: a table read in part vouches for nothing."""
+    uids = []
+    for path, width, accepting in ((tcp, 8, TCP_LOOPBACK), (tcp6, 32, TCP6_LOOPBACK)):
+        try:
+            with open(path, encoding="ascii") as f:
+                lines = f.read().splitlines()
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path} is not ASCII text ({exc.reason} at byte {exc.start})") from None
+        if not lines or lines[0].split()[:2] != ["sl", "local_address"]:
+            raise ValueError(f"{path} is not a socket table: its first line is not the "
+                             f"`sl local_address` header")
+        for n, line in enumerate(lines[1:], 2):
+            row = _ROW.match(line)
+            if row is None or len(row["address"]) != width:
+                raise ValueError(f"{path} line {n} does not parse: {line.strip()[:120]!r}")
+            if row["state"].upper() != LISTEN:
+                continue
+            if int(row["port"], 16) != port:
+                continue
+            if row["address"].upper() not in accepting:
+                continue
+            uids.append(int(row["uid"]))
+    return uids
+
+
+def _refusal(base_url):
+    """Why a request to `base_url` may not carry the password, or None when it
+    may: the module docstring's listener property (design 3.2)."""
+    parts = urllib.parse.urlsplit(base_url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if parts.scheme != "http" or port is None or parts.netloc != f"{LOOPBACK}:{port}":
+        return (f"the password is sent to http://{LOOPBACK}:<port> only, the one address the listener "
+                f"check vouches for")
+    system = platform.system()
+    if system not in SYSTEMS:
+        if os.environ.get(UNCHECKED) == "1":
+            return None
+        return f"the listener check runs on {SYSTEMS_TEXT} only; this host runs {system}"
+    try:
+        uids = listener_uids(port)
+    except (OSError, ValueError) as exc:
+        return f"the listener check cannot read the kernel's socket table: {exc}"
+    if not uids:
+        return f"no listener on {LOOPBACK}:{port}"
+    own = own_uid()
+    foreign = sorted(set(uids) - {own})
+    if foreign:
+        return (f"{LOOPBACK}:{port} has a listener of uid {', '.join(map(str, foreign))}, and this "
+                f"process's uid is {own}")
+    return None
 
 
 # ------------------------------------------------------------------ errors
@@ -338,6 +463,11 @@ class Client:
         what = f"{method} {path}"
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(url, data=data, method=method)
+        # The one place the header is added, so no request passes the check by.
+        refusal = _refusal(self.base_url)
+        if refusal is not None:
+            raise Unreachable(self._redact(f"opencode at {self.base_url} is unreachable ({what}): {refusal}; "
+                                           f"no request was made"))
         req.add_header("Authorization", self._authorization)
         req.add_header("Accept", "application/json")
         if data is not None:
