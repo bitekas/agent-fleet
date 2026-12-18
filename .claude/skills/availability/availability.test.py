@@ -91,6 +91,22 @@ def window_around_now():
 OPEN_WINDOW = {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "start": "00:00", "end": "23:59"}
 
 
+def in_process(case, w, agent="scout"):
+    """availability.py loaded as a module, with `w`'s environment as the process
+    environment for the rest of the case (restored at cleanup): the seam for the
+    cases that must patch a function or interleave two callers."""
+    spec = importlib.util.spec_from_file_location("availability_under_test", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m  # dataclasses read their module from sys.modules
+    case.addCleanup(sys.modules.pop, spec.name, None)
+    spec.loader.exec_module(m)
+    saved = dict(os.environ)
+    case.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+    os.environ.clear()
+    os.environ.update(w.env(agent))
+    return m
+
+
 class World:
     """One hermetic install and host. `run` executes the script as an agent."""
 
@@ -486,21 +502,13 @@ class Marks(Case):
         """Two setters whose read-decide-write window is widened to 0.3 s: without
         the lock both read "no mark" and both print MARKED."""
         w = World(self)
-        spec = importlib.util.spec_from_file_location("availability_under_test", SCRIPT)
-        m = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = m  # dataclasses read their module from sys.modules
-        self.addCleanup(sys.modules.pop, spec.name, None)
-        spec.loader.exec_module(m)
+        m = in_process(self, w)
         real_read = m.read_mark
 
         def slow_read(path):
             got = real_read(path)
             time.sleep(0.3)
             return got
-        saved = dict(os.environ)
-        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        os.environ.clear()
-        os.environ.update(w.env("scout"))
         m.read_mark = slow_read
         m.caller = lambda: threading.current_thread().name
         results = {}
@@ -517,6 +525,27 @@ class Marks(Case):
         self.assertEqual(len(results), 2, results)
         self.assertEqual(len(marked), 1, results)
         self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], marked[0])
+
+    def test_clock_is_read_inside_the_presence_lock(self):
+        """The reviewer's interleaving, made deterministic through the clock seam: a
+        writer's pre-lock reading is S; while it waited, another agent wrote a mark
+        with since S+1. Judged at S that mark is "not yet live", so set would
+        overwrite it and clear would miss it; judged at the in-lock reading S+1 it
+        stands."""
+        w = World(self)
+        m = in_process(self, w)
+        s0 = datetime.now(UTC).replace(microsecond=0)
+        m.clock = lambda: s0 + timedelta(seconds=1)
+        theirs = {"person": "Dee Example", "since": (s0 + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "set_by": "ranger", "question": Q, "ends": None}
+        w.mark_path("dee-example").parent.mkdir(mode=0o700, exist_ok=True)
+        w.mark_path("dee-example").write_text(json.dumps(theirs) + "\n", encoding="utf-8")
+        ns = m.parser().parse_args(["presence", "set", "Dee Example", "--question", Q])
+        self.assertEqual(m.mode_presence_set(ns, s0).lines[0][0], "UNCHANGED Dee Example")
+        self.assertEqual(json.loads(w.mark_path("dee-example").read_text())["set_by"], "ranger")
+        ns = m.parser().parse_args(["presence", "clear", "Dee Example", "--source", SRC])
+        self.assertTrue(m.mode_presence_clear(ns, s0).lines[0][0].startswith("CLEARED "))
+        self.assertFalse(w.mark_path("dee-example").exists())
 
     def test_mark_past_ends_is_ignored_then_deleted_by_the_next_write(self):
         w = World(self)

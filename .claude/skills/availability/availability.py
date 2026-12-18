@@ -60,7 +60,11 @@ O_EXCL temp file, fsynced, then os.replace(). The LOCK is what keeps the first o
 two simultaneous sets: os.replace() alone lets both setters read "no mark" and
 both write, and the second overwrites the first's set_by, which is the agent whose
 hourly reminder must still reach the person. The TEMP-THEN-REPLACE is what keeps
-a reader (check takes no lock) from ever seeing a torn file. Every presence write
+a reader (check takes no lock) from ever seeing a torn file. THE CLOCK of a
+presence write is read INSIDE that lock, never before it: a writer that waited
+on the lock with an earlier reading judges a mark written while it waited as
+"not yet live" (its since is after the reading), so a second set overwrote the
+first setter and a clear missed a standing mark. Every presence write
 also deletes the marks that are past their `ends` (sweep_expired), so the next
 working day starts unmarked and the directory does not grow. The directory is a
 child of the claims directory, which claim.py's prune never recurses into: it
@@ -221,6 +225,12 @@ def claims_dir():
 
 
 # --- time ------------------------------------------------------------------------
+
+def clock():
+    """The real clock, to the second. The one seam the tests patch: a presence
+    write reads it again INSIDE its lock (see THE CLOCK in the header)."""
+    return datetime.now(UTC).replace(microsecond=0)
+
 
 def iso(t):
     """ISO 8601 UTC, minute precision unless the instant carries seconds."""
@@ -1066,6 +1076,7 @@ def mode_presence_set(args, now):
         pdir = presence_dir(create=True)
         path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
+            now = clock()
             sweep_expired(pdir, now)
             v = evaluate(p, absences, read_mark(path), now)
             if v.absence is not None:
@@ -1090,6 +1101,7 @@ def mode_presence_clear(args, now):
             return Result(0, [(f"UNCHANGED {p.name}", p)])
         path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
+            now = clock()
             sweep_expired(pdir, now)
             m = read_mark(path)
             if m is None or not m.live(now):
@@ -1153,7 +1165,7 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parser().parse_args(argv)
-        res = args.fn(args, datetime.now(UTC).replace(microsecond=0))
+        res = args.fn(args, clock())
     except SystemExit as e:
         if e.code in (0, None):  # --help
             raise
