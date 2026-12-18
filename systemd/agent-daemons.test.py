@@ -3405,16 +3405,18 @@ def add_units(units):
     set_units(state)
 
 
-def oc_tree(script_text=None, models=True):
+def oc_tree(script_text=None, models=True, providers=True):
     """tree() plus what the opencode mode reads from its fleet tree: the pin
-    files (render() refuses without models.json, design 3.3) and a bin/fleet for
-    the session check. None when the subject could not be built."""
+    files (render() refuses without models.json or providers.json, design 3.3,
+    3.5) and a bin/fleet for the session check. None when the subject could not
+    be built."""
     p = tree(script_text)
     if p is None:
         return None
     d = os.path.dirname(os.path.dirname(p))
     os.makedirs(os.path.join(d, "systemd", "opencode"))
-    for name in ("package.json", "models.json") if models else ("package.json",):
+    names = ["package.json"] + ["models.json"] * models + ["providers.json"] * providers
+    for name in names:
         shutil.copy(os.path.join(HERE, "opencode", name), os.path.join(d, "systemd", "opencode", name))
     os.makedirs(os.path.join(d, "bin"))
     with open(os.path.join(d, "bin", "fleet"), "w") as f:
@@ -3775,9 +3777,16 @@ def oc_env_exact(oc):
             "XDG_STATE_HOME": str(p.xdg_state), "XDG_CACHE_HOME": str(p.xdg_cache), "TMPDIR": str(p.tmp),
             "OPENCODE_PTY_SOCKET_DIR": str(p.pty), "OPENCODE_PASSWORD": OC_PASSWORD,
             "FLEET_OPENCODE_SHELL_ENV": str(p.shell_env), "OPENAI_API_KEY": OC_KEY,
-            **dict.fromkeys(OC_SWITCHES, "1")}
+            "OPENCODE_MODELS_PATH": str(p.catalog_file), **dict.fromkeys(OC_SWITCHES, "1")}
     added = {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"} - set(want)
     return {k: v for k, v in env.items() if k not in added} == want
+
+
+def oc_catalog_named(oc):
+    """Item 3 (T4b): the server was handed OPENCODE_MODELS_PATH, and the file it
+    names holds exactly the empty catalog (R10)."""
+    path = (oc.stub_env() or {}).get("OPENCODE_MODELS_PATH")
+    return bool(path) and os.path.isfile(path) and oc_read(path) == b"{}\n"
 
 
 def oc_boot_ok(oc, text):
@@ -3975,6 +3984,26 @@ def oc_section():
             lambda s: (lambda r: r[0] or not any(line.startswith("OPENCODE-ENVIRONMENT ") for line in r[1][1]))(
                 models_missing(s)))
 
+    # T4b: providers.json is a release file like models.json (design 3.5): the
+    # pinned model's provider key is read from it, so without it the start is a
+    # host fault, exit 3, before any server. OC15P is OC15's mutant on this
+    # tree; OC15Q runs the same predicate on the whole tree, where a server
+    # starts, so the check cannot pass for any reason but the missing file.
+    def providers_missing(script):
+        rc, lines, started = OC(script=script).refused()
+        return rc == 3 and len(lines) == 1 and lines[0].startswith("OPENCODE-ENVIRONMENT ") \
+            and "providers.json" in lines[0] and not started, (rc, lines, started)
+    ok, detail = providers_missing(oc_tree(providers=False))
+    check("15 a fleet tree without systemd/opencode/providers.json: exit 3, OPENCODE-ENVIRONMENT naming it, "
+          "no server", ok, str(detail))
+    control("OC15P render()'s EnvironmentFault for providers.json exited 2, like a refusal",
+            oc_tree(src.replace(old15, old15.replace("fail(3", "fail(2")), providers=False)
+            if src.count(old15) == 1 else None,
+            lambda s: (lambda r: r[0] or not any(line.startswith("OPENCODE-ENVIRONMENT ") for line in r[1][1]))(
+                providers_missing(s)))
+    control("OC15Q the same predicate on a tree WITH providers.json (a server starts)", oc_tree(),
+            lambda s: (lambda r: r[0] or not r[1][2])(providers_missing(s)))
+
     # --- items 2, 3, 4, 5, 8, 9, 11, 12, 16: one start, then the bridge ---
     oc = OC(control={"print_password": True}, env={"OC_TEST_SESSION_CHECK": "print"})
     os.makedirs(oc.p.pty)
@@ -3992,6 +4021,8 @@ def oc_section():
           and stat.S_IMODE(os.stat(oc.p.password_file).st_mode) == 0o600)
     check("3 the server's environment is exactly design 3.3 step 4's (SECRET_PROBE, in the supervisor's, "
           "is not in it)", oc_env_exact(oc), str(sorted(oc.stub_env() or {})))
+    check("3 OPENCODE_MODELS_PATH names a file holding exactly {} (render() writes it at step 3; any other "
+          "object would be opencode's whole catalog)", oc_catalog_named(oc), str(oc.stub_env()))
     start = oc.starts()[0] if oc.starts() else {}
     check("5 (step 5) the server is `serve --hostname 127.0.0.1 --port <port>`, in <home>/<project-dir>",
           start.get("argv") == ["serve", "--hostname", "127.0.0.1", "--port", str(oc.port)]
@@ -4065,6 +4096,17 @@ def oc_section():
             oc_mutant("        env = dict(self.credential_env)\n",
                       "        env = dict(os.environ, **self.credential_env)\n"),
             lambda s: oc_run_probe(s, env_probe, reached=oc_booted))
+    no_catalog = oc_mutant('                    "OPENCODE_MODELS_PATH": str(p.catalog_file)})\n', "                    })\n")
+    control("OC3M the server's environment without OPENCODE_MODELS_PATH (opencode keeps its bundled catalog: "
+            "a subagent can name any of its models)", no_catalog,
+            lambda s: oc_run_probe(s, env_probe, reached=oc_booted))
+
+    def catalog_probe(oc):
+        oc.start()
+        oc.booted()
+        return oc_catalog_named(oc)
+    control("OC3C the catalog check against that mutant", no_catalog,
+            lambda s: oc_run_probe(s, catalog_probe, reached=oc_booted))
 
     def notice_probe(oc):
         oc.start()
@@ -4969,6 +5011,63 @@ def oc_section():
     oc = OC()
     facts, rc, r = oc.facts()
     check("10 an agent that does not run on opencode: exit 2", rc == 2 and facts is None, r.stdout + r.stderr)
+
+    # --- T4b: the subagent readings in opencode-facts (design 3.9, R10) ---
+    # The one way off the pin the empty catalog leaves: a child given the pinned
+    # model without its variant runs with none. supervisor_pid's mtime is the
+    # start; A is a child at exactly that instant (the bound is "at or after")
+    # on the pin without its variant, B a child off the pin from before it (an
+    # earlier pin's child), C a child on the pin, X off the pin after it but
+    # not of this root's family. Only A may be named: without the start bound
+    # B joins it (OCSB), without the comparison nothing is named (OCSC).
+    t0 = oc_epoch(OC_T0)
+    oc = OC()
+    oc.session_unit()
+    os.makedirs(oc.p.root)
+    with open(oc.p.session_file, "w") as f:
+        f.write(oc.sid + "\n")
+    with open(oc.p.supervisor_pid, "w") as f:
+        f.write("1\n")
+    os.utime(oc.p.supervisor_pid, (t0, t0))
+    variantless = {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "default"}
+    oc.set(known=[oc.sid], sessions=[
+        {"id": "ses_A", "parentID": oc.sid, "model": variantless, "time": {"updated": t0 * 1000}},
+        {"id": "ses_B", "parentID": oc.sid, "model": OC_FALLBACK, "time": {"updated": (t0 - 5) * 1000}},
+        {"id": "ses_C", "parentID": oc.sid, "model": OC_PIN, "time": {"updated": (t0 + 5) * 1000}},
+        {"id": "ses_X", "model": OC_FALLBACK, "time": {"updated": (t0 + 5) * 1000}}])
+    oc.serve()
+    want_problem = "model readings differ from the pin openai/gpt-6.3-astra#high: subagent ses_A openai/gpt-6.3-astra"
+    readings = {"pinned": "openai/gpt-6.3-astra#high", "default": "openai/gpt-6.3-astra",
+                "agent": "openai/gpt-6.3-astra#high", "session": "openai/gpt-6.3-astra#high"}
+
+    def family_read(f):
+        """Positive evidence the run reached the subagent readings: it answered,
+        read the root from session-id, and added up the family's tokens (the
+        family's one other reader). A run that read no root names no child for
+        that reason alone, which is not the defect a control is there for."""
+        return f is not None and f["answers"] and f["session"] == oc.sid and f["tokens_total"] is not None
+
+    def names_a_only(f):
+        return family_read(f) and f["problem"] == want_problem and f["model"] == readings
+    facts, rc, r = oc.facts()
+    check("T4b opencode-facts names the child on the pin without its variant, updated at the supervisor's start "
+          "(and not the earlier child, the child on the pin, or another root's session); `model` unchanged",
+          rc == 0 and names_a_only(facts), json.dumps(facts) + r.stderr[-400:])
+    for name, old, new in (
+            ("OCSB the subagent readings without the start bound (an earlier pin's child is named)",
+             '        if updated / 1000 >= start and not model_matches(s.get("model"), pin):\n',
+             '        if not model_matches(s.get("model"), pin):\n'),
+            ("OCSC no subagent comparison (problem null with a child off the pin)",
+             "                    off += subagents_off_pin(family, sid, pin, start)\n",
+             "                    pass\n")):
+        control(name, oc_mutant(old, new),
+                lambda s: (lambda f: not family_read(f) or names_a_only(f))(oc.facts(s)[0]))
+    os.unlink(oc.p.supervisor_pid)
+    facts, rc, r = oc.facts()
+    check("T4b with no supervisor_pid no subagent is read: problem null for the same sessions",
+          rc == 0 and family_read(facts) and facts["problem"] is None and facts["model"] == readings,
+          json.dumps(facts))
+    oc_kill(OC_PROCS[-1])
 
 
 try:

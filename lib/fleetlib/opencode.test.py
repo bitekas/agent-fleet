@@ -871,6 +871,7 @@ TABLE = {
     "supervisor_pid": "{home}/state/opencode/supervisor.pid",
     "lock": "{home}/state/opencode/supervisor.lock",
     "shell_env": "{home}/state/opencode/shell.env",
+    "catalog_file": "{home}/state/opencode/catalog.json",
     "xdg_config": "{home}/state/opencode/xdg/config",
     "xdg_data": "{home}/state/opencode/xdg/data",
     "xdg_state": "{home}/state/opencode/xdg/state",
