@@ -722,6 +722,9 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `share.funnel_port`, `share.novnc_dir`, `share.page`, `share.minutes`,
       `share.tailscale`
 - [ ] `architecture-map` - `design.packages_dir`
+- [ ] `availability` - `hours.file`, `absences.file`, `absences.writer`,
+      `default_hours.time_zone`, `default_hours.days`, `default_hours.hours`,
+      `announcements.address`
 - [ ] `definition-of-done` - `repo.landing_branch`,
       `repo.dev_stack_command`, `repo.deploy_command`, `e2e.runner`,
       `e2e.specs_dir`, `process.consistency_scan_prompt`, `checklist.dir`,

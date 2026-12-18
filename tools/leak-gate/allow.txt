@@ -24,3 +24,12 @@
 .claude/skills/canning/can.test.py:d86ca2db0fd0c1870a8f2c5e5dd6ded041c81666c1fd412ca8ebeee65f326104
 .claude/skills/canning/can.test.py:3f5ea2b33b29df70b408e49369729a313c9e5b9c8ad07c7cc80791559dae2e73
 .claude/skills/canning/can.test.py:5b1fd5aa4414e6f0a8a4507810e354a37f9af4014743eaed26208f804548291a
+# availability: the example twins' and SKILL.md's placeholder Slack user and channel ids, in the realistic shape an install's own rows take; no real id.
+.claude/skills/availability/SKILL.md:4ca09d3fa31286ba133eaa45132e28f43cb3f8876d9187e4ffd6c2945ec5d17b
+.claude/skills/availability/absences.example.json:c29a9da80afb2a57b13bc68e023e4583fb353fed328c48d7f0c696fc023acf19
+.claude/skills/availability/absences.example.json:0620c0e76685ecfbd1e665110d0b8ebe68f41c10af9d6a803e4c6cab20ac6110
+.claude/skills/availability/config.example.json:14e15dbc5670a35ce7e492aa0928c5bf68d62cba654fac0fbd6ded14ae7d7182
+.claude/skills/availability/working-hours.example.md:0eeddf5d67c276702c5ccfb6701ebf10c40876b9ce4e559bc5404e73d5d9fab9
+.claude/skills/availability/working-hours.example.md:b1cab40d7d45762ec15cbdd6a5a6133169f5aec852be85299d8fc8cc119d5f89
+.claude/skills/availability/working-hours.example.md:bd85fad1dda7bb6d31b77f9fc1d7a2fdcc6391cef216f9a07ce93956defac86b
+.claude/skills/availability/working-hours.example.md:f1df96cdea25556a0d304a7581e898f4b73faae1e8c09a5593abf691f7d077ec

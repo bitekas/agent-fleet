@@ -1,0 +1,22 @@
+{
+  "absences": [
+    {
+      "id": "ada-example-2027-01-04",
+      "person": "Ada Example",
+      "kind": "vacation",
+      "from": "2027-01-03T23:00Z",
+      "until": "2027-01-08T23:00Z",
+      "source": "slack:channel:C0EXAMPLE01:1767000000.000100",
+      "note": "skiing"
+    },
+    {
+      "id": "ben-example-2026-12-21",
+      "person": "Ben Example",
+      "kind": "sick",
+      "from": "2026-12-20T18:30Z",
+      "until": null,
+      "source": "slack:channel:C0EXAMPLE01:1767100000.000200",
+      "note": ""
+    }
+  ]
+}

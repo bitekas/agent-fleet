@@ -1,0 +1,256 @@
+---
+name: availability
+version: 1
+description: >
+  Whether a person is at work right now, and until when, answered by one
+  script so no agent does time-zone arithmetic by hand: each person's own
+  stated hours (or the install's default hours while they have stated none),
+  dated absences kept by one writer agent, and the offline marks any agent
+  sets on a person who did not answer. Its formats, every mode and line of
+  availability.py, the writer's duty, and the traps. Load before asking
+  whether a person is working, before pinging or waiting on a person by
+  their hours, before setting or clearing an offline mark, and before
+  recording an absence or a person's stated hours.
+requires_install: true
+---
+
+# availability
+
+One script, `availability.py` beside this file, answers *is this person working
+now, and until when?* for every agent, from three sources: the hours table, the
+absences file and the offline marks. **Never work out a person's local time by
+hand**: ask the script. Which agent writes what, and what an agent does with
+the answer (wait, hold, can, remind), is the agent's charter and the install's
+rules, never this file.
+
+---
+
+## 1. The three sources
+
+The install's `config.json` (`fleet where availability config.json`) names
+them; `config.example.json` beside this file says what each key is.
+
+### The hours table (`hours.file`)
+
+A Markdown file. The script reads **the first table outside a code block whose
+header is exactly** `| Person | Chat ids | Time zone | Days | Hours |`; the table
+runs to the first blank line, and every other line of the file is prose for
+people. `working-hours.example.md` beside this file is the format, with the
+grammar of each column under the table: a time zone is an IANA zone, days are a
+range (`mon-fri`; `sun-thu` wraps the week) or a comma list, and hours are local
+wall-clock ranges `HH:MM-HH:MM`, comma-separated.
+
+- **A row is what that person stated about themselves.** An agent never infers,
+  guesses or assigns one: a person who has stated nothing has no row.
+- A range whose end is before its start runs past midnight and belongs to the
+  day it starts.
+- `24:00` is allowed only as an end, and means the midnight that closes the day.
+  A range whose end equals its start is refused: it reads as both an empty range
+  and a whole day.
+- **Ranges that touch, within a day or across midnight, are one span.** So
+  `mon-sun` with `00:00-24:00` is a person whose hours never end, the general
+  case of someone who wants to be reachable at any hour. No name is special.
+
+### The default hours (`default_hours`)
+
+A person with no row works `default_hours` (`time_zone`, `days`, `hours`, in the
+table's grammar) **in every respect**: `check`, the mark, its `ends`. Their own
+row replaces it the moment it is written, with nothing to migrate: marks and
+absences are keyed by the person's name, not by their hours. **Every line the
+script prints about such a person ends ` [default hours]`**, which is how a
+caller tells that the hours it was given are the install's and not the person's.
+
+### The absences file (`absences.file`)
+
+JSON, machine-facing, every time ISO 8601 UTC. `absences.example.json` beside
+this file is the format. Each entry: `id` (the person's key, then the local
+start date, with `-2`, `-3` on a clash), `person`, `kind` (`vacation`, `sick`,
+`holiday`, `time-off`, `other`), `from`, `until` (exclusive; `null` is
+open-ended), `source` (the address of the message that reported it) and
+`note`. **Only `availability.py` writes it, and only when the caller is the
+agent named in `absences.writer`**; every other agent reads it.
+
+### Offline marks (`<claims_dir>/presence/<key>.json`)
+
+Any agent writes them, through the script only. `claims_dir` is the host-wide
+claims directory in the host settings (`/chat-transport`, the claims directory);
+`presence/` is created mode 700 by the first `presence set`. A mark:
+
+```json
+{"person": "Ada Example", "since": "2026-12-18T15:00Z", "set_by": "scout",
+ "question": "slack:channel:C0EXAMPLE01:1767000000.000100", "ends": "2026-12-18T16:30Z"}
+```
+
+**It lives until any agent clears it, or until `ends`.** `ends` is the `until`
+that `check` printed as WORKING at the moment the mark was set: the end of the
+person's working span, or the start of their next absence. For a person whose
+hours never end that is `open`, so `ends` is `null` and the mark lasts until it
+is cleared. `check` ignores a mark past `ends`, and the next presence write (for
+any person) deletes it, so the person's next working day starts unmarked. **A
+second `set` while a mark stands keeps the first**, so `set_by` stays the agent
+that set it.
+
+**A person's key** is their name casefolded, with every run of characters that
+are not letters or digits made one hyphen (`Ada Example` is `ada-example`). It
+names the mark file and starts every absence id. A name matches a row when their
+keys are equal.
+
+---
+
+## 2. The script
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
+```
+
+**Every line goes to stdout; the exit code says which kind it is.**
+
+| Invocation | Exit and line |
+|---|---|
+| `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
+| `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
+| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when the same person, span, kind and source are already there (a replay) |
+| `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`) |
+| `absence remove <id> --source <address>` | `0 REMOVED <entry json>` |
+| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none |
+| `presence set <person> --question <address>` | `0 MARKED <mark json>`; `0 UNCHANGED <person>` when a live mark stands; `0 SKIPPED <person>: outside their hours`; `0 SKIPPED <person>: absence <id> <kind>` |
+| `presence clear <person> --source <address>` | `0 CLEARED <mark json>`; `0 UNCHANGED <person>` when there is no live mark |
+
+Every mode also has `2 refusing: <why>` (nothing was written) and
+`3 NO VERDICT: <why>` (a file missing, unreadable or malformed, the claims
+directory missing, a lock held past 30 seconds, or the script itself failing).
+Every line about a person on the default hours ends ` [default hours]`.
+
+- **`<person>`** is a name or a chat id. A value holding `:` is a chat id
+  (`<transport>:<user id>`), matched exactly against every row's `Chat ids`; one
+  that matches no row is refused, because only a name can key a person on the
+  default hours. Anything else is a name, matched by key; a name that matches no
+  row is a person on the default hours, keyed by that name as given. A name
+  matching two rows, or a chat id in two rows, is refused (`validate` lists
+  both rows). **Quote a name with a space**: an unquoted second word is refused
+  as an extra argument rather than read as a different person.
+- **`<d>`** is `YYYY-MM-DD` (the whole day in the person's zone: on `--from` and
+  `--at` its start, on `--until` the LAST day off, inclusive), `YYYY-MM-DDTHH:MM`
+  (a time on the person's own clock), or ISO 8601 with a zone.
+- **`<address>`** is an address in the chat-transport grammar (`/chat-transport`,
+  "Address grammar"), checked for its shape. `--source` on `end`, `remove` and
+  `clear` is checked and not stored: the entry or the mark it would go with is
+  changed or gone.
+- **`--at`** judges another instant, for `check` only. A write is always judged
+  at the real clock.
+- **The caller's name** (the writer check, `set_by`) is its home directory's
+  name, the parent of `CLAUDE_CONFIG_DIR` (`/agent` section 3).
+
+### How a verdict is reached
+
+In this order, the first that applies:
+
+1. **Absent**: inside an absence (`from` <= now < `until`). OFF.
+2. **Outside hours**: not inside a span. OFF.
+3. **Marked**: a mark set at or before now and not past its `ends`. OFF, and its
+   `until` is the mark's `ends` (`unknown` for `null`).
+4. Otherwise WORKING, `until` the end of the current span or the start of the
+   next absence, whichever is first; `open` when neither comes within the
+   search.
+
+A mark can only turn a WORKING into an OFF, so it never makes a person reachable
+outside the hours their row states, even a row written after the mark.
+
+**OFF's `until`** (absent or outside hours) is the first minute inside the
+person's hours and outside every absence. **Every search runs 366 days ahead**;
+none found prints `unknown`.
+
+**How wall-clock hours become instants.** Each range on each working day starts
+at the first instant the person's clock reads its start, and ends at the first
+instant it reads its end. When clocks go back, a time that shows twice means its
+first showing; when they go forward, a time that never shows means the moment
+the clock jumps past it, so a range wholly inside the skipped hour is empty that
+night.
+
+---
+
+## 3. The writer's duty
+
+How the agent named in `absences.writer` keeps the two files true. Which agent
+that is, and when it runs, is that agent's charter.
+
+**Only the writer's bot is in the announcements channel** (`announcements.address`),
+so no other agent wakes on its posts. For each post there:
+
+- **A clear absence** becomes `absence add`, then one line in the post's thread:
+  `Recorded: <person> off <first day> to <last day>, <their city> time (<kind>)`.
+  An absence with no stated end is recorded `--until open`.
+- **A return, a change or a cancellation** becomes `absence end` or `absence
+  remove`.
+- **A person stating their own time zone, days and hours** becomes that person's
+  row, added or replaced (a knowledge-base commit, `/knowledge-base`), and a line
+  in the thread repeating the row.
+- **A statement about someone else's hours** is not recorded.
+- **An ambiguous post** (which day, how long, whose absence) gets one question in
+  the thread (`/talking-to-humans`), and nothing is recorded until it is
+  answered.
+- **Anything else** is ignored.
+
+An absence another agent hears about elsewhere is sent to the writer as that
+message's address; the writer records it with that address as `--source`. **At
+session start the writer reads the channel back over its own downtime**: a post
+recorded before answers `UNCHANGED`, so the read-back is safe to repeat. Public
+holidays count when they are announced there; there is no per-person holiday
+calendar.
+
+---
+
+## 4. Traps
+
+- **Time-zone arithmetic by hand.** An offset worked out today and applied to a
+  date across a daylight-saving change is an hour wrong, twice a year, in each
+  hemisphere at a different time: a person reminded at 8 am who said 9, or a
+  task canned while they are at their desk. Every instant comes from the script,
+  which takes each boundary from the tz database on its own date.
+- **A stale absences file costs one can, never a lost answer.** With the writer
+  down, a person back early still reads as absent and a task waiting on them is
+  put away; their answer, whenever it comes, still restores it. So a wrong OFF
+  is cheap and the writer's read-back at session start repairs the file; nothing
+  else needs to chase it.
+- **A chat id cannot key a person on the default hours.** It is refused (2)
+  because a mark or an absence keyed by it would never be found again by the
+  person's name, which is what the blockers table and the writer use. Pass the
+  name.
+- **Exit 1 with no `OFF` line is a crash: read it as 3.** Python exits 1 on an
+  error it was not given a chance to catch (a copy of the script that does not
+  parse), and an OFF read from a crash cans a task on a person who is at work.
+  Every error the script does catch is already a 3.
+- **A `NO VERDICT` says nothing about the person.** It is neither OFF nor
+  WORKING; fix what it names (`validate` lists every finding at once).
+- **Renaming a person's row re-keys them.** Their marks and absences stay under
+  the old name's key, and their new name starts with neither: record the
+  absences again under the new name, and let the old ones lapse.
+- **The table's header is load-bearing.** A reworded header, or the table moved
+  into a code block (a fence, or four spaces of indent), reads as no table at all, and every `check` returns 3 until
+  it is restored: loud on purpose, because a silently skipped table would put
+  everyone on the default hours.
+- **Write the absences file only through the script.** Every write holds an
+  exclusive lock on `<file>.lock` for its whole read-modify-write and replaces
+  the file whole; a hand edit racing it is lost, and a hand edit in another
+  format makes every `check` a 3.
+- **The marks share the claims directory with the claim helper.** Its prune
+  deletes only regular files at the directory's top level whose names are claim
+  names, so `presence/` is never touched by it; a mark written anywhere else
+  there would be outside both tools' rules.
+
+---
+
+## Install
+
+**Asks for:** where the hours table lives (an absolute path; an install keeps it
+in its knowledge base), where the absences file lives (an absolute path under the
+writer agent's home, in its state directory) and which agent writes it, the
+default hours (time zone, days, hours) that stand in for a person with no row,
+and the address of the channel where people announce absences.
+
+**Writes:** `config.json`; at `hours.file`, the hours table with its header and
+no rows; at `absences.file`, an absences file holding no entries.
+
+**Steps:** `installation/INSTRUCTION.md`; no step is per agent.
+`installation/check` runs `availability.py validate`. An install may also write
+a CONTEXT.md naming the channel and the writer for people.
