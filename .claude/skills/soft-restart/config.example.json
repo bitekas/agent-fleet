@@ -32,6 +32,7 @@
   },
   "health_agent": {
     "_comment": "The fleet's health agent, notified before the /exit and again on return. 'name' is that agent's name, so the health agent itself skips the notice. 'address' is where it takes messages, in the chat-transport address grammar (<transport>:<kind>:<conversation>), posted through the restarting agent's own transport. A channel address needs the restarting agent's bot to be a member of it: an install precondition its CONTEXT.md states. Leave the whole block out, or set 'address' to an empty string, when the fleet has no health agent: step 5 then posts the heads-up alone. The notice is a notification - nothing waits for an answer - so no value here can block a restart.",
+    "_optional": true,
     "name": "your-health-agent",
     "address": "slack:channel:C0EXAMPLE99"
   }
