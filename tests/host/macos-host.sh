@@ -383,10 +383,15 @@ wrapper_selftest() {
 }
 
 r_setup() {
-  local sha="${1:-}" b
+  local sha="${1:-}" b f
   [ -n "$sha" ] || die "setup needs the commit"
   [ -d "$RB" ] && [ -f "$TT/fleet.bundle" ] || die "push has not copied the bundle to $TT"
   mkdir -p "$H/bin" "$H/.config" "$H/.local/bin" "$H/Library/LaunchAgents" "$A" "$TT/no-browser"
+  # The test home's login profiles put ~/.local/bin on PATH, as a host's must:
+  # fleet install asks a fresh login (zsh, bash or sh) whether it finds fleet.
+  for f in .zprofile .bash_profile .profile; do
+    printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' > "$H/$f"
+  done
   t "$GIT" -c init.defaultBranch=main clone -q --bare "$TT/fleet.bundle" "$TT/origin.git" || fail "bare origin from the bundle"
   t "$GIT" -C "$TT/origin.git" update-ref refs/heads/main "$sha"
   t "$GIT" -C "$TT/origin.git" symbolic-ref HEAD refs/heads/main
@@ -529,6 +534,9 @@ r_p2() {
   local out rc pid0 pid1 cur
   mkdir -p "$A/$AG/.claude" "$W/.claude" "$A/$AG/config" "$A/$AG/state/daemons" "$A/$AG/secrets/personal"
   cp "$F/tests/fixtures/install/.claude/fleet.json" "$W/.claude/fleet.json"
+  # The deny list the manifest names: fleet upgrade judges a range by it.
+  mkdir -p "$W/.claude/fleet"
+  cp "$F/tests/fixtures/install/.claude/fleet/leak-deny.txt" "$W/.claude/fleet/leak-deny.txt"
   "$PY" - "$W/.claude/fleet.json" <<'EOF'
 import json, sys
 p = sys.argv[1]

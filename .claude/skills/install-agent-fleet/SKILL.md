@@ -397,8 +397,12 @@ Skip each part step 2 found done.
 2. **Install**: `python3 <fleet>/bin/fleet install --agents-root <agents-root>
    --units refresh`, or `--units none` (step 3). With an administrator it is
    two parts, each refused for the wrong user: first `... --part checkout`
-   [admin] (hooks, Node sub-packages, read-only mode), then `... --part agents
-   --units refresh` [target]. Then, on a contributing host - the manifest keeps
+   [admin] (hooks, Node sub-packages, read-only mode, and `fleet` and gitleaks
+   in the administrator's `~/.local/bin`, for `fleet upgrade`), then `... --part
+   agents --units refresh` [target]. Either part exits 1 with a `FINDING:` line
+   when that user's login shell does not find `fleet`; the line ends in the
+   command that adds `~/.local/bin` to its profile: run it as that user on the
+   person's OK, then the part again, which prints `nothing changed`. Then, on a contributing host - the manifest keeps
    `upstream` (step 3) - record the identity `fleet upgrade` trusts for outside
    work, the project manifest's `upstream.identity.email` (read it here, in
    `<clone>`), as the checkout's owner: `python3 <fleet>/bin/fleet identities
@@ -675,7 +679,10 @@ named; the questions are here.
 2. Show the person what changes: `git -C <fleet> log --oneline
    <current>..<newest>`. A new MAJOR version is tried on one agent first, as
    SETUP section 9 describes; which agent is the person's question.
-3. `fleet upgrade <newest>`. It refuses, changing nothing (exit 2), a dirty or
+3. `<fleet>/bin/fleet upgrade <newest>` (an SSH command reads no login
+   profile, so it names the command by its path; at the administrator's own
+   login `fleet upgrade <newest>` is the same command). It refuses, changing
+   nothing (exit 2), a dirty or
    writable checkout, a tag CI has not passed, a leak finding, and, on a
    contributing host, commits made by anyone other than a trusted identity
    (elsewhere it skips that check and prints why); report its line as it is. `--reviewed-outside` and `--ack-leak` are passed only on the repository
@@ -710,11 +717,15 @@ named; the questions are here.
    same steps run without root. Then `verify-privileges.py` as in step 8,
    with `--sudo-by-choice` only on the person's word that they gave the agents
    user sudo on purpose: the host records that choice nowhere, so ask.
-6. The agents part of `fleet install` [target]: `<fleet>/bin/fleet install
-   --agents-root <agents-root> --part agents`, or with no administrator
-   `fleet install --agents-root <agents-root>`. It puts in `~/.local/bin`
-   what the release installs there, and removes a link there to a command the
-   checkout does not have, which `fleet status` reports as drift until then.
+6. Each user's part of `fleet install` again: with an administrator
+   `<fleet>/bin/fleet install --agents-root <agents-root> --part checkout`
+   [admin], then `<fleet>/bin/fleet install --agents-root <agents-root> --part
+   agents` [target]; with no administrator `<fleet>/bin/fleet install
+   --agents-root <agents-root>` [target]. Each puts in its user's
+   `~/.local/bin` what the release installs there (gitleaks at the release's
+   pin, which the next upgrade's leak check needs), and removes a link there to
+   a command the checkout does not have, which `fleet status` reports as drift
+   until then.
    Then `fleet status`, `fleet skills <agent-name>`, and `fleet settings` in an
    agent's checkout of the project [target]: a newer fleet that refuses a
    manifest key names it, a selected skill the new release asks more of is

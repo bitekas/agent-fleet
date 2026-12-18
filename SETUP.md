@@ -414,9 +414,12 @@ git -C <agents-root>/fleet checkout --detach <tag>
 `--part checkout` enables the commit hooks on the checkout, runs `npm ci` in
 each of its Node sub-packages (every directory holding a tracked
 `package-lock.json`: a skill's, and the pinned opencode in `systemd/opencode`)
-and makes the tracked files and directories read-only, writes its user's host
-settings (for `fleet upgrade`) and, the first time, the identities
-`fleet upgrade` trusts (below); `--part agents` does everything else below.
+and makes the tracked files and directories read-only, and, the first time,
+writes the identities `fleet upgrade` trusts (below); `--part agents` creates
+the claims directory and renders the units. Every part writes its own user's
+host settings and `~/.local/bin` (below), so the administrator, who runs
+`fleet upgrade`, has `fleet` and the pinned gitleaks the upgrade's leak check
+runs as much as the agents user has.
 
 **The identities `fleet upgrade` trusts** for its outside-work refusal are
 `~/.config/agent-fleet/identities.json` of the checkout's owner (beside its host
@@ -444,6 +447,17 @@ also the daemons' unit templates, which need an agent home holding its checkout
 of the install repository, so `/adding-an-agent` runs it with the first agent
 (step 7); `none` nothing. It never writes under /etc, it refuses to run from a
 linked worktree, and running it again prints `nothing changed`.
+
+Last, it asks your own login shell, started as a fresh login starts it,
+whether `fleet` finds this checkout's command. When it does not - Ubuntu's
+default `~/.profile` puts `~/.local/bin` on the PATH only if it existed at
+login, macOS's profiles never do - it exits 1 with a `FINDING:` line ending in
+the exact command that adds the line to the profile your shell reads (for
+bash on Ubuntu, `printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >>
+~/.profile`); run it, log in again, and `fleet` is found. When a fresh login
+finds it and the shell you ran the install from does not yet, a `NOTE:` says
+so: a new login finds it. The profile is yours, so install never edits it.
+`fleet status` reports the same check as a row.
 
 The read-only checkout has two consequences:
 
@@ -648,6 +662,16 @@ fleet upgrade <tag>              # refuses a dirty checkout, an untagged or fail
 fleet upgrade <tag> --rollback   # to an older tag
 ```
 
+Run it at a login shell of the checkout's owner, where `fleet install` put
+`fleet` (section 3). A command sent over SSH (`ssh <host> '<command>'`) runs
+without the login profile, so there it is `<fleet>/bin/fleet upgrade <tag>`.
+It needs no environment variable: its leak check judges the release's
+commits by the private deny list of every install under the agents root
+(`upstream.deny_list`), each distinct list once, and by the public patterns
+alone only where no install has a list (each sets it to null or declares no
+`upstream`), saying which. A list it cannot read, or an install that declares
+`upstream` without `deny_list`, stops it with nothing changed.
+
 Skill text takes effect at once in every running session, daemons at the
 refresh timer's next run, and watchdogs within one cycle; no session restarts.
 `fleet upgrade` runs as the checkout's owner - the administrator, or with no
@@ -672,11 +696,13 @@ example or `config.example.json`; on macOS
 or watchdog by `/adding-an-agent` section 5 step 6 or 7 and install it with the
 root command that prints. A unit installed again restarts nothing; its new
 shape applies at the next restart.
-`fleet status`, run as the agents user, reports a link in its `~/.local/bin`
-to a command the upgraded checkout does not have as drift; the agents user's
-`fleet install --agents-root <agents-root> --part agents` (with no
-administrator, the one user's `fleet install --agents-root <agents-root>`)
-removes it.
+`fleet status` reports a link in the `~/.local/bin` of the user running it
+to a command the upgraded checkout does not have as drift, naming that user's
+`fleet install` line, which removes it: the administrator's
+`--part checkout`, the agents user's `--part agents`, or with no
+administrator the one user's `fleet install --agents-root <agents-root>`. The
+same line, run after an upgrade, also fetches gitleaks again when the release
+pinned another version.
 For a MAJOR tag, try one agent first: `fleet link <agent-name> --from <a worktree
 at the tag>` and `fleet pin-daemons <agent-name> --from <same>`, then upgrade
 the host and return that agent with `fleet link <agent-name>` and

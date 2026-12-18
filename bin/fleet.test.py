@@ -376,19 +376,60 @@ else:
 
 FAKE_GATE = r'''#!/usr/bin/env python3
 """Fake leak gate for bin/fleet.test.py: a commit whose subject holds LEAKME is a
-deny finding, printed in the real gate's `<sha12>:<where> <class>` form."""
-import json, os, subprocess, sys
+deny finding, printed in the real gate's `<sha12>:<where> <class>` form, and so is
+one whose subject holds the text of a `sub:` entry of the deny list it resolves.
+It resolves that list as the real gate does on a fleet host (leak_gate.py's
+"When the deny half runs"): --ci, none; FLEET_LEAK_DENY_FILE, that file; else
+the install FLEET_CONTEXT_ROOT names, else the one beside the agent home of
+CLAUDE_CONFIG_DIR, and its upstream.deny_list; with neither, an unreadable or
+empty list, or a manifest with no upstream.deny_list, exit 3 with no verdict.
+Each call logs the list it judged by (`deny`)."""
+import glob, json, os, subprocess, sys
 GATE = "@GATE@"
 args = sys.argv[1:]
+
+
+def no_verdict(why):
+    print(f"leak-gate: FAULT: {why}", file=sys.stderr)
+    print("leak-gate: no verdict - the subject was not judged", file=sys.stderr)
+    sys.exit(3)
+
+
+deny = None if "--ci" in args else os.environ.get("FLEET_LEAK_DENY_FILE")
+root = os.environ.get("FLEET_CONTEXT_ROOT")
+if "--ci" not in args and not deny and not root and os.environ.get("CLAUDE_CONFIG_DIR"):
+    found = glob.glob(os.path.join(os.path.dirname(os.path.abspath(os.environ["CLAUDE_CONFIG_DIR"])), "*", ".claude", "fleet.json"))
+    root = os.path.dirname(os.path.dirname(found[0])) if len(found) == 1 else None
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"tool": "leak_gate", "gate": GATE, "argv": args, "cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({"tool": "leak_gate", "gate": GATE, "argv": args, "cwd": os.getcwd(), "deny": deny,
+                        "root": root}) + "\n")
 if os.environ.get("FAKE_LEAK_RC"):
     sys.exit(int(os.environ["FAKE_LEAK_RC"]))
+entries = []
+if "--ci" not in args:
+    if not deny:
+        if not root:
+            no_verdict("this is a fleet host and no install manifest resolves (CLAUDE_CONFIG_DIR is unset): set "
+                       "FLEET_CONTEXT_ROOT to the install root; or set FLEET_LEAK_DENY_FILE to its deny list")
+        upstream = json.load(open(os.path.join(root, ".claude", "fleet.json"))).get("upstream") or {}
+        if "deny_list" not in upstream:
+            no_verdict(f"this is a fleet host and the install manifest at {root} has no upstream.deny_list")
+        deny = upstream["deny_list"] and os.path.join(root, upstream["deny_list"])
+    if deny:
+        try:
+            entries = [ln[4:] for ln in open(deny).read().splitlines() if ln.startswith("sub:")]
+        except OSError:
+            no_verdict(f"the private deny list cannot be read ({deny})")
+        if not entries:
+            no_verdict(f"the private deny list has no entries ({deny})")
 if args[:1] == ["--range"]:
     log = subprocess.run(["git", "log", "--format=%H %s", args[1]], capture_output=True, text=True, check=True).stdout
-    hits = [ln.split()[0] for ln in log.splitlines() if "LEAKME" in ln]
-    for sha in hits:
-        print(f"{sha[:12]}:(message):1 deny#7")
+    hits = []
+    for sha, _, subject in (ln.partition(" ") for ln in log.splitlines()):
+        hits += [f"{sha[:12]}:(message):1 deny#7"] if "LEAKME" in subject else []
+        hits += [f"{sha[:12]}:(message):1 deny#{n}" for n, e in enumerate(entries, 1) if e in subject]
+    for hit in hits:
+        print(hit)
     print(f"leak-gate: {len(hits)} finding(s)" if hits else "leak-gate: clean")
     sys.exit(1 if hits else 0)
 '''
@@ -593,6 +634,13 @@ def manifest_doc(skills=SKILLS, min_tag="v1.0.0", email=MAINT[1]):
                          "outside_pr_reviewer": "Ada"}}
 
 
+# The lines of Ubuntu's default ~/.profile (/etc/skel/.profile) that put
+# ~/.local/bin on a login shell's PATH, when it exists at login. Every World's
+# home carries them and FLEET_LOGIN_SHELL is the real /bin/bash, so `install` and
+# `status` ask a real login shell (A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND).
+UBUNTU_PROFILE = 'if [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n'
+
+
 class World:
     def __init__(self, tag="v1.0.0", host=True, readonly=True, manifest=None):
         self.root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="w-"))
@@ -612,6 +660,7 @@ class World:
                            ("curl", FAKE_CURL), ("uname", FAKE_UNAME), ("tmux", FAKE_TMUX)):
             write(self.fakes / name, text.replace("@PY@", PY), 0o755)
         self.home.mkdir()
+        write(self.home / ".profile", UBUNTU_PROFILE)
         (self.agents / "claims").mkdir(parents=True)
         (self.agents / "claims").chmod(0o700)
         git(self.root, "clone", "-q", ORIGIN.path, self.fleet)
@@ -637,7 +686,8 @@ class World:
         return home
 
     def env(self, **extra):
-        e = {"PATH": f"{self.fakes}:{os.environ.get('PATH', '/usr/bin:/bin')}", "LANG": "C.UTF-8",
+        e = {"PATH": f"{self.fakes}:{self.home / '.local/bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+             "LANG": "C.UTF-8", "FLEET_LOGIN_SHELL": "/bin/bash",
              "HOME": str(self.home), "FAKE_RELEASES": str(self.root / "releases"),
              "USER": "tester", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(GITCONFIG),
              "FLEET_HOST_CONFIG": str(self.host_json),
@@ -1541,6 +1591,8 @@ def agent_unit_show(w, fleet=None, form="system", follower=True):
 def status_world(**kw):
     w = World(**kw)
     git(w.fleet, "config", "core.hooksPath", ".githooks")
+    (w.home / ".local/bin").mkdir(parents=True)
+    os.symlink(w.fleet / "bin/fleet", w.home / ".local/bin/fleet")   # as install links it
     ok(w.fleet_cmd("link", "ada"))
     ok(w.fleet_cmd("adopt", w.agents / "ada/project"))
     (w.agents / "systemd").mkdir()
@@ -1806,9 +1858,14 @@ DRIFTS = [
     ("link missing", lambda w: (w.agents / "ada/.claude/skills/demo-skill").unlink(), "demo-skill is not linked"),
     # A host whose checkout was upgraded past a command, before its agents part ran again.
     ("link to a command the fleet does not have", lambda w: (
-        (w.home / ".local/bin").mkdir(parents=True),
+        (w.home / ".local/bin").mkdir(parents=True, exist_ok=True),
         os.symlink(w.fleet / "bin/gone-cmd", w.home / ".local/bin/gone-cmd")),
-     "the fleet has no gone-cmd command; the agents part of `fleet install` removes the link"),
+     "the fleet has no gone-cmd command; `"),
+    # A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND: a profile that never puts
+    # ~/.local/bin on PATH, and the link itself gone, each one row naming its fix.
+    ("login shell does not find fleet", lambda w: write(w.home / ".profile", ""),
+     """run this, then log in again: printf '%s\\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile"""),
+    ("fleet not linked in ~/.local/bin", lambda w: (w.home / ".local/bin/fleet").unlink(), "is not a link to it: "),
     ("link into another tree", _canary, "demo-skill -> "),
     ("extra fleet link", lambda w: os.symlink(w.fleet / ".claude/skills/discord-communication",
                                               w.agents / "ada/.claude/skills/discord-communication"),
@@ -1857,13 +1914,13 @@ def status_leaves_the_users_links_alone_and_says_when_it_cannot_read_local_bin()
     # listed is an ok row saying nothing was looked for there, never a fault.
     w = status_world()
     lb, other = w.home / ".local/bin", w.worktree("other", "v1.0.0")
-    lb.mkdir(parents=True)
     for name, target in (("fleet-dev", w.fleet / "bin/fleet"), ("gitleaks", w.fleet / "bin/gitleaks"),
                          ("old-cmd", other / "bin/old-cmd")):
         os.symlink(target, lb / name)
     r = w.fleet_cmd("status")
     ok(r)
-    assert not drift_lines(r) and "local/bin" not in r.stdout, r.stdout
+    assert not drift_lines(r) and not [ln for ln in r.stdout.splitlines()
+                                       if "local/bin" in ln and "your login shell" not in ln], r.stdout
     os.symlink(w.fleet / "bin/gone-cmd", lb / "gone-cmd")
     lb.chmod(0o300)
     try:
@@ -2372,7 +2429,7 @@ def check_all_for_an_agent_reads_that_agents_daemon_configs_never_the_callers():
 @case
 def leak_scan_delegates_to_the_gate_and_passes_its_exit_code():
     w = World()
-    ok(w.fleet_cmd("leak-scan", "--tree", w.root / "home"))
+    ok(w.fleet_cmd("leak-scan", "--tree", w.root / "home", FLEET_CONTEXT_ROOT=w.agents / "ada/project"))
     assert w.calls("leak_gate")[-1]["argv"] == ["--tree", str(w.root / "home")]
     ok(w.fleet_cmd("leak-scan", "--history", FAKE_LEAK_RC="1"), 1)
     assert w.calls("leak_gate")[-1]["argv"] == ["--history"]
@@ -2460,6 +2517,8 @@ def session_check_names_a_checkout_below_min_tag_and_the_upgrade():
     out = session_check(w, "--project", w.agents / "ada/project")
     only_cause(out, "floor")
     assert "fleet upgrade v1.1.0" in out and "v1.0.0" in out, out
+    # Only the checkout's owner can run it, so the notice says who that is.
+    assert f"as {pwd.getpwuid(os.getuid()).pw_name}, the checkout's owner: fleet upgrade v1.1.0" in out, out
 
 
 @case
@@ -3760,7 +3819,11 @@ def install_part_agents_writes_only_the_agents_users_files():
 
 
 @case
-def install_part_checkout_does_the_owners_part_only():
+def install_part_checkout_links_fleet_and_gitleaks_for_the_owner():
+    # The checkout's owner runs `fleet upgrade` from its own login: the command
+    # on its PATH and the pinned gitleaks the leak backstop needs are its part's
+    # too (INSTALL OWNS THE NAMES IT WRITES IN ~/.local/bin), and so is the
+    # removal of a link there to a command the checkout does not have.
     w = World(host=False, readonly=False)
     stale = w.home / ".local/bin/gone-cmd"
     stale.parent.mkdir(parents=True)
@@ -3769,11 +3832,69 @@ def install_part_checkout_does_the_owners_part_only():
     ok(r)
     assert git(w.fleet, "config", "--get", "core.hooksPath") == ".githooks"
     assert writable_tracked(w.fleet) == [], "the checkout is read-only"
-    assert not os.path.lexists(w.home / ".local/bin/fleet") and not w.calls("curl"), \
-        "links and gitleaks are the agents part's"
-    assert os.path.islink(stale), "removing a link to a command the checkout does not have is the agents part's"
+    assert os.readlink(w.home / ".local/bin/fleet") == str(w.fleet / "bin/fleet"), r.stdout
+    assert subprocess.run([w.home / ".local/bin/gitleaks", "version"], capture_output=True,
+                          text=True).stdout.strip() == "8.30.1", "the owner's gitleaks, for the leak backstop"
+    assert not os.path.lexists(stale) and f"unlinked {stale}" in r.stdout, r.stdout
+    assert "FINDING" not in r.stdout and "NOTE" not in r.stdout, r.stdout
     assert json.loads(w.host_json.read_text())["fleet_checkout"] == str(w.fleet), \
         "the owner's own host settings, for fleet upgrade and status"
+    r = w.fleet_cmd("install", "--agents-root", w.agents, "--part", "checkout")
+    ok(r)
+    assert r.stdout.strip() == "nothing changed", r.stdout
+
+
+def fix_line(r):
+    """The command a FINDING names, as the person would copy it: everything after
+    "run this, then log in again: " to the end of the line."""
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("FINDING: ")]
+    assert len(lines) == 1, r.stdout
+    return lines[0].split("run this, then log in again: ", 1)[1]
+
+
+@case
+def install_names_the_profile_line_when_the_login_shell_does_not_find_fleet():
+    # A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND, run for real: /bin/bash
+    # -l reads the World home's profile files. The oracle that the FINDING is
+    # right is the remedy itself, run verbatim, after which the same check passes.
+    w = World(host=False, readonly=False)
+    write(w.home / ".profile", "# a profile that never puts ~/.local/bin on PATH\n")
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r, 1)
+    assert os.readlink(w.home / ".local/bin/fleet") == str(w.fleet / "bin/fleet"), "the install itself was done"
+    assert "FINDING: your login shell (/bin/bash) does not find fleet: " in r.stdout, r.stdout
+    fix = fix_line(r)
+    assert fix == """printf '%s\\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile""", fix
+    subprocess.run(["sh", "-c", fix], env={"HOME": str(w.home), "PATH": "/usr/bin:/bin"}, check=True)
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r)
+    assert r.stdout.strip() == "nothing changed", f"the named line did not make a login find fleet:\n{r.stdout}"
+    # A bash login reads ~/.bash_profile INSTEAD of ~/.profile once it exists, so
+    # the same line in ~/.profile no longer counts and the fix names that file.
+    write(w.home / ".bash_profile", "# shadows ~/.profile\n")
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r, 1)
+    fix = fix_line(r)
+    assert fix.endswith(">> ~/.bash_profile"), fix
+    subprocess.run(["sh", "-c", fix], env={"HOME": str(w.home), "PATH": "/usr/bin:/bin"}, check=True)
+    ok(w.fleet_cmd("install", "--agents-root", w.agents))
+    # Another fleet found first is a finding too, never a pass on the name alone.
+    other = w.worktree("other", "v1.0.0")
+    write(w.home / ".bash_profile", f'export PATH="{other / "bin"}:$PATH"\n', 0o644)
+    r = w.fleet_cmd("install", "--agents-root", w.agents)
+    ok(r, 1)
+    assert f"finds {other / 'bin/fleet'} first, which is not {w.fleet / 'bin/fleet'}" in r.stdout, r.stdout
+    # A shell that gives no answer is NO VERDICT, said so, never a pass or a finding.
+    r = w.fleet_cmd("install", "--agents-root", w.agents, FLEET_LOGIN_SHELL="/bin/false")
+    ok(r)
+    assert "NOTE: whether your login shell (/bin/false) finds fleet is not known" in r.stdout, r.stdout
+    # Found by a fresh login but not by the shell install runs in (it began
+    # before ~/.local/bin existed, as on Ubuntu's first install): a NOTE saying so.
+    write(w.home / ".bash_profile", 'export PATH="$HOME/.local/bin:$PATH"\n', 0o644)
+    r = w.fleet_cmd("install", "--agents-root", w.agents, PATH=f"{w.fakes}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+    ok(r)
+    assert ("this shell's PATH was set before that and does not find it: a new login does, or run here: "
+            'export PATH="$HOME/.local/bin:$PATH"') in r.stdout, r.stdout
 
 
 @case
@@ -3906,6 +4027,120 @@ def upgrade_on_a_contributing_host_refuses_outside_work_and_trusts_no_empty_file
     write(identities_file(w), "[]\n")
     refused_upgrade(w, ["v1.1.0"], "fleet identities --add <email>")
     assert not w.calls("gh"), "refused after GitHub was asked"
+
+
+# ------------------------------------------------------------------ the leak backstop's deny lists
+
+def with_deny(w, agent, deny_list, text=None, upstream=True):
+    """An install for `agent` whose upstream.deny_list is `deny_list` (relative to
+    its install root, absolute, or None; `...` leaves the key out), with `text`
+    written there; upstream=False declares no upstream at all."""
+    m = manifest_doc()
+    if not upstream:
+        del m["upstream"]
+    elif deny_list is ...:
+        del m["upstream"]["deny_list"]
+    else:
+        m["upstream"]["deny_list"] = None if deny_list is None else str(deny_list)
+    w.add_agent(agent, m)
+    if text is not None:
+        root = w.agents / agent / "project"
+        write(deny_list if os.path.isabs(str(deny_list)) else root / deny_list, text)
+    return w.agents / agent / "project"
+
+
+@case
+def upgrade_from_a_plain_login_gets_a_leak_verdict():
+    # The checkout's owner at a plain login: no CLAUDE_CONFIG_DIR, no
+    # FLEET_CONTEXT_ROOT (World.env sets neither). The gate left to itself
+    # resolves no install there and gives no verdict; the upgrade names it the
+    # lists (THE LEAK BACKSTOP JUDGES BY EVERY INSTALL'S DENY LIST).
+    w = World()   # ada: upstream.deny_list null, the host's only install
+    r = w.fleet_cmd("upgrade", "v1.1.0")
+    ok(r)
+    assert w.head() == ORIGIN.A, r.stdout
+    assert [c["argv"][-1] for c in w.calls("leak_gate")] == ["--ci"], w.calls("leak_gate")
+    assert ("leak backstop: no private deny list on this host (ada's install sets upstream.deny_list to null): "
+            "the public half only") in r.stdout, r.stdout
+    # A list is judged from the plain login, and its finding refuses: bob's list
+    # names the subject of U, a commit of v1.0.0..v1.1.0.
+    w = World()
+    deny = with_deny(w, "bob", ".claude/fleet/deny.txt", "sub:untagged step\n") / ".claude/fleet/deny.txt"
+    r = refused_upgrade(w, ["v1.1.0"], "leak backstop found 1 finding(s)")
+    assert f"{ORIGIN.U[:12]}:(message):1 deny#1" in r.stdout, r.stdout
+    assert [(c["deny"], "--ci" in c["argv"]) for c in w.calls("leak_gate")] == [(str(deny), False)], \
+        w.calls("leak_gate")
+    assert "leak backstop with the deny list of bob's install:" in r.stdout, r.stdout
+    # The overrides the gate honours on its own stay honoured: FLEET_LEAK_DENY_FILE
+    # adds its list, and FLEET_CONTEXT_ROOT its install, beside the local ones.
+    w = World()
+    extra = write(w.root / "extra-deny.txt", "sub:lockfile and gate\n")
+    r = refused_upgrade(w, ["v1.1.0"], "1 finding(s)", FLEET_LEAK_DENY_FILE=extra)
+    assert f"{ORIGIN.A[:12]}:(message):1 deny#1" in r.stdout, r.stdout
+    outside = w.root / "outside-install"
+    write(outside / ".claude/fleet.json", json.dumps({**manifest_doc(), "upstream": {
+        **manifest_doc()["upstream"], "deny_list": "deny.txt"}}))
+    write(outside / "deny.txt", "sub:untagged step\n")
+    r = refused_upgrade(w, ["v1.1.0"], "1 finding(s)", FLEET_CONTEXT_ROOT=outside)
+    assert "the deny list of the install FLEET_CONTEXT_ROOT names:" in r.stdout, r.stdout
+
+
+@case
+def upgrade_judges_the_range_by_every_installs_deny_list():
+    # Run from ada's session (CLAUDE_CONFIG_DIR), the gate alone reads ada's list
+    # (null) and passes a range that bob's list refuses. Every local install's
+    # list is judged; two with the same content (bob's and dave's, at different
+    # paths) once, a different one (cara's) on its own.
+    w = World()
+    bob = with_deny(w, "bob", ".claude/fleet/deny.txt", "sub:untagged step\n")
+    cara = with_deny(w, "cara", "lists/cara.txt", "sub:no commit says this\n")
+    dave_list = write(w.root / "dave-deny.txt", "sub:untagged step\n")
+    with_deny(w, "dave", dave_list)
+    session = {"CLAUDE_CONFIG_DIR": w.agents / "ada/.claude"}
+    r = refused_upgrade(w, ["v1.1.0"], "leak backstop found 1 finding(s)", **session)
+    assert f"{ORIGIN.U[:12]}:(message):1 deny#1" in r.stdout, r.stdout
+    assert sorted(c["deny"] for c in w.calls("leak_gate")) == sorted(
+        [str(bob / ".claude/fleet/deny.txt"), str(cara / "lists/cara.txt")]), w.calls("leak_gate")
+    assert "leak backstop with the deny list of bob's install, dave's install:" in r.stdout, r.stdout
+    # Control: the lists no longer name a commit of the range, and the same
+    # upgrade goes through, judged by both lists.
+    write(bob / ".claude/fleet/deny.txt", "sub:no commit says this either\n")
+    write(dave_list, "sub:no commit says this either\n")
+    r = w.fleet_cmd("upgrade", "v1.1.0", **session)
+    ok(r)
+    assert w.head() == ORIGIN.A and len(w.calls("leak_gate")) == 4, (r.stdout, w.calls("leak_gate"))
+
+
+@case
+def upgrade_faults_on_a_deny_list_it_cannot_read_and_on_upstream_without_one():
+    # A skip would be a pass: each is a fault (exit 3) before GitHub or the gate
+    # is asked anything, nothing changed. From ada's session, whose own list the
+    # gate alone would read (null), each of these ranges would pass unjudged by
+    # bob's list. The control shows each world goes through once bob's list is
+    # there and readable.
+    for what, deny_list, text, needle in (
+            ("missing", ".claude/fleet/deny.txt", None, "cannot be read by"),
+            ("unreadable", ".claude/fleet/deny.txt", "sub:untagged step\n", "cannot be read by"),
+            ("not stated", ..., None, "declares upstream and no upstream.deny_list")):
+        if what == "unreadable" and os.geteuid() == 0:
+            continue   # root reads a mode-000 file
+        w = World()
+        bob = with_deny(w, "bob", deny_list, text)
+        if what == "unreadable":
+            (bob / deny_list).chmod(0o000)
+        head, before = w.head(), snap(w.fleet)
+        r = w.fleet_cmd("upgrade", "v1.1.0", CLAUDE_CONFIG_DIR=w.agents / "ada/.claude")
+        ok(r, 3)
+        assert needle in r.stderr and "nothing changed" in r.stderr, f"{what}: {r.stderr}"
+        assert w.head() == head and not w.calls("gh") and not w.calls("leak_gate"), what
+        same(before, snap(w.fleet), what)
+        m = manifest_doc()
+        m["upstream"]["deny_list"] = ".claude/fleet/deny.txt"
+        write(bob / ".claude/fleet.json", json.dumps(m))
+        if (bob / ".claude/fleet/deny.txt").exists():
+            (bob / ".claude/fleet/deny.txt").chmod(0o644)
+        write(bob / ".claude/fleet/deny.txt", "sub:no commit says this\n")
+        ok(w.fleet_cmd("upgrade", "v1.1.0", CLAUDE_CONFIG_DIR=w.agents / "ada/.claude"))
 
 
 @case

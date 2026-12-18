@@ -36,7 +36,8 @@ fleet's when its target lies inside one.
 Seams (each names the program a call goes through; tests inject fakes here):
   FLEET_SYSTEMCTL  systemctl            FLEET_GH   gh          FLEET_NPM  npm
   FLEET_LAUNCHCTL  launchctl (macOS)    FLEET_PROC  the /proc root `status` reads
-  FLEET_TMUX       tmux
+  FLEET_TMUX       tmux                 FLEET_LOGIN_SHELL  the user's login shell
+                                        (default: its passwd entry's)
 fleetlib's own: FLEET_HOST_CONFIG (host.json), FLEET_CONTEXT_ROOT (install root),
 FLEET_SERVICE_BACKEND (systemd or launchd; default by platform). Every service
 manager call and process read goes through fleetlib.services.
@@ -79,8 +80,12 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     and never replaced - `link` refuses instead.
 
   * INSTALL OWNS THE NAMES IT WRITES IN ~/.local/bin, AND LINKS INTO THE
-    CHECKOUT'S bin/. It makes each of LINKED_COMMANDS a link to the checkout's
-    bin/<name>, whatever was linked there, and installs gitleaks there. A link
+    CHECKOUT'S bin/. Every part does this in the ~/.local/bin of the user
+    running it: the checkout's owner runs `fleet upgrade`, which needs `fleet`
+    on its PATH and the pinned gitleaks for the leak backstop, and the agents
+    user runs everything else. It makes each of LINKED_COMMANDS a link to the
+    checkout's bin/<name>, whatever was linked there, and installs gitleaks
+    there. A link
     named <name> to the checkout's bin/<name> for any other name is one an
     install of another release made, for a command this release does not have:
     install removes it, because it dangles once the checkout lacks the file.
@@ -89,8 +94,24 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     link into ANOTHER fleet tree, which may be a newer clone's command the user
     linked on purpose. The removal is planned with the other links, before the
     first write, and made after them. `status` reports a link install would
-    remove as drift: `fleet upgrade` runs as the checkout's owner, which with
-    an administrator is not the user whose ~/.local/bin holds the link.
+    remove as drift: `fleet upgrade` moves the checkout and touches no user's
+    ~/.local/bin.
+
+  * A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND. A link in ~/.local/bin
+    is found only where the user's login profile puts that directory on PATH,
+    which nothing the fleet owns decides: Ubuntu's default ~/.profile adds it
+    at login only when it already exists, macOS adds it nowhere. So `install`
+    and `status` ask the user's own login shell (its passwd entry's, run
+    `-l -c` with HOME, USER and the system directories as PATH, as a fresh
+    login starts) what `command -v fleet` names, and compare that with the
+    checkout's bin/fleet through realpath. Not found, or another fleet found
+    first, is a finding (install exits 1, status prints DRIFT) naming the line
+    to add to the shell's profile; a shell that printed no answer is "not
+    known", never a pass. The install process's own PATH answers a different
+    question: on a first Ubuntu install it lacks ~/.local/bin (the shell began
+    before the directory existed) while every later login has it, so install
+    reads it only for a NOTE. The profile is the user's, so install names the
+    line and never writes it.
 
   * WHO OWNS THE CHECKOUT INSTALLS IT, AND ONLY THAT USER UPGRADES IT. With an
     administrator, the administrator owns the fleet checkout, outside the
@@ -98,10 +119,11 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     one file in it, or rename it away from a directory above it, could run its
     own code under every agent's supervision. So `install --part checkout`
     (hooks, sub-packages, read-only mode) and `upgrade` refuse anyone but the
-    checkout's owner, and `install --part agents` (host settings, claims,
-    links, gitleaks, units) refuses the owner and refuses a checkout the
-    running user can change (fleetlib.paths.tree_changeable, the rule
-    install-agent-fleet's verify-privileges.py FAILs by). `--part all` is one
+    checkout's owner, and `install --part agents` (claims, units) refuses the
+    owner and refuses a checkout the running user can change
+    (fleetlib.paths.tree_changeable, the rule install-agent-fleet's
+    verify-privileges.py FAILs by). Each part writes its own user's host
+    settings and ~/.local/bin (above). `--part all` is one
     user doing both, and requires that it own the checkout. On macOS the same
     split holds: the agents user is a standard account that logs in
     automatically, and the administrator owns the checkout and installs the
@@ -119,6 +141,24 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     leak_gate.py at the tag it is on now; nothing from the target range is
     executed before the checkout, so a commit nobody reviewed cannot run on
     this host by being inspected.
+
+  * THE LEAK BACKSTOP JUDGES BY EVERY INSTALL'S DENY LIST, NAMED TO THE GATE.
+    The gate resolves one install from its environment (FLEET_CONTEXT_ROOT,
+    else the agent CLAUDE_CONFIG_DIR names), and the checkout's owner runs
+    `upgrade` from a plain login with neither: left to itself the gate faults,
+    and from one agent's session it would read that agent's list alone. So
+    `upgrade` reads upstream.deny_list from every local install it loaded (and
+    from FLEET_CONTEXT_ROOT's install and FLEET_LEAK_DENY_FILE when they are
+    set, so the set holds every list the gate alone would have read; the
+    install CLAUDE_CONFIG_DIR names is one of the local installs) and runs the
+    gate once per distinct list content with FLEET_LEAK_DENY_FILE naming it.
+    A list that cannot be read, and an install that declares `upstream`
+    without `deny_list` (a contributor that stated nothing), are faults before
+    anything changes, never a skip. Only when no install has a list at all
+    (each sets it to null or declares no `upstream`, a non-contributor) does
+    the gate run once with --ci, the public half, and `upgrade` says which
+    installs supplied none. Every run must give a verdict, or the upgrade
+    faults.
 
   * THE IDENTITIES UPGRADE TRUSTS ARE THE CHECKOUT OWNER'S FILE, NEVER A
     MANIFEST. An install manifest is the agents user's to edit, so an identity
@@ -271,6 +311,7 @@ import plistlib
 import pwd
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -524,6 +565,82 @@ def stale_command_links(local_bin, tree):
         if os.path.basename(target) == entry.name and os.path.realpath(os.path.dirname(target)) == bin_dir:
             out.append((entry, os.readlink(entry)))
     return out
+
+
+# The PATH the login probe starts from, before the profile runs: the system
+# directories, as systemd's default PATH lists them (A LOGIN SHELL IS THE CHECK
+# THAT `fleet` IS FOUND). A real login may start from more (/etc/environment).
+LOGIN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+FOUND_MARK = "agent-fleet-command-v:"
+
+
+def install_command(tree, agents_root):
+    """The `fleet install` line of the running user's part, by absolute path:
+    it is the remedy for a missing link, so it cannot rely on the link."""
+    me = os.geteuid()
+    try:
+        mine = os.stat(tree).st_uid == me, (not os.path.exists(agents_root)
+                                             or os.stat(agents_root).st_uid == me)
+    except OSError:
+        mine = (True, False)
+    part = " --part agents" if not mine[0] else "" if mine[1] else " --part checkout"
+    return f"{Path(tree) / 'bin' / 'fleet'} install --agents-root {agents_root}{part}"
+
+
+def login_shell():
+    try:
+        default = pwd.getpwuid(os.geteuid()).pw_shell
+    except KeyError:
+        default = ""
+    return os.environ.get("FLEET_LOGIN_SHELL") or default or "/bin/sh"
+
+
+def profile_fix(shell):
+    """The command that puts ~/.local/bin first on `shell`'s login PATH, or None
+    for a shell whose profile is not sh syntax. A bash login reads the first of
+    ~/.bash_profile, ~/.bash_login and ~/.profile that exists."""
+    name = os.path.basename(shell)
+    if name == "bash":
+        f = next((n for n in (".bash_profile", ".bash_login") if (Path.home() / n).exists()), ".profile")
+    elif name == "zsh":
+        f = ".zprofile"
+    elif name in ("sh", "dash", "ksh"):
+        f = ".profile"
+    else:
+        return None
+    return f"""printf '%s\\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/{f}"""
+
+
+def login_finds_fleet(tree, agents_root):
+    """A LOGIN SHELL IS THE CHECK THAT `fleet` IS FOUND: (True, text) when a
+    fresh login of this user finds `tree`'s bin/fleet as `fleet`; (False, text
+    naming the fix) when it finds none, or another first; (None, why) when the
+    shell gave no answer, which is no verdict."""
+    shell, me = login_shell(), user_name(os.geteuid())
+    want = os.path.realpath(Path(tree) / "bin" / "fleet")
+    env = {"HOME": str(Path.home()), "USER": me, "LOGNAME": me, "SHELL": shell, "PATH": LOGIN_PATH}
+    try:
+        p = subprocess.run([shell, "-l", "-c", f'printf "\\n{FOUND_MARK}%s\\n" "$(command -v fleet)"'],
+                           env=env, cwd=Path.home(), capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"whether your login shell ({shell}) finds fleet is not known: it did not run ({type(exc).__name__})"
+    answers = [ln[len(FOUND_MARK):].strip() for ln in p.stdout.splitlines() if ln.startswith(FOUND_MARK)]
+    if not answers:
+        return None, (f"whether your login shell ({shell}) finds fleet is not known: `{shell} -l -c` "
+                      f"printed no answer (exit {p.returncode})")
+    found = answers[-1]
+    if found and os.path.realpath(found) == want:
+        return True, f"your login shell ({shell}) finds fleet: {found} -> {want}"
+    seen = f"finds {found} first, which is not {want}" if found else "does not find fleet"
+    link = local_bin_dir() / "fleet"
+    if not (link.is_symlink() and os.path.realpath(link) == want):
+        return False, (f"your login shell ({shell}) {seen}, and {link} is not a link to it: "
+                       f"{install_command(tree, agents_root)} makes the link")
+    fix = profile_fix(shell)
+    return False, (f"your login shell ({shell}) {seen}: {link.parent} must come first on its PATH; " +
+                   (f"run this, then log in again: {fix}" if fix else
+                    "put it there in the profile that shell reads, then log in again"))
 
 
 def a_fleet_tree(arg, flag):
@@ -1096,14 +1213,14 @@ def cmd_install(a):
         if why:
             refuse(f"you ({user_name(me)}) {why}: the agents user must be able to change nothing in the fleet "
                    "checkout or above it; the administrator keeps it outside the agents root, its own and "
-                   "read-only (fleet install --part checkout)")
+                   f"read-only ({tree / 'bin' / 'fleet'} install --agents-root {a.agents_root} --part checkout)")
         pending = ([f"npm ci in {sub.relative_to(tree)}" for sub in subpackages(tree) if npm_due(sub)]
                    + (["core.hooksPath"] if git(tree, "config", "--get", "core.hooksPath", check=False)
                       .stdout.strip() != ".githooks" else [])
                    + ([f"{len(writable(tree))} writable path(s)"] if writable(tree) else []))
         if pending:
             refuse(f"the checkout's part is not done ({', '.join(pending)}): {user_name(owner)} runs "
-                   f"fleet install --part checkout first")
+                   f"{tree / 'bin' / 'fleet'} install --agents-root {a.agents_root} --part checkout first")
     agents_root = Path(os.path.realpath(os.path.expanduser(a.agents_root)))
     if agents_part and not agents_root.is_dir():
         refuse(f"--agents-root {a.agents_root}: not a directory")
@@ -1118,12 +1235,12 @@ def cmd_install(a):
         refuse(f"{claims} is there and is not a real directory of mode 700; make it one (chmod 700 {claims}), "
                "or move it away and `fleet install` creates it")
     local_bin = local_bin_dir()
-    links = [(local_bin / n, tree / "bin" / n) for n in LINKED_COMMANDS] if agents_part else []
+    links = [(local_bin / n, tree / "bin" / n) for n in LINKED_COMMANDS]
     for path, _ in links:
         if os.path.lexists(path) and not path.is_symlink():
             refuse(f"{path} exists and is not a symlink; move it away first")
     try:
-        stale = stale_command_links(local_bin, tree) if agents_part else []
+        stale = stale_command_links(local_bin, tree)
     except OSError:
         stale = []  # ~/.local/bin cannot be listed, only written: status says nothing was looked for there
     if a.label_prefix is not None and not paths.HOST_OPTIONAL["launchd_prefix"][1].fullmatch(a.label_prefix):
@@ -1173,8 +1290,7 @@ def cmd_install(a):
         n = set_mode(tree, write=False)
         if n:
             changed(f"removed the write bits of {n} tracked path(s) in {tree}")
-    if agents_part:
-        ensure_gitleaks(tree)
+    ensure_gitleaks(tree)
     for path, target in links:
         if not (path.is_symlink() and os.readlink(path) == str(target)):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1185,6 +1301,15 @@ def cmd_install(a):
         changed(f"unlinked {path} (was -> {target}): the fleet has no {path.name} command")
     if rendered:
         apply_units(rendered)
+    found, text = login_finds_fleet(tree, agents_root)
+    if found is False:
+        print(f"FINDING: {text}")
+        return DRIFT
+    if found is None:
+        print(f"NOTE: {text}")
+    elif os.path.realpath(shutil.which("fleet") or "/") != os.path.realpath(tree / "bin" / "fleet"):
+        print(f"NOTE: {text}; this shell's PATH was set before that and does not find it: a new login "
+              'does, or run here: export PATH="$HOME/.local/bin:$PATH"')
     return OK
 
 
@@ -1269,24 +1394,75 @@ def ci_refusal(repo, sha):
     return "; ".join(bad) or None
 
 
-def leak_findings(hc, rng):
-    """The leak backstop over `rng`, with the host checkout's CURRENT leak gate.
-    Returns the finding lines; exit 3 when the gate cannot judge."""
+def deny_lists(installs, hc):
+    """THE LEAK BACKSTOP JUDGES BY EVERY INSTALL'S DENY LIST: ([(path, [whose])]
+    one per distinct list content, [why an install supplies none]) from
+    `installs`, (agent, install root, loaded manifest), and FLEET_CONTEXT_ROOT's
+    install and FLEET_LEAK_DENY_FILE when set. Faults, changing nothing, on a
+    list that cannot be read and on `upstream` without `deny_list`."""
+    me = user_name(os.geteuid())
+    sources = [(f"{agent}'s install", Path(root), m) for agent, root, m in installs]
+    ctx = os.environ.get("FLEET_CONTEXT_ROOT")
+    if ctx:
+        root = Path(os.path.realpath(os.path.expanduser(ctx)))
+        if root not in {Path(os.path.realpath(r)) for _, r, _ in sources}:
+            sources.append(("the install FLEET_CONTEXT_ROOT names", root, manifest.load(root, skills_dir=hc / SKILLS)))
+    files, none = [], []
+    for who, root, m in sources:
+        if "upstream" not in m:
+            none.append(f"{who} declares no upstream")
+            continue
+        if "deny_list" not in m["upstream"]:
+            fault(f"{who} ({root / MANIFEST}) declares upstream and no upstream.deny_list, so the leak backstop "
+                  "cannot know its private values; set it to the list's path, or to null to state the install "
+                  "has none; nothing changed")
+        if m["upstream"]["deny_list"] is None:
+            none.append(f"{who} sets upstream.deny_list to null")
+            continue
+        path = Path(m["upstream"]["deny_list"]).expanduser()
+        files.append((who, path if path.is_absolute() else root / path))
+    if os.environ.get("FLEET_LEAK_DENY_FILE"):
+        files.append(("FLEET_LEAK_DENY_FILE", Path(os.environ["FLEET_LEAK_DENY_FILE"]).expanduser()))
+    lists = {}
+    for who, path in files:
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            fault(f"the deny list of {who}, {path}, cannot be read by {me} ({exc.strerror or exc}), and the leak "
+                  "backstop gives no verdict without it; nothing changed")
+        lists.setdefault(digest, (path, []))[1].append(who)
+    return list(lists.values()), none
+
+
+def leak_findings(hc, rng, lists, none):
+    """The leak backstop over `rng`, with the host checkout's CURRENT leak gate:
+    one run per deny list of deny_lists(), or one public-half run (--ci) when
+    there is none. Returns the finding lines; exit 3 when any run cannot judge."""
     gate = Path(hc) / "tools" / "leak-gate" / "leak_gate.py"
     if not gate.is_file():
         fault(f"{gate} is missing; the leak backstop cannot run")
-    p = subprocess.run([sys.executable, str(gate), "--range", rng], cwd=hc, env=git_env(),
-                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
-    for line in (p.stdout + p.stderr).splitlines():
-        print(f"  {line}")
-    if p.returncode == 0:
-        return []
-    found = [ln for ln in p.stdout.splitlines() if ln.strip() and not ln.startswith("leak-gate:")]
-    if p.returncode != 1 or not found:
-        # exit 1 with no finding line is a crash (Python's exit for an uncaught
-        # exception), and an empty list would pass the range as clean
-        fault(f"the leak gate gave no verdict (exit {p.returncode}, {len(found)} finding line(s)); "
-              "nothing changed")
+    if not lists:
+        print("leak backstop: no private deny list on this host ("
+              + ("; ".join(none) if none else "no local install") + "): the public half only")
+    found = []
+    for path, whose in lists or [(None, [])]:
+        env = git_env()
+        if path is not None:
+            env["FLEET_LEAK_DENY_FILE"] = str(path)
+            print(f"leak backstop with the deny list of {', '.join(whose)}:")
+        p = subprocess.run([sys.executable, str(gate), "--range", rng, *([] if path else ["--ci"])], cwd=hc,
+                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+        for line in (p.stdout + p.stderr).splitlines():
+            print(f"  {line}")
+        if p.returncode == 0:
+            continue
+        lines = [ln for ln in p.stdout.splitlines() if ln.strip() and not ln.startswith("leak-gate:")]
+        if p.returncode != 1 or not lines:
+            # exit 1 with no finding line is a crash (Python's exit for an uncaught
+            # exception), and an empty list would pass the range as clean
+            fault(f"the leak gate gave no verdict (exit {p.returncode}, {len(lines)} finding line(s)); "
+                  "nothing changed")
+        found += [ln for ln in lines if ln not in found]
     return found
 
 
@@ -1346,9 +1522,9 @@ def cmd_upgrade(a):
         refuse(f"{a.tag} is not reachable from origin/main")
     if version(cur_tag) and version(a.tag) < version(cur_tag) and not a.rollback:
         refuse(f"{a.tag} is older than the current {cur_tag}; pass --rollback to go back")
-    installs = []
-    for agent, root in local_installs(agents_root):
-        installs.append((agent, manifest.load(root, skills_dir=hc / SKILLS)))
+    loaded = [(agent, root, manifest.load(root, skills_dir=hc / SKILLS)) for agent, root in local_installs(agents_root)]
+    installs = [(agent, m) for agent, _, m in loaded]
+    lists, no_list = deny_lists(loaded, hc)
     claimed = manifest_identities(installs)
     trusted = read_identities()
     # OUTSIDE WORK IS A CONTRIBUTING HOST'S CHECK (docstring).
@@ -1362,7 +1538,7 @@ def cmd_upgrade(a):
         if not one_user:
             refuse(f"no {identities_path()}, the identities this upgrade trusts for outside work (the installs' "
                    "manifests are the agents user's to edit); write it with fleet identities --add <email>, or "
-                   "fleet install --part checkout")
+                   f"{install_command(hc, agents_root)}")
         trusted = sorted(claimed)
         print(f"NOTE: no {identities_path()}; one user owns the checkout and the agents root, so the installs' "
               f"upstream identities are trusted: {', '.join(trusted) or 'none'}")
@@ -1388,7 +1564,7 @@ def cmd_upgrade(a):
     why = ci_refusal(repo, sha)
     if why:
         refuse(f"CI has not succeeded on {a.tag} ({sha[:12]}): {why}")
-    findings = leak_findings(hc, f"{cur}..refs/tags/{a.tag}")
+    findings = leak_findings(hc, f"{cur}..refs/tags/{a.tag}", lists, no_list)
     open_findings = [f for f in findings
                      if not any(full.startswith(f.split(":", 1)[0]) for full in acked)
                      or not re.fullmatch(r"[0-9a-f]{7,40}", f.split(":", 1)[0])]
@@ -1474,8 +1650,10 @@ def cmd_status(a):
         row(True, f"{local_bin_dir()} cannot be read ({exc.strerror or exc}), so a link there to a command the "
                   "fleet does not have is not looked for")
     for path, target in stale:
-        row(False, f"{path} -> {target}: the fleet has no {path.name} command; the agents part of "
-                   "`fleet install` removes the link")
+        row(False, f"{path} -> {target}: the fleet has no {path.name} command; "
+                   f"`{install_command(hc, agents_root)}` removes the link")
+    found, text = login_finds_fleet(hc, agents_root)
+    row(found is not False, text)
     for good, text in refresh_rows(expected=bool(agents)):
         row(good, text)
     host_v = version(tag or tag_of(hc, exact=False))
@@ -1938,7 +2116,8 @@ def session_notice(root):
     have = tag_of(checkout, exact=False)
     if version(have) is None or version(have) < version(floor):
         return notice(f"the agent-fleet checkout {checkout} is at {have or 'no release tag'}, below this "
-                      f"repository's fleet.min_tag {floor}; {INTEGRAL}.", f"To fix it: fleet upgrade {floor}")
+                      f"repository's fleet.min_tag {floor}; {INTEGRAL}.",
+                      f"To fix it, as {user_name(os.stat(checkout).st_uid)}, the checkout's owner: fleet upgrade {floor}")
     m = manifest.load(root, skills_dir=checkout / SKILLS)
     config_dir = Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
     missing = [n for n in m["skills"] if not (is_fleet_link(config_dir / "skills" / n)
@@ -2520,8 +2699,10 @@ def parser():
                                          "(host.json launchd_prefix; default com.agent-fleet)")
     p.add_argument("--part", choices=("all", "checkout", "agents"), default="all",
                    help="checkout: the checkout owner's part (hooks, sub-packages, read-only mode); "
-                        "agents: the agents user's part (host settings, claims, links, gitleaks, units); "
-                        "all (default): one user does both")
+                        "agents: the agents user's part (claims, units); all (default): one user does both. "
+                        "Every part writes its user's host settings, links fleet and installs gitleaks in "
+                        "its ~/.local/bin, and exits 1 naming the profile line when its login shell does "
+                        "not find that fleet")
     p.set_defaults(fn=cmd_install, mutates=True)
     p = sub.add_parser("link", help="link an agent's (or a config dir's) skills to a fleet tree")
     p.add_argument("agent", nargs="?")
