@@ -66,7 +66,9 @@ still no approve entry for a permission prompt, and there must never be one.
 ## 3. Two conditions, both required
 
 ```
-prompt signature matches   AND   pane unchanged for stall_secs   ->   answer no
+prompt signature matches   AND   prompt unchanged for stall_secs   ->   answer no
+                                   (2 x stall_secs while the pane has moved
+                                    within the last stall_secs)
 ```
 
 **Neither condition works alone, and the reasons differ.**
@@ -81,12 +83,66 @@ false positive fires Escape into whatever the session is really doing; a false
 negative merely leaves the stall for a human. **Only the first can destroy work**,
 so the patterns are kept specific and the timeout generous.
 
-**The pane digest deliberately ignores animating content.** The footer carries a
-live token counter and a spinner. Hash those and the digest changes every poll,
-`since` resets every poll, the timer never expires, and the watchdog silently never
-fires - a failure that looks exactly like a watchdog that is working.
+**The clock times the prompt, not the pane** (`prompt_region()`). A dialog is drawn
+at the foot of the pane under a full-width `\u2500` rule that starts in column 0, and
+the session's transcript is above that rule; the clock times the pane from the first
+such rule above the first prompt-pattern match, down to the bottom. So lines the
+session keeps writing above a dialog it is waiting on do not restart it, and
+everything that changes the dialog's own text does: typing into it, a selection
+moving, the dialog redrawn for another command. Every real dialog in `fixtures/`
+has that rule directly above its header. **Where no such rule is found, the whole
+pane is timed, and that is the safe direction**: too large a region only leaves a
+stall for a human, too small a one answers a prompt somebody is working in. The
+session-resume prompt has no rule, and a prompt pattern that also matches text
+quoted above the dialog puts the rule below the first match: both are timed as the
+whole pane. `--probe` prints which lines are timed.
+
+**After an answer, any change of the pane releases the latch.** The same dialog
+raised again - a retried command, the next of several identical queued asks - has
+the same text as the one just answered, so a latch on the timed digest alone would
+hold it unanswered for ever. Once the pane has changed after an answer, whatever is
+up is a new prompt with a fresh clock; while the pane stays as it was answered,
+nothing more happens. A dialog that survives its own answer while the pane keeps
+changing is therefore answered again no more often than once per `2 x stall_secs`
+(measured: `2 x stall_secs` plus one poll), never once per poll.
+
+**While the pane has moved within the last `stall_secs`, the prompt must be
+unchanged for twice `stall_secs`.** The prompt's text cannot tell a dialog from an
+identical one raised after a PERSON answered it - a retried command, the next of
+several identical queued asks - when no poll saw the pane without it. By the text
+alone the new one inherits the first one's clock and is answered as early as the
+poll that first sees it, with somebody plainly at the terminal; the whole-pane
+clock never did that, because the person's answer changed the lines above. No
+single capture separates the two cases. Their history does: an answer is one
+change of the pane and then stillness, while the transcript of a session left at
+a stall keeps moving. So the watchdog keeps a second clock on the whole pane, and
+a pane that moved within the last `stall_secs` doubles the window. In a still pane
+the identical new dialog is answered `stall_secs` after it appeared, as before; a
+prompt with lines moving above it is answered once it is `2 x stall_secs` old,
+instead of never. **What is left**: with lines moving above it, a new identical
+dialog raised after a person spent longer than `stall_secs` on the first one gets
+less than `stall_secs` of its own - `2 x stall_secs` minus the time that person
+took, which reaches nothing when the new one is first seen on the poll the first
+would have been answered at. No capture can tell the two dialogs apart, so this is
+pinned as a `KNOWN GAP` check rather than claimed closed.
+
+**The rule, whole:** a prompt is answered once its dialog has been unchanged for
+`stall_secs` and either the whole pane for `stall_secs` too, or the dialog for
+`2 x stall_secs`. A still pane gets exactly the whole-pane clock's answer. A pane
+that stops moving is answered when the first of the two windows closes, which can
+be sooner than the whole-pane clock alone - that one would wait `stall_secs` from
+the moment the pane stilled, however long the dialog had already been unchanged.
+`watchdog.test.py` checks every answer of every walk it drives against this rule,
+with the dialog cut out and both ages counted by the test itself.
+
+**The digest deliberately ignores animating content, and nothing else.** The footer
+carries a live token counter and a spinner. Hash those and the digest changes every
+poll, `since` resets every poll, the timer never expires, and the watchdog silently
+never fires - a failure that looks exactly like a watchdog that is working.
 `watchdog.test.py` pins this, and section 6 is why a synthetic version of that
-test is not enough.
+test is not enough. The selection cursor `\u276f` is not treated as animation:
+where it sits is the prompt's own state, and it is on the same option in both
+samples of each real captured pair.
 
 ## 4. The exclusion matters more than the patterns
 
@@ -279,6 +335,23 @@ re-establish it after any change to the decision logic:
 | render a panel below the footer, window unchanged | `TEETH: a panel rendered BELOW the footer pushes the exclusion out of the window` |
 | `maybe_reexec()` never re-executes | `TEETH: a changed mtime re-executes this interpreter on the same argv`, and the real-loop check after it |
 | `maybe_reexec()` compares the file's mtime with the clock instead of its recorded value | `TEETH: a file dated in the future does not re-execute, cycle after cycle` |
+| `evaluate_once()` times the whole pane instead of `prompt_region()` | `TEETH (...): lines changing ABOVE an unchanged prompt do not restart the clock`, for both real captures |
+| the timed region is a constant | `TEETH (...): text typed into the prompt restarts the clock` |
+| put the selection cursor back in `_ANIM_GLYPHS` | `TEETH (...): a selection moving inside the prompt restarts the clock` |
+| `prompt_region()` starts at the first prompt-pattern line instead of the rule | `TEETH (...): the dialog redrawn for a different command starts a fresh clock` - run with lines moving above, because in a still pane the pane clock alone gives a redraw a full window |
+| `prompt_region()` takes the nearest rule above the prompt instead of the first | `TEETH (...): a rule drawn inside the dialog does not cut its command out of the clock` |
+| drop the release of the latch in `evaluate_once()` | `TEETH (...): the same dialog raised again after an answer gets a fresh clock, not the latch` |
+| release the latch on every poll after an answer, changed pane or not | `TEETH (...): the fired latch answers one unchanged prompt once, however long it stays` |
+| the release clears `fired` but keeps the old `since` | `TEETH (...): a prompt that outlives its answer is never answered on consecutive polls` |
+| time a pane that is not a prompt by `prompt_region()` | `a pane that is not a prompt is timed as the whole pane, as it always was` |
+| take the rule out of a permission capture | `the 3b panes are real dialogs, ...`, and every `TEETH (permission prompt)` check reads NO VERDICT |
+| no doubling: the window is `stall_secs` whatever the pane does | `TEETH (...): an identical prompt raised after a PERSON answered gets a full stall_secs of its own`, its `... with lines changing above it` sibling, and `lines changing ABOVE ...`, which expects twice `stall_secs`; `lines that stop moving: ...`; and, over every walk in the section, `TEETH: every answer in every walk waited for the dialog ...` |
+| always double the window | `CONTROL (...): evaluate_once answers an unchanged prompt first at t=...s`, for both captures - and every other 3b check of that capture then reads NO VERDICT |
+| the pane clock never runs (`pane_since` reset every poll) | the same two CONTROL checks |
+| `--probe` decides "the whole pane" by comparing the region's text with the pane's | `--probe does not call a dialog whose rule is its first line 'the WHOLE pane'` |
+| `_region_start()` takes a rule anywhere in the pane, not only above the first prompt line | `TEETH (...): a rule drawn BELOW the prompt never cuts the prompt out of the clock` |
+| `--probe` counts rows with `str.splitlines()`, which also breaks on U+2028, not by tmux's line breaks | `--probe names the timed region in the same line count as its pane header` |
+| close the gap, or answer a moving pane on a different window | `KNOWN GAP (...): with lines moving above it, an identical prompt raised after a person spent over stall_secs ...` - the signal to retire that check and rewrite section 3's `What is left` |
 
 **The rows above name checks, never counts.** A numeral in this table has no gate
 and rots on the next edit.
@@ -389,9 +462,9 @@ retires the pinned gap and its section 12 entry in the same commit.
 | macOS job not running, `launchctl print system/<label>` shows a last exit code | Read `<state.dir>/watchdog.log`. A job whose log directory does not exist does not start: create `state.dir` (0700, owned by the agent's user) first. |
 | Unit fails at start, status 226/NAMESPACE | A `ReadWritePaths` directory does not exist. The state dir must be created before the unit starts; the tmux dir appears when the agent unit starts. See section 9. |
 | Is it actually seeing the pane? | Compare the saved digest against `pane_digest("")`. Equal usually means it is capturing nothing - but a genuinely BLANK pane hashes to the same value, observed against a throwaway session running a silent loop, so this is a hint and not a verdict. Every poll writes the state, and a failed capture writes it with `capture_error`, so a state file whose mtime is newer than the service start and that holds no `capture_error` is itself proof the capture worked. |
-| Never fires during a real stall | Pattern miss. Run `--probe` against the live prompt and tune. Check the digest is not churning on the footer. |
+| Never fires during a real stall | Pattern miss. Run `--probe` against the live prompt and tune. Check the digest is not churning on the footer, and read its `timed region` line: `the WHOLE pane` means no rule was found above the prompt, so anything written above the dialog restarts the clock (section 3). With lines moving above a dialog that IS ruled off, the first answer comes at `2 x stall_secs`, not `stall_secs` - that is by design. |
 | Fires during normal work | A pattern is too loose. Narrow it, then read the `WATCHDOG-PANE` log to see what it matched. |
-| Fires repeatedly on one prompt | The `fired` latch is not persisting - check `state.dir` is writable. |
+| Fires repeatedly on one prompt | The `fired` latch is not persisting - check `state.dir` is writable. About once per `2 x stall_secs` on a dialog that stays up while the pane keeps changing means the dialog survived its own answer (section 3). |
 | `WATCHDOG-GUARD` and exit 0 | Wrong `CLAUDE_CONFIG_DIR` for `owner.claude_config_dir`, or another instance holds the lock. Expected and harmless. |
 | `WATCHDOG-CONFIG missing config file` | `STALL_WATCHDOG_CONFIG` is unset or points at nothing. There is deliberately no fallback config beside `watchdog.py`; see `SKILL.md`. |
 | Two watchdogs running | Different `state.dir` between launchers, so the flock is on different files. That location comes from config, never from the environment. |

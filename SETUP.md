@@ -411,11 +411,12 @@ git -C <agents-root>/fleet checkout --detach <tag>
 <agents-root>/fleet/bin/fleet install --agents-root <agents-root> --units refresh
 ```
 
-`--part checkout` enables the commit hooks on the checkout, installs each
-skill's Node sub-package and makes the tracked files and directories
-read-only, writes its user's host settings (for `fleet upgrade`) and, the first
-time, the identities `fleet upgrade` trusts (below); `--part agents` does
-everything else below.
+`--part checkout` enables the commit hooks on the checkout, runs `npm ci` in
+each of its Node sub-packages (every directory holding a tracked
+`package-lock.json`: a skill's, and the pinned opencode in `systemd/opencode`)
+and makes the tracked files and directories read-only, writes its user's host
+settings (for `fleet upgrade`) and, the first time, the identities
+`fleet upgrade` trusts (below); `--part agents` does everything else below.
 
 **The identities `fleet upgrade` trusts** for its outside-work refusal are
 `~/.config/agent-fleet/identities.json` of the checkout's owner (beside its host
@@ -434,8 +435,8 @@ unit and in `fleet`'s own runs).
 `fleet install` creates the claims directory when it is absent, writes the
 host settings file (`~/.config/agent-fleet/host.json`: agents root, fleet
 checkout, claims directory), enables the commit hooks on the checkout, makes
-its tracked files and directories read-only, installs each skill's Node
-sub-package, fetches gitleaks at the pinned version into `~/.local/bin`, links
+its tracked files and directories read-only, installs its Node sub-packages
+(above), fetches gitleaks at the pinned version into `~/.local/bin`, links
 `~/.local/bin/fleet`, removes any other link there to the checkout's
 `bin/<the link's own name>` (a command the fleet does not have), and renders
 the user units `--units` names: `refresh` the refresh timer, which it enables; `all`
@@ -827,7 +828,10 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `stall.known_prompts[].keys`, `stall.known_prompts[].notice`,
       `state.dir`, `state.prefix`, `owner.claude_config_dir`; keep the
       example's value unless the terminal UI changed: `stall.prompt_patterns`,
-      `stall.idle_patterns`, `action.deny_key`, `action.notice`
+      `stall.idle_patterns`, `action.deny_key`, `action.notice`; for an agent
+      on the opencode harness, `capture.kind` set to opencode, `opencode.url`,
+      `opencode.password_file` and `opencode.session_file`, with the tmux keys
+      left out (the stall-watchdog skill, "On an opencode agent")
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `web-hierarchy-server` - `server.host`, `server.cap_kb`,

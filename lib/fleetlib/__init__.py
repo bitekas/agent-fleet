@@ -1,19 +1,8 @@
 """fleetlib - the one Python implementation of every cross-skill lookup.
 
-Modules:
-  paths       where things are: the host settings file, the install root, a
-              skill's install context, config- and repository-relative paths, the
-              secrets dir.
-  manifest    the install manifest (.claude/fleet.json): load and validate
-              schema 1, and the settings view with the fleet defaults applied.
-  transports  the chat-transport registry: every transport.json in the fleet
-              tree, validated.
-  expand      config-value expansion: ~, $VAR, ${VAR}, ${VAR:-default}.
-  skills      a skill's `## Install` section: the one reader of its format,
-              shared by the install-section gate and `fleet skills`.
-  configkeys  a skill's config.example.json as the key set an install's
-              config.json carries, and the one reader of its `_optional`
-              marker, shared by the skills' config tests and `fleet skills`.
+Each module of this package states its subject in the first line of its own
+docstring. Those lines are the package's index; a list of modules here would be
+a second census of the directory, stale the day a module is added.
 
 A fleet script at .claude/skills/<skill>/<script> imports it with
 
