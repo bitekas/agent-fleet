@@ -106,6 +106,12 @@ as needing no reply:
 3. **Read `state/deferred-requests.md`** and say where each entry stands. A
    queue nobody reads at session start loses a request at every restart.
 4. **Read your blockers file** and chase what is owed (`/agent` section 6).
+5. **List your open cans** (`can.py list`, `/canning`) and say where each
+   stands. An agent-level can is restored only by the step that left it: a
+   handover's resume message (`/agent-health` step 10), `/soft-restart` step 7,
+   or `/restart` after the reboot; restoring it earlier breaks a handover's hold.
+   A task can is restored once its wait has cleared (`/canning` section 6); one
+   still waiting stays canned.
 
 Standing duties are not requests: they do not queue behind the request in
 flight, and they do not displace it.

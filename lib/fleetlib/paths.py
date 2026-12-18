@@ -199,6 +199,33 @@ def _git_top(start):
     return None
 
 
+def agent_home():
+    """The calling agent's home directory (`/agent` section 3): the parent of
+    $CLAUDE_CONFIG_DIR, `~`-expanded and realpath'd, which must be a direct
+    child of host.json's agents_root. Its name is the agent's name.
+
+    `realpath`, so a config directory reached through a link names the real
+    home. Every failure is EnvironmentFault (exit 3): CLAUDE_CONFIG_DIR unset,
+    host settings that cannot be read (the message says so and keeps the
+    host fault's own words), or a home that is not a direct child of
+    agents_root.
+    """
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not config_dir:
+        raise EnvironmentFault("CLAUDE_CONFIG_DIR is unset", variable="CLAUDE_CONFIG_DIR")
+    try:
+        h = host()
+    except EnvironmentFault as exc:
+        raise EnvironmentFault(f"the agent home cannot be checked: {exc}",
+                               variable=exc.variable, key=exc.key) from None
+    home = Path(os.path.realpath(os.path.expanduser(config_dir))).parent
+    agents_root = Path(os.path.realpath(os.path.expanduser(h["agents_root"])))
+    if home.parent != agents_root:
+        raise EnvironmentFault(f"the agent home {home} is not a direct child of agents_root "
+                               f"{agents_root}", variable="CLAUDE_CONFIG_DIR")
+    return home
+
+
 def home_project(agent_home):
     """The agent home's install root: the directory holding its single
     `*/.claude/fleet.json`. Zero or several is EnvironmentFault (exit 3)."""
@@ -250,25 +277,16 @@ def install_root(cwd=None, git_top=True):
         else:
             why.append("the working directory is in no git tree" if cwd is None
                        else f"{cwd} is in no git tree")
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    h = None
-    if config_dir:
-        try:
-            h = host()
-        except EnvironmentFault as exc:
-            why.append(f"the agent home cannot be checked: {exc}")
+    try:
+        home = agent_home()
+    except EnvironmentFault as exc:
+        why.append(exc.message)
     else:
-        why.append("CLAUDE_CONFIG_DIR is unset")
-    if h is not None:
-        agent_home = Path(os.path.realpath(os.path.expanduser(config_dir))).parent
-        agents_root = Path(os.path.realpath(os.path.expanduser(h["agents_root"])))
-        if agent_home.parent == agents_root:
-            try:
-                return home_project(agent_home)
-            except EnvironmentFault as exc:
-                raise EnvironmentFault(f"{exc}: set FLEET_CONTEXT_ROOT to the install root",
-                                       variable="FLEET_CONTEXT_ROOT") from None
-        why.append(f"the agent home {agent_home} is not a direct child of agents_root {agents_root}")
+        try:
+            return home_project(home)
+        except EnvironmentFault as exc:
+            raise EnvironmentFault(f"{exc}: set FLEET_CONTEXT_ROOT to the install root",
+                                   variable="FLEET_CONTEXT_ROOT") from None
     raise EnvironmentFault(
         f"no install manifest resolves ({'; '.join(why)}): set FLEET_CONTEXT_ROOT to the install root",
         variable="FLEET_CONTEXT_ROOT")

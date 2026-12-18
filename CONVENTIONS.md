@@ -37,6 +37,8 @@ Each rule has a fleet default, applied when the manifest leaves the key out. A m
 | `house_rules.blocker_chase.days` | `["mon","tue","wed","thu","fri"]` | the days the chase window is open |
 | `house_rules.blocker_chase.start` | `"09:00"` | the window opens (24-hour `HH:MM`) |
 | `house_rules.blocker_chase.end` | `"18:00"` | the window closes (24-hour `HH:MM`) |
+| `house_rules.blocker_chase.wait_minutes` | `10` | minutes from an unanswered question to the agent's check of whether the person is at work: it cans the task when they are not, and holds it when they are |
+| `house_rules.blocker_chase.can_minutes` | `60` | minutes from an unanswered question to the can of a task the agent held, which also marks the person offline for every agent |
 | `house_rules.state_the_fact` | `true` | write what is true now, not how it came to be; its home is the `agent` skill, section 7 |
 | `house_rules.times.cities` | `[{"name": "UTC", "tz": "UTC"}]` | the clocks a reported time is rendered in, in this order; each entry is a `name` the reader sees and an IANA `tz` |
 | `house_rules.ascii_skill_prose` | `true` | skill prose is plain ASCII; the rule itself is in the `claude-skill` skill, section 7 |
@@ -46,6 +48,7 @@ The `agent` skill's section 7 states each rule once with its key.
 **Checked when the manifest loads**, each refused with the offending key named:
 
 - `every_minutes` divides 1440 (a day in minutes);
+- `wait_minutes` and `can_minutes` are positive integers, and `can_minutes` is greater than `wait_minutes` (both count from the question, so an equal or smaller `can_minutes` leaves no time to hold the task);
 - `blocker_chase.tz` and every city's `tz` load as IANA time zones on the host;
 - `days` is a non-empty subset of `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, each at most once;
 - `start` is before `end`;

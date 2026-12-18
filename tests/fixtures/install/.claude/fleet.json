@@ -25,7 +25,7 @@
     "install-agent-fleet", "safe-box", "figma-workspace", "machine-setup",
     "software-development", "definition-of-done", "worktree-workflow", "tooling-index",
     "architecture-map", "e2e-suite", "repo-and-environments", "release", "device-emulators",
-    "ui-design"
+    "ui-design", "availability", "canning"
   ],
   "transports": { "enabled": ["slack"], "default": "slack" },
   "conventions": {
@@ -40,7 +40,8 @@
   "house_rules": {
     "questions_per_message": 2,
     "blocker_chase": { "every_minutes": 30, "tz": "Europe/Berlin",
-                       "days": ["mon", "tue", "wed", "thu"], "start": "08:30", "end": "17:00" },
+                       "days": ["mon", "tue", "wed", "thu"], "start": "08:30", "end": "17:00",
+                       "wait_minutes": 15, "can_minutes": 45 },
     "state_the_fact": false,
     "times": { "cities": [ { "name": "Berlin", "tz": "Europe/Berlin" },
                            { "name": "Tokyo", "tz": "Asia/Tokyo" },

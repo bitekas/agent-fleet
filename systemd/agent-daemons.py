@@ -1594,7 +1594,8 @@ def cmd_install(agents) -> None:
     missing = [name for _, name, _, _ in need if not os.path.exists(os.path.join(unit_dir, name))]
     if missing:
         refuse(f"REFUSED: {', '.join(missing)} not in {unit_dir}: render the units first "
-               f"(fleet install --units all)")
+               f"(fleet install --agents-root {root()} --units all, with --part agents where an administrator "
+               "owns the fleet checkout)")
     if launchd:
         os.makedirs(os.path.dirname(refresh_log()), exist_ok=True)
         S.enable(S.unit("refresh"), now=True)

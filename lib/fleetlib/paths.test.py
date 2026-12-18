@@ -180,6 +180,53 @@ class ChangeableTest(IsolatedTest):
         self.assertIn(str(link), paths.changeable(link))
 
 
+class AgentHomeTest(IsolatedTest):
+    def agents(self):
+        root = self.tmp / "agents"
+        root.mkdir(exist_ok=True)
+        write_json(self.tmp / "host.json", {**HOST_OK, "agents_root": str(root)})
+        os.environ["FLEET_HOST_CONFIG"] = str(self.tmp / "host.json")
+        return root
+
+    def test_the_home_is_the_parent_of_the_config_dir(self):
+        root = self.agents()
+        (root / "ada" / ".claude").mkdir(parents=True)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(root / "ada" / ".claude")
+        self.assertEqual(paths.agent_home(), root / "ada")
+        self.assertEqual(paths.agent_home().name, "ada")
+
+    def test_a_config_dir_reached_through_a_link_names_the_real_home(self):
+        # The control for realpath: through the link, a plain parent is tmp/, which
+        # is not a direct child of agents_root, so only realpath answers.
+        root = self.agents()
+        (root / "ada" / ".claude").mkdir(parents=True)
+        link = self.tmp / "ada-config"
+        link.symlink_to(root / "ada" / ".claude")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(link)
+        self.assertEqual(paths.agent_home(), root / "ada")
+
+    def test_unset_is_exit_3_naming_the_variable(self):
+        self.agents()
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        err = self.assertFleetError(EnvironmentFault, paths.agent_home,
+                                    exit_code=3, variable="CLAUDE_CONFIG_DIR")
+        self.assertIn("CLAUDE_CONFIG_DIR is unset", str(err))
+
+    def test_a_home_outside_agents_root_is_exit_3(self):
+        root = self.agents()
+        (root / "team" / "ada" / ".claude").mkdir(parents=True)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(root / "team" / "ada" / ".claude")
+        err = self.assertFleetError(EnvironmentFault, paths.agent_home, exit_code=3)
+        self.assertIn("not a direct child", str(err))
+
+    def test_without_host_settings_is_exit_3_saying_fleet_install(self):
+        os.environ["FLEET_HOST_CONFIG"] = str(self.tmp / "absent.json")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp / "agents" / "ada" / ".claude")
+        err = self.assertFleetError(EnvironmentFault, paths.agent_home, exit_code=3)
+        self.assertIn("cannot be checked", str(err))
+        self.assertIn("fleet install", str(err))
+
+
 class InstallRootTest(IsolatedTest):
     def agents(self, agents_root=None):
         """A fleet host whose agents root is tmp/agents; returns that root."""

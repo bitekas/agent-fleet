@@ -747,7 +747,9 @@ too, and only the watchdog needs root.
    agent's checkout exists (section 3 step 2): the render names the project
    directory from the agent homes' checkouts, so on a host with no agent home
    yet it stops at exit 3 (`found none`), and on a host that already has agents
-   it prints `nothing changed`. Rendering enables nothing.
+   it prints `nothing changed`, or exits 1 with a `FINDING:` line when the
+   agents user's login shell does not find `fleet` (`SETUP.md` section 3), the
+   line ending in the command that fixes it. Rendering enables nothing.
 3. **The configs the daemons read**, one file per daemon in `<home>/config/`,
    at the name its unit reads: `<home>/config/scheduler.json` (the unit sets it
    as `SCHED_CONFIG`) and, per working transport,

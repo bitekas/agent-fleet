@@ -178,6 +178,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -192,7 +193,7 @@ ALLOW_FILE = HERE / "allow.txt"
 ALLOW_PATH = "tools/leak-gate/allow.txt"  # the same file, as a path inside a commit
 VERSION_FILE = HERE / "gitleaks.version"
 GITLEAKS_CONFIG = HERE / "gitleaks.toml"
-INSTALL_HINT = "bash tools/leak-gate/install-gitleaks.sh ~/.local/bin"
+INSTALL_HINT = f"bash {shlex.quote(str(HERE / 'install-gitleaks.sh'))} ~/.local/bin"  # absolute: fleet upgrade runs this gate from any shell
 LIB = HERE.parents[1] / "lib"
 
 OK, FINDING, USAGE, FAULT = 0, 1, 2, 3

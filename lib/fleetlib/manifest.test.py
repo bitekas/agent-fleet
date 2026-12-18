@@ -27,12 +27,13 @@ def fixture():
 # The fixture install's skills, read from it: the refusals below mutate this list.
 FLEET_SKILLS = fixture()["skills"]
 
-# design 6.1's defaults, written out here and not derived from manifest.py, so a
+# The fleet defaults, written out here and not derived from manifest.py, so a
 # changed default reds this test instead of agreeing with itself.
 DESIGN_HOUSE_RULES = {
     "questions_per_message": 1,
     "blocker_chase": {"every_minutes": 60, "tz": "UTC",
-                      "days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "18:00"},
+                      "days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "18:00",
+                      "wait_minutes": 10, "can_minutes": 60},
     "state_the_fact": True,
     "times": {"cities": [{"name": "UTC", "tz": "UTC"}]},
     "ascii_skill_prose": True,
@@ -55,7 +56,8 @@ def setp(d, dotted, value):
 
 DEL = object()
 
-# (what is broken, [(dotted key to set, value)...], the key the refusal must name)
+# (what is broken, [(dotted key to set, value)...], the key the refusal must name
+#  [, text the refusal must say, where two checks refuse under one key])
 REFUSALS = [
     ("unknown top-level key", [("extra", 1)], "extra"),
     ("schema missing", [("schema", DEL)], "schema"),
@@ -124,6 +126,38 @@ REFUSALS = [
     ("start not HH:MM", [("house_rules.blocker_chase.start", "8:30")], "house_rules.blocker_chase.start"),
     ("end 24:00", [("house_rules.blocker_chase.end", "24:00")], "house_rules.blocker_chase.end"),
     ("unknown blocker key", [("house_rules.blocker_chase.weekends", False)], "house_rules.blocker_chase.weekends"),
+    # wait_minutes and can_minutes are positive integers. These rows also name the
+    # message: can_minutes 0, -5 and true are below the fixture's wait_minutes, so
+    # the ordering check below refuses them under the same key, and the key alone
+    # could not see the positive-integer check go missing.
+    ("wait_minutes 0", [("house_rules.blocker_chase.wait_minutes", 0)],
+     "house_rules.blocker_chase.wait_minutes", "is not a positive integer"),
+    ("wait_minutes negative", [("house_rules.blocker_chase.wait_minutes", -5)],
+     "house_rules.blocker_chase.wait_minutes", "is not a positive integer"),
+    ("wait_minutes a string", [("house_rules.blocker_chase.wait_minutes", "10")],
+     "house_rules.blocker_chase.wait_minutes", "is not a positive integer"),
+    ("wait_minutes a bool", [("house_rules.blocker_chase.wait_minutes", True)],
+     "house_rules.blocker_chase.wait_minutes", "is not a positive integer"),
+    ("wait_minutes a float", [("house_rules.blocker_chase.wait_minutes", 10.0)],
+     "house_rules.blocker_chase.wait_minutes", "is not a positive integer"),
+    ("can_minutes 0", [("house_rules.blocker_chase.can_minutes", 0)],
+     "house_rules.blocker_chase.can_minutes", "is not a positive integer"),
+    ("can_minutes negative", [("house_rules.blocker_chase.can_minutes", -5)],
+     "house_rules.blocker_chase.can_minutes", "is not a positive integer"),
+    ("can_minutes a string", [("house_rules.blocker_chase.can_minutes", "60")],
+     "house_rules.blocker_chase.can_minutes", "is not a positive integer"),
+    ("can_minutes a bool", [("house_rules.blocker_chase.can_minutes", True)],
+     "house_rules.blocker_chase.can_minutes", "is not a positive integer"),
+    ("can_minutes a float", [("house_rules.blocker_chase.can_minutes", 60.0)],
+     "house_rules.blocker_chase.can_minutes", "is not a positive integer"),
+    # Invariant: can_minutes > wait_minutes, both counted from the question; equal or
+    # smaller leaves no hold between the availability check and the can.
+    ("can_minutes equals wait_minutes", [("house_rules.blocker_chase.wait_minutes", 20),
+                                         ("house_rules.blocker_chase.can_minutes", 20)],
+     "house_rules.blocker_chase.can_minutes", "not after wait_minutes"),
+    ("can_minutes before wait_minutes", [("house_rules.blocker_chase.wait_minutes", 30),
+                                         ("house_rules.blocker_chase.can_minutes", 20)],
+     "house_rules.blocker_chase.can_minutes", "not after wait_minutes"),
     ("state_the_fact a string", [("house_rules.state_the_fact", "yes")], "house_rules.state_the_fact"),
     ("ascii_skill_prose an int", [("house_rules.ascii_skill_prose", 1)], "house_rules.ascii_skill_prose"),
     ("cities empty", [("house_rules.times.cities", [])], "house_rules.times.cities"),
@@ -208,12 +242,14 @@ class LoadTest(IsolatedTest):
         self.assertEqual(self.load(fixture()), fixture())
 
     def test_every_refusal_names_its_key(self):
-        for what, edits, key in REFUSALS:
+        for what, edits, key, *says in REFUSALS:
             with self.subTest(what):
                 m = fixture()
                 for dotted, value in edits:
                     setp(m, dotted, value)
-                self.assertFleetError(ManifestError, self.load, m, exit_code=2, key=key)
+                err = self.assertFleetError(ManifestError, self.load, m, exit_code=2, key=key)
+                for text in says:
+                    self.assertIn(text, str(err))
 
     def test_minimal_manifest_loads(self):
         self.assertEqual(self.load(MINIMAL), MINIMAL)
@@ -471,7 +507,8 @@ class SettingsTest(IsolatedTest):
                  conventions={"release": {"skill": "example-release"}})
         s = manifest.settings(m)
         self.assertEqual(s["house_rules"]["blocker_chase"],
-                         {"every_minutes": 60, "tz": "Asia/Tokyo", "days": ["sat"], "start": "09:00", "end": "18:00"})
+                         {"every_minutes": 60, "tz": "Asia/Tokyo", "days": ["sat"], "start": "09:00", "end": "18:00",
+                          "wait_minutes": 10, "can_minutes": 60})
         self.assertEqual(s["house_rules"]["times"]["cities"], [{"name": "Kolkata", "tz": "Asia/Kolkata"}])
         self.assertEqual(s["house_rules"]["questions_per_message"], 1)
         self.assertEqual(s["secrets"], {"legacy_env": "EXAMPLE_SECRETS_DIR", "default_dir": "~/.fleet-secrets"})
@@ -484,6 +521,24 @@ class SettingsTest(IsolatedTest):
         make_install(self.tmp / "inst", m)
         self.assertFleetError(ManifestError, manifest.load, self.tmp / "inst", skills_dir=FIXTURE_TRANSPORTS,
                               exit_code=2, key="house_rules.blocker_chase.start")
+        # wait_minutes 60 alone is a positive integer, but against the default
+        # can_minutes 60 it leaves no hold.
+        m = dict(MINIMAL, house_rules={"blocker_chase": {"wait_minutes": 60}})
+        make_install(self.tmp / "inst2", m)
+        self.assertFleetError(ManifestError, manifest.load, self.tmp / "inst2", skills_dir=FIXTURE_TRANSPORTS,
+                              exit_code=2, key="house_rules.blocker_chase.can_minutes")
+
+    def test_a_blocker_chase_written_without_the_wait_keys_gets_their_defaults(self):
+        # An install whose blocker_chase predates wait_minutes and can_minutes: it
+        # loads unchanged, keeps its own window and cadence, and reads 10 and 60.
+        m = fixture()
+        del m["house_rules"]["blocker_chase"]["wait_minutes"]
+        del m["house_rules"]["blocker_chase"]["can_minutes"]
+        loaded = manifest.load(make_install(self.tmp / "inst", m), skills_dir=FIXTURE_TRANSPORTS)
+        self.assertEqual(loaded, m)
+        b = manifest.settings(loaded)["house_rules"]["blocker_chase"]
+        self.assertEqual((b["wait_minutes"], b["can_minutes"]), (10, 60))
+        self.assertEqual((b["every_minutes"], b["tz"]), (30, "Europe/Berlin"), "the fixture's own values")
 
     def test_settings_never_aliases_the_defaults(self):
         s = manifest.settings(MINIMAL)

@@ -183,7 +183,8 @@ section 1).
   by about three times its expected time, stop it and fix the cause. The log
   tells a slow run from a wedged one, and the person may know which.
 - **Stop mid-task only at a concrete blocker, naming what you need and from
-  whom** (`/agent` section 6, `/talking-to-humans`).
+  whom** (`/agent` section 6, `/talking-to-humans`); an unanswered question is
+  held, then canned (`/agent` section 6, `/canning`).
 - **Report what you measured, on which commit and in which tree, and what you
   could not establish.** Name the tests you ran, never "tests pass"; state only
   numbers you produced; say the smaller true thing in place of the larger
