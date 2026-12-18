@@ -2,10 +2,12 @@
 name: restart
 version: 1
 description: >
-  Gracefully wind down all in-flight work, persist state to disk, and reboot the
-  machine. Rebooting restarts the agent's service unit (`service.unit`), so the
-  next session starts fresh - picking up new MCP servers, PATH/profile changes,
-  and config edits that only apply on agent restart.
+  Gracefully wind down all in-flight work, persist state to disk in an
+  agent-level can (the canning skill), and reboot the machine; the next session
+  reads the can back. Rebooting restarts the agent's service unit
+  (`service.unit`), so the next session starts fresh - picking up new MCP
+  servers, PATH/profile changes, and config edits that only apply on agent
+  restart.
 requires_install: false
 ---
 
@@ -18,8 +20,8 @@ invoking agent's charter, not this document.
 A Claude binary update already installed under a running session needs no
 reboot: `/soft-restart` restarts that one session and leaves every other alone.
 
-Every concrete name below - the service unit, the two commands, the teardown, the
-handoff file - is a key in this skill's `config.json` in the install context
+Every concrete name below - the service unit, the two commands, the teardown - is
+a key in this skill's `config.json` in the install context
 (`fleet where restart config.json` prints its path), written as `` `service.unit` ``
 and never as the value. The file serves every agent of the install, so
 `service.unit` and `service.reattach_command` hold the token `<agent>`: put your
@@ -53,18 +55,21 @@ Work through these steps **in order**:
   in each repository you worked in and report what is uncommitted in your
   wind-down summary. Do NOT auto-commit; uncommitted work survives a reboot fine,
   the user just needs to know it's there.
-- Write a handoff note to `handoff.file` so the next session can resume: what was
-  in progress, what is uncommitted, next steps, any gotchas. Keep it under ~30
-  lines. A relative `handoff.file` resolves against the session's working
-  directory - the directory the service unit starts the session in - so the next
-  session finds it at the same path. If that directory is a repository, the file
-  must be gitignored there.
+- Can your agent state so the next session can resume (`/canning` section 3,
+  the agent level): each task in flight first - its subagents stopped by the
+  canning instruction, the processes step 1 stopped recorded with the exact
+  command that started them - then
+  `python3 "${CLAUDE_SKILL_DIR}/../canning/can.py" new reboot --level agent`,
+  its `why` naming the reboot and what it is for, every placeholder filled, and
+  `can.py verify <dir>` until it prints `VERIFIED <dir>`. The can lives in your
+  own `state/cans/`, never in a working directory a repository could commit
+  from.
 - Run `sync` to flush filesystem buffers.
 
 ## 3. Tell the user, then reboot
 
-- Post a short summary in chat: what was stopped, what's uncommitted, where the
-  handoff note is, and a reminder that they re-attach after boot with
+- Post a short summary in chat: what was stopped, what's uncommitted, the can's
+  directory, and a reminder that they re-attach after boot with
   `service.reattach_command` (the service unit `service.unit` relaunches the
   agent automatically at boot).
 - Then run `service.reboot_command`. This restarts the machine.
@@ -78,20 +83,24 @@ agents only with automatic login on for the agents user.
 
 ## After the reboot (for the NEXT session reading this)
 
-If you find the handoff note (`handoff.file`) at session start, read it, act on it
-(or surface it to the user), then delete it - it is one-shot state, not
-documentation.
+At session start, `can.py list` (`/canning` section 7) shows the agent-level can
+step 2 wrote, its `why` naming the reboot. Restore from it (`/canning` section 6,
+the agent level: a new session has only what is on disk), or surface it to the
+user and leave it open until they decide. Then close it, `can.py close <dir>
+--outcome restored`, or `--outcome dropped` when the user drops the work - it is
+one-shot state, not documentation, but closing removes it, so never before that
+decision.
 
 ## Install
 
 **Asks for:** the agent's service unit and reattach command, written with the
 `<agent>` token (the example carries the fleet's own; on macOS the unit is the
 session job's launchd label); the command that reboots the machine (a wrapper,
-so its authorization lives in one place); the dev stack's scoped teardown
+so its authorization lives in one place); and the dev stack's scoped teardown
 command and the machine-wide process patterns it misses, or none where there is
-no dev stack; and where the handoff note is written.
+no dev stack.
 
 **Writes:** `config.json`.
 
-**Steps:** none beyond writing the file above; a handoff note inside a
-repository is gitignored there before the first run.
+**Steps:** none beyond writing the file above. The save is an agent-level can,
+so `canning` is listed beside this skill.

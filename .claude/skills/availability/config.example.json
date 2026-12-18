@@ -1,0 +1,40 @@
+{
+  "_comment": [
+    "TEMPLATE. Copy to config.json in this skill's install context (the directory",
+    "`fleet where availability` prints) and replace every placeholder. Every value",
+    "below is a placeholder that availability.py validate refuses, so a copy left",
+    "unfilled reads as not installed rather than answering from invented hours.",
+    "",
+    "availability.py reads this file on every call; installation/check runs",
+    "`availability.py validate` over it and the two files it names. The key set of",
+    "this file is the key set config.json must carry: validate compares the two",
+    "through fleetlib.configkeys.",
+    "",
+    "Paths: ~ and $VAR / ${VAR:-default} are expanded (fleetlib.expand), and the",
+    "result must be ABSOLUTE. Neither file sits beside this config: the hours table",
+    "is in the knowledge base and the absences file is in the writer agent's home,",
+    "so no relative base would name them.",
+    "",
+    "JSON has no comments, so every _comment key here is documentation. Leave them",
+    "in your config.json or delete them; nothing reads them."
+  ],
+  "hours": {
+    "_comment": "Absolute path to the standing-hours table: a Markdown file whose first table with the header | Person | Chat ids | Time zone | Days | Hours | holds one row per person, as that person stated their own hours. working-hours.example.md beside SKILL.md is its format. An install keeps it in its knowledge base, which has no dates in it, and every agent reads it there. The file is not created for you: installation/INSTRUCTION.md creates it with the header and no rows.",
+    "file": "/path/to/your/knowledge-base/people/working-hours.md"
+  },
+  "absences": {
+    "_comment": "file: absolute path to the absences file (JSON, absences.example.json beside SKILL.md is its format), under the writer agent's own home, state/ directory; every agent reads it there and only availability.py writes it. writer: the name of the ONE agent allowed to write it (its home directory's name); availability.py refuses an absence write from any other agent. Which agent that is, and its duty, are that agent's charter.",
+    "file": "/path/to/writer-agent-home/state/availability/absences.json",
+    "writer": "your-writer-agent"
+  },
+  "default_hours": {
+    "_comment": "The hours that stand in, in every respect, for each person who has no row in the hours table: time_zone an IANA zone (Europe/Berlin), days in the table's grammar (mon-fri), hours in the table's grammar (09:00-18:00). The values below are the grammar's own placeholders and are refused until replaced.",
+    "time_zone": "Area/City",
+    "days": "ddd-ddd",
+    "hours": "HH:MM-HH:MM"
+  },
+  "announcements": {
+    "_comment": "The address (chat-transport grammar) of the channel where people announce absences and state their hours. The writer agent reads it; availability.py only validates its shape.",
+    "address": "slack:channel:C0EXAMPLE01"
+  }
+}

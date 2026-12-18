@@ -258,7 +258,9 @@ this order:
    `start` and `end`: when agents may re-ask a person about an open blocker.
    Propose this machine's zone (`timedatectl show -p Timezone --value`, or
    `readlink /etc/localtime`) with the fleet's default days and hours
-   (`CONVENTIONS.md`).
+   (`CONVENTIONS.md`). An install that took `availability` in question 3 opens
+   that window to every day, `00:00` to `23:59`, and leaves each person's hours
+   to `/availability`: propose that.
 6. **Reference cities** -> `house_rules.times.cities`: the clocks every time a
    person reads is shown in, in order. Propose the city of question 5's zone.
 7. **Development conventions** -> the `conventions` keys in

@@ -37,9 +37,11 @@ of it in context.
 The only exceptions are the system temp directory, system locations when the
 task genuinely requires writing there, the knowledge base below, and the claims
 directory: the one machine-wide directory where the claim rule records which
-agent took a request several could pick up. The host settings file names it
-(`claims_dir` in `~/.config/agent-fleet/host.json`); an agent writes there only
-through the claim helper (`/chat-transport`).
+agent took a request several could pick up, and where any agent marks a person
+offline (section 6). The host settings file names it (`claims_dir` in
+`~/.config/agent-fleet/host.json`); an agent writes there only through the claim
+helper (`/chat-transport`) and, for an offline mark, `availability.py`
+(`/availability`).
 
 ### The knowledge base is the shared exception for knowledge
 
@@ -324,8 +326,8 @@ per thing owed and one most-blocking ask per person per fire (section 5).
 running as a system service under its own charter.** An ad-hoc session, an
 anonymous system service and a subagent keep no blockers file and set no sweep;
 a subagent that discovers a blocker reports it to its parent, which owns the
-row. A row in a home no sweep reads is a blocker nobody chases, which is the
-failure this scope exists to prevent.
+row, its wait and its can. A row in a home no sweep reads is a blocker nobody
+chases, which is the failure this scope exists to prevent.
 
 That agent's home directory carries a `blockers` directory holding one file,
 `blockers.md`. It records what is expected from whom and why, when it was
@@ -361,6 +363,70 @@ straight away - do not wait to be asked.** One line naming what you need and wha
 it holds up: `I'm blocked on you for <X> - nothing moves until it lands.` The
 hourly timer is the backstop that keeps chasing; the first ping is the agent's to
 send the moment the row opens.
+
+### When the answer does not come
+
+**When the install lists `availability` and `canning`** (`fleet settings
+skills`), an unanswered question runs on two timers, `blocker_chase`'s
+`wait_minutes` and `can_minutes` (section 7), both counted from the question;
+the headlines below give their fleet defaults. Otherwise the hourly timer is the
+whole chase. In the turn that first sends the question, arm both as one-shot
+scheduled tasks (`/scheduled-tasks`, `--max-fires 1`), and keep working on any
+part of the task that needs no answer. An answer cancels both.
+
+**`<person>` in every `availability.py` command here is the person's chat id**
+(`<transport>:<user id>`), taken from the conversation: the sender of the
+message you are answering, or the person you addressed. Use the row's `From`
+only when you have no id: a display name need not equal the `Person` of their
+hours row, and one that differs reads as another person, on the default hours,
+whose mark a clear by their real name never finds. `<Where>` is the row's cell
+(below).
+
+At `wait_minutes` with no answer, run `availability.py check <person>`
+(`/availability`):
+
+**Offline person: canned in 10 minutes.** `OFF` is outside their hours (the
+install's default hours while they have stated none), absent, or marked offline
+by any agent; a marked person is still asked, and still gets the wait. Can the
+task now (`/canning`) and cancel the second timer.
+
+**Online person: canned in 1 hour, and the person marked offline.** `WORKING`:
+hold the task, stopping nothing of it and starting nothing for it. At
+`can_minutes` with no answer, can it and, in the same turn, mark the person
+offline for every agent:
+`availability.py presence set <person> --question <Where>` (`UNCHANGED` or
+`SKIPPED` means a mark already stands or they are off anyway). A refusal (exit
+2) or a `NO VERDICT` (exit 3, or exit 1 with no `OFF` line) judges nothing:
+hold as for `WORKING`, and fix what it names (a refusal, usually by passing the
+chat id).
+
+Either way, at `wait_minutes` start the next task that needs no person, in
+another subagent: the oldest item in the record of open work your charter names,
+or a can whose answers have all arrived; with none, stand by, and never invent
+work. A task waiting on several people is canned as soon as any one of them is
+`OFF`. When you can a task, tell the requester in the request thread, unless the
+requester is the person you wait on: what you wait for, from whom, and `check`'s
+verdict with its `until` in section 4's time format.
+
+**Any message from the person to any agent marks them online again.** When one
+reaches you, on any surface, run `availability.py presence clear <person>
+--source <its address>` (`UNCHANGED` when no mark stands); a reaction is not a
+message. The agent that set a mark also clears it when its row leaves the
+table unanswered.
+
+**The answer resumes the task.** A held task continues at once. A canned one is
+restored (`/canning`) when the last answer it waits on arrives, and `can.py list
+--waiting-on <Where>` finds it: at once when idle, otherwise when the current
+task finishes or parks. At session start and after a compaction, run `can.py
+list` and read each wait's conversation for an answer that arrived unseen. A
+canned task counts as parked for section 4's compaction duty. A row that leaves
+the table unanswered, irrelevant or stale, closes its can (`can.py close <can>
+--outcome dropped`), and the requester is told.
+
+The timers are scheduled tasks because a sleeping wait holds the turn (section
+4) and a Monitor ends with the session, and on some builds with a compaction
+(`/self-compact`). The answer restores a can, never a clock: a can without its
+answer cannot move.
 
 ### The table
 
@@ -432,6 +498,24 @@ most-blocking row, per `/talking-to-humans`. The other rows are held, not
 removed: they stay in the table with `Last pinged` untouched, and the next
 question goes out only once this one is resolved.
 
+**Every agent reminds during working hours as defined by the person.** When the
+install lists `availability` (`fleet settings skills`), each fire runs
+`availability.py check <person>` per row (`<person>` as at the wait) and pings a
+person who is `WORKING`: inside the hours that person defined, or the install's
+default hours while they have defined none. Every other row is skipped with
+`Last pinged` untouched - `OFF`, and a refusal or a `NO VERDICT` until you fix
+what it names - with one exception: **a
+person marked offline is reminded only by the agent that set the mark** (`set
+by` in the `OFF` line), once per fire as before; every other agent skips them
+until the mark clears. A mark ends with the person's working span, so the
+marking agent's reminders fall inside their hours and they always learn that
+someone waits; for a person whose hours never end it lasts until they next
+message any agent, and the marking agent's reminder reaches them every fire, at
+any hour. Whenever a `check` line ends `[default hours]`, here or at the wait,
+ask the absences writer (`/availability` section 3), once, to get that person's
+own hours. Such an install opens the `blocker_chase` window to every day,
+`00:00` to `23:59`, so each person's own hours are the only limit.
+
 Set the task through `/scheduled-tasks` like any other, with its `--requester`
 and `--reason`.
 
@@ -449,7 +533,7 @@ with the defaults applied; `fleet settings house_rules.<key>` prints one.
 | Key | Fleet default | The rule, and where it is stated |
 |---|---|---|
 | `questions_per_message` | `1` | At most this many questions to a person per message, on every surface. The rule is `/talking-to-humans`. |
-| `blocker_chase` | `every_minutes` `60`, `tz` `UTC`, `days` `mon`-`fri`, `start` `09:00`, `end` `18:00` | The window and cadence of the blockers chase: section 6. |
+| `blocker_chase` | `every_minutes` `60`, `tz` `UTC`, `days` `mon`-`fri`, `start` `09:00`, `end` `18:00`, `wait_minutes` `10`, `can_minutes` `60` | The window and cadence of the blockers chase, and when an unanswered question's task is checked (`wait_minutes`) and canned after a hold (`can_minutes`), both counted from the question: section 6. |
 | `state_the_fact` | `true` | Write what is true now, not how it came to be: below. |
 | `times` | `cities` `[{"name": "UTC", "tz": "UTC"}]` | The reader cities of the time format: section 4, rendered by `render_time.py`. |
 | `ascii_skill_prose` | `true` | Skill prose is ASCII: `/claude-skill` section 7. |

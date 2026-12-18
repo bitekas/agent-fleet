@@ -755,7 +755,8 @@ example's value or stays out of the file.
 - [ ] `house_rules.questions_per_message`
 - [ ] `house_rules.blocker_chase.every_minutes`, `house_rules.blocker_chase.tz`,
       `house_rules.blocker_chase.days`, `house_rules.blocker_chase.start`,
-      `house_rules.blocker_chase.end`
+      `house_rules.blocker_chase.end`, `house_rules.blocker_chase.wait_minutes`,
+      `house_rules.blocker_chase.can_minutes`
 - [ ] `house_rules.state_the_fact`
 - [ ] `house_rules.times.cities[].name`, `house_rules.times.cities[].tz`
 - [ ] `house_rules.ascii_skill_prose`
@@ -779,6 +780,9 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `share.funnel_port`, `share.novnc_dir`, `share.page`, `share.minutes`,
       `share.tailscale`
 - [ ] `architecture-map` - `design.packages_dir`
+- [ ] `availability` - `hours.file`, `absences.file`, `absences.writer`,
+      `default_hours.time_zone`, `default_hours.days`, `default_hours.hours`,
+      `announcements.address`
 - [ ] `definition-of-done` - `repo.landing_branch`,
       `repo.dev_stack_command`, `repo.deploy_command`, `e2e.runner`,
       `e2e.specs_dir`, `process.consistency_scan_prompt`, `checklist.dir`,
@@ -852,7 +856,7 @@ skill, and for a key the example marks `_optional`, when it is left out.
 - [ ] `restart` - `service.unit`, `service.reattach_command` (each keeps its
       <agent> token, which the reading agent fills),
       `service.reboot_command`, `stack.teardown_command`,
-      `stack.stray_process_patterns`, `handoff.file`
+      `stack.stray_process_patterns`
 - [ ] `scheduled-tasks`, one file per agent - required:
       `owner.claude_config_dir`, `db.path`, `defaults.tz`; optional, both or
       neither: `requester.directory_file`, `requester.directory_key`; every
@@ -875,7 +879,7 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `socket.app_token_path`, `socket.poll_secs`,
       `slack.api_base`, `known_users.<user-id>`
 - [ ] `soft-restart` - `service.unit` (keeps its <agent> token, which the
-      reading agent fills), `checkpoint.file`, `handoff.note`,
+      reading agent fills),
       `stack.teardown_command`, `return.expected_minutes`; for a fleet with
       a health agent `health_agent.name` and `health_agent.address`, and
       for one without, that block left out

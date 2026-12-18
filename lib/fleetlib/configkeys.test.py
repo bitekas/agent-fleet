@@ -40,6 +40,7 @@ KNOWN_GROUPS = {
     "repo-and-environments": [("repo.root", "repo.worktrees_dir"), ("environments.live_copy",)],
     "definition-of-done": [("repo.worktrees_dir",)],
     "e2e-suite": [("e2e.device",), ("e2e.instrument_fault",)],
+    "soft-restart": [("health_agent",)],
 }
 
 EXAMPLE = {

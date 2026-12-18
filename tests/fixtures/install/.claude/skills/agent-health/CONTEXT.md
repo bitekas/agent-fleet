@@ -30,7 +30,8 @@ reads the verdict).
 `/tmp/fleet-fixture/agents/healer/state/reports/handover.md`, written by
 `pool_pick.py --take` and `--record` (step 9, step 11).
 
-## Where handover packages go
+## Where handover cans go
 
-`/tmp/fleet-fixture/agents/<agent>/state/handover/<YYYY-MM-DD>-<HHMM>-handover.md`,
-named in step 6's message; the switch itself is `/agent-revive` step 5 and step 6.
+`/tmp/fleet-fixture/agents/<agent>/state/cans/<YYYYMMDDTHHMMZ>-account-handover`, the
+`<dir>` named in step 6's message; the agent writes `<dir>/can.md`, which step 9 hands to
+a token agent's switch. The switch itself is `/agent-revive` step 5 and step 6.
