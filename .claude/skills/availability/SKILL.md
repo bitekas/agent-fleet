@@ -102,8 +102,10 @@ that set it.
 **A person's keys.** A name's key is the name casefolded, with every run of
 characters that are not letters or digits made one hyphen (`Ada Example` is
 `ada-example`); a name matches a row when their keys are equal. A chat id's key
-is the chat id with its `:` made `-`, case kept (`slack:UEXAMPLEADA` is
-`slack-UEXAMPLEADA`). A person with a row has their name's key and one key per
+is the chat id lowercased with its `:` made `.` (`slack:UEXAMPLEADA` is
+`slack.uexampleada`): a chat id is one person whatever its case, and no two
+keys differ only in case, since a key names a file and macOS ignores case in
+file names. A person with a row has their name's key and one key per
 chat id in the row; a person on the default hours has the key of the name or
 chat id they were looked up by. Marks and absences are written under the first
 key, which names the mark file and starts every absence id, and found under any

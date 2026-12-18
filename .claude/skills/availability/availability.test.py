@@ -653,11 +653,42 @@ class Faults(Case):
         w.absences.unlink()
         self.expect_start(w.run("validate"), 3, "NO VERDICT: no absences file")
 
+    def test_a_chat_id_is_one_person_whatever_its_case(self):
+        """Transports issue ids that never differ only in case, so a chat id typed
+        in another case is the same person: it finds their row, and one chat id in
+        two rows in two cases is a finding."""
+        w = World(self)
+        self.expect(w.run("check", ADA_ID.lower(), "--at", "2027-01-04T10:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T16:30Z")
+        w.write_rows(dict(ROWS, **{"Zoe Example": (ADA_ID.lower(), "UTC", "mon-fri", "09:00-17:00")}))
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("share the chat id", " ".join(lines))
+
+    def marked_files(self, w, people):
+        """Mark each of `people`, who the script must tell apart: each is MARKED
+        (not UNCHANGED, which would mean a shared key), and no two of their mark
+        files differ only in case, which a case-insensitive filesystem (macOS)
+        would open as one. Checked on the names, so it reds on any filesystem."""
+        for who in people:
+            self.expect_start(w.run("presence", "set", who, "--question", Q), 0, "MARKED ")
+        marks = sorted(f.name for f in (w.claims / "presence").iterdir() if f.name.endswith(".json"))
+        self.assertEqual(len(marks), len(people), marks)
+        self.assertEqual(len({f.lower() for f in marks}), len(people), marks)
+
+    def test_a_name_and_a_chat_id_never_share_a_file_name_in_any_case(self):
+        w = World(self, default=window_around_now()[0])
+        self.marked_files(w, ["slack:UEXAMPLEZOE", "Slack Uexamplezoe"])
+
+    def test_two_transports_that_hyphenate_alike_are_two_people(self):
+        w = World(self, default=window_around_now()[0])
+        self.marked_files(w, ["slack-x:abc", "slack:x-abc"])
+
     def test_chat_id_with_no_row_is_a_default_hours_person(self):
         """A chat id matching no row answers from the default hours, keyed by that
         chat id; when a row listing it is written later, the person's mark and
         absences keyed by the chat id are still theirs, under the row's name. A chat
-        id differing only in case is another person."""
+        id differing only in case is the same person."""
         hours, ends = window_around_now()
         w = World(self, default=hours)
         nora = "slack:UEXAMPLENORA"
@@ -666,19 +697,20 @@ class Faults(Case):
         self.expect(w.run("check", nora), 0, f"WORKING {nora} until {ends}{SUFFIX}")
         lines = self.expect_start(w.run("presence", "set", nora, "--question", Q), 0, "MARKED ")
         self.assertTrue(lines[0].endswith(SUFFIX), lines)
-        self.assertTrue((w.claims / "presence" / "slack-UEXAMPLENORA.json").is_file())
+        self.assertTrue((w.claims / "presence" / "slack.uexamplenora.json").is_file())
         self.expect_start(w.run("check", nora), 1, f"OFF {nora} until {ends} (marked offline since ")
-        self.expect(w.run("check", "slack:uexamplenora"), 0, f"WORKING slack:uexamplenora until {ends}{SUFFIX}")
+        self.expect_start(w.run("check", "slack:uexamplenora"), 1,
+                          f"OFF slack:uexamplenora until {ends} (marked offline since ")
         later = (datetime.now(UTC) + timedelta(days=40)).strftime("%Y-%m-%d")
         self.expect_start(w.run("absence", "add", nora, "--from", later, "--until", later, "--kind", "holiday",
-                                "--source", SRC, agent="scribe"), 0, f"ADDED {{\"id\": \"slack-UEXAMPLENORA-{later}\"")
+                                "--source", SRC, agent="scribe"), 0, f"ADDED {{\"id\": \"slack.uexamplenora-{later}\"")
         w.write_rows(dict(ROWS, **{"Nora Example": (nora, hours["time_zone"], hours["days"], hours["hours"])}))
         for who in (nora, "Nora Example"):
             self.expect_start(w.run("check", who), 1, "OFF Nora Example until ")
         rc, lines, err = w.run("absence", "list", "Nora Example")
-        self.assertEqual((rc, [ln.split()[1] for ln in lines]), (0, [f"slack-UEXAMPLENORA-{later}"]), err)
+        self.assertEqual((rc, [ln.split()[1] for ln in lines]), (0, [f"slack.uexamplenora-{later}"]), err)
         lines = self.expect_start(w.run("presence", "clear", "Nora Example", "--source", SRC), 0, "CLEARED ")
-        self.assertFalse((w.claims / "presence" / "slack-UEXAMPLENORA.json").exists())
+        self.assertFalse((w.claims / "presence" / "slack.uexamplenora.json").exists())
         self.expect(w.run("check", "Nora Example"), 0, f"WORKING Nora Example until {ends}")
 
     def test_name_matching_two_rows_refused(self):

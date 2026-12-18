@@ -36,10 +36,17 @@ first, then one chat_key() per chat id in their row; a default-hours person the
 one key of what was given. Marks and absences are WRITTEN under the first key and
 FOUND under any of them. That is what makes a row added later replace the default
 hours with nothing to migrate even for a person first known by a chat id: the
-row lists that chat id, so the mark and absences keyed by it are still theirs. A
-chat id's key keeps its case and escapes every character outside [A-Za-z0-9.-]:
-slug() would casefold it and fold `/`, `_` and a leading `-` into hyphens, and
-`telegram:-100123` and `telegram:100123` would be one key.
+row lists that chat id, so the mark and absences keyed by it are still theirs.
+NO TWO PEOPLE THE SCRIPT TELLS APART MAY HAVE KEYS THAT DIFFER ONLY IN CASE: a
+key names a mark file, and a case-insensitive filesystem (macOS by default)
+opens one person's mark for the other. So a chat id is one person whatever its
+case (transports issue ids that never differ only in case) and its key is
+lowercased; its `:` becomes `.`, which no transport ([a-z][a-z0-9-]*) and no
+name's key holds, so a chat id's key is never another chat id's or a name's;
+and every other character outside [a-z0-9.-] is escaped, not folded the way
+slug() folds `/`, `_` and a leading `-`, which made `telegram:-100123` and
+`telegram:100123` one key. A name's key is casefolded NFKC, so it is lowercase
+too.
 
 A DEFECT BLOCKS ONLY WHAT IT COULD CONCERN. The hours table and the absences
 file are read into good items, bad items and structural faults (read_table,
@@ -446,12 +453,13 @@ def slug(name):
 
 
 def chat_key(chat_id):
-    """A chat id's key: case kept, the transport's `:` made `-`, and every other
-    character outside [A-Za-z0-9.-] written as `_` and its UTF-8 bytes in hex, so
-    two ids that differ only in case, sign or punctuation never share a key and
-    no key can name a path. `slack:U0ABC` -> `slack-U0ABC`."""
-    transport, user = chat_id.split(":", 1)
-    return transport + "-" + re.sub(r"[^A-Za-z0-9.-]", lambda m: "_" + m.group().encode("utf-8").hex(), user)
+    """A chat id's key (see the header): lowercased, the transport's `:` made `.`,
+    and every other character outside [a-z0-9.-] written as `_` and its UTF-8
+    bytes in hex, so ids that differ in sign or punctuation never share a key, no
+    key differs from another only in case, and no key can name a path.
+    `slack:U0ABC` -> `slack.u0abc`."""
+    transport, user = chat_id.lower().split(":", 1)
+    return transport + "." + re.sub(r"[^a-z0-9.-]", lambda m: "_" + m.group().encode("utf-8").hex(), user)
 
 
 def key_of(text):
@@ -487,16 +495,16 @@ def row_person(r):
 def resolve_person(arg, rows, default_hours):
     """THE ONE PLACE that decides which hours apply to a person (see the header).
 
-    An argument holding `:` is a chat id, matched exactly against every row's
-    Chat ids; anything else is a name, matched by slug. Either, matching no row,
+    An argument holding `:` is a chat id, matched by key (case ignored) against
+    every row's Chat ids; anything else is a name, matched by slug. Either, matching no row,
     is a person on the default hours keyed by what was given."""
     arg = (arg or "").strip()
     if ":" in arg:
         if not CHAT_ID.fullmatch(arg):
             raise Refused(f"{arg!r} is not a chat id (<transport>:<user id>) and a name cannot hold ':'")
-        hits = [r for r in rows if arg in r.chat_ids]
-        what = f"the chat id {arg}"
         key = chat_key(arg)
+        hits = [r for r in rows if key in map(chat_key, r.chat_ids)]
+        what = f"the chat id {arg}"
     else:
         key = slug(arg)
         if not key:
@@ -685,9 +693,9 @@ def table_consistency(rows):
                             f"(key {r.key!r}); merge them")
         seen.setdefault(r.key, r.line)
         for c in r.chat_ids:
-            if c in ids:
-                findings.append(f"hours table lines {ids[c]} and {r.line} share the chat id {c}")
-            ids.setdefault(c, r.line)
+            if chat_key(c) in ids:
+                findings.append(f"hours table lines {ids[chat_key(c)]} and {r.line} share the chat id {c}")
+            ids.setdefault(chat_key(c), r.line)
     return findings
 
 
@@ -954,7 +962,7 @@ class World:
         p = resolve_person(arg, self.rows, self.config.default_hours)
         name_key = slug(p.name) if ":" not in p.name else None
         blocking = [b for b in self.bad_rows
-                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_ids for c in p.chat_ids)]
+                    if b.key is None or (name_key and b.key == name_key) or not {c.lower() for c in p.chat_ids}.isdisjoint(x.lower() for x in b.chat_ids)]
         if blocking:
             raise Fault(*[f for b in blocking for f in b.findings])
         return p
