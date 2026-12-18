@@ -195,10 +195,12 @@ next:
    the charter file, the bot - so it must match `^[a-z][a-z0-9-]{1,30}$`, and
    neither `<agents-root>/<agent-name>` on the target nor the install's
    `.claude/agents/<agent-name>.md` may exist yet. Ask also how people should
-   read it (`Ada` for `ada`), the display name: letters, digits, spaces and
-   hyphens only, because the agent unit types it inside its boot message, where
-   an apostrophe or a dollar sign changes the command (the unit template's
-   comment says why).
+   read it (`Ada` for `ada`), the display name: only the ASCII letters A-Z and
+   a-z, the digits, spaces and hyphens, and not empty. A name with an accented
+   letter is refused; it is a display name, and the lowercase agent name keys
+   everything else. The agent unit types it inside its boot message, where an
+   apostrophe or a dollar sign changes the command (the unit template's comment
+   says why), and the blocks that write it refuse any other name.
 2. **Role.** What it does, in one line. Offer the persona templates in the
    fleet tree's `templates/personas/` as starting points - lead engineer, health
    doctor, root orchestrator - each with one line on what it is built for.
@@ -794,7 +796,8 @@ too, and only the watchdog needs root.
    block; every other line runs as written:
 
    ```bash agent-unit
-   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form> harness=<harness> port='<port>' model='<model>' variant='<variant>' limits='<spend-limits>'
+   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form> harness='<harness>' port='<port>' model='<model>' variant='<variant>' limits='<spend-limits>'
+   LC_ALL=C
    case "$harness" in claude-code) src="$fleet/templates/claude-agent.service.example" ;; opencode) src="$fleet/templates/opencode-agent.service.example" ;; *) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode"; exit 1 ;; esac; me=$(id -un)
    case "$form" in
      system) unit="$root/$a/config/claude-agent-$a.service" keep=system drop=user ;;
@@ -802,6 +805,7 @@ too, and only the watchdog needs root.
      *) echo "NOT RENDERED: form=$form is neither system nor user"; exit 1 ;;
    esac
    install -d "${unit%/*}"
+   case "$n" in ""|*[!A-Za-z0-9\ -]*) echo "NOT RENDERED: n=$n is empty or holds a character outside question 1's A-Z a-z 0-9 space -"; exit 1 ;; esac
    case "$port" in *[!0-9]*) echo "NOT RENDERED: port=$port holds a character outside 0-9"; exit 1 ;; esac
    case "$model" in *[!A-Za-z0-9._:/-]*) echo "NOT RENDERED: model=$model holds a character outside A-Z a-z 0-9 . _ : / -"; exit 1 ;; esac
    case "$variant" in *[!a-z]*) echo "NOT RENDERED: variant=$variant holds a character outside a-z"; exit 1 ;; esac
@@ -833,21 +837,30 @@ too, and only the watchdog needs root.
    `<variant>` are question 6's answers (`<variant>` empty for none), and
    `<spend-limits>` is the value question 6 built, empty for no limit; for A, B
    and C all four are empty, and the Claude template has none of their
-   placeholders. The four are single-quoted on the first line because a space
-   in an unquoted value runs the word after it as a command in the operator's
-   shell; a single quote inside a value ends that quoting before any line
-   below runs, so no value is filled in holding one. Before the `sed`, one
-   `case` per value refuses a character outside its set - `port` outside
-   `0-9`, `model` outside `A-Z a-z 0-9 . _ : / -`, `variant` outside `a-z`,
-   `limits` outside `a-z 0-9 = . ,` - because the `sed` replacement reads `|`,
-   `&`, `\` and a newline as its own syntax, where one can empty the unit or
-   write a line of its own (in the system form an `ExecStartPre=+` line runs
-   as root) while the block still prints `rendered`. An empty value passes
-   all four. The rest of each grammar is the supervisor's to check when the
-   agent starts, so D's read-back after the start is what proves the values
-   well formed. The two greps are section 2 step 4's check, and the second
-   also finds a form marker the render left: when the control prints 0 the
-   pattern is blind, and the second line's
+   placeholders. These four and `<harness>` are single-quoted on the first
+   line because a space in an unquoted value runs the word after it as a
+   command in the operator's shell; a single quote inside a value ends that
+   quoting before any line below runs, so no value is filled in holding one.
+   The second line, `LC_ALL=C`, keeps every range in the guards ASCII whatever
+   the operator's locale: in a UTF-8 locale with bash's `globasciiranges` off
+   (bash 3.2 has no such option and behaves as off), `[!a-z]` admits `B` and
+   an accented letter. It is a plain assignment, not exported, so a command
+   the block runs sees it only where the operator's shell had already
+   exported `LC_ALL`.
+   Before the `sed`, one `case` per value refuses a character outside its set.
+   The display name's guard enforces question 1's grammar where the name is
+   written, for every harness: a name that is empty, or holds a character
+   outside `A-Z a-z 0-9`, space and `-`, is refused. The other four refuse
+   `port` outside `0-9`, `model` outside `A-Z a-z 0-9 . _ : / -`, `variant`
+   outside `a-z` and `limits` outside `a-z 0-9 = . ,`, and an empty value
+   passes each of them. The `sed` replacement reads `|`, `&`, `\` and a
+   newline as its own syntax, where one can empty the unit or write a line of
+   its own (in the system form an `ExecStartPre=+` line runs as root) while
+   the block still prints `rendered`. The rest of each grammar is the
+   supervisor's to check when the agent starts, so D's read-back after the
+   start is what proves the values well formed. The two greps are section 2
+   step 4's check, and the second also finds a form marker the render left:
+   when the control prints 0 the pattern is blind, and the second grep's
    silence means nothing. The template's
    `#system: ` and `#user: ` lines are the whole difference between the forms
    (its header). The system form is rendered into the agent's config directory
@@ -982,6 +995,7 @@ too, and only the watchdog needs root.
 
    ```bash agent-plist
    a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form>
+   LC_ALL=C
    me=$(id -un)
    svc() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleetlib import services as s; print(s.prefix() if sys.argv[2] == "prefix" else s.unit_dir(sys.argv[2]))' "$fleet/lib" "$1"; }
    prefix=$(svc prefix) || { echo "NOT RENDERED: fleetlib names no launchd prefix"; exit 1; }
@@ -992,6 +1006,7 @@ too, and only the watchdog needs root.
      user) dest="$(svc user)/$label.plist" ;;
      *) echo "NOT RENDERED: form=$form is neither system nor user"; exit 1 ;;
    esac
+   case "$n" in ""|*[!A-Za-z0-9\ -]*) echo "NOT RENDERED: n=$n is empty or holds a character outside question 1's A-Z a-z 0-9 space -"; exit 1 ;; esac
    out="$root/$a/config/$label.plist"
    sock="$root/run/claude-tmux-$a/tmux-$(id -u)/default"
    [ ${#sock} -lt 104 ] || { echo "NOT RENDERED: the session's socket $sock is ${#sock} bytes and macOS holds at most 103; use a shorter agents root"; exit 1; }
@@ -1036,7 +1051,12 @@ too, and only the watchdog needs root.
    every plist in ~/Library/LaunchAgents at the next login, a refused one
    included. The supervisor creates
    `<agents-root>/run/claude-tmux-<agent-name>`, mode 700, at the start; its log is
-   `<home>/state/session.log`.
+   `<home>/state/session.log`. The `LC_ALL=C` line and the display-name guard
+   are the `agent-unit` block's, for the same reasons: the line keeps the
+   guard's ranges ASCII whatever the operator's locale, and the guard enforces
+   question 1's grammar where the name is written. `render-plist.py` XML-escapes
+   the name, so here the guard keeps the grammar the boot message needs rather
+   than closing an injection.
 
    Before the start, the same as above (charter, first run, credential file,
    daemons). Start it - in the system form by running the printed root command
@@ -1067,7 +1087,8 @@ too, and only the watchdog needs root.
    starts the unit:
 
    ```bash watchdog-unit
-   a=<agent-name> root='<agents-root>' fleet='<fleet>' proj=<project-dir> form=<unit-form> harness=<harness> port=<port>
+   a=<agent-name> root='<agents-root>' fleet='<fleet>' proj=<project-dir> form=<unit-form> harness='<harness>' port='<port>'
+   LC_ALL=C
    skill="$fleet/.claude/skills/stall-watchdog"; name="claude-agent-$a-stall-watchdog.service"
    out="$root/$a/config/$name"; staged="$root/$a/config/stall-watchdog.json"; state="$root/$a/state/stall-watchdog"
    case "$form" in
@@ -1080,6 +1101,7 @@ too, and only the watchdog needs root.
      opencode) cut="/<tmux-dir>/d" want=1 ;;
      *) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode; no root command"; exit 1 ;;
    esac
+   case "$port" in *[!0-9]*) echo "NOT RENDERED: port=$port holds a character outside 0-9"; exit 1 ;; esac
    install -d -m 700 "$state"
    install -m 600 "$skill/config.example.json" "$staged"
    python3 -c 'import json, sys; p, d, t, s, h, u, o = sys.argv[1:]; c = json.load(open(p, encoding="utf-8")); c["tmux"].update(tmpdir=d, target=t); c["state"]["dir"] = s; (c.pop("tmux"), c.update(capture={"kind": "opencode"}, opencode={"url": u, "password_file": o + "/secrets/personal/opencode-password", "session_file": o + "/state/opencode/session-id"})) if h == "opencode" else None; open(p, "w").write(json.dumps(c, indent=2) + "\n")' "$staged" "$dir" "claude-$a:0" "$state" "$harness" "http://127.0.0.1:$port" "$root/$a"
@@ -1098,6 +1120,14 @@ too, and only the watchdog needs root.
 
    `<unit-form>`, `<harness>` and `<port>` are step 6's (`<port>` empty for A,
    B and C). Why each part is there:
+
+   - **The first line, `LC_ALL=C` and the port guard are the `agent-unit`
+     block's.** `<harness>` and `<port>` are single-quoted, so a space in one
+     cannot run a word in the operator's shell; `LC_ALL=C` keeps the guard's
+     range ASCII whatever the operator's locale; and the `port` guard, word for
+     word the `agent-unit` block's, refuses a port holding a character outside
+     `0-9` before anything is written, where it would otherwise reach the
+     staged config's `opencode.url`. An empty port passes, as A, B and C fill it.
 
    - **For D the watchdog reads the agent's opencode server, not a pane.** The
      block writes the staged config's `capture` as `{"kind": "opencode"}` and

@@ -14,7 +14,8 @@ to fill it, and the block runs under bash, as `ssh <target> bash -s` runs it. A
 copy of the commands kept here would stay green while the skill's own lines
 drifted; reading the skill is what makes this test about the skill. A first line
 that still holds a placeholder after the fill is a hand-filled value this test
-does not know: NO VERDICT, never a guess.
+does not know: NO VERDICT, never a guess. Check L also reads the `bash
+agent-plist` block's second line, without running it; plists.test.py runs it.
 
 THE TWO HARNESSES. The agent-unit, watchdog-unit and auth-file blocks keep ONE
 body for Claude Code and opencode and take the harness's values on their first
@@ -44,6 +45,15 @@ A. The agent unit (templates/claude-agent.service.example through the
    message holds none of the characters the template forbids in it. `verify`
    sees an ODD number of apostrophes and passes an even number, so the message
    check is the only thing here that sees the even case.
+   A also runs the block in the system form with display names outside
+   question 1's grammar (A-Z a-z 0-9, space and `-`, not empty): a backslash
+   before `n` followed by `ExecStartPre=+/usr/bin/id`, which the `sed` writes as
+   a line of its own that systemd runs as root; `Ada$HOME`, whose `$` is literal
+   inside the first line's quotes, so the guard sees it; and the empty name.
+   Each must exit 1 with the name guard's own NOT RENDERED line, print no root
+   command and write no unit. `Ada Lovelace-2` renders and verifies, its boot
+   message naming it. Controls C41-C43 remove the guard; C50 drops the space
+   from its set, which only the admitted name's run can see.
 B. The watchdog unit (the stall-watchdog example through the `watchdog-unit`
    block), in both forms. It prints EXACTLY ONE line, and that line is ONE `sudo
    sh -c` whose commands are, in the system form, the install of the staged
@@ -128,10 +138,13 @@ O. The opencode agent unit (templates/opencode-agent.service.example through
    trailing newline sees the model guard turned into a `grep` that reads line
    by line (C39). One more run renders a model holding every class the model
    guard admits, `OpenAI/gpt-6.3_astra:v2`, in the system form with its root
-   command; control C40 drops `.` from the guard. No run can see `port`,
-   `model` or `limits` lose its quotes, because none of their values holds a
-   space, so O also reads the rule where it is written: the first line
-   single-quotes each of the four once. Control C38 unquotes `port` there.
+   command; control C40 drops `.` from the guard. No run can see `harness`,
+   `port`, `model` or `limits` lose its quotes, because none of their values
+   holds a space, so O also reads the rule where it is written: the first line
+   single-quotes each of the five once. Control C38 unquotes `port` there.
+   O runs A's three refused display names and `Ada Lovelace-2` once more with
+   the opencode values, in the system form: the same refusals, and the
+   admitted name renders with the unit's Description and ExecStart naming it.
 W. The opencode watchdog (`watchdog-unit`, `harness=opencode port=47800`), in
    both forms: B's root command, unchanged; a rendered unit with no
    TMUX_TMPDIR line and no tmux ReadWritePaths= line (the state directory's is
@@ -139,6 +152,36 @@ W. The opencode watchdog (`watchdog-unit`, `harness=opencode port=47800`), in
    config, mode 600, whose `capture` is {"kind": "opencode"}, whose `opencode`
    names the server's URL and the agent's password and session files, and
    which has no `tmux` key.
+   W runs the block in the system form with `port='478a0'`, which would reach
+   the staged config's URL, and `port='47800 x'`, whose `x` would run as a
+   command were the port unquoted (the world puts an `x` first on PATH that
+   leaves a file when it runs). Each must exit 1 with the port guard's own NOT
+   RENDERED line, the agent-unit block's word for word, print no root command,
+   write no unit and no staged config, and run no word. Controls C44-C45
+   remove the guard, and C46 unquotes `port` with the guard kept, which the
+   run sees as the word `x` run. `harness` holds no space in any run, so W
+   reads its quoting where it is written: the first line single-quotes
+   `harness` and `port` once each. Control C48 unquotes `harness` there.
+L. The locale, in two checks. The statement check runs on every host and is
+   what binds in CI: in the agent-unit, watchdog-unit and agent-plist blocks
+   the line after the first is exactly `LC_ALL=C`, a plain assignment, and no
+   line exports LC_ALL (`export`, `declare -x` or `typeset -x` naming it).
+   Without the line, in a UTF-8 locale with bash's `globasciiranges` off (bash
+   3.2 has no such option and behaves as off), `[!a-z]` admits `B` and an
+   accented letter; exported, C reaches every command the block runs.
+   Controls C51, C52 and C49
+   remove each block's line, and C53, C54 and C55 put `export LC_ALL=C` in its
+   place. The behavioural check runs the agent-unit block under `bash +O
+   globasciiranges` with LC_ALL set to the first en_* UTF-8 locale `locale -a`
+   lists under which that bash puts `B` inside `[a-z]` (C.UTF-8 does not
+   collate), with `variant='B'`: it must be refused, with nothing written.
+   Control C47 removes the block's `LC_ALL=C` line and must let `B` through
+   under the same locale and shell. On a host with no such locale - CI's Linux
+   runner image has no `locales` package - neither runs: the check prints
+   `[NOT RUN] no collating en_* UTF-8 locale on this host: ...`, which is a
+   check not run, never a pass of it, and the exit code comes from the checks
+   that ran. There the statement check holds the line, and design 3.10 holds
+   the measurement of what the line does.
 K. The credential file of an opencode agent (`auth-file` with `auth=api-key
    keyvar=OPENAI_API_KEY`): sourcing it sets OPENAI_API_KEY to the handed-over
    value, and pool_pick.py --read-auth-file names "auth": "api-key".
@@ -215,6 +258,30 @@ back:
   C39 the model guard as a grep, which reads line by line, model holding a
       trailing newline -> O's refusal check (the grep passes each line alone)
   C40 the model guard without `.` in its set -> O's admitted-model run is refused
+  C41 the agent-unit block without its `case "$n"` guard, the display name a
+      backslash before `n` followed by ExecStartPre=+/usr/bin/id  -> A's refusal check
+  C42 the same, the display name `Ada$HOME`                  -> A's refusal check
+  C43 the same, the display name empty                       -> A's refusal check
+  C44 the watchdog-unit block without its `case "$port"` guard, port='478a0'
+      -> W's refusal check (the run writes the unit and the config)
+  C45 the same, port='47800 x'                                -> W's refusal check
+  C46 the watchdog-unit block's first line writing port=<port> unquoted, the
+      guard kept, port='47800 x' -> W's refusal check sees the word x run
+  C47 the agent-unit block without its `LC_ALL=C` line, variant='B' under L's
+      locale and shell -> L's refusal check (B passes `[!a-z]`); NOT RUN, with
+      the check it controls, on a host with no collating locale
+  C48 the watchdog-unit block's first line writing harness=<harness> unquoted
+      -> W's statement check
+  C49 the agent-plist block without its `LC_ALL=C` line      -> L's statement check
+  C50 the agent-unit block's name guard without the space in its set
+      -> A's admitted-name run is refused
+  C51 the agent-unit block without its `LC_ALL=C` line       -> L's statement check
+  C52 the watchdog-unit block without its `LC_ALL=C` line    -> L's statement check
+  C53 the agent-unit block with `export LC_ALL=C` in the line's place
+      -> L's statement check, its export finding
+  C54 the same in the watchdog-unit block                    -> the export finding
+  C55 the same in the agent-plist block                      -> the export finding
+      (C49, C51-C55 run nothing and bind on every host, CI's included)
 
 `systemd-analyze verify` checks that every Exec command exists. A host without
 /usr/bin/tmux cannot pass the real agent unit for that reason alone, so there
@@ -226,7 +293,8 @@ watchdog unit already needs, so it is verified as rendered, with no stub.
 
 Exit codes: 0 every check passed and every control went red; 1 a check failed;
 3 NO VERDICT (a control stayed green, a block is missing or ambiguous, a first
-line kept a placeholder, or systemd-analyze is not installed).
+line kept a placeholder, or systemd-analyze is not installed). A check printed
+`[NOT RUN]` is neither: it did not run, and the exit code comes from the rest.
 """
 import glob
 import json
@@ -242,6 +310,15 @@ import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FLEET = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+# The run imports and runs agent-health's modules from the checkout under test,
+# an installed fleet's included, and must leave no __pycache__ in it. Three
+# writers reach parse_usage, and each one alone re-creates
+# agent-health/__pycache__/: lease_world's in-process import (this line),
+# check E's pool_pick.py child (`-B`), and every block's python3, the
+# take-lease block's pool_pick.py among them (PYTHONDONTWRITEBYTECODE in
+# run_block's environment).
+sys.dont_write_bytecode = True
 SKILL = os.path.join(HERE, "SKILL.md")
 AGENT_TEMPLATE = "templates/claude-agent.service.example"
 OC_TEMPLATE = "templates/opencode-agent.service.example"
@@ -326,11 +403,13 @@ def world(tmp, name, root_name="agents"):
 
 def run_block(info, fleet, tmp, name, auth="token", root_name="agents", edit=None, seed=None,
               account="", files=None, form="user", env_extra=None, harness="claude-code", port="",
-              model="", variant="", limits="", keyvar="", prepare=None):
+              model="", variant="", limits="", keyvar="", prepare=None, display=None, bash_opts=()):
     """Run one block as written, its first line filled. The harness values
     default to a Claude Code agent's (harness claude-code, the rest empty), so a
     caller that names none runs the block exactly as it ran before them.
-    `prepare(base, home, agents)` adds to the world before the run."""
+    `prepare(base, home, agents)` adds to the world before the run. `display`
+    is the display name the first line is filled with (DISPLAY when None), and
+    `bash_opts` go to bash before `-c` (`+O globasciiranges`)."""
     base, home, agents = world(tmp, name, root_name)
     if prepare:
         prepare(base, home, agents)
@@ -346,16 +425,17 @@ def run_block(info, fleet, tmp, name, auth="token", root_name="agents", edit=Non
         if old not in body:
             raise NoVerdict(f"control {name}: {old!r} is not in the {info} block, so the fault cannot be planted")
         body = body.replace(old, new, 1)
-    body = fill(body, {"agent-name": AGENT, "Agent-Name": DISPLAY, "agents-root": agents,
+    body = fill(body, {"agent-name": AGENT, "Agent-Name": DISPLAY if display is None else display, "agents-root": agents,
                        "fleet": fleet, "project-dir": PROJECT, "watch-job": JOB,
                        "watch-config-env": VAR, "auth-mode": auth, "account": account, "unit-form": form,
                        "home": os.path.join(agents, AGENT), "harness": harness, "port": port,
                        "model": model, "variant": variant, "spend-limits": limits,
                        "key-variable": keyvar})
     env = {"PATH": os.path.join(base, "bin") + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
-           "HOME": home, "LANG": "C.UTF-8", "FAKE_TMUX_LOG": os.path.join(base, "tmux.log")}
+           "HOME": home, "LANG": "C.UTF-8", "FAKE_TMUX_LOG": os.path.join(base, "tmux.log"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
     env.update(env_extra or {})
-    p = subprocess.run(["bash", "-c", body], cwd=base, env=env, capture_output=True, text=True,
+    p = subprocess.run(["bash", *bash_opts, "-c", body], cwd=base, env=env, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=120)
     return p, base, home, agents
 
@@ -384,9 +464,11 @@ def agent_unit_path(home, agents, form):
     return os.path.join(agents, AGENT, "config", f"claude-agent-{AGENT}.service")
 
 
-def agent_findings(p, base, home, agents, form="user", harness="claude-code", oc=None):
+def agent_findings(p, base, home, agents, form="user", harness="claude-code", oc=None, display=None):
     """Every way the agent-unit block's result is wrong, as named strings. `oc`
-    is the opencode run's filled values (port, model, variant, limits)."""
+    is the opencode run's filled values (port, model, variant, limits);
+    `display` the display name the run filled (DISPLAY when None)."""
+    display = DISPLAY if display is None else display
     out = []
     lines = p.stdout.splitlines()
     unit = agent_unit_path(home, agents, form)
@@ -454,12 +536,12 @@ def agent_findings(p, base, home, agents, form="user", harness="claude-code", oc
     if not re.search("^EnvironmentFile=" + re.escape(cred) + "$", text, re.M):
         out.append(f"no required EnvironmentFile={cred} line")
     if not claude:
-        return out + opencode_findings(text, agents, form, oc)
+        return out + opencode_findings(text, agents, form, oc, display)
     msg = boot_message(text)
     if msg is None:
         out.append("no boot message (send-keys -t $S \"...\") in ExecStartPost")
     else:
-        if not msg.startswith(f"You are {DISPLAY},") or not msg.endswith("your charter names."):
+        if not msg.startswith(f"You are {display},") or not msg.endswith("your charter names."):
             out.append(f"the boot message is not whole: {msg[:40]!r} ... {msg[-30:]!r}")
         bad = sorted(set(c for c in msg if c in FORBIDDEN))
         if bad:
@@ -484,9 +566,10 @@ OC_ORDER = ["[Unit]", "Description", "After", "Wants",
 OC_PORT, OC_MODEL = "47800", "openai/example-model"
 
 
-def opencode_findings(text, agents, form, oc):
+def opencode_findings(text, agents, form, oc, display=DISPLAY):
     """What an opencode unit must carry beyond what every agent unit carries.
-    `oc` holds the values the run filled: fleet, port, model, variant, limits."""
+    `oc` holds the values the run filled: fleet, port, model, variant, limits;
+    `display` the display name it filled."""
     out = []
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
     keys = []
@@ -508,20 +591,20 @@ def opencode_findings(text, agents, form, oc):
         n = len(re.findall("^" + re.escape(f"Environment={name}={value}") + "$", text, re.M))
         if n != 1:
             out.append(f"no single Environment={name}={value} line (found {n})")
-    for line in (f"Description={DISPLAY} - a long-running opencode agent (own home, own server)",
+    for line in (f"Description={display} - a long-running opencode agent (own home, own server)",
                  f"WorkingDirectory={home}/{PROJECT}", "Type=simple", "Restart=always", "RestartSec=5",
                  "RestartPreventExitStatus=2", "TimeoutStopSec=30"):
         if not re.search("^" + re.escape(line) + "$", text, re.M):
             out.append(f"no {line} line")
     execs = re.findall(r"^ExecStart=(.*)$", text, re.M)
     want = ["/usr/bin/python3", f"{oc['fleet']}/systemd/agent-daemons.py", "opencode", AGENT,
-            "--name", DISPLAY, "--follow", "sched", "--follow", JOB]
+            "--name", display, "--follow", "sched", "--follow", JOB]
     try:
         argv = shlex.split(execs[0]) if len(execs) == 1 else None
     except ValueError:
         argv = None
     if argv != want:
-        out.append(f"ExecStart is not agent-daemons.py opencode {AGENT} --name '{DISPLAY}' --follow sched "
+        out.append(f"ExecStart is not agent-daemons.py opencode {AGENT} --name '{display}' --follow sched "
                    f"--follow {JOB}: {execs}")
     pct = [ln for ln in lines if "%" in ln]
     if pct:
@@ -599,22 +682,102 @@ def oc_refusal_findings(p, base, home, agents, field, value):
     return out
 
 
-# Each value path D adds, single-quoted on the agent-unit block's first line.
-OC_QUOTED = (("port", "port"), ("model", "model"), ("variant", "variant"), ("limits", "spend-limits"))
+# The values each block's first line single-quotes: (variable, placeholder).
+QUOTED = {"agent-unit": (("harness", "harness"), ("port", "port"), ("model", "model"), ("variant", "variant"),
+                         ("limits", "spend-limits")),
+          "watchdog-unit": (("harness", "harness"), ("port", "port"))}
 
 
-def quoting_findings(body):
-    """The first line's statement that each value path D adds is single-quoted.
-    Only `variant='high x'` holds a space, so no run sees `port`, `model` or
+def quoting_findings(body, info="agent-unit"):
+    """The first line's statement that each value QUOTED names for `info` is
+    single-quoted. Only `variant='high x'` and the watchdog's `port='47800 x'`
+    hold a space, so no run sees `harness`, the agent unit's `port`, `model` or
     `limits` lose its quotes: the rule is read where it is written."""
     first = body.split("\n", 1)[0]
     out = []
-    for name, ph in OC_QUOTED:
+    for name, ph in QUOTED[info]:
         n = len(re.findall(rf"(?<!\S){name}='<{ph}>'(?!\S)", first))
         if n != 1:
-            out.append(f"the agent-unit block's first line does not write {name}='<{ph}>' once (found {n}): "
+            out.append(f"the {info} block's first line does not write {name}='<{ph}>' once (found {n}): "
                        "a space in an unquoted value runs a word in the operator's shell")
     return out
+
+
+# The blocks whose second line is `LC_ALL=C`, a plain assignment: it keeps every
+# bracket range in their guards ASCII whatever the operator's locale (design
+# 3.10). This statement check is the half of L that runs on every host and binds
+# in CI, whose runner image has no collating locale: only the agent-unit block's
+# line is also run under one, and only where the host has one.
+LC_ALL_BLOCKS = ("agent-unit", "watchdog-unit", "agent-plist")
+LC_ALL_EXPORT = re.compile(r"(?:\bexport\b|\b(?:declare|typeset)\s+-[A-Za-z]*x)[^#]*\bLC_ALL\b")
+NOT_RUN_LOCALE = ("[NOT RUN] no collating en_* UTF-8 locale on this host: the statement check above holds the "
+                  "LC_ALL=C line; design 3.10 holds the measurement")
+
+
+def lc_all_findings(info, body):
+    """The block's line after its first is exactly `LC_ALL=C`, and no line
+    exports LC_ALL (`export`, `declare -x` or `typeset -x` naming it):
+    exported, C would reach every command the block runs."""
+    out = []
+    lines = body.split("\n")
+    if lines[1:2] != ["LC_ALL=C"]:
+        out.append(f"the {info} block's second line is {lines[1:2]}, not exactly LC_ALL=C (a plain assignment, "
+                   "not exported): its guards' ranges follow the operator's locale")
+    exported = [ln for ln in lines if LC_ALL_EXPORT.search(ln)]
+    if exported:
+        out.append(f"the {info} block exports LC_ALL ({exported[0].strip()!r}): C reaches every command it runs")
+    return out
+
+
+# The display name's guard, as the agent-unit and agent-plist blocks carry it,
+# and question 1's grammar it enforces. Refused: a backslash before n followed by
+# a unit line (the sed writes the line of its own), a dollar sign (literal inside
+# the first line's quotes, so the guard sees it), and the empty name.
+NAME_GUARD = ('case "$n" in ""|*[!A-Za-z0-9\\ -]*) echo "NOT RENDERED: n=$n is empty or holds a character '
+              "outside question 1's A-Z a-z 0-9 space -\"; exit 1 ;; esac")
+NAME_REFUSALS = [("name-backslash-n", "Ada\\nExecStartPre=+/usr/bin/id"), ("name-dollar", "Ada$HOME"),
+                 ("name-empty", "")]
+NAME_ADMITTED = "Ada Lovelace-2"
+
+
+def name_refusal_findings(p, value, written):
+    """A run that must refuse display name `value`: exit 1, the guard's own line
+    naming it, no root command, none of `written`."""
+    return refusal_findings(p, f"n={value} is empty or holds a character outside question 1's "
+                               "A-Z a-z 0-9 space -", written)
+
+
+# The watchdog-unit block's port guard, the agent-unit block's word for word.
+WD_PORT_REFUSALS = [("wd-port-letter", "478a0"), ("wd-port-space", "47800 x")]
+
+
+def wd_port_findings(p, base, agents, value):
+    """The watchdog-unit block's refusal of port `value`: exit 1, the port
+    guard's line, no root command, no unit and no staged config, no word run."""
+    cfgdir = os.path.join(agents, AGENT, "config")
+    out = refusal_findings(p, f"port={value} holds a character outside 0-9",
+                           [os.path.join(cfgdir, f"claude-agent-{AGENT}-stall-watchdog.service"),
+                            os.path.join(cfgdir, "stall-watchdog.json")])
+    if os.path.exists(os.path.join(base, "bin", "x.ran")):
+        out.append("the word x of a value ran as a command in the operator's shell")
+    return out
+
+
+def collating_locale():
+    """The first `en_*` UTF-8 locale `locale -a` lists under which bash with
+    `globasciiranges` off puts `B` inside `[a-z]`, and why there is none."""
+    try:
+        listed = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL).stdout.split()
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"locale -a did not run: {e}"
+    for loc in (ln for ln in listed if re.fullmatch(r"en_\S*\.utf-?8", ln, re.I)):
+        p = subprocess.run(["bash", "+O", "globasciiranges", "-c", 'case B in [a-z]) echo inside ;; esac'],
+                           env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": loc},
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        if p.stdout.strip() == "inside":
+            return loc, ""
+    return None, "locale -a lists no en_* UTF-8 locale whose ranges collate (C.UTF-8 does not)"
 
 
 # ------------------------------------------------------------------- P. the port
@@ -831,7 +994,7 @@ def auth_file_findings(p, agents, auth, account, value, var=None):
         return out
     if os.path.exists(src):
         out.append(f"{auth}: the handed-over copy {src} was not removed")
-    r = subprocess.run([sys.executable, POOL_PICK, "--read-auth-file", dst], capture_output=True,
+    r = subprocess.run([sys.executable, "-B", POOL_PICK, "--read-auth-file", dst], capture_output=True,
                        text=True, stdin=subprocess.DEVNULL, timeout=60)
     try:
         head = json.loads(r.stdout)
@@ -949,6 +1112,21 @@ def main():
                      "EnvironmentFile=<agents-root>/<agent-name>/secrets/personal/claude-auth.env"):
             n = len(re.findall("^" + re.escape(line) + "$", tmpl, re.M))
             check(n == 1, f"A the template carries `{line}` exactly once (found {n})")
+        # The display name, which every path fills and the sed writes into the
+        # unit: question 1's grammar, enforced by the block's own guard.
+        for label, value in NAME_REFUSALS:
+            p, base, home, agents = run_block("agent-unit", FLEET, tmp, "agent-" + label, form="system", display=value)
+            found = name_refusal_findings(p, value, [agent_unit_path(home, agents, f) for f in ("system", "user")])
+            for f in found:
+                check(False, f"A n={value!r}: " + f)
+            check(not found, f"A n={value!r} is refused before the sed, in the system form: NOT RENDERED naming it, "
+                             "exit 1, no unit, no root command")
+        p, base, home, agents = run_block("agent-unit", FLEET, tmp, "agent-name-ok", form="system", display=NAME_ADMITTED)
+        found = agent_findings(p, base, home, agents, "system", display=NAME_ADMITTED)
+        for f in found:
+            check(False, f"A n={NAME_ADMITTED!r}: " + f)
+        check(not found, f"A n={NAME_ADMITTED!r}, letters, a space, a hyphen and a digit, renders and verifies in the "
+                         "system form with its root command")
 
         print("B. the watchdog unit and the one root command, from the watchdog-unit block, in both forms")
         for form in ("system", "user"):
@@ -1060,7 +1238,20 @@ def main():
         found = quoting_findings(block("agent-unit"))
         for f in found:
             check(False, "O " + f)
-        check(not found, "O the agent-unit block's first line single-quotes port, model, variant and limits")
+        check(not found, "O the agent-unit block's first line single-quotes harness, port, model, variant and limits")
+        for label, value in NAME_REFUSALS:
+            p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-" + label, display=value, **OC_SYSTEM_RUN)
+            found = name_refusal_findings(p, value, [agent_unit_path(home, agents, f) for f in ("system", "user")])
+            for f in found:
+                check(False, f"O n={value!r}: " + f)
+            check(not found, f"O n={value!r} is refused before the sed, in the system form: NOT RENDERED naming it, "
+                             "exit 1, no unit, no root command")
+        p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-name-ok", display=NAME_ADMITTED, **OC_SYSTEM_RUN)
+        found = agent_findings(p, base, home, agents, "system", "opencode", dict(OC_SYSTEM_RUN, fleet=FLEET),
+                               display=NAME_ADMITTED)
+        for f in found:
+            check(False, f"O n={NAME_ADMITTED!r}: " + f)
+        check(not found, f"O n={NAME_ADMITTED!r} renders and verifies in the system form, its ExecStart naming it")
         p, base, home, agents = run_block("agent-unit", FLEET, tmp, "bogus-unit", harness="bogus")
         found = refusal_findings(p, "harness=bogus ", [agent_unit_path(home, agents, "user")])
         for f in found:
@@ -1084,6 +1275,42 @@ def main():
                 check(False, f"W {form}: " + f)
             check(not found, f"W {form}: one sudo line, a unit with no tmux line that verifies, a config with "
                              "capture.kind opencode, the three opencode keys and no tmux key")
+        for label, value in WD_PORT_REFUSALS:
+            p, base, _, agents = run_block("watchdog-unit", FLEET, tmp, label, form="system", harness="opencode",
+                                           port=value, prepare=word_world)
+            found = wd_port_findings(p, base, agents, value)
+            for f in found:
+                check(False, f"W port={value!r}: " + f)
+            check(not found, f"W port={value!r} is refused before anything is written: NOT RENDERED naming it, "
+                             "exit 1, no unit, no staged config, no root command, no word run")
+        found = quoting_findings(block("watchdog-unit"), "watchdog-unit")
+        for f in found:
+            check(False, "W " + f)
+        check(not found, "W the watchdog-unit block's first line single-quotes harness and port")
+
+        print("L. the guards' ranges, whatever the operator's locale")
+        for info in LC_ALL_BLOCKS:
+            found = lc_all_findings(info, block(info))
+            for f in found:
+                check(False, "L " + f)
+            check(not found, f"L the {info} block's second line is LC_ALL=C and no line exports LC_ALL")
+        loc, why = collating_locale()
+        if loc is None:
+            # No collating locale (CI's runner image has no `locales` package):
+            # nothing here can tell the line's work from its absence, so the
+            # check and C47 do not run, and this is no pass of them. The
+            # statement check above is what binds here; the exit code comes from
+            # the checks that ran.
+            print(NOT_RUN_LOCALE)
+            print(f"          ({why})")
+        else:
+            p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-locale", bash_opts=("+O", "globasciiranges"),
+                                              env_extra={"LC_ALL": loc}, **dict(OC_SYSTEM_RUN, variant="B"))
+            found = oc_refusal_findings(p, base, home, agents, "variant", "B")
+            for f in found:
+                check(False, f"L variant='B' under {loc}: " + f)
+            check(not found, f"L variant='B' is refused under bash +O globasciiranges and LC_ALL={loc}, where B "
+                             "collates inside [a-z]: NOT RENDERED naming it, exit 1, no unit")
 
         print("K. an opencode agent's credential file, from the auth-file block")
         p, base, home, agents = run_block("auth-file", FLEET, tmp, "auth-openai", auth="api-key",
@@ -1261,6 +1488,39 @@ def main():
                                            p, b, h, a, "system", "opencode",
                                            dict(OC_SYSTEM_RUN, model=OC_ADMITTED_MODEL, fleet=f))),
              "root command is not ONE"),
+            # C41-C43: A's display-name runs with the agent-unit block's name guard removed.
+            *[(f"C{41 + i}", "agent-unit", dict(edit=(NAME_GUARD, ""), run=dict(form="system", display=value),
+                                                judge=lambda p, b, h, a, f, value=value: name_refusal_findings(
+                                                    p, value, [agent_unit_path(h, a, x) for x in ("system", "user")])),
+               "did not print NOT RENDERED")
+              for i, (_, value) in enumerate(NAME_REFUSALS)],
+            # C44-C45: W's port runs with the watchdog-unit block's port guard removed.
+            *[(f"C{44 + i}", "watchdog-unit", dict(edit=('case "$port" in', 'case "" in'),
+                                                   run=dict(form="system", harness="opencode", port=value,
+                                                            prepare=word_world),
+                                                   judge=lambda p, b, h, a, f, value=value: wd_port_findings(
+                                                       p, b, a, value)),
+               "did not print NOT RENDERED")
+              for i, (_, value) in enumerate(WD_PORT_REFUSALS)],
+            # The guard kept and the watchdog's port unquoted: the word runs first.
+            ("C46", "watchdog-unit", dict(edit=("port='<port>'", "port=<port>"),
+                                          run=dict(form="system", harness="opencode", port="47800 x",
+                                                   prepare=word_world),
+                                          judge=lambda p, b, h, a, f: wd_port_findings(p, b, a, "47800 x")),
+             "ran as a command"),
+            # A's admitted name against a guard that lost its space: an over-tight
+            # guard refuses a name question 1 allows, and only that run can see it.
+            ("C50", "agent-unit", dict(edit=("[!A-Za-z0-9\\ -]", "[!A-Za-z0-9-]"),
+                                       run=dict(form="system", display=NAME_ADMITTED),
+                                       judge=lambda p, b, h, a, f: agent_findings(p, b, h, a, "system",
+                                                                                  display=NAME_ADMITTED)),
+             "root command is not ONE"),
+            # L's run without the block's LC_ALL=C line: B collates inside [a-z].
+            *([("C47", "agent-unit", dict(edit=("LC_ALL=C\n", ""),
+                                          run=dict(OC_SYSTEM_RUN, variant="B", bash_opts=("+O", "globasciiranges"),
+                                                   env_extra={"LC_ALL": loc}),
+                                          judge=lambda p, b, h, a, f: oc_refusal_findings(p, b, h, a, "variant", "B")),
+                "did not print NOT RENDERED")] if loc else []),
         ]
         for cid, info, how, needle in controls:
             if info == "watchdog-unit" and needle == "not ONE sudo line":
@@ -1313,6 +1573,30 @@ def main():
         print(f"{'red   ' if hit else 'GREEN '}C38 block text: {hit[0] if hit else found or 'no finding'}")
         if not hit:
             green.append("C38")
+        # C48, C49 and C51-C55 run nothing either: W's statement check with
+        # harness unquoted, and L's statement check with each block's LC_ALL=C
+        # line removed (C51, C52, C49) and with `export LC_ALL=C` in its place
+        # (C53-C55; the needle is the export finding, so each proves that
+        # clause, not only the second-line one). These bind on every host, CI's
+        # included, where C47 does not run.
+        lc_controls = []
+        for rm, ex, info in (("C51", "C53", "agent-unit"), ("C52", "C54", "watchdog-unit"),
+                             ("C49", "C55", "agent-plist")):
+            judge = lambda b, info=info: lc_all_findings(info, b)
+            lc_controls += [(rm, info, "\nLC_ALL=C\n", "\n", judge, "not exactly LC_ALL=C"),
+                            (ex, info, "\nLC_ALL=C\n", "\nexport LC_ALL=C\n", judge, "exports LC_ALL")]
+        for cid, info, old, new, judge, needle in (
+                ("C48", "watchdog-unit", "harness='<harness>'", "harness=<harness>",
+                 lambda b: quoting_findings(b, "watchdog-unit"), "harness='<harness>'"),
+                *lc_controls):
+            body = block(info)
+            if old not in body:
+                raise NoVerdict(f"control {cid}: {old!r} is not in the {info} block, so the fault cannot be planted")
+            found = judge(body.replace(old, new, 1))
+            hit = [f for f in found if needle in f]
+            print(f"{'red   ' if hit else 'GREEN '}{cid} block text: {hit[0] if hit else found or 'no finding'}")
+            if not hit:
+                green.append(cid)
         if green:
             raise NoVerdict(f"control(s) {', '.join(sorted(set(green)))} stayed green: the checks cannot "
                             f"see that fault, so their passes above mean nothing")
