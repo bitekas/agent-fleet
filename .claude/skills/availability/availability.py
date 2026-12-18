@@ -74,7 +74,12 @@ on the lock with an earlier reading judges a mark written while it waited as
 "not yet live" (its since is after the reading), so a second set overwrote the
 first setter and a clear missed a standing mark. Every presence write
 also deletes the marks that are past their `ends` (sweep_expired), so the next
-working day starts unmarked and the directory does not grow. The directory is a
+working day starts unmarked and the directory does not grow. A mark with no
+`ends` (set while the person's hours never ended) lives only while their CURRENT
+hours, row or default, still never end; once those hours have an end it has
+lapsed exactly like a mark past its `ends`. Without that, a person who stated
+bounded hours after being marked stayed OFF at every hour of every day until an
+agent happened to clear them. The directory is a
 child of the claims directory, which claim.py's prune never recurses into: it
 deletes only regular files at the top level whose names are claim names.
 
@@ -380,6 +385,12 @@ def spans(hours, lo, hi):
         else:
             merged.append((s, e))
     return merged
+
+
+def hours_endless(hours, t):
+    """Whether `hours` never end from `t`: the span holding `t` reaches the horizon."""
+    span = span_at(spans(hours, t, t + HORIZON), t)
+    return span is not None and span[1] >= t + HORIZON
 
 
 def span_at(sp, t):
@@ -694,8 +705,12 @@ class Mark:
     ends: Optional[datetime]
     raw: dict
 
-    def live(self, t):
-        return self.since <= t and (self.ends is None or t < self.ends)
+    def live(self, t, endless):
+        """Set at or before `t` and not past its end. A mark with no end (set on a
+        person whose hours never ended) lives only while `endless`: while the
+        person's CURRENT hours still never end. Once they have an end, it lapses
+        like a mark past its end."""
+        return self.since <= t and (t < self.ends if self.ends is not None else endless)
 
 
 def read_mark(path):
@@ -885,7 +900,8 @@ def evaluate(person, absences, marks, t):
     span = span_at(sp, t)
     if span is None:
         return Verdict(False, back_at(sp, own, t), "outside hours")
-    mark = next((m for m in marks if m is not None and m.live(t)), None)
+    endless = span[1] >= t + HORIZON
+    mark = next((m for m in marks if m is not None and m.live(t, endless)), None)
     if mark is not None:
         return Verdict(False, mark.ends, f"marked offline since {iso(mark.since)}, set by {mark.set_by}")
     return Verdict(True, working_until(span, own, t))
@@ -923,11 +939,13 @@ def presence_dir(create):
     return p
 
 
-def sweep_expired(pdir, now):
-    """Delete every well-formed mark past its `ends`, and every temp file of this
-    script older than an hour (a writer killed between its write and its
-    replace). A file that is not a mark is left for check to report when that
-    person is asked about."""
+def sweep_expired(pdir, now, person_of):
+    """Delete every well-formed mark that has lapsed: past its `ends`, or with no
+    end while its person's current hours (resolved by `person_of`) have one; and
+    every temp file of this script older than an hour (a writer killed between
+    its write and its replace). A file that is not a mark, or a mark whose person
+    cannot be resolved now, is left for check to report when that person is
+    asked about."""
     for name in os.listdir(pdir):
         p = pdir / name
         if TEMP_NAME.fullmatch(name):
@@ -942,7 +960,16 @@ def sweep_expired(pdir, now):
             m = read_mark(p)
         except Fault:
             continue
-        if m is not None and m.ends is not None and now >= m.ends:
+        if m is None:
+            continue
+        if m.ends is None:
+            try:
+                lapsed = not hours_endless(person_of(m.person).hours, now)
+            except Answer:
+                continue
+        else:
+            lapsed = now >= m.ends
+        if lapsed:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(p)
 
@@ -1109,7 +1136,7 @@ def mode_presence_set(args, now):
         path = pdir / f"{p.key}.json"
         with locked(pdir / ".lock"):
             now = clock()
-            sweep_expired(pdir, now)
+            sweep_expired(pdir, now, w.person)
             v = evaluate(p, absences, marks_of(pdir, p), now)
             if v.absence is not None:
                 return Result(0, [(f"SKIPPED {p.name}: {v.reason}", p)])
@@ -1133,11 +1160,12 @@ def mode_presence_clear(args, now):
             return Result(0, [(f"UNCHANGED {p.name}", p)])
         with locked(pdir / ".lock"):
             now = clock()
-            sweep_expired(pdir, now)
+            sweep_expired(pdir, now, w.person)
             gone = []
+            endless = hours_endless(p.hours, now)
             for k in p.keys:
                 m = read_mark(pdir / f"{k}.json")
-                if m is not None and m.live(now):
+                if m is not None and m.live(now, endless):
                     os.unlink(pdir / f"{k}.json")
                     gone.append(m)
             if not gone:

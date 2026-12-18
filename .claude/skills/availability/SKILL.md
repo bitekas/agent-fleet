@@ -87,8 +87,10 @@ first `presence set`. A mark:
 that `check` printed as WORKING at the moment the mark was set: the end of the
 person's working span, or the start of their next absence. For a person whose
 hours never end that is `open`, so `ends` is `null` and the mark lasts until it
-is cleared. `check` ignores a mark past `ends`, and the next presence write (for
-any person) deletes it, so the person's next working day starts unmarked. **A
+is cleared, or until their hours (row or default) gain an end. `check` ignores a
+mark past `ends`, or a `null` one whose person's hours now end, and the next
+presence write (for any person) deletes it, so the person's next working day
+starts unmarked. **A
 second `set` while a mark stands keeps the first**, so `set_by` stays the agent
 that set it.
 
@@ -154,8 +156,9 @@ In this order, the first that applies:
 
 1. **Absent**: inside an absence (`from` <= now < `until`). OFF.
 2. **Outside hours**: not inside a span. OFF.
-3. **Marked**: a mark set at or before now and not past its `ends`. OFF, and its
-   `until` is the mark's `ends` (`unknown` for `null`).
+3. **Marked**: a mark set at or before now and not past its `ends` (a `null`
+   one only while the person's hours never end). OFF, and its `until` is the
+   mark's `ends` (`unknown` for `null`).
 4. Otherwise WORKING, `until` the end of the current span or the start of the
    next absence, whichever is first; `open` when neither comes within the
    search.

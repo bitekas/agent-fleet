@@ -299,6 +299,25 @@ class Hours(Case):
                     "WORKING Dee Example until open")
 
 
+    def test_never_ending_mark_lapses_when_the_hours_gain_an_end(self):
+        """A null-end mark lives only while the person's current hours never end:
+        once their row has an end, check ignores it (even days later, inside the
+        new hours) and the next presence write, for anyone, deletes it."""
+        hours, ends = window_around_now()
+        w = World(self, rows={"Dee Example": ROWS["Dee Example"],
+                              "Eve Example": ("", hours["time_zone"], hours["days"], hours["hours"])})
+        self.expect_start(w.run("presence", "set", "Dee Example", "--question", Q, agent="scout"), 0, "MARKED ")
+        self.expect_start(w.run("check", "Dee Example"), 1, "OFF Dee Example until unknown (marked offline")
+        w.write_rows({"Dee Example": ("", hours["time_zone"], hours["days"], hours["hours"]),
+                      "Eve Example": ("", hours["time_zone"], hours["days"], hours["hours"])})
+        self.expect(w.run("check", "Dee Example"), 0, f"WORKING Dee Example until {ends}")
+        week = (datetime.now(UTC) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%MZ")
+        self.expect_start(w.run("check", "Dee Example", "--at", week), 0, "WORKING Dee Example until ")
+        self.assertTrue(w.mark_path("dee-example").exists())
+        self.expect_start(w.run("presence", "set", "Eve Example", "--question", Q, agent="ranger"), 0, "MARKED ")
+        self.assertFalse(w.mark_path("dee-example").exists())
+
+
 class Absences(Case):
     def test_until_is_inclusive_of_its_last_day(self):
         w = World(self)
