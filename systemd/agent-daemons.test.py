@@ -4087,8 +4087,12 @@ def oc_section():
     oc.set(post_status=200)
     end4 = oc.line("line four")
     got4 = oc.wait(lambda: oc.posts(oc.line_id(end4), ok=True))
+    # A wait, not one read: the stub records a post after it has answered it, and
+    # the follower saves its cursor after that answer too, so the record can be
+    # seen before the cursor is written, and on a slow runner it is.
+    moved4 = bool(oc.wait(lambda: oc.cursor()["offset"] == end4, 5))
     check("5 a line the stub answers 409 is logged as dropped, and the next line is still delivered",
-          bool(dropped) and bool(got4) and oc.cursor()["offset"] == end4, oc.out()[-800:])
+          bool(dropped) and bool(got4) and moved4, f"cursor {oc.cursor()} " + oc.out()[-800:])
     oc.set(messages={"not": "a list"})
     raised = oc.wait(lambda: "OPENCODE-BRIDGE TypeError: " in oc.out())
     oc.settle(2)

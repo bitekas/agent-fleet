@@ -1671,8 +1671,8 @@ def cmd_uninstall(agents) -> None:
 #      checked BEFORE the server starts, so none leaves a server running - except
 #      the model checks of steps 6a and 7, which need the server's answers and
 #      stop it before they exit;
-#   3  a host fault that can clear by itself (models.json, the login PATH, the
-#      pinned binary): the unit tries again every 5 s;
+#   3  a host fault that can clear by itself (models.json, providers.json, the
+#      login PATH, the pinned binary): the unit tries again every 5 s;
 #   1  the server died, or did not answer: the unit restarts;
 #   0  stopped by SIGTERM or SIGINT, the server stopped first.
 #
