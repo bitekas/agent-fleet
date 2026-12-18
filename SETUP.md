@@ -697,7 +697,8 @@ example's value or stays out of the file.
 - [ ] `house_rules.questions_per_message`
 - [ ] `house_rules.blocker_chase.every_minutes`, `house_rules.blocker_chase.tz`,
       `house_rules.blocker_chase.days`, `house_rules.blocker_chase.start`,
-      `house_rules.blocker_chase.end`
+      `house_rules.blocker_chase.end`, `house_rules.blocker_chase.wait_minutes`,
+      `house_rules.blocker_chase.can_minutes`
 - [ ] `house_rules.state_the_fact`
 - [ ] `house_rules.times.cities[].name`, `house_rules.times.cities[].tz`
 - [ ] `house_rules.ascii_skill_prose`

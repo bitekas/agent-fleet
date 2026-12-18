@@ -50,7 +50,7 @@ CONVENTION_KEYS = ("definition_of_done", "feature_checklist", "branch_naming",
 CONVENTION_FORMS = ("skill", "doc")
 HOUSE_KEYS = ("questions_per_message", "blocker_chase", "state_the_fact", "times",
               "ascii_skill_prose")
-BLOCKER_KEYS = ("every_minutes", "tz", "days", "start", "end")
+BLOCKER_KEYS = ("every_minutes", "tz", "days", "start", "end", "wait_minutes", "can_minutes")
 TIMES_KEYS = ("cities",)
 CITY_KEYS = ("name", "tz")
 SECRETS_KEYS = ("legacy_env", "default_dir")
@@ -68,7 +68,8 @@ DEFAULT_HOUSE_RULES = {
     "questions_per_message": 1,
     "blocker_chase": {"every_minutes": 60, "tz": "UTC",
                       "days": ["mon", "tue", "wed", "thu", "fri"],
-                      "start": "09:00", "end": "18:00"},
+                      "start": "09:00", "end": "18:00",
+                      "wait_minutes": 10, "can_minutes": 60},
     "state_the_fact": True,
     "times": {"cities": [{"name": "UTC", "tz": "UTC"}]},
     "ascii_skill_prose": True,
@@ -268,6 +269,16 @@ def validate(m, *, skills_dir=None, source="install manifest"):
     if b["start"] >= b["end"]:
         c.fail("house_rules.blocker_chase.start",
                f"is {b['start']}, not before end {b['end']}")
+    # Both count from the question. At wait_minutes the agent checks whether the
+    # person is at work and, when they are, holds the task until can_minutes. A
+    # can_minutes at or before wait_minutes leaves no hold: the timer that cans a
+    # working person's task, and marks them offline, fires no later than the check.
+    for k in ("wait_minutes", "can_minutes"):
+        c.integer(b[k], f"house_rules.blocker_chase.{k}")
+    if b["can_minutes"] <= b["wait_minutes"]:
+        c.fail("house_rules.blocker_chase.can_minutes",
+               f"is {b['can_minutes']}, not after wait_minutes {b['wait_minutes']} "
+               f"(both count from the question)")
     c.boolean(h["state_the_fact"], "house_rules.state_the_fact")
     c.boolean(h["ascii_skill_prose"], "house_rules.ascii_skill_prose")
     c.obj(h["times"], "house_rules.times", TIMES_KEYS)
