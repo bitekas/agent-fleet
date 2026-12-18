@@ -4592,15 +4592,17 @@ def oc_section():
               ("an error whose type is null", oc_idle("failed", None, at=6) | {"error": {"type": None}})]
     for what, m in shapes:
         facts, r = turn_facts([m])
+        # last_outcome failed: the idle message was read, so the null problem is the rule's.
         check(f"T5a-3 a failed turn with {what}: exit 0, no problem, no traceback",
-              facts is not None and facts["answers"] and facts["problem"] is None and "Traceback" not in r.stderr,
-              r.stdout[-300:] + r.stderr[-600:])
+              facts is not None and facts["answers"] and facts["last_outcome"] == "failed"
+              and facts["problem"] is None and "Traceback" not in r.stderr, r.stdout[-300:] + r.stderr[-600:])
 
     def shape_read(script, m, crash):
         """`m` read by `script`'s opencode-facts: True (NO VERDICT) unless the run
         crashed with `crash`, the defect its mutant carries, else whether it passed."""
         facts, r = turn_facts([m], script)
-        ok = facts is not None and facts["answers"] and facts["problem"] is None
+        ok = (facts is not None and facts["answers"] and facts["last_outcome"] == "failed"
+              and facts["problem"] is None)
         return ok or crash not in r.stderr
     control("OCT5E the idle's error read with .get whatever it is: a string error crashes opencode-facts",
             oc_mutant('                    err = idle.get("error") if isinstance(idle.get("error"), dict) else {}\n',
