@@ -327,7 +327,7 @@ class Absences(Case):
         self.assertEqual(json.loads(lines[0][len("ADDED "):]), {
             "id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
             "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": "skiing",
-            "ended_by": [], "removed_at": None, "removed_by": None})
+            "until_as_added": "2027-01-08T23:00Z", "ended_by": [], "removed_at": None, "removed_by": None})
         # Friday the 8th, 11:00 Berlin: the last day off is off.
         self.expect(w.run("check", "Ada Example", "--at", "2027-01-08T10:00Z"), 1,
                     "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
@@ -410,6 +410,40 @@ class Absences(Case):
         self.expect_start(w.run("absence", "add", "Ada Example", "--from", "2030-01-01", "--until", "2030-01-01",
                                 "--kind", "other", "--source", SRC + "9", agent="scribe"), 0, "ADDED ")
         self.assertEqual([e["id"] for e in w.entries()], ["recent", "removed-lately", "ada-example-2030-01-01"])
+
+    def test_an_edited_post_is_a_new_absence(self):
+        """A post edited to new dates or kind keeps its address. Its add is a new
+        absence, not a replay: the writer removes the old entry and adds the new
+        one, both from that post. The identical add stays a replay after an end
+        or a remove (the add's own until is kept, since `end` changes `until`)."""
+        w = World(self)
+        add = ("absence", "add", "Ada Example", "--kind", "vacation", "--source", SRC)
+        self.expect_start(w.run(*add, "--from", "2027-02-01", "--until", "2027-02-03", agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "remove", "ada-example-2027-02-01", "--source", SRC, agent="scribe"), 0,
+                          "REMOVED ")
+        lines = self.expect_start(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0,
+                                  "ADDED ")
+        self.assertIn('"id": "ada-example-2027-02-08"', lines[0])
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-02-09T10:00Z"), 1, "OFF Ada Example ")
+        # Each of the three is its own: the until alone, the kind alone, the from alone.
+        self.expect_start(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-12", agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "add", "Ada Example", "--kind", "sick", "--source", SRC, "--from",
+                                "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run(*add, "--from", "2027-02-09", "--until", "2027-02-10", agent="scribe"), 0, "ADDED ")
+        # The same add again, the same instant written another way, and the first
+        # (removed) one replayed: all replays.
+        self.expect(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0,
+                    "UNCHANGED ada-example-2027-02-08")
+        self.expect(w.run(*add, "--from", "2027-02-08T00:00", "--until", "2027-02-10", agent="scribe"), 0,
+                    "UNCHANGED ada-example-2027-02-08")
+        self.expect(w.run(*add, "--from", "2027-02-01", "--until", "2027-02-03", agent="scribe"), 0,
+                    "UNCHANGED ada-example-2027-02-01")
+        # Ended early by another post: the identical add is still a replay.
+        self.expect_start(w.run("absence", "end", "ada-example-2027-02-08", "--at", "2027-02-09",
+                                "--source", Q, agent="scribe"), 0, "ENDED ")
+        self.expect(w.run(*add, "--from", "2027-02-08", "--until", "2027-02-10", agent="scribe"), 0,
+                    "UNCHANGED ada-example-2027-02-08")
+        self.assertEqual(len(w.entries()), 5)
 
     def test_replayed_writes_change_nothing(self):
         """Every absence write is keyed by its source. The writer's read-back replays
@@ -499,6 +533,42 @@ class Faults(Case):
         self.expect_start(w.run("validate"), 3, "NO VERDICT: ")
         w.write_rows(dict(ROWS, **{"": ("slack:UEXAMPLENOBODY", "UTC", "mon-fri", "09:00-17:00")}))
         self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+
+    def test_a_bad_row_before_a_row_with_chat_ids_still_blocks(self):
+        """The bad rows are collected in one list while each row is read; a later
+        good row with Chat ids must not lose it (a wrong answer that validate
+        then reports as VALID)."""
+        w = World(self)
+        w.write_rows({"Eve Example": ("", "Gotham", "mon-fri", "09:00-17:00"), **ROWS})
+        for case in (("check", "Eve Example", "--at", "2027-01-04T10:00Z"), ("validate",)):
+            rc, lines, err = w.run(*case)
+            self.assertEqual(rc, 3, (case, lines, err))
+            self.assertIn("time zone 'Gotham'", lines[0])
+
+    def test_a_malformed_chat_ids_cell_is_a_finding_not_a_crash(self):
+        w = World(self)
+        w.write_rows(dict(ROWS, **{"Fay Example": ("slackUEXAMPLEFAY", "UTC", "mon-fri", "09:00-17:00"),
+                                   "Gus Example": ("", "Gotham", "mon-fri", "09:00-17:00")}))
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-04T10:00Z"), 0, "WORKING Dee Example until open")
+        rc, lines, err = w.run("check", "Fay Example", "--at", "2027-01-04T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("Chat ids ['slackUEXAMPLEFAY']", lines[0])
+        self.expect_start(w.run("check", "Gus Example"), 3, "NO VERDICT: ")
+        rc, lines, err = w.run("validate")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertEqual(len(lines), 2, lines)
+        self.assertNotIn("crashed", " ".join(lines))
+
+    def test_a_bad_row_blocks_whole_chat_ids_only(self):
+        w = World(self)
+        w.write_rows(dict(ROWS, **{"Eve Example": ("slack:UEXAMPLEEVE2 , slack:UEXAMPLEEVX", "Gotham", "mon-fri",
+                                                   "09:00-17:00")}))
+        for who in ("slack:UEXAMPLEEVE2", "slack:UEXAMPLEEVX"):
+            self.expect_start(w.run("check", who, "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+        # A prefix of one of its ids is another person, and gets an answer.
+        rc, lines, err = w.run("check", "slack:UEXAMPLEEVE", "--at", "2027-01-04T10:00Z")
+        self.assertIn(rc, (0, 1), (lines, err))
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
 
     def test_a_bad_absence_blocks_only_its_person(self):
         """A malformed entry is a 3 for the person it names, and for everyone when it

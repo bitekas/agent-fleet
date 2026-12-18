@@ -67,6 +67,7 @@ this file is the format. Each entry: `id` (the person's key, then the local
 start date, with `-2`, `-3` on a clash), `person`, `kind` (`vacation`, `sick`,
 `holiday`, `time-off`, `other`), `from`, `until` (exclusive; `null` is
 open-ended), `source` (the address of the message that reported it), `note`,
+`until_as_added` (the `until` the add wrote, which `end` leaves as it was),
 `ended_by` (the address of every message that ended or corrected it, in order),
 and `removed_at` and `removed_by` (set when it was removed: a removed entry stays
 as a tombstone that `check` and `list` ignore). **Only `availability.py` writes
@@ -122,7 +123,7 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 |---|---|
 | `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
 | `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
-| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` is in the file, live, ended or removed (a replay) |
+| `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` with the same `from`, `until_as_added` and `kind` is in the file, live, ended or removed (a replay) |
 | `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
 | `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
 | `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
@@ -133,7 +134,7 @@ Every mode also has `2 refusing: <why>` (nothing was written) and
 `3 NO VERDICT: <why>` (a file missing, unreadable or malformed, the claims
 directory missing, a lock held past 30 seconds, or the script itself failing).
 **A defect blocks only what it could concern.** A row that does not parse is a
-3 for a name with its Person's key and for a chat id in its Chat ids cell, and a
+3 for a name with its Person's key and for each whole id in its Chat ids cell, and a
 malformed absence entry for the person it names; every other person still gets
 an answer. A row or entry that names nobody readable, an unreadable file, a
 missing table or header, and a bad config are a 3 for everyone. `absence add`,
@@ -220,15 +221,18 @@ so no other agent wakes on its posts. For each post there:
 An absence another agent hears about elsewhere is sent to the writer as that
 message's address; the writer records it with that address as `--source`. **At
 session start the writer reads the channel back over its own downtime**: every
-write is keyed by its post, so a post recorded before answers `UNCHANGED`,
-whatever happened to the entry since, and the read-back is safe to repeat, in any
-order, for as long as the entry is in the file: an open or future one always, an
-ended one until 30 days after its end, a removed one until 30 days after its
-removal. **One post records at most one absence per person**: a second `add` for
-the same person from the same post is that post replayed and answers `UNCHANGED`
-with the first one's id. When one post announces two separate absences of one
-person, record the first and ask in its thread for the second to be posted on
-its own. Public
+add is keyed by its post, its person and its own `from`, `until` and `kind`, so
+an add recorded before answers `UNCHANGED`, whatever happened to the entry
+since, and the read-back is safe to repeat, in any order, for as long as the
+entry is in the file: an open or future one always, an ended one until 30 days
+after its end, a removed one until 30 days after its removal. One post may
+announce several absences, of several people or of one. **A post edited to new
+dates or a new kind is recorded as `absence remove <old id> --source <post>`,
+then `absence add` of the new dates with the same `--source`**: the edited add
+is a new absence, and the old one stays until it is removed. An edit back to
+values the post had before answers `UNCHANGED` against that removed entry,
+because it cannot be told from a replay; ask in the thread for the dates to be
+posted again as a new message, and record that one. Public
 holidays count when they are announced there; there is no per-person holiday
 calendar.
 

@@ -45,10 +45,10 @@ A DEFECT BLOCKS ONLY WHAT IT COULD CONCERN. The hours table and the absences
 file are read into good items, bad items and structural faults (read_table,
 read_absences). A structural fault (no readable file, no table, no header or
 separator, not {"absences": [...]}) is a 3 for every lookup. A bad row is a 3
-only for a lookup it could concern (World.person): a name with its Person key, a
-chat id in its raw Chat ids cell, or anyone when it has no Person. A bad entry is
-a 3 only for the person it names (World.absences_of), or anyone when it names
-nobody readable. Every other lookup answers: one person's typo is not a fleet
+only for a lookup it could concern (World.person): a name with its Person key,
+a chat id equal to a whole id of its Chat ids cell, or anyone when it has no
+Person. A bad entry is a 3 only for the person it names (World.absences_of), or
+anyone when it names nobody readable. Every other lookup answers: one person's typo is not a fleet
 outage. Writes keep a bad entry exactly as read (write_absences), and `remove
 <id>` deletes one, the writer's repair; a tombstone of it would stay malformed.
 
@@ -113,11 +113,14 @@ exclusive flock of `<file>.lock` for the whole read-modify-write, through a temp
 file then os.replace(). EVERY WRITE IS KEYED BY ITS SOURCE, the address of the
 post that asked for it, because the writer re-reads its channel after downtime
 and replays every post it finds, in any order, any number of times:
-  - `add` from a source that already added an absence for this person (by any
-    of their keys) is UNCHANGED, whether that entry is live, ended or removed. A
-    match on the span instead revived an absence that had been ended or removed
-    since (the replayed add found no equal entry and wrote a fresh one). One post
-    may announce several people, so the key is the source AND the person.
+  - `add` is UNCHANGED when an entry of this person (by any of their keys) has
+    the same source and was added with the same from, until and kind, whether
+    that entry is live, ended or removed: `end` changes `until`, so the add's
+    own until is kept as `until_as_added`. A match on the current span revived
+    an absence ended or removed since. The person is in the key because one post
+    may announce several people; the from, until and kind are, because a post
+    EDITED to new dates or kind keeps its address and is a new absence (the
+    writer removes the old entry with the same source).
   - `end` from a source already in the entry's `ended_by` (every end's source,
     in order) is UNCHANGED, so a replayed stale end never undoes a later
     correction; an end from a new source applies, and is appended.
@@ -173,6 +176,10 @@ HEADER = ("Person", "Chat ids", "Time zone", "Days", "Hours")
 ENTRY_KEYS = ("id", "person", "kind", "from", "until", "source", "note")
 # Written on every entry; read as absent = never ended, never removed.
 ENTRY_HISTORY = {"ended_by": [], "removed_at": None, "removed_by": None}
+# Written on every entry by `add`: its own --until, which `end` never changes (it
+# changes `until`). `from` and `kind` are never changed by any write, so they are
+# their own record. Read as absent = the entry's `until`.
+ADDED_UNTIL = "until_as_added"
 MARK_KEYS = ("person", "since", "set_by", "question", "ends")
 
 # The chat-transport address grammar (/chat-transport "Address grammar"), shape
@@ -589,11 +596,18 @@ def cells(line):
 @dataclass(frozen=True)
 class BadRow:
     """A table row that does not parse, and what it could concern: lookups of a
-    name with its Person key, and of a chat id found in its raw Chat ids cell.
-    key None (no Person to read) concerns every lookup."""
+    name with its Person key, and of a chat id equal to a whole id of its Chat
+    ids cell. key None (no Person to read) concerns every lookup."""
     key: Optional[str]
-    chat_cell: str
+    chat_ids: tuple  # the Chat ids cell split on commas, whole ids only
     findings: tuple
+
+
+def split_ids(cell):
+    """The ids of a Chat ids cell, whole and in order; `-` or empty is none."""
+    if not cell or cell == "-":
+        return ()
+    return tuple(dict.fromkeys(x.strip() for x in cell.split(",")))
 
 
 def read_table(path):
@@ -634,7 +648,7 @@ def read_table(path):
         c = cells(lines[i])
         if c is None or len(c) != len(HEADER):
             c = c or ()
-            bad.append(BadRow(slug(c[0]) or None if c else None, c[1] if len(c) > 1 else "",
+            bad.append(BadRow(slug(c[0]) or None if c else None, split_ids(c[1] if len(c) > 1 else ""),
                               (f"{where}: not a table row of {len(HEADER)} cells between pipes",)))
             i += 1
             continue
@@ -644,15 +658,13 @@ def read_table(path):
             findings.append(f"{where}: no Person")
         elif ":" in person:
             findings.append(f"{where}: Person {person!r} holds ':', which reads as a chat id")
-        chat = ()
-        if ids and ids != "-":
-            chat = tuple(dict.fromkeys(x.strip() for x in ids.split(",")))
-            bad = [x for x in chat if not CHAT_ID.fullmatch(x)]
-            if bad:
-                findings.append(f"{where}: Chat ids {bad!r} are not <transport>:<user id>")
+        chat = split_ids(ids)
+        bad_ids = [x for x in chat if not CHAT_ID.fullmatch(x)]
+        if bad_ids:
+            findings.append(f"{where}: Chat ids {bad_ids!r} are not <transport>:<user id>")
         h = parse_hours(zone, days, hours, where, findings)
         if findings:
-            bad.append(BadRow(slug(person) or None, ids, tuple(findings)))
+            bad.append(BadRow(slug(person) or None, chat, tuple(findings)))
         else:
             rows.append(Row(person, slug(person), chat, h, i + 1))
         i += 1
@@ -686,6 +698,11 @@ class Absence:
     raw: dict
     ended_by: tuple = ()
     removed_at: Optional[datetime] = None
+    added_end: Optional[datetime] = None  # the add's own --until (None: open)
+
+    def added_as(self):
+        """What the add that wrote it asked for, at the stored precision."""
+        return self.raw["source"], iso(self.start), iso(self.added_end), self.kind
 
 
 @dataclass(frozen=True)
@@ -732,12 +749,13 @@ def read_absences(path):
             findings.append(f"{where} is not an object")
             bad()
             continue
-        if not set(ENTRY_KEYS) <= set(e) <= set(ENTRY_KEYS) | set(ENTRY_HISTORY):
+        optional = {**ENTRY_HISTORY, ADDED_UNTIL: e.get("until")}
+        if not set(ENTRY_KEYS) <= set(e) <= set(ENTRY_KEYS) | set(optional):
             findings.append(f"{where} has keys {sorted(e)}, not {sorted(ENTRY_KEYS)} "
-                            f"(and optionally {sorted(ENTRY_HISTORY)})")
+                            f"(and optionally {sorted(optional)})")
             bad()
             continue
-        e = {**ENTRY_HISTORY, **e}
+        e = {**e, **{k: v for k, v in optional.items() if k not in e}}  # its own order, defaults after
         if not isinstance(e["ended_by"], list) or not all(isinstance(x, str) and ADDRESS.fullmatch(x)
                                                           for x in e["ended_by"]):
             findings.append(f"{where}: ended_by is not a list of addresses")
@@ -774,13 +792,19 @@ def read_absences(path):
             else:
                 if start is not None and end <= start:
                     findings.append(f"{where}: until is not after from")
+        added_end = None
+        if e[ADDED_UNTIL] is not None:
+            try:
+                added_end = parse_iso(e[ADDED_UNTIL])
+            except ValueError as x:
+                findings.append(f"{where}: {ADDED_UNTIL}: {x}")
         if rid is not None:
             ids.add(rid)
         if findings:
             bad()
         else:
-            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, raw,
-                               tuple(e["ended_by"]), removed_at))
+            out.append(Absence(e["id"], key_of(e["person"]), e["kind"], start, end, e,
+                               tuple(e["ended_by"]), removed_at, added_end))
     return out, []  # in file order: a write keeps every entry where it was
 
 
@@ -930,7 +954,7 @@ class World:
         p = resolve_person(arg, self.rows, self.config.default_hours)
         name_key = slug(p.name) if ":" not in p.name else None
         blocking = [b for b in self.bad_rows
-                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_cell for c in p.chat_ids)]
+                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_ids for c in p.chat_ids)]
         if blocking:
             raise Fault(*[f for b in blocking for f in b.findings])
         return p
@@ -1180,8 +1204,9 @@ def mode_absence_add(args, now):
             blocking = [b for b in entries if isinstance(b, BadEntry) and (b.key is None or b.key in p.keys)]
             if blocking:
                 raise Fault(*[f for b in blocking for f in b.findings])
+            asked = (args.source, iso(start), iso(end), args.kind)
             for a in entries:
-                if isinstance(a, Absence) and a.key in p.keys and a.raw["source"] == args.source:
+                if isinstance(a, Absence) and a.key in p.keys and a.added_as() == asked:
                     return Result(0, [(f"UNCHANGED {a.id}", p)])
             base = f"{p.key}-{start.astimezone(p.hours.tz).date().isoformat()}"
             taken = {a.id for a in entries}
@@ -1189,7 +1214,8 @@ def mode_absence_add(args, now):
             while new_id in taken:
                 new_id, n = f"{base}-{n}", n + 1
             entry = {"id": new_id, "person": p.name, "kind": args.kind, "from": iso(start),
-                     "until": iso(end), "source": args.source, "note": args.note, **ENTRY_HISTORY}
+                     "until": iso(end), "source": args.source, "note": args.note, ADDED_UNTIL: iso(end),
+                     **ENTRY_HISTORY}
             write_absences(path, entries + [entry], now)
     return Result(0, [(f"ADDED {dumps(entry)}", p)])
 
@@ -1225,7 +1251,7 @@ def mode_absence_change(args, now):
             at = absences.index(hit)
             if hit.removed_at is not None:
                 return Result(0, [(f"UNCHANGED {hit.id}", p)])
-            entry = {**ENTRY_HISTORY, **hit.raw, "removed_at": iso(now), "removed_by": args.source}
+            entry = {**hit.raw, "removed_at": iso(now), "removed_by": args.source}
             write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
             return Result(0, [(f"REMOVED {dumps(entry)}", p)])
         p = w.person(hit.raw["person"])
@@ -1240,7 +1266,7 @@ def mode_absence_change(args, now):
             if t <= hit.start:
                 raise Refused(f"--at {args.at} is not after the absence's start {iso(hit.start)}; "
                               f"`absence remove {hit.id}` deletes it")
-            entry = {**ENTRY_HISTORY, **hit.raw, "until": iso(t), "ended_by": [*hit.ended_by, args.source]}
+            entry = {**hit.raw, "until": iso(t), "ended_by": [*hit.ended_by, args.source]}
             write_absences(path, absences[:at] + [entry] + absences[at + 1:], now)
             return Result(0, [(f"ENDED {dumps(entry)}", p)])
 
