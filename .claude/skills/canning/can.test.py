@@ -266,7 +266,10 @@ class CanTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("subagents: NO VERDICT:") for line in r.stdout.splitlines()))
 
     def test_empty_subagents_dir_reads_none(self):
-        """Control for the missing-layout case: the instrument CAN say none."""
+        """Control for the missing-layout and unknown-entry cases: the instrument
+        CAN say none, for an empty directory and for one holding only the entry
+        measured as not a subagent. Without it, an inventory that never said none
+        would pass every NO VERDICT test."""
         shutil.rmtree(self.subagents)
         self.subagents.mkdir()
         can_dir, out = self.new()
@@ -274,6 +277,10 @@ class CanTest(unittest.TestCase):
         sub = self.section(can_dir, "Subagents")
         self.assertTrue(sub.strip().startswith("none:"), sub)
         self.assertNotIn("<fill", sub)
+        (self.subagents / "model-calls").mkdir()
+        (self.subagents / "model-calls" / "example.json").write_text("{}", encoding="utf-8")
+        _, out = self.new("model-calls-only")
+        self.assertIn("subagents: none (0 finished)", out.splitlines())
 
     def test_a_meta_that_does_not_parse_is_no_verdict_for_that_entry(self):
         (self.subagents / "agent-a0000000000000009.meta.json").write_text("{not json", encoding="utf-8")
@@ -308,6 +315,26 @@ class CanTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("subagent agent-a0000000000000006.json: NO VERDICT: ")
                             for line in lines), out)
         self.assertIn("<fill", self.section(can_dir, "Subagents"))
+
+    def test_a_renamed_file_prefix_is_no_verdict_not_none(self):
+        """Every subagent's files renamed to another prefix leave a directory with
+        no agent- entry at all: skipping what it does not know, the inventory
+        would read that as none."""
+        shutil.rmtree(self.subagents)
+        self.subagents.mkdir()
+        (self.subagents / "model-calls").mkdir()
+        for name in ("subagent-a0000000000000006.meta.json", "subagent-a0000000000000006.jsonl"):
+            (self.subagents / name).write_text("{}\n", encoding="utf-8")
+        can_dir, out = self.new()
+        lines = out.splitlines()
+        self.assertNotIn("subagents: none (0 finished)", lines)
+        for name in ("subagent-a0000000000000006.meta.json", "subagent-a0000000000000006.jsonl"):
+            self.assertTrue(any(line.startswith(f"subagent {name}: NO VERDICT: {name} is not an entry this "
+                                                f"inventory knows") for line in lines), out)
+        self.assertFalse(any(line.startswith("subagent model-calls:") for line in lines), out)
+        sub = self.section(can_dir, "Subagents")
+        self.assertRegex(sub, r"(?m)^- id: subagent-a0000000000000006\.jsonl\n  NO VERDICT: ")
+        self.assertIn("<fill", sub)
 
     # ------------------------------------------------------- new: worktrees
 
@@ -445,6 +472,23 @@ class CanTest(unittest.TestCase):
         (can_dir / "files" / "example.log").unlink()
         self.incomplete(can_dir, "files/example.log is missing")
 
+    def test_verify_refuses_a_missing_referenced_file_named_in_files(self):
+        """A referenced file is only named, not copied: gone, the resume cannot
+        find it, so verify names it rather than passing the bullet on its form."""
+        notes = self.home / "notes" / "example-notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("kept\n", encoding="utf-8")
+        can_dir, _ = self.new()
+        self.fill(can_dir)
+        self.edit(can_dir, "## Files\n\nfilled by the test",
+                  f"## Files\n\n- {notes} (referenced)\n- `{notes}` (referenced)")
+        self.verified(can_dir)
+        notes.unlink()
+        self.incomplete(can_dir, f"{notes} (referenced) is missing")
+        self.assertEqual(2, self.can("verify", can_dir).stdout.count("(referenced) is missing"))
+        self.edit(can_dir, f"- `{notes}` (referenced)", "- (referenced)")
+        self.incomplete(can_dir, "a (referenced) bullet that names no path")
+
     def test_verify_refuses_an_agent_can_naming_a_task_can_that_does_not_exist(self):
         task, _ = self.new("the-task")
         self.fill(task)
@@ -478,8 +522,10 @@ class CanTest(unittest.TestCase):
             (can_dir / "can.md").write_text(good.replace(f"## {section}\n\n", f"## {section}\n\n{bullet}\n", 1),
                                             encoding="utf-8")
             self.incomplete(can_dir, f"a '## {section}' line verify cannot read")
+        notes = self.home / "notes.md"
+        notes.write_text("kept\n", encoding="utf-8")
         (can_dir / "can.md").write_text(good.replace("## Files\n\nfilled by the test",
-                                                     "## Files\n\n- /example/home/notes.md (referenced)"),
+                                                     f"## Files\n\n- {notes} (referenced)"),
                                         encoding="utf-8")
         self.verified(can_dir)
 

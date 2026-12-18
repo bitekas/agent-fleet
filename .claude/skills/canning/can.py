@@ -79,6 +79,11 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 AGENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 META_RE = re.compile(r"agent-(.+)\.meta\.json")
 SUB_TRANSCRIPT_RE = re.compile(r"agent-(.+)\.jsonl")
+# The entries of a subagents/ directory that are not subagents: across eight
+# sessions' directories, every name was agent-<id>.meta.json, agent-<id>.jsonl or
+# one of these (measured 2026-12-18, Claude Code 2.1.349). Every other entry is NO
+# VERDICT, named (read_subagents): a name added here must come from a measurement.
+NOT_SUBAGENTS = ("model-calls",)
 HEADER_RE = re.compile(r"([a-z][a-z ]*?):(?: (.*)|)")
 ADDRESS_RE = re.compile(r"session|[^\s:]+(?::[^\s:]+){1,3}")
 
@@ -332,14 +337,14 @@ def read_subagents(sub: str):
         m = SUB_TRANSCRIPT_RE.fullmatch(n)
         if m:
             transcripts.add(m.group(1))
-        elif n.startswith("agent-"):
-            # agent-shaped in neither known form: a renamed meta must not read as "none"
+        elif n not in NOT_SUBAGENTS:
+            # an entry this list does not know is the first sign the layout moved; ignored,
+            # a renamed subagent (subagent-<id>.*, agent-<id>.info.json) would read as "none"
             unknown.append(n)
-        # everything else (model-calls/, ...) is not a subagent and is ignored
     unfinished, unreadable, finished = [], [], 0
     for n in sorted(unknown):
-        unreadable.append((n, f"{n} is neither agent-<id>.meta.json nor agent-<id>.jsonl; the layout may "
-                              f"have moved"))
+        unreadable.append((n, f"{n} is not an entry this inventory knows (agent-<id>.meta.json, "
+                              f"agent-<id>.jsonl, {', '.join(NOT_SUBAGENTS)}); the layout may have moved"))
     for aid in sorted(transcripts - set(metas)):
         unreadable.append((aid, f"agent-{aid}.jsonl has no agent-{aid}.meta.json beside it"))
     for aid, n in sorted(metas.items()):
@@ -754,7 +759,17 @@ def check_subagents(body, can_dir: str) -> list[str]:
 def check_files(body, can_dir: str) -> list[str]:
     findings = stray_bullets(body, "Files", lambda line: " -> " in line or line.endswith("(referenced)"))
     for n, line, fenced in body:
-        if fenced or " -> " not in line or FILL in line:  # a placeholder is already a finding
+        if fenced or FILL in line:  # a placeholder is already a finding
+            continue
+        line = line.rstrip()
+        if line.startswith("- ") and line.endswith("(referenced)") and " -> " not in line:
+            path = line[2:-len("(referenced)")].strip().strip("`")
+            if not path:
+                findings.append(f"line {n}: a (referenced) bullet that names no path")
+            elif not os.path.exists(resolve_path(path, can_dir)):
+                findings.append(f"line {n}: {path} (referenced) is missing")
+            continue
+        if " -> " not in line:
             continue
         dest = line.split(" -> ", 1)[1].split()
         if not dest:
