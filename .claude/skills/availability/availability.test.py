@@ -594,7 +594,7 @@ class Faults(Case):
         w = World(self)
         w.write_rows(dict(ROWS, **{"Eve Example": ("slack:UEXAMPLEEVE2 , slack:UEXAMPLEEVX", "Gotham", "mon-fri",
                                                    "09:00-17:00")}))
-        for who in ("slack:UEXAMPLEEVE2", "slack:UEXAMPLEEVX"):
+        for who in ("slack:UEXAMPLEEVE2", "slack:UEXAMPLEEVX", "slack:uexampleeve2"):  # any case
             self.expect_start(w.run("check", who, "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
         # A prefix of one of its ids is another person, and gets an answer.
         rc, lines, err = w.run("check", "slack:UEXAMPLEEVE", "--at", "2027-01-04T10:00Z")
