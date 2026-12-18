@@ -45,10 +45,10 @@ A DEFECT BLOCKS ONLY WHAT IT COULD CONCERN. The hours table and the absences
 file are read into good items, bad items and structural faults (read_table,
 read_absences). A structural fault (no readable file, no table, no header or
 separator, not {"absences": [...]}) is a 3 for every lookup. A bad row is a 3
-only for a lookup it could concern (World.person): a name with its Person key, a
-chat id in its raw Chat ids cell, or anyone when it has no Person. A bad entry is
-a 3 only for the person it names (World.absences_of), or anyone when it names
-nobody readable. Every other lookup answers: one person's typo is not a fleet
+only for a lookup it could concern (World.person): a name with its Person key,
+a chat id equal to a whole id of its Chat ids cell, or anyone when it has no
+Person. A bad entry is a 3 only for the person it names (World.absences_of), or
+anyone when it names nobody readable. Every other lookup answers: one person's typo is not a fleet
 outage. Writes keep a bad entry exactly as read (write_absences), and `remove
 <id>` deletes one, the writer's repair; a tombstone of it would stay malformed.
 
@@ -589,11 +589,19 @@ def cells(line):
 @dataclass(frozen=True)
 class BadRow:
     """A table row that does not parse, and what it could concern: lookups of a
-    name with its Person key, and of a chat id found in its raw Chat ids cell.
+    name with its Person key, and of a chat id equal to a whole id of its Chat
+    ids cell.
     key None (no Person to read) concerns every lookup."""
     key: Optional[str]
-    chat_cell: str
+    chat_ids: tuple  # the Chat ids cell split on commas, whole ids only
     findings: tuple
+
+
+def split_ids(cell):
+    """The ids of a Chat ids cell, whole and in order; `-` or empty is none."""
+    if not cell or cell == "-":
+        return ()
+    return tuple(dict.fromkeys(x.strip() for x in cell.split(",")))
 
 
 def read_table(path):
@@ -634,7 +642,7 @@ def read_table(path):
         c = cells(lines[i])
         if c is None or len(c) != len(HEADER):
             c = c or ()
-            bad.append(BadRow(slug(c[0]) or None if c else None, c[1] if len(c) > 1 else "",
+            bad.append(BadRow(slug(c[0]) or None if c else None, split_ids(c[1] if len(c) > 1 else ""),
                               (f"{where}: not a table row of {len(HEADER)} cells between pipes",)))
             i += 1
             continue
@@ -644,15 +652,13 @@ def read_table(path):
             findings.append(f"{where}: no Person")
         elif ":" in person:
             findings.append(f"{where}: Person {person!r} holds ':', which reads as a chat id")
-        chat = ()
-        if ids and ids != "-":
-            chat = tuple(dict.fromkeys(x.strip() for x in ids.split(",")))
-            bad_ids = [x for x in chat if not CHAT_ID.fullmatch(x)]
-            if bad_ids:
-                findings.append(f"{where}: Chat ids {bad_ids!r} are not <transport>:<user id>")
+        chat = split_ids(ids)
+        bad_ids = [x for x in chat if not CHAT_ID.fullmatch(x)]
+        if bad_ids:
+            findings.append(f"{where}: Chat ids {bad_ids!r} are not <transport>:<user id>")
         h = parse_hours(zone, days, hours, where, findings)
         if findings:
-            bad.append(BadRow(slug(person) or None, ids, tuple(findings)))
+            bad.append(BadRow(slug(person) or None, chat, tuple(findings)))
         else:
             rows.append(Row(person, slug(person), chat, h, i + 1))
         i += 1
@@ -930,7 +936,7 @@ class World:
         p = resolve_person(arg, self.rows, self.config.default_hours)
         name_key = slug(p.name) if ":" not in p.name else None
         blocking = [b for b in self.bad_rows
-                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_cell for c in p.chat_ids)]
+                    if b.key is None or (name_key and b.key == name_key) or any(c in b.chat_ids for c in p.chat_ids)]
         if blocking:
             raise Fault(*[f for b in blocking for f in b.findings])
         return p

@@ -133,7 +133,7 @@ Every mode also has `2 refusing: <why>` (nothing was written) and
 `3 NO VERDICT: <why>` (a file missing, unreadable or malformed, the claims
 directory missing, a lock held past 30 seconds, or the script itself failing).
 **A defect blocks only what it could concern.** A row that does not parse is a
-3 for a name with its Person's key and for a chat id in its Chat ids cell, and a
+3 for a name with its Person's key and for each whole id in its Chat ids cell, and a
 malformed absence entry for the person it names; every other person still gets
 an answer. A row or entry that names nobody readable, an unreadable file, a
 missing table or header, and a bad config are a 3 for everyone. `absence add`,

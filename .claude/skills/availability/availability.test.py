@@ -525,6 +525,17 @@ class Faults(Case):
         self.assertEqual(len(lines), 2, lines)
         self.assertNotIn("crashed", " ".join(lines))
 
+    def test_a_bad_row_blocks_whole_chat_ids_only(self):
+        w = World(self)
+        w.write_rows(dict(ROWS, **{"Eve Example": ("slack:UEXAMPLEEVE2 , slack:UEXAMPLEEVX", "Gotham", "mon-fri",
+                                                   "09:00-17:00")}))
+        for who in ("slack:UEXAMPLEEVE2", "slack:UEXAMPLEEVX"):
+            self.expect_start(w.run("check", who, "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+        # A prefix of one of its ids is another person, and gets an answer.
+        rc, lines, err = w.run("check", "slack:UEXAMPLEEVE", "--at", "2027-01-04T10:00Z")
+        self.assertIn(rc, (0, 1), (lines, err))
+        self.assertTrue(lines[0].endswith(SUFFIX), lines)
+
     def test_a_bad_absence_blocks_only_its_person(self):
         """A malformed entry is a 3 for the person it names, and for everyone when it
         names nobody readable. The writer's add, end and remove succeed beside it
