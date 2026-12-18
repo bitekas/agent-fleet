@@ -167,8 +167,9 @@ L. The locale, in two checks. The statement check runs on every host and is
    the line after the first is exactly `LC_ALL=C`, a plain assignment, and no
    line exports LC_ALL (`export`, `declare -x` or `typeset -x` naming it).
    Without the line, in a UTF-8 locale with bash's `globasciiranges` off (bash
-   3.2 has no such option and behaves as off), `[!a-z]` admits `B` and `é`;
-   exported, C reaches every command the block runs. Controls C51, C52 and C49
+   3.2 has no such option and behaves as off), `[!a-z]` admits `B` and an
+   accented letter; exported, C reaches every command the block runs.
+   Controls C51, C52 and C49
    remove each block's line, and C53, C54 and C55 put `export LC_ALL=C` in its
    place. The behavioural check runs the agent-unit block under `bash +O
    globasciiranges` with LC_ALL set to the first en_* UTF-8 locale `locale -a`

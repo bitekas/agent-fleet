@@ -844,8 +844,9 @@ too, and only the watchdog needs root.
    The second line, `LC_ALL=C`, keeps every range in the guards ASCII whatever
    the operator's locale: in a UTF-8 locale with bash's `globasciiranges` off
    (bash 3.2 has no such option and behaves as off), `[!a-z]` admits `B` and
-   `é`. It is a plain assignment, not exported, so a command the block runs
-   sees it only where the operator's shell had already exported `LC_ALL`.
+   an accented letter. It is a plain assignment, not exported, so a command
+   the block runs sees it only where the operator's shell had already
+   exported `LC_ALL`.
    Before the `sed`, one `case` per value refuses a character outside its set.
    The display name's guard enforces question 1's grammar where the name is
    written, for every harness: a name that is empty, or holds a character
