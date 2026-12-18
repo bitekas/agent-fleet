@@ -66,6 +66,20 @@ working day starts unmarked and the directory does not grow. The directory is a
 child of the claims directory, which claim.py's prune never recurses into: it
 deletes only regular files at the top level whose names are claim names.
 
+THE CLAIMS DIRECTORY is resolved by chat-transport's claim.py (configured_dir,
+then require_dir), loaded from this fleet tree, and never by reading host.json
+here. claim.py's own takes and prunes, and slack-communication's
+installation/check, resolve it through those same two functions, so all three
+name one directory by construction. A second parser is a second answer: claim.py
+normalises the path lexically, so for a claims_dir of `<link>/../claims` it names
+the directory beside the link, while the unnormalised path reaches the one beside
+the link's TARGET; an expansion claim.py does not make (`$VAR`) names a third.
+Marks written in a directory nobody else resolves are outside the prune's rule
+that spares them and outside every check of the directory, with nothing red.
+claim.py's Fault keeps its message and is this script's 3; a claim.py that does
+not load is a 3 too, never a fall-back to reading host.json here. Removing the
+delegation reds ClaimsDir.test_resolves_the_directory_claim_py_resolves.
+
 THE ABSENCES FILE: written only by the agent named in `absences.writer`, under an
 exclusive flock of `<file>.lock` for the whole read-modify-write, through a temp
 file then os.replace(); each write drops entries that ended more than 30 days
@@ -82,6 +96,7 @@ import argparse
 import contextlib
 import errno
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -100,6 +115,9 @@ from typing import Optional
 HERE = Path(os.path.realpath(__file__)).parent
 FLEET_ROOT = HERE.parents[2]
 SKILL = "availability"
+# chat-transport's claim helper, a sibling skill in the same fleet tree: the ONE
+# resolver of the claims directory (see THE CLAIMS DIRECTORY in the header).
+CLAIM_PY = HERE.parent / "chat-transport" / "claim.py"
 EXAMPLE_CONFIG = HERE / "config.example.json"
 
 UTC = timezone.utc
@@ -179,27 +197,27 @@ def caller():
         raise Fault(f"the calling agent cannot be named: {e}")
 
 
+def claim_module():
+    """chat-transport's claim.py, loaded from this fleet tree."""
+    try:
+        spec = importlib.util.spec_from_file_location("fleet_claim", CLAIM_PY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as e:  # noqa: BLE001 - any load failure is the same 3
+        raise Fault(f"claim.py does not load from {CLAIM_PY} ({type(e).__name__}: {e})")
+    return mod
+
+
 def claims_dir():
-    """`claims_dir` from the host settings, `~`-expanded, absolute, existing.
-    Never created here: `fleet install` creates it, and a mis-pointed path that
-    resolved into a fresh directory would split the marks into two places."""
-    fl = fleetlib()
+    """The host-wide claims directory, as claim.py resolves it: `claims_dir` from
+    the host settings, which must already exist (`fleet install` creates it; a
+    mis-pointed path that resolved into a fresh directory would split the marks
+    into two places). claim.py's Fault becomes this script's, message kept."""
+    claim = claim_module()
     try:
-        raw = fl.paths.host()["claims_dir"]
-    except fl.FleetError as e:
-        raise Fault(f"the host settings cannot be read: {e}")
-    p = os.path.expanduser(raw)
-    if not os.path.isabs(p):
-        raise Fault(f"claims_dir {raw!r} in the host settings is not an absolute path")
-    try:
-        st = os.stat(p)
-    except FileNotFoundError:
-        raise Fault(f"no claims directory {p}: `fleet install` creates it")
-    except OSError as e:
-        raise Fault(f"the claims directory {p} cannot be reached ({e.strerror})")
-    if not stat.S_ISDIR(st.st_mode):
-        raise Fault(f"the claims directory {p} is not a directory: `fleet install` creates it")
-    return Path(p)
+        return Path(claim.require_dir(claim.configured_dir()))
+    except claim.Fault as e:
+        raise Fault(str(e))
 
 
 # --- time ------------------------------------------------------------------------
