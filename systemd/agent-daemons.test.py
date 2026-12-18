@@ -838,8 +838,10 @@ def emit_signature_ok(mod):
 check("the base emit takes (line, key=None): the signature a delivering subclass overrides",
       emit_signature_ok(ad))
 control("DE: emit's key parameter under another name",
-        mutant("def emit(self, line: str, key=None) -> None:",
-               "def emit(self, line: str, delivery=None) -> None:"),
+        # The base class's emit, by its docstring's first line: DeliveringFollower
+        # overrides it with the same signature, so the def line alone occurs twice.
+        mutant('def emit(self, line: str, key=None) -> None:\n        """Print, flush, THEN',
+               'def emit(self, line: str, delivery=None) -> None:\n        """Print, flush, THEN'),
         lambda s: emit_signature_ok(load(s)))
 control("DK: drain() passes no key",
         mutant('self.emit(text, key=(self.cur["born"], self.cur["gen"], pos))', "self.emit(text)"),
@@ -3458,7 +3460,12 @@ class OC:
     supervisor, started as often as a test needs (a restart is stop + start)."""
 
     def __init__(self, script=None, control=None, env=None, follow=("sched",), password=OC_PASSWORD + "\n",
-                 limits=None, variant="high", clock=OC_T0, charter=True, credentials=True, bridge=None):
+                 limits=None, variant="high", clock=OC_T0, charter=True, credentials=True, bridge=None,
+                 model_secs=10, check_secs=10):
+        # Every deadline is generous unless a case measures it: a start whose
+        # readings settle returns at the match, so a long deadline costs nothing,
+        # and a short one refuses a loaded machine's start at random.
+        self.model_secs, self.check_secs = model_secs, check_secs
         self.script = script or OC_SCRIPT
         self.agent = os.path.basename(fresh("oc"))
         self.home = os.path.join(ROOT, self.agent)
@@ -3538,7 +3545,8 @@ class OC:
         for job in self.follow:
             argv += ["--follow", job]
         return argv + ["--binary", self.binary, "--clock", self.clock_file, "--loop-secs", "0.05",
-                       "--pass-secs", "0.1", "--model-secs", "2", "--session-check-secs", "2", *extra]
+                       "--pass-secs", "0.1", "--model-secs", str(self.model_secs),
+                       "--session-check-secs", str(self.check_secs), *extra]
 
     def spawn(self, argv, out):
         with open(out, "a") as f:
@@ -3577,12 +3585,15 @@ class OC:
         return rs if everything else rs[self.req_mark:]
 
     def posts(self, part="", ok=None):
-        """The item posts (prompt, synthetic) since the last start whose id holds
-        `part`: the body plus `kind` and the `status` the stub answered."""
+        """The item posts (prompt, synthetic) since the last start whose id is
+        `part` (a whole id, msg_...) or holds it (a fragment): the body plus `kind`
+        and the `status` the stub answered. A whole id never matches by
+        containment: a line's id ending _12 is inside one ending _123."""
         out = []
         for r in self.reqs():
             kind = r["path"].rsplit("/", 1)[-1]
-            if r["method"] == "POST" and kind in ("prompt", "synthetic") and part in r["body"]["id"]:
+            mid = r["body"]["id"] if r["method"] == "POST" and kind in ("prompt", "synthetic") else None
+            if mid is not None and (mid == part if part.startswith("msg_") else part in mid):
                 if ok is None or (r["status"] == 200) == ok:
                     out.append(dict(r["body"], kind=kind, status=r["status"]))
         return out
@@ -3602,9 +3613,11 @@ class OC:
         return sum(1 for r in self.reqs() if r["method"] == "GET" and r["path"].endswith("/message"))
 
     def settle(self, n=4):
-        """Wait until the bridge has run `n` more 5 s passes (each reads the messages once)."""
+        """Wait until the bridge has run `n` more 5 s passes (each reads the
+        messages once), or its supervisor has exited: a dead one runs none, and
+        the caller's own assertions say what that means."""
         k = self.passes()
-        return self.wait(lambda: self.passes() >= k + n)
+        return self.wait(lambda: self.passes() >= k + n or self.proc.poll() is not None)
 
     def bridge(self):
         try:
@@ -3788,13 +3801,26 @@ def oc_line_pending(oc):
     return tried, stayed, recovered, moved
 
 
-def oc_run_probe(script, body, **kw):
-    """Start `script` as a supervisor, run `body(oc)`, and always kill it."""
+def oc_booted(oc):
+    return bool(oc.posts("_boot_", ok=True))
+
+
+def oc_run_probe(script, body, reached=None, **kw):
+    """Run `body(oc)` on a new agent whose supervisor is `script`, and always kill
+    it. With `reached`, this is a control's probe, and it returns True - the
+    control then reads NO VERDICT - unless `reached(oc)` holds after the body:
+    positive evidence that the mutant got as far as the property it breaks. A
+    mutant that died before that point (a typo, an import, a start that never
+    reached BOOT) fails every probe, and without this a control would report
+    that crash as the defect it is there to see."""
     if script is None:
         return None
     oc = OC(script=script, **kw)
     try:
-        return body(oc)
+        result = body(oc)
+        if reached is not None and not reached(oc):
+            return True
+        return result
     finally:
         oc.kill()
 
@@ -3863,11 +3889,13 @@ def oc_section():
                       'importlib.import_module("fleetlib.opencode_home")\n',
                       "    fleetlib()\n    import fleetlib.opencode\n    import fleetlib.opencode_home\n"
                       "    return fleetlib.opencode, fleetlib.opencode_home\n"),
-            lambda s: entry_reached(s)[0])
+            lambda s: (lambda r: r[0] or "UnboundLocalError" not in r[1][3])(entry_reached(s)))
 
     def limit_refusal(script):
+        """The refusal, or, for a control, no verdict unless the mutant got as
+        far as starting a server (positive evidence the refusal was its subject)."""
         rc, lines, started = OC(script=script, limits="daily=0").refused()
-        return rc == 2 and not started
+        return not started
     control("OC1 a FLEET_OPENCODE_SPEND_LIMITS never parsed (the refusal's subject): a server starts",
             oc_mutant('            self.limits = parse_spend_limits(env.get("FLEET_OPENCODE_SPEND_LIMITS"))',
                       '            self.limits = parse_spend_limits(None)'), limit_refusal)
@@ -3907,7 +3935,7 @@ def oc_section():
     control("OC1L the follow lock not taken: the start goes on to a server",
             oc_mutant("            lock = take_follow_lock(log)\n",
                       "            lock = take_follow_lock(log) or 0\n"),
-            lambda s: follow_lock_held(s)[0])
+            lambda s: (lambda r: r[0] or not r[1][2])(follow_lock_held(s)))
 
     def models_missing(script):
         oc = OC(script=script)
@@ -3922,7 +3950,9 @@ def oc_section():
              '        self.log("OPENCODE-RENDER "')
     control("OC15 render()'s EnvironmentFault exited 2, like a refusal",
             oc_tree(src.replace(old15, old15.replace("fail(3", "fail(2")), models=False)
-            if src.count(old15) == 1 else None, lambda s: models_missing(s)[0])
+            if src.count(old15) == 1 else None,
+            lambda s: (lambda r: r[0] or not any(line.startswith("OPENCODE-ENVIRONMENT ") for line in r[1][1]))(
+                models_missing(s)))
 
     # --- items 2, 3, 4, 5, 8, 9, 11, 12, 16: one start, then the bridge ---
     oc = OC(control={"print_password": True}, env={"OC_TEST_SESSION_CHECK": "print"})
@@ -3958,8 +3988,10 @@ def oc_section():
     reads = [r for r in oc.reqs() if r["method"] == "GET" and
              (r["path"] == "/api/model/default" or r["path"].startswith("/api/agent/"))]
     check("12 both model reads carry location[directory]=<home>/<project-dir>",
-          len(reads) >= 2 and all(urllib.parse.parse_qs(r["query"]) == {"location[directory]": [oc.project]}
-                                  for r in reads), str(reads[:3]))
+          any(r["path"] == "/api/model/default" for r in reads) and any(r["path"].startswith("/api/agent/")
+                                                                        for r in reads)
+          and all(urllib.parse.parse_qs(r["query"]) == {"location[directory]": [oc.project]} for r in reads),
+          str(reads[:3]))
     check("12 readings that all equal the pin start with no OPENCODE-MODEL line",
           booted and "OPENCODE-MODEL" not in oc.out())
     check("11 FLEET_OPENCODE_VARIANT=high reaches render() as variant=\"high\" (the rendered charter's model)",
@@ -3995,6 +4027,7 @@ def oc_section():
           bool(dropped) and bool(got4) and oc.cursor()["offset"] == end4, oc.out()[-800:])
     oc.set(messages={"not": "a list"})
     raised = oc.wait(lambda: "OPENCODE-BRIDGE TypeError: " in oc.out())
+    oc.settle(2)
     alive = oc.proc.poll() is None and oc_listening(oc.port)
     oc.set(messages=[])
     check("8 an exception raised in the loop is logged (OPENCODE-BRIDGE <type>: ...), and the server keeps "
@@ -4010,7 +4043,7 @@ def oc_section():
     control("OC3 the server's environment built on the supervisor's own (SECRET_PROBE reaches the server)",
             oc_mutant("        env = dict(self.credential_env)\n",
                       "        env = dict(os.environ, **self.credential_env)\n"),
-            lambda s: oc_run_probe(s, env_probe))
+            lambda s: oc_run_probe(s, env_probe, reached=oc_booted))
 
     def notice_probe(oc):
         oc.start()
@@ -4018,7 +4051,7 @@ def oc_section():
         return oc_boot_ok(oc, oc_boot_text(oc) + "\n\nNOTICE-X")
     control("OC4 the session-check's notice not appended to BOOT",
             oc_mutant('                text += "\\n\\n" + r.stdout.strip()\n', "                pass\n"),
-            lambda s: oc_run_probe(s, notice_probe, env={"OC_TEST_SESSION_CHECK": "print"}))
+            lambda s: oc_run_probe(s, notice_probe, reached=oc_booted, env={"OC_TEST_SESSION_CHECK": "print"}))
 
     def redact_probe(oc):
         oc.start()
@@ -4026,7 +4059,7 @@ def oc_section():
         return oc_redacted(oc)
     control("OC9 the supervisor's output not redacted",
             oc_mutant("        for s in self.secrets:\n", "        for s in ():\n"),
-            lambda s: oc_run_probe(s, redact_probe, control={"print_password": True}))
+            lambda s: oc_run_probe(s, redact_probe, reached=oc_booted, control={"print_password": True}))
 
     def raw_probe(oc):
         oc.start()
@@ -4034,7 +4067,7 @@ def oc_section():
     control("OC16 the password file read raw (its newline kept): 401, and BOOT is never posted",
             oc_mutant("            password = O.read_password(self.home)\n",
                       "            password = open(p.password_file).read()\n"),
-            lambda s: oc_run_probe(s, raw_probe))
+            lambda s: oc_run_probe(s, raw_probe, reached=lambda oc: any(r["status"] == 401 for r in oc.reqs())))
 
     def variant_probe(oc):
         oc.start()
@@ -4042,7 +4075,7 @@ def oc_section():
         return '"variant": "high"' in oc_charter_text(oc)
     control("OC11 FLEET_OPENCODE_VARIANT never passed to render()",
             oc_mutant("variant=self.variant, overlay=overlay", "variant=None, overlay=overlay"),
-            lambda s: oc_run_probe(s, variant_probe))
+            lambda s: oc_run_probe(s, variant_probe, reached=oc_booted))
 
     def pending_probe(oc):
         oc.start()
@@ -4055,7 +4088,7 @@ def oc_section():
             "past it and it is never posted",
             oc_mutant("            raise DeliveryPending(msg_id)\n        b.posted = True\n",
                       "            return\n        b.posted = True\n"),
-            lambda s: oc_run_probe(s, pending_probe))
+            lambda s: oc_run_probe(s, pending_probe, reached=oc_booted))
 
     def sigterm_probe(oc):
         oc.start()
@@ -4064,19 +4097,19 @@ def oc_section():
         return bool(oc.wait(lambda: "15" in oc.signals(), 4))
     control("OC8T the server not sent SIGTERM at a stop",
             oc_mutant("            srv.send_signal(signal.SIGTERM)\n", "            pass\n"),
-            lambda s: oc_run_probe(s, sigterm_probe))
+            lambda s: oc_run_probe(s, sigterm_probe, reached=oc_booted))
 
     def exception_probe(oc):
         oc.start()
         oc.booted()
         oc.set(messages={"not": "a list"})
         raised = oc.wait(lambda: "OPENCODE-BRIDGE TypeError: " in oc.out(), 5)
-        time.sleep(0.5)
+        oc.settle(2)
         return bool(raised) and oc.proc.poll() is None and oc_listening(oc.port)
     control("OC8E an exception in the loop not caught: the supervisor stops the server and exits",
             oc_mutant("            except Exception as e:\n                self.log(f\"OPENCODE-BRIDGE ",
                       "            except ZeroDivisionError as e:\n                self.log(f\"OPENCODE-BRIDGE "),
-            lambda s: oc_run_probe(s, exception_probe))
+            lambda s: oc_run_probe(s, exception_probe, reached=oc_booted))
 
     def died_probe(oc):
         oc.start()
@@ -4089,7 +4122,7 @@ def oc_section():
     control("OC8D a dead server not noticed",
             oc_mutant("        if self.server is not None and self.server.poll() is not None:\n",
                       "        if False:\n"),
-            lambda s: oc_run_probe(s, died_probe)[0])
+            lambda s: oc_run_probe(s, lambda oc: died_probe(oc)[0], reached=oc_booted))
 
     # --- items 2 (creation) and 11 (an empty variant) ---
     def created_probe(oc):
@@ -4131,15 +4164,15 @@ def oc_section():
         return no_variant(oc)[0]
     control("OC12V a variant \"default\" read as a variant (fake/m1#default)",
             oc_mutant('    return None if v in (None, "default") else v\n', "    return v\n"),
-            lambda s: oc_run_probe(s, no_variant_probe, **fresh_kw))
+            lambda s: oc_run_probe(s, no_variant_probe, reached=oc_booted, **fresh_kw))
     control("OC2 the password file created with mode 644",
             oc_mutant("os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)", "os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)"),
-            lambda s: oc_run_probe(s, created_probe, **fresh_kw))
+            lambda s: oc_run_probe(s, created_probe, reached=oc_booted, **fresh_kw))
 
     # --- item 4: a session check that fails or hangs ---
     for mode, why in (("fail", "OPENCODE-SESSION-CHECK failed: exit 1: boom"),
                       ("sleep", "OPENCODE-SESSION-CHECK failed: timed out after 2 s")):
-        oc = OC(env={"OC_TEST_SESSION_CHECK": mode}).start()
+        oc = OC(env={"OC_TEST_SESSION_CHECK": mode}, check_secs=2).start()
         oc.booted()
         check(f"4 a session check that {'exits 1' if mode == 'fail' else 'sleeps past the timeout'}: BOOT "
               f"is posted without a notice and `{why}` is logged",
@@ -4158,23 +4191,28 @@ def oc_section():
           "on with no OPENCODE-MODEL line", ok, detail)
     reads_once = oc_mutant("            self.sleep(MODEL_POLL_SECS)\n",
                            '            self.fail(2, "OPENCODE-MODEL refused: read once")\n')
-    control("OC12 each model reading read once", reads_once, lambda s: oc_run_probe(s, settles, **settle_kw)[0])
+    read_once = lambda oc: "OPENCODE-MODEL refused: read once" in oc.out()  # noqa: E731 - the mutant's own line
+    control("OC12 each model reading read once", reads_once,
+            lambda s: oc_run_probe(s, lambda oc: settles(oc)[0], reached=read_once, **settle_kw))
 
     def refuses_at_deadline(oc, want):
         oc.start()
         rc = oc.code(20)
         reads = [r["t"] for r in oc.reqs() if r["path"] == "/api/model/default"]
-        late = len(reads) >= 2 and reads[-1] - reads[0] >= 2 - 0.6
+        # The last read comes at the deadline or past it, never more than one
+        # poll interval (0.5 s) before it, whatever the machine's load.
+        late = len(reads) >= 2 and reads[-1] - reads[0] >= oc.model_secs - 0.6
         return (rc == 2 and want in oc.lines() and late and "15" in oc.signals()), (rc, oc.lines(), late)
     for name, kw, want in (
-            ("a default that keeps naming another id", dict(control={"default": [OC_FALLBACK]}),
+            ("a default that keeps naming another id", dict(control={"default": [OC_FALLBACK]}, model_secs=2),
              "OPENCODE-MODEL refused: default openai/gpt-6.2-sol-healthcare, agent openai/gpt-6.3-astra#high, "
              "pinned openai/gpt-6.3-astra#high"),
             ("an agent model that keeps another variant",
-             dict(control={"agent": [dict(OC_PIN, variant="low")]}),
+             dict(control={"agent": [dict(OC_PIN, variant="low")]}, model_secs=2),
              "OPENCODE-MODEL refused: default openai/gpt-6.3-astra, agent openai/gpt-6.3-astra#low, "
              "pinned openai/gpt-6.3-astra#high")) + tuple(
-            (f"(R8) with high pinned, an agent reading of variant {form}", dict(control={"agent": [ref]}),
+            (f"(R8) with high pinned, an agent reading of variant {form}", dict(control={"agent": [ref]},
+                                                                                 model_secs=2),
              "OPENCODE-MODEL refused: default openai/gpt-6.3-astra, agent openai/gpt-6.3-astra, "
              "pinned openai/gpt-6.3-astra#high")
             for form, ref in (('"default"', dict(OC_DEFAULT, variant="default")),
@@ -4184,7 +4222,8 @@ def oc_section():
               ok, str(detail))
     control("OC12D the model refused at the first differing reading, before the deadline", reads_once,
             lambda s: oc_run_probe(s, lambda oc: refuses_at_deadline(
-                oc, "OPENCODE-MODEL refused: read once")[0], control={"default": [OC_FALLBACK]}))
+                oc, "OPENCODE-MODEL refused: read once")[0], reached=read_once,
+                control={"default": [OC_FALLBACK]}, model_secs=2))
 
     def moves(oc, old="openai/gpt-6.2-sol-healthcare"):
         oc.start()
@@ -4202,7 +4241,9 @@ def oc_section():
           "and the start goes on", ok, str(detail))
     control("OC12M the session never moved to the pin",
             oc_mutant("            self.client.set_session_model(sid, self.pin)\n", "            pass\n"),
-            lambda s: oc_run_probe(s, moves, control={"session_model": OC_FALLBACK})[0])
+            lambda s: oc_run_probe(s, lambda oc: moves(oc)[0],
+                                   reached=lambda oc: "OPENCODE-MODEL session moved" in oc.out(),
+                                   control={"session_model": OC_FALLBACK}))
 
     def sticky(oc):
         oc.start()
@@ -4215,7 +4256,8 @@ def oc_section():
     control("OC12S the session re-read not compared after the move",
             oc_mutant("            if not model_matches(now_model, self.pin):\n                self.fail(2, f\"OPENCODE-MODEL refused: session",
                       "            if False:\n                self.fail(2, f\"OPENCODE-MODEL refused: session"),
-            lambda s: oc_run_probe(s, sticky, control={"session_model": OC_FALLBACK, "sticky_model": True})[0])
+            lambda s: oc_run_probe(s, lambda oc: sticky(oc)[0], reached=oc_booted,
+                                   control={"session_model": OC_FALLBACK, "sticky_model": True}))
 
     # --- items 6 and 17: the provider hold and FLEET-PROVIDER-RETRY ---
     quota = [oc_idle("failed", "provider.quota", "quota exceeded")]
@@ -4282,7 +4324,7 @@ def oc_section():
     control("OC6 a follower line posted resume:true whatever the holds",
             oc_mutant("        return not (provider or spend)      # a follower line, a compaction notice\n",
                       "        return True\n"),
-            lambda s: oc_run_probe(s, hold_probe))
+            lambda s: oc_run_probe(s, hold_probe, reached=oc_booted))
 
     # --- items 7 and 17: the compaction watch ---
     three = [oc_compaction(3), oc_compaction(2), oc_compaction(1)]
@@ -4322,7 +4364,7 @@ def oc_section():
             oc_mutant('        first = "seen_compactions" not in self.state\n',
                       '        first = not os.path.exists(self.paths.bridge_state)\n'
                       '        self.state.setdefault("seen_compactions", [])\n'),
-            lambda s: oc_run_probe(s, lambda oc: first_run(oc)[0], control={"messages": three}))
+            lambda s: oc_run_probe(s, lambda oc: first_run(oc)[0], reached=oc_booted, control={"messages": three}))
 
     ledger_only = {"hold": None, "last_retry": None,
                    "spend": {"counting_since": t0, "limit_dollars": dict.fromkeys(("daily", "weekly", "monthly", "total")),
@@ -4378,7 +4420,7 @@ def oc_section():
             oc_mutant('            if self.deliver("synthetic", msg_id, text, "compaction", self.post_resume("line")):\n',
                       '            self.deliver("synthetic", msg_id, text, "compaction", self.post_resume("line"))\n'
                       '            if True:\n'),
-            lambda s: oc_run_probe(s, lambda oc: compaction_503(oc)[0], **c503))
+            lambda s: oc_run_probe(s, lambda oc: compaction_503(oc)[0], reached=oc_booted, **c503))
 
     # --- item 17: BOOT's own failures, and the provider hold alone ---
     def boot_503(oc):
@@ -4500,7 +4542,7 @@ def oc_section():
     control("OC13L the list never read, only the root by id: a child's cost is lost",
             oc_mutant("            listed = [(s[\"id\"], s[\"cost\"]) for s in self.client.sessions() or []\n",
                       "            listed = None if True else [(s[\"id\"], s[\"cost\"]) for s in self.client.sessions() or []\n"),
-            lambda s: oc_run_probe(s, child_counted, **child_kw))
+            lambda s: oc_run_probe(s, child_counted, reached=oc_booted, **child_kw))
 
     def root_by_id(oc):
         oc.start()
@@ -4510,7 +4552,7 @@ def oc_section():
     control("OC13R the root never read by id: a root absent from the list counts nothing",
             oc_mutant("            root_reading = (self.sid, cost) if _number(cost) else None\n",
                       "            root_reading = None\n"),
-            lambda s: oc_run_probe(s, root_by_id, control={"root": {"cost": 1.0}, "root_in_list": False}))
+            lambda s: oc_run_probe(s, root_by_id, reached=oc_booted, control={"root": {"cost": 1.0}, "root_in_list": False}))
 
     def stale_list(oc):
         oc.start()
@@ -4523,7 +4565,7 @@ def oc_section():
             oc_mutant("        return spend_pass(self.state[\"spend\"], listed, root_reading, now)\n",
                       "        return spend_pass(self.state[\"spend\"], ([root_reading] if root_reading else [])"
                       " + (listed or []), None, now)\n"),
-            lambda s: oc_run_probe(s, stale_list, control={"root": {"cost": 1.0}}))
+            lambda s: oc_run_probe(s, stale_list, reached=oc_booted, control={"root": {"cost": 1.0}}))
 
     def falls(oc):
         oc.start()
@@ -4536,7 +4578,7 @@ def oc_section():
     control("OC13F `last` kept at the higher reading: a fall then a rise adds 0",
             oc_mutant('        sessions[session_id] = {"dollars": float(cost), "last_seen": day}\n',
                       '        sessions[session_id] = {"dollars": max(float(cost), last), "last_seen": day}\n'),
-            lambda s: oc_run_probe(s, falls, control={"root": {"cost": 1.0}}))
+            lambda s: oc_run_probe(s, falls, reached=oc_booted, control={"root": {"cost": 1.0}}))
 
     # entries and windows: the arithmetic the bridge calls, in process (design 3.12)
     def entries(m):
@@ -4721,7 +4763,7 @@ def oc_section():
             oc_mutant('            self.state["hold"] = None\n            self.state["last_retry"] = None\n',
                       '            self.state["hold"] = None\n            self.state["last_retry"] = None\n'
                       '            self.state["spend"]["held"] = None\n'),
-            lambda s: oc_run_probe(s, one_field, limits="daily=1", control={"root": {"cost": 0.5}}))
+            lambda s: oc_run_probe(s, one_field, reached=oc_booted, limits="daily=1", control={"root": {"cost": 0.5}}))
 
     def total_held(oc):
         oc.start()
@@ -4739,7 +4781,7 @@ def oc_section():
     old_total = '            sums[window] = float(ledger["total_dollars"])\n'
     control("OC14T total treated as a calendar window (today's sum)",
             oc_mutant(old_total, '            sums[window] = by_day.get(today.isoformat(), 0.0)\n'),
-            lambda s: oc_run_probe(s, lambda oc: total_held(oc)[0], limits="total=1", control={"root": {"cost": 1.0}}))
+            lambda s: oc_run_probe(s, lambda oc: total_held(oc)[0], reached=oc_booted, limits="total=1", control={"root": {"cost": 1.0}}))
 
     oc = OC(control={"root": {"cost": 3.0}})
     oc.start()
@@ -4799,7 +4841,7 @@ def oc_section():
             oc_mutant('        if post == "spend":\n            return not provider\n',
                       '        if post == "spend":\n            return True\n'),
             lambda s: oc_run_probe(s, lambda oc: (lambda limit: bool(limit) and limit[0]["resume"] is False)(
-                both_holds(oc)[0]), limits="daily=1", control={"root": {"cost": 0.5}}))
+                both_holds(oc)[0]), reached=oc_booted, limits="daily=1", control={"root": {"cost": 0.5}}))
 
     # formats (design 3.12), on the functions the supervisor logs and posts with
     ledger = ad.new_ledger(oc_epoch("2026-12-31T00:00:00Z"), ad.parse_spend_limits("daily=1000"))
@@ -4857,7 +4899,8 @@ def oc_section():
     control("OC12F the model readings not compared with the pin",
             oc_mutant("        off = [f\"{k} {facts['model'][k]}\" for k, v in readings.items()\n",
                       "        off = [f\"{k} {facts['model'][k]}\" for k, v in {}.items()\n"),
-            lambda s: "default openai/gpt-6.2-sol-healthcare" in ((oc.facts(s)[0] or {}).get("problem") or ""))
+            lambda s: (lambda f: f is None or not f["answers"]
+                       or "default openai/gpt-6.2-sol-healthcare" in (f["problem"] or ""))(oc.facts(s)[0]))
     oc.set(default=None)
     good = oc_read(oc.p.bridge_state)
     with open(oc.p.bridge_state, "w") as f:
@@ -4888,7 +4931,7 @@ def oc_section():
     control("OC10 only the root session read: the child's cost is left out of estimated_cost_dollars",
             oc_mutant("            listed = [(s[\"id\"], s[\"cost\"]) for s in self.client.sessions() or []\n",
                       "            listed = None if True else [(s[\"id\"], s[\"cost\"]) for s in self.client.sessions() or []\n"),
-            lambda s: oc_run_probe(s, kid_counted, control={"root": {"cost": 1.25}}))
+            lambda s: oc_run_probe(s, kid_counted, reached=oc_booted, control={"root": {"cost": 1.25}}))
     oc = OC()
     oc.session_unit()
     facts, rc, r = oc.facts()
