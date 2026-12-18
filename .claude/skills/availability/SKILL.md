@@ -125,13 +125,21 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 | `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` is in the file, live, ended or removed (a replay) |
 | `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |
 | `absence remove <id> --source <address>` | `0 REMOVED <entry json>` (the tombstone); `0 UNCHANGED <id>` when it is already removed |
-| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none |
+| `absence list [<person>]` | `0`, one `ABSENCE <id> <kind> <person> from <local ISO> until <local ISO>\|open (<time zone>)[ note: <text>]` line per current or future entry, in the person's own zone; `NONE` when there are none. Without `<person>`, an entry it cannot read or place adds a `NO VERDICT: <finding>` line after the others, and the exit is `3`: the list is incomplete |
 | `presence set <person> --question <address>` | `0 MARKED <mark json>`; `0 UNCHANGED <person>` when a live mark stands; `0 SKIPPED <person>: outside their hours`; `0 SKIPPED <person>: absence <id> <kind>` |
 | `presence clear <person> --source <address>` | `0 CLEARED <mark json>`; `0 UNCHANGED <person>` when there is no live mark |
 
 Every mode also has `2 refusing: <why>` (nothing was written) and
 `3 NO VERDICT: <why>` (a file missing, unreadable or malformed, the claims
 directory missing, a lock held past 30 seconds, or the script itself failing).
+**A defect blocks only what it could concern.** A row that does not parse is a
+3 for a name with its Person's key and for a chat id in its Chat ids cell, and a
+malformed absence entry for the person it names; every other person still gets
+an answer. A row or entry that names nobody readable, an unreadable file, a
+missing table or header, and a bad config are a 3 for everyone. `absence add`,
+`end` and `remove` work beside a malformed entry they do not touch and keep it
+exactly as it is; `absence remove <id>` on a malformed entry deletes it, which is
+the writer's repair.
 Every line about a person on the default hours ends ` [default hours]`.
 
 - **`<person>`** is a name or a chat id; **pass the chat id whenever you have
@@ -199,7 +207,10 @@ so no other agent wakes on its posts. For each post there:
   remove`.
 - **A person stating their own time zone, days and hours** becomes that person's
   row, added or replaced (a knowledge-base commit, `/knowledge-base`), and a line
-  in the thread repeating the row.
+  in the thread repeating the row. **Run
+  `validate` after every edit of the hours table**, before committing it: a row
+  that does not parse answers `NO VERDICT` for that person, at every hour, until
+  it is fixed, and only `validate` lists it.
 - **A statement about someone else's hours** is not recorded.
 - **An ambiguous post** (which day, how long, whose absence) gets one question in
   the thread (`/talking-to-humans`), and nothing is recorded until it is

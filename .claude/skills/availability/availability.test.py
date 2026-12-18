@@ -268,7 +268,7 @@ class Hours(Case):
         self.assertIn("09:00-09:00", lines[0])
         self.assertIn("ambiguous", lines[0])
         self.assertIn("24:00-06:00", lines[1])
-        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("check", "Eq Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
 
     def test_hours_that_never_end(self):
         w = World(self)
@@ -459,7 +459,7 @@ class Faults(Case):
     def test_malformed_hours_table(self):
         w = World(self)
         w.write_rows(dict(ROWS, **{"Bad Example": ("", "Mars/Olympus", "mon-fri", "09:00-17:00")}))
-        rc, lines, err = w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z")
+        rc, lines, err = w.run("check", "Bad Example", "--at", "2027-01-04T10:00Z")
         self.assertEqual(rc, 3, (lines, err))
         self.assertIn("Mars/Olympus", lines[0])
         w.hours.write_text("# Working hours\n\nNo table here.\n", encoding="utf-8")
@@ -478,6 +478,66 @@ class Faults(Case):
         rc, lines, err = w.run("validate")
         self.assertEqual(rc, 3)
         self.assertIn("not a table row of 5 cells", lines[0])
+
+    def test_a_bad_row_blocks_only_the_lookups_it_could_concern(self):
+        """A row that does not parse is a 3 for a name with its Person key and for a
+        chat id in its raw Chat ids cell; every other lookup answers, and validate
+        still names it. A row whose Person cannot be read could be anyone's: a 3
+        for every lookup. A structural fault is a 3 for every lookup."""
+        w = World(self)
+        bad = "slack:UEXAMPLEBAD"
+        w.write_rows(dict(ROWS, **{"Bad Example": (bad, "Gotham", "mon-fri", "09:00-17:00")}))
+        for who in ("Bad Example", "bad example", bad):
+            rc, lines, err = w.run("check", who, "--at", "2027-01-04T10:00Z")
+            self.assertEqual(rc, 3, (who, lines, err))
+            self.assertIn("time zone 'Gotham'", lines[0])
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T16:30Z")
+        self.expect(w.run("check", "Zed Example", "--at", "2027-01-04T16:00Z"), 0,
+                    f"WORKING Zed Example until 2027-01-05T00:00Z{SUFFIX}")
+        self.expect(w.run("presence", "clear", "Dee Example", "--source", SRC), 0, "UNCHANGED Dee Example")
+        self.expect_start(w.run("validate"), 3, "NO VERDICT: ")
+        w.write_rows(dict(ROWS, **{"": ("slack:UEXAMPLENOBODY", "UTC", "mon-fri", "09:00-17:00")}))
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-04T10:00Z"), 3, "NO VERDICT: ")
+
+    def test_a_bad_absence_blocks_only_its_person(self):
+        """A malformed entry is a 3 for the person it names, and for everyone when it
+        names nobody readable. The writer's add, end and remove succeed beside it
+        and keep it exactly as it is, and `remove <id>` deletes it: the repair."""
+        w = World(self)
+        broken = {"id": "dee-example-2027-01-04", "person": "Dee Example", "kind": "vacation",
+                  "from": "2027-01-04", "until": None, "source": SRC, "note": ""}
+        good = {"id": "ada-example-2027-01-04", "person": "Ada Example", "kind": "vacation",
+                "from": "2027-01-03T23:00Z", "until": "2027-01-08T23:00Z", "source": SRC, "note": ""}
+        _testkit.write_json(w.absences, {"absences": [good, broken]})
+        self.expect(w.run("check", "Ada Example", "--at", "2027-01-05T10:00Z"), 1,
+                    "OFF Ada Example until 2027-01-11T08:00Z (absence ada-example-2027-01-04 vacation)")
+        rc, lines, err = w.run("check", "Dee Example", "--at", "2027-01-05T10:00Z")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertIn("carries no zone", lines[0])
+        self.expect_start(w.run("absence", "list", "Ada Example"), 0, "ABSENCE ada-example-2027-01-04 ")
+        rc, lines, err = w.run("absence", "list")
+        self.assertEqual(rc, 3, (lines, err))
+        self.assertEqual([ln.split()[0] for ln in lines], ["ABSENCE", "NO"], lines)
+        # The writer works beside it, and keeps it where and as it was.
+        self.expect_start(w.run("absence", "add", "Ben Example", "--from", "2027-02-01", "--until", "2027-02-02",
+                                "--kind", "holiday", "--source", Q, agent="scribe"), 0, "ADDED ")
+        self.expect_start(w.run("absence", "end", "ada-example-2027-01-04", "--at", "2027-01-06", "--source", Q,
+                                agent="scribe"), 0, "ENDED ")
+        self.assertEqual(w.entries()[1], broken)
+        self.expect_start(w.run("absence", "add", "Dee Example", "--from", "2027-02-01", "--until", "2027-02-02",
+                                "--kind", "holiday", "--source", Q, agent="scribe"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("absence", "end", broken["id"], "--at", "2027-01-06", "--source", Q,
+                                agent="scribe"), 3, "NO VERDICT: ")
+        self.expect(w.run("absence", "remove", broken["id"], "--source", Q, agent="scribe"), 0,
+                    f"REMOVED {json.dumps(broken, separators=(', ', ': '))}")
+        self.expect(w.run("check", "Dee Example", "--at", "2027-01-05T10:00Z"), 0, "WORKING Dee Example until open")
+        self.expect(w.run("validate"), 0, "VALID")
+        # An entry naming nobody readable could be anyone's.
+        _testkit.write_json(w.absences, {"absences": w.entries() + [dict(broken, id="who", person=42)]})
+        self.expect_start(w.run("check", "Ada Example", "--at", "2027-01-05T10:00Z"), 3, "NO VERDICT: ")
+        self.expect_start(w.run("absence", "remove", "who", "--source", Q, agent="scribe"), 0, "REMOVED ")
+        self.expect(w.run("validate"), 0, "VALID")
 
     def test_malformed_absences_file(self):
         w = World(self)
