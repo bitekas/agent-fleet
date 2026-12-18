@@ -50,6 +50,8 @@ reason and not on its own plumbing (one ControlTest test per CONTROLS row):
   QA a listener on any address counted         test_a_foreign_listener_on_another_address_is_ignored
   QX a malformed line skipped                  test_malformed_text_is_refused
   QR an unreadable table read as empty         test_an_unreadable_file_is_refused
+  QE a missing tcp table read as empty         test_a_missing_tcp6_table_means_no_ipv6_listener
+  QI a missing tcp6 table refused              test_a_missing_tcp6_table_means_no_ipv6_listener
   QH a host other than 127.0.0.1 let through   test_a_host_other_than_127_0_0_1_is_refused
   QC the check made once and kept              test_the_check_runs_on_every_request
   QY binary() not reading SYSTEMS              test_admitting_a_system_forces_its_check
@@ -674,17 +676,41 @@ class ListenerTest(OpencodeTest):
                 self.refused(s, f"malformed ({name}): the table was read in part", "proc-net-tcp")
 
     def test_an_unreadable_file_is_refused(self):
+        # A directory, and a file this uid may not read: OSErrors other than a
+        # missing file, refused for either table (a missing tcp6 is the next test's).
         s = self.stub()
-        self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, OWN))
         for i, name in enumerate(("tcp", "tcp6")):
             with self.subTest(name):
                 self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, OWN))
                 self._tcp[i].unlink()
+                self._tcp[i].mkdir()
                 self.refused(s, f"an unreadable {name} table read as empty", "cannot read the kernel's socket table",
                              str(self._tcp[i]))
-                self._tcp[i].mkdir()
-                self.refused(s, f"an unreadable {name} table read as empty", "cannot read the kernel's socket table")
                 self._tcp[i].rmdir()
+                if os.geteuid() != 0:            # root reads a mode-000 file
+                    self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, OWN))
+                    self._tcp[i].chmod(0)
+                    self.refused(s, f"an unreadable {name} table read as empty",
+                                 "cannot read the kernel's socket table", str(self._tcp[i]))
+                    self._tcp[i].chmod(0o644)
+
+    def test_a_missing_tcp6_table_means_no_ipv6_listener(self):
+        # The kernel makes tcp6 whenever IPv6 is present; a host without IPv6 has
+        # no tcp6 and no IPv6 listener. A missing tcp is not that: it refuses.
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN))
+        self._tcp[1].unlink()
+        self.sent(s, "a missing tcp6 table refused a host without IPv6")
+        self.table(("127.0.0.1", s.port, LISTEN, FOREIGN))
+        self._tcp[1].unlink()
+        self.refused(s, "a missing tcp6 table excused a foreign tcp listener", f"uid {FOREIGN}")
+        self.table()
+        self._tcp[1].unlink()
+        self.refused(s, "a missing tcp6 table excused no listener", f"no listener on 127.0.0.1:{s.port}")
+        self.table(("::", s.port, LISTEN, OWN))
+        self._tcp[0].unlink()
+        self.refused(s, "a missing tcp table read as empty", "cannot read the kernel's socket table",
+                     str(self._tcp[0]))
 
     def test_a_host_other_than_127_0_0_1_is_refused(self):
         s = self.stub()
@@ -1098,7 +1124,8 @@ CONTROLS = {
     "QW": ('TCP_LOOPBACK = frozenset({"0100007F", "00000000"})', 'TCP_LOOPBACK = frozenset({"0100007F"})',
            "ListenerTest.test_a_foreign_uid_listener_gets_no_request",
            "a listener of another uid on 0.0.0.0 received the request"),
-    "Q6": ("(tcp, 8, TCP_LOOPBACK), (tcp6, 32, TCP6_LOOPBACK))", "(tcp, 8, TCP_LOOPBACK),)",
+    "Q6": ("(tcp, 8, TCP_LOOPBACK, False),\n                                                    (tcp6, 32, TCP6_LOOPBACK, True))",
+           "(tcp, 8, TCP_LOOPBACK, False),)",
            "ListenerTest.test_a_foreign_uid_listener_gets_no_request",
            "a listener of another uid on :: received the request"),
     "QM": ("    foreign = sorted(set(uids) - {own})\n",
@@ -1119,6 +1146,11 @@ CONTROLS = {
     "QR": ("    except (OSError, ValueError) as exc:\n",
            "    except OSError:\n        return None\n    except ValueError as exc:\n",
            "ListenerTest.test_an_unreadable_file_is_refused", "table read as empty"),
+    "QE": ("(tcp, 8, TCP_LOOPBACK, False)", "(tcp, 8, TCP_LOOPBACK, True)",
+           "ListenerTest.test_a_missing_tcp6_table_means_no_ipv6_listener", "a missing tcp table read as empty"),
+    "QI": ("(tcp6, 32, TCP6_LOOPBACK, True)", "(tcp6, 32, TCP6_LOOPBACK, False)",
+           "ListenerTest.test_a_missing_tcp6_table_means_no_ipv6_listener",
+           "a missing tcp6 table refused a host without IPv6"),
     "QH": ('    if parts.scheme != "http" or port is None or parts.netloc != f"{LOOPBACK}:{port}":\n',
            "    if port is None:\n",
            "ListenerTest.test_a_host_other_than_127_0_0_1_is_refused", "was sent the request"),

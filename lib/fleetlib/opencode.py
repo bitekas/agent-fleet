@@ -47,7 +47,9 @@ ControlTest):
     start, every watchdog poll and opencode-facts, and the password opens
     POST /api/shell as the agents user. So before the header is added to any
     request, _refusal() requires base_url to be http://127.0.0.1:<port>, reads
-    /proc/net/tcp and /proc/net/tcp6 (listener_uids), and requires at least one
+    /proc/net/tcp and /proc/net/tcp6 (listener_uids: a missing tcp6 means a
+    kernel without IPv6 and so no IPv6 listener; any other table that cannot be
+    read or parsed refuses), and requires at least one
     socket in LISTEN that can take a connection to 127.0.0.1:<port>, every one
     of them of own_uid(). Anything else is Unreachable, naming the port and the
     cause, and no request is made. It runs on every request and caches nothing:
@@ -287,14 +289,22 @@ def listener_uids(port, tcp=PROC_NET_TCP, tcp6=PROC_NET_TCP6):
     """The uid of every socket in LISTEN on `port` whose local address can take
     a connection to 127.0.0.1 (TCP_LOOPBACK, TCP6_LOOPBACK), one per socket,
     read from the kernel's socket tables `tcp` and `tcp6`. They list the reading
-    process's network namespace, the one its connect() uses. OSError when a
-    file cannot be read; ValueError, naming the file and the line, when one does
-    not parse: a table read in part vouches for nothing."""
+    process's network namespace, the one its connect() uses. A missing `tcp6`
+    is no IPv6 listener: the kernel makes that table whenever IPv6 is present,
+    and a host booted with ipv6.disable=1 has neither. OSError when a file
+    cannot be read otherwise (a missing `tcp` included); ValueError, naming the
+    file and the line, when one does not parse: a table read in part vouches
+    for nothing."""
     uids = []
-    for path, width, accepting in ((tcp, 8, TCP_LOOPBACK), (tcp6, 32, TCP6_LOOPBACK)):
+    for path, width, accepting, absent_is_empty in ((tcp, 8, TCP_LOOPBACK, False),
+                                                    (tcp6, 32, TCP6_LOOPBACK, True)):
         try:
             with open(path, encoding="ascii") as f:
                 lines = f.read().splitlines()
+        except FileNotFoundError:
+            if absent_is_empty:
+                continue
+            raise
         except UnicodeDecodeError as exc:
             raise ValueError(f"{path} is not ASCII text ({exc.reason} at byte {exc.start})") from None
         if not lines or lines[0].split()[:2] != ["sl", "local_address"]:
