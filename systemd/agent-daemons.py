@@ -1734,8 +1734,13 @@ COMPACTED = ("FLEET-COMPACTED ({reason}): your context was compacted. Your chart
 COMPACTION_FAILED = ("FLEET-COMPACTION-FAILED ({reason}): {message}. Your context was not compacted "
                      "and the session continues as before; if this repeats, tell the person you "
                      "answer to.")
-PROVIDER_RETRY = ("FLEET-PROVIDER-RETRY: the provider refused your last turn ({type}: {message}); "
-                  "lines received meanwhile follow.")
+# Broken before "meanwhile" on purpose: SPEND_RESUMED_TEXT ends in the same
+# words, and agent-daemons-spend.test.py's control WORD mutates that constant
+# by its last source line (those words, a closing quote and a parenthesis),
+# which must occur once in this file or the control cannot be built and that
+# file ends NO VERDICT. Never quote that line here either.
+PROVIDER_RETRY = ("FLEET-PROVIDER-RETRY: the provider refused your last turn ({type}: {message}); lines "
+                  "received meanwhile follow.")
 
 
 def opencode_lib():
