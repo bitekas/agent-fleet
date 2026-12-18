@@ -9,9 +9,10 @@ description: >
   and before that on a projection of when each window will deplete at the rate
   it is currently filling.
   A cap that arrives unannounced kills the agent's subagents on
-  HTTP 429 and strands whatever they were holding; a planned handover stops the
-  tree cleanly, writes a handover package, switches the account and resumes from
-  the package. A login agent is read off its /usage screen and switched
+  HTTP 429 and strands whatever they were holding; a planned handover has the
+  agent can its work (the canning skill), which stops the tree cleanly, then
+  switches the account and restores from the can. A login agent is read off
+  its /usage screen and switched
   in-session; a token agent (claude setup-token), whose /usage shows no plan rows,
   is read off the rate-limit snapshot its status line writes and switched by
   installing the next account's token and restarting it through its unit. Owns the
@@ -33,9 +34,9 @@ works, but it is a recovery: the tree is already dead by then.
 
 **This skill is the version that happens BEFORE.** It watches the usage
 percentage of every live agent, and at a threshold - while the agent is still
-fully functional - it stops the tree in an orderly way, takes a handover
-package, switches the account, and puts the agent back to work on the package.
-Nothing is lost because nothing was interrupted.
+fully functional - it has the agent can its work (`/canning`, the agent level),
+which stops the tree in an orderly way, switches the account, and puts the agent
+back to work from the can. Nothing is lost because nothing was interrupted.
 
 **This file is the MECHANISM and names nothing install-specific.** No host, no
 person, no absolute path, no agent name, no credential. Where a concrete value
@@ -47,7 +48,7 @@ directory, and prose runs a script here as `"${CLAUDE_SKILL_DIR}/<script>"`.
 | File | What it holds | Per install? |
 |---|---|---|
 | `SKILL.md` (this) | the sweep, the thresholds, the messages, the traps | universal |
-| `CONTEXT.md` | the roster command, the sweep cadence, the socket/target templates, where handover packages go, which agent owns this | **this install** |
+| `CONTEXT.md` | the roster command, the sweep cadence, the socket/target templates, where handover cans go, which agent owns this | **this install** |
 | `parse_usage.py` | turns a captured /usage screen into numbers, a velocity, a projection and a verdict, and appends the reading to the usage ledger | universal |
 | `parse_usage.test.sh`, `fixtures/` | the offline regression guard, including its negative control and the one pair that can see the two-consecutive-checks rule disappear | universal |
 | `pool_pick.py` | picks the pool account a handover switches to, from the pool, the leases, this skill's usage ledger and the agent's auth mode; is the one writer of the lease file and the handover ledger (`--take`, which also installs a token agent's token, and `--record`); and is the one way an account enters the pool (`--register`). `/agent-revive` step 5 owns the rule, the script's header the detail | universal |
@@ -563,21 +564,45 @@ message where the newline is, so a multi-line instruction reaches the agent as
 several truncated prompts, the first of which says "stop everything" with no
 instruction after it.
 
-Substitute the handover path (`CONTEXT.md` says where these go) for `<path>`:
+**The handover is an agent-level can** (`/canning`), so the fleet has one save
+format. Substitute the can's directory for `<dir>`:
+`<that agent's home>/state/cans/<YYYYMMDDTHHMMZ>-account-handover`, stamped with
+the current UTC minute, where `CONTEXT.md` says handover cans go. That is exactly the
+shape `can.py new --dir` takes (`/canning` section 7): directly inside the
+agent's own `state/cans/`, the slug `account-handover`, not existing yet. The
+can's manifest, `<dir>/can.md`, is the handover package: the file step 9 passes
+to a token agent's switch.
 
-> STOP EVERYTHING NOW - account handover. Your session is about to be signed into a different account, so: (1) stop every monitor you have armed - your daemon followers included, but NOT the daemon services (agent-sched@ and agent-slack-watch@ keep running and their lines queue in the logs for after the hold; never stop or disable them) - and every piece of work in flight, including your whole subagent tree - tell each running subagent to stop where it is and report back, and start nothing new; (2) wait for a confirmation from EVERY subagent that it has stopped; (3) write a handover package to <path> covering the full current state - what you were doing and why, every subagent and exactly what it was doing and how far it got, what is committed and pushed versus what exists only in a worktree, every branch and worktree you own, every monitor and scheduled task that will need re-arming (the two followers always do), and anything you owe a person; (4) print exactly one line, HANDOVER-READY <path>, and nothing after it, ONLY once every subagent has confirmed it is stopped and the package is written; (5) you are ON HOLD from this moment until the switch is done and the hold is explicitly released - take NO new task from any surface meanwhile, not a Slack message, not a scheduled fire, not a person in session: acknowledge it in one line if a person is waiting, note it under 'owed' in the package, and start nothing. Do nothing else until you are told to continue.
+> STOP EVERYTHING NOW - account handover. Your session is about to be signed into a different account, so: (1) start nothing new, and stop every monitor you have armed - your daemon followers included, but NOT the daemon services (agent-sched@ and agent-slack-watch@ keep running and their lines queue in the logs for after the hold; never stop or disable them); (2) can your agent state (/canning, agent level) into <dir>: each task in flight first, which stops your whole subagent tree and waits for every subagent's report, then can.py new account-handover --level agent --dir <dir>, with every placeholder filled and every monitor and follower you stopped recorded with its command; (3) run can.py verify <dir> until it prints VERIFIED <dir>; (4) then print exactly one line, HANDOVER-READY <dir>/can.md, and nothing after it; (5) you are ON HOLD from this moment until the switch is done and the hold is explicitly released - take NO new task from any surface meanwhile, not a Slack message, not a scheduled fire, not a person in session: acknowledge it in one line if a person is waiting, note it under Hold intake in the can, and start nothing. Do nothing else until you are told to continue.
+
+**Clause (1) keeps the followers apart from the services.** The canning skill
+records a follower's command; it is this clause that stops it, and the hold in
+step 7 depends on that: a follower left running delivers a chat line or a due
+task into a session that is being moved to another account.
 
 ### 7. Wait for the sentinel
 
 The agent signals readiness with one line in its pane:
 
 ```
-HANDOVER-READY <path>
+HANDOVER-READY <dir>/can.md
 ```
 
 Poll the pane capture for it. **Bound the wait: 30 minutes.** Stopping a
 subagent tree cleanly takes minutes, not seconds, and a tree with a long
 running command in it takes longer.
+
+**The line names the can's manifest, a FILE, never the can's directory.** Step
+9 hands that path to a token agent's switch, and `token_switch.py` refuses a
+`--package` that is not a non-empty file: a directory there stops the switch at
+its first check, with the tree already stopped and the agent on hold. Take the
+path from the line itself, and confirm it is the `<dir>` step 6 sent.
+
+**A `refusing:` line from `can.py new` on the pane is the sentinel not
+coming.** `can.py` refuses a `<dir>` that is not directly inside that agent's own
+`state/cans/`, or one that already exists, so the agent has nowhere to can into
+and never prints the line. Handle it as a missing sentinel (below); the fix is
+the place `CONTEXT.md` names for that agent.
 
 **The hold is part of the instruction, and it outlives the sentinel.** Between
 `HANDOVER-READY` and step 10 the agent is idle at a ready prompt, its followers
@@ -596,8 +621,9 @@ reaches its cap having been asked to stop is no worse off than one that reaches
 it having been asked nothing, and an agent whose tree you killed by hand is.
 
 **The sentinel is the agent's own claim, not a measurement.** It says the
-subagents confirmed. It is still the only signal available, so take it - but
-say so in the report rather than reporting the tree as verified stopped.
+subagents reported and the can verified. It is still the only signal available,
+so take it - but say so in the report rather than reporting the tree as verified
+stopped.
 
 ### 8. Wait five more minutes
 
@@ -639,10 +665,10 @@ parts that decide this case:
   forbidden as a way to switch an account.** It drops the session context and kills the subagent tree, which is
   what the handover was protecting.
 - **A token agent's route is its unit's restart, and only that**:
-  `python3 "${CLAUDE_SKILL_DIR}/../agent-revive/token_switch.py" <agent> --to <next> --package <path> --why "<the limit, its rule and its reset>"`.
+  `python3 "${CLAUDE_SKILL_DIR}/../agent-revive/token_switch.py" <agent> --to <next> --package <dir>/can.md --why "<the limit, its rule and its reset>"`.
   It installs the account's token, takes the lease with its ledger row, and
   restarts that agent's unit (`/agent-revive` step 5, "Switching a token agent").
-  /login in such a session changes nothing (`/agent-revive` step 2). The package
+  /login in such a session changes nothing (`/agent-revive` step 2). The can
   is why the restart is safe: the tree is already stopped and written down.
 - **A shared account's trigger hands over the WHOLE GROUP.** The pick for any
   holder carries `group_plan`, `{holder: {to, share}}`: one free account per
@@ -658,9 +684,9 @@ parts that decide this case:
 
 ### 10. Put the agent back to work - VERBATIM
 
-One line again, same `<path>`:
+One line again, same `<dir>`:
 
-> Account handover complete and the hold is released - you are signed on a different account and your session and its work are intact. Re-arm every monitor and scheduled task you stopped, your two daemon followers first (they deliver what queued in the logs during the hold), read your handover package at <path>, continue from where it says you left off, and then take up whatever arrived while you were on hold, in the order it arrived.
+> Account handover complete and the hold is released - you are signed on a different account and your session and its work are intact. Re-arm every monitor and scheduled task you stopped, your two daemon followers first (they deliver what queued in the logs during the hold), restore from your can at <dir>/can.md (/canning, the agent level), and then take up whatever arrived while you were on hold, in the order it arrived.
 
 **This is the "session survived" nudge, not a bootstrap prompt.** The point
 of the in-session switch is that the context lives through it;
@@ -671,7 +697,7 @@ over and throw the handover away.
 boot message has run (the pane shows the session working on it, or back at a ready
 prompt):
 
-> Account handover complete and the hold is released - your session was restarted on a different account's token, and your conversation was resumed but every subagent and monitor it had is gone. Re-arm your two daemon followers and every monitor and scheduled task the package lists, read your handover package at <path>, restart from it whatever was in flight, continue from where it says you left off, and then take up whatever arrived while you were on hold, in the order it arrived.
+> Account handover complete and the hold is released - your session was restarted on a different account's token, and your conversation was resumed but every subagent and monitor it had is gone. Re-arm your two daemon followers and every monitor and scheduled task the can lists, restore from your can at <dir>/can.md (/canning, the agent level: respawn each stopped subagent from its note), and then take up whatever arrived while you were on hold, in the order it arrived.
 
 ### 11. Confirm it is actually working
 
@@ -687,8 +713,12 @@ the agent, the old and the new account, the `--why` and what it released and too
 
 ```
 python3 "${CLAUDE_SKILL_DIR}/pool_pick.py" --record --agent <agent> --account <new account> \
-    --why "handover outcome" --outcome "<working or not; package read or not; anything taken up during the hold>"
+    --why "handover outcome" --outcome "<working or not; can restored or not; anything taken up during the hold>"
 ```
+
+The agent closes its can once the restore is done (`/canning` section 6), so a
+`<dir>` that is gone is the observable half of "can restored"; one still there
+is not yet restored, or the restore stopped.
 
 ---
 
@@ -763,6 +793,9 @@ python3 "${CLAUDE_SKILL_DIR}/pool_pick.py" --record --agent <agent> --account <n
 - **One line per message.** A newline in a `send-keys -l` submits the prompt
   at the newline, and the handover instruction is exactly the message you cannot
   afford to have truncated.
+- **The sentinel names `<dir>/can.md`, never `<dir>`.** `token_switch.py`
+  refuses a `--package` that is not a non-empty file, so a directory stops a
+  token agent's switch after its tree is already stopped and it is on hold.
 - **Do not switch an account on a missing sentinel.** The switch without a
   clean stop IS the cap, delivered deliberately. Report and leave it running.
 - **There is no limit called "daily".** Classify the window by the shape of
@@ -786,11 +819,13 @@ python3 "${CLAUDE_SKILL_DIR}/pool_pick.py" --record --agent <agent> --account <n
 **Asks for:** which agent owns this surface and runs the sweep and every
 handover (its charter holds the policy); the command that lists the agents with
 a live session; the sweep cadence; where the owning agent keeps its usage
-ledger and its handover ledger; and where handover packages are written.
+ledger and its handover ledger; and where each agent's handover cans go, which
+is that agent's own `state/cans/` (`/canning` section 1).
 
 **Writes:** `CONTEXT.md`, and the usage ledger at the path it names, created
 once with `parse_usage.py --init --ledger <path>`.
 
 **Steps:** none beyond writing the files above. The account pool and each
 agent's tmux facts come from the agent-revive install, so that skill is
-installed with this one.
+installed with this one; the handover is an agent-level can, so `canning` is
+listed beside it too.

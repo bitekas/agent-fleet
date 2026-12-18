@@ -7,13 +7,12 @@ description: >
   session keeps executing the binary it started from, and a stale one resolves
   a model alias to an older model than the installed client offers; the fix is
   this restart, never a model override. Confirms the update from the pane's
-  banner AND the running binary, stops intake, hands in-flight subagent work
-  off to notes on their branches, writes a checkpoint in the agent's state
-  directory, posts a heads-up and notifies the fleet's health agent when there
-  is one, then types `/exit` into its own pane so the service unit relaunches
-  the session. Load when you are asked to soft-restart or to take a pending
-  Claude update, and when a session that has just come back finds a
-  soft-restart checkpoint.
+  banner AND the running binary, stops intake, cans the agent's work at the
+  agent level (the canning skill), posts a heads-up and notifies the fleet's
+  health agent when there is one, then types `/exit` into its own pane so the
+  service unit relaunches the session, which restores from the can. Load when
+  you are asked to soft-restart or to take a pending Claude update, and when a
+  session that has just come back finds a soft-restart can.
 requires_install: false
 ---
 
@@ -46,9 +45,9 @@ its place. The install's `CONTEXT.md` for this skill (`fleet where soft-restart
 CONTEXT.md`) is the local layer: section *What CONTEXT.md carries* below.
 
 **Your state directory** is the `state` row of `/agent` section 3, which the
-install's `agent` CONTEXT.md maps to a path. It is the one place this skill
-writes what the returning session reads; step 4 says why it is never your
-working directory and never the session scratchpad.
+install's `agent` CONTEXT.md maps to a path. The can the returning session reads
+lives under it (`/canning` section 1, which says why never in your working
+directory and never in the session scratchpad).
 
 Work through the steps in order. `/exit` is typed in step 6 and nowhere else.
 
@@ -105,7 +104,10 @@ the new version, and that is step 7's proof that the restart took.
   `ALREADY-YOURS` to the returning session (`/chat-transport`, *Claiming a
   request*). Do not release a claim on work you are about to resume.
 
-## 2. Hand off in-flight work
+## 2-4. Can the agent
+
+This one step holds slots 2 to 4, so steps 5 to 7 keep the numbers other skills
+cite (`/self-compact` cites step 6).
 
 **Assume everything this session started ends with it.** Subagents run inside
 the session, and on systemd the service's stop kills its whole control group:
@@ -113,99 +115,51 @@ every subagent, background command, Monitor and server the session launched ends
 at the `/exit`. Whatever survives it elsewhere runs unsupervised, against a
 session that no longer exists.
 
-**One mode: the handoff.** Send each in-flight subagent this instruction (a
-message to a running subagent is delivered at its next tool round):
+**So can your work at the agent level** (`/canning` section 3): each task in
+flight first, then
 
-> Soft-restart: stop at the next safe point. Commit your work in progress on
-> your own branch, following the install's commit conventions, and write the
-> handoff note (`handoff.note`) at your worktree's root: what is done, what
-> remains, and the exact next step - a command or an edit, not a direction. Do
-> not commit the note. Report the branch, the commit and the note's path, then
-> stop.
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../canning/can.py" new soft-restart --level agent
+```
 
-- A subagent with no worktree (a search, a review) gives its note as its final
-  report, and you copy the note into the checkpoint.
-- **Wait for every report before step 3.** A subagent still running at the
-  `/exit` is killed mid-write, and its next step then exists nowhere.
-- **Draining instead is allowed when everything in flight is minutes from
-  done**: wait for each one to finish, read its result, and there is nothing to
-  hand off. Waiting on work that is not minutes from done keeps the requester
-  waiting for an update with no deadline; hand that work off.
-- **Background commands and Monitors**: wait for one whose result is minutes
-  away and read it; otherwise record its exact command, and the directory it ran
-  in, for the checkpoint. A Monitor armed on a result that has not arrived dies
-  with the context that would have read it.
+with its `why` header reading `soft-restart from Claude <running> to
+<installed>` (step 0's line) and every placeholder filled, then `can.py verify
+<dir>` until it prints `VERIFIED <dir>`. `/canning` owns what each part holds;
+what this restart adds to it:
 
-## 3. Stop what dies with the service, and record how to start it
+- **Subagents** stop by the canning instruction, recursively, each writing its
+  note into the can, or are drained when minutes from done (`/canning` section
+  4). Every report is waited for before the can is verified: a subagent still
+  running at the `/exit` is killed mid-write, and its next step then exists
+  nowhere.
+- **Every process the `/exit` will end** - a dev server, an emulator, a watch
+  loop - goes in the Processes section of the task can whose work started it,
+  with its exact command, its directory, the address its clients were given and
+  what the relaunch needs to take that address back (`/canning` section 2,
+  Processes). One that serves no task in flight gets a task can of its own, so
+  nothing the `/exit` ends is left unrecorded. The install's `CONTEXT.md` says
+  what pins an address in its stack.
+- **The scoped teardown is `stack.teardown_command`**, run in each worktree
+  whose servers this session started: it stops that worktree's servers by their
+  PID files and removes their runtime artifacts. An empty value means the
+  install runs no dev stack: skip the teardown, and still record each process.
+  Never a machine-wide `pkill`: that is `/restart`'s move, licensed only by an
+  imminent reboot, and here it takes down every other session's stack for a
+  restart that concerns only you.
+- **A background command or a Monitor** whose result is minutes away may be
+  waited for and read instead; otherwise its exact command and directory go in
+  the can. A Monitor armed on a result that has not arrived dies with the
+  context that would have read it.
+- **The `request` header** is the address of the thread the soft-restart was
+  asked in (`/chat-transport`, *Address grammar*), where step 7 posts "back";
+  **Hold intake** names the record of open requests step 1 defers into.
 
-List every process this session launched that the service's stop will end - a
-dev server, an emulator, a watch loop - each with **the exact command that
-started it, byte for byte, and the directory it ran in**, so the relaunch is a
-paste and not a reconstruction.
-
-**A process a client has been pointed at comes back on the SAME address.** A dev
-server whose host and port are baked into installed builds, a callback URL
-registered somewhere else: relaunched on another port, it breaks every client
-holding the old one, and nothing reports it. Record the address it serves, as its
-clients were given it. Before running the teardown, check whether the teardown
-removes what pins that address - a ports or slot file, a PID or lock file, a
-claim the next start reads - and if it does, record what the relaunch needs to
-take the same address again, or skip the teardown for that process and let the
-service's stop end it. A pin that holds only while its process is alive is gone
-either way, so for that one the record is the only route back. The install's
-`CONTEXT.md` says which applies to its stack.
-
-Then stop each one cleanly: run the scoped teardown (`stack.teardown_command`)
-in each worktree whose servers this session started. It stops that worktree's
-servers by their PID files and removes their runtime artifacts. A process ended
-by the service's kill gets a signal instead, and whether it then cleans up after
-itself is up to it. An empty `stack.teardown_command` means the install runs no
-dev stack: skip the teardown, and still record each process.
-
-**Never a machine-wide `pkill`.** That is `/restart`'s move, licensed only by an
-imminent reboot; here it takes down every other session's stack for a restart
-that concerns only you.
-
-## 4. Write the checkpoint
-
-Write `checkpoint.file`, a path relative to your state directory, in under ~40
-lines:
-
-- **Why**: a soft-restart from Claude `<running>` to `<installed>` (step 0's
-  line), started at `<time>`, back by `<time>` (step 5).
-- **The request**: the address of the thread it came from (`/chat-transport`,
-  *Address grammar*), where step 7 posts "back".
-- **The health agent notice**: the address of the message step 5 posts, so step
-  7 answers it; `none` when step 5 skipped it.
-- **Processes to relaunch** (step 3), in the order to start them, each with its
-  exact command, its directory, and the address its clients were given, with
-  whatever the relaunch needs to take that address again.
-- **Handed-off subagents** (step 2): each one's id or name, its brief in one
-  line, its branch, its commit, and its note's path - or the note itself, for one
-  with no worktree.
-- **Commands to run again** (step 2), each with its directory.
-- **Uncommitted state** in each worktree you touched yourself (`git status
-  --short`). Your own work is not auto-committed; it survives on disk, and the
-  next session only needs to know it is there.
-- **Open requests**: a pointer to your record of them, not a copy.
-
-**The checkpoint goes in your state directory, never in your working
-directory.** A session's working directory can be a shared checkout that must
-never be written to: a file there shows in every other session's `git status`,
-and the next bare commit anyone makes there publishes it.
-
-**Nothing the return depends on goes in the session scratchpad**: not the
-checkpoint, not a script a standing watch runs, not evidence a note points at.
-A subagent's cleanup can and does delete the whole scratchpad. Move such a file
-under your state directory (`state/artifacts/` for evidence, `/agent` section 3)
-and point at it there.
-
-**Point at the checkpoint from where a fresh session looks.** The service
-relaunches with `--continue`, which restores this conversation, so the normal
-return reads this step in its own transcript. When the service starts a fresh
-session instead, nothing in it knows a restart happened: add an entry to the
-record of open requests your charter reads at session start, naming the
-checkpoint's path. The install's `CONTEXT.md` names that record.
+**Point at the can from where a fresh session looks.** The service relaunches
+with `--continue`, which restores this conversation, so the normal return reads
+step 7 in its own transcript. When the service starts a fresh session instead,
+nothing in it knows a restart happened: add an entry to the record of open
+requests your charter reads at session start, naming the can's directory. The
+install's `CONTEXT.md` names that record.
 
 Then run `sync`.
 
@@ -238,10 +192,12 @@ post ONE message there, through your own transport's posting recipe, carrying:
 **It is a notification: do not wait for an acknowledgement, and do not abort when
 none comes.** What the health agent does with it is up to that agent's owner, and
 this skill depends on none of it. A post that fails (your bot is not in that
-channel, say) goes in the checkpoint and in the "back" message; it does not stop
+channel, say) goes in the can and in the "back" message; it does not stop
 the restart.
 
-Add each posted message's address to the checkpoint.
+Add each posted message's address, with the return time it announced, to the
+can's **Owed** section, since step 7 answers each one, and run `can.py verify
+<dir>` again.
 
 ## 6. The `/exit`
 
@@ -269,7 +225,7 @@ python3 "${CLAUDE_SKILL_DIR}/../self-compact/compact.py" --message /exit --no-wa
 - The sender outlives the turn and types `/exit` and Enter into your pane a few
   seconds after the turn ends (`/self-compact` section 1 says why a turn cannot
   type into its own prompt). A turn that runs on past the spawn defeats the
-  delay, so end it with one line naming the checkpoint's path and this skill's
+  delay, so end it with one line naming the can's directory and this skill's
   step 7: that line is what the resumed transcript shows next.
 - `--no-wake`: there is no turn to wake. The session is replaced by the one the
   service starts, and the service's start handshake types the boot message into
@@ -294,8 +250,8 @@ restart kills the turn that issued it, mid-command.
 The unit's command ends `claude ... --continue || claude ...`. The process the
 `/exit` ends returning 0 ends the shell, and the unit restarts; should it return
 non-zero, the shell starts the fresh half in the same pane instead, on the
-installed binary but with no conversation and no boot message. Step 4's pointer
-is what that session finds.
+installed binary but with no conversation and no boot message. Step 2-4's
+pointer, and `can.py list`, are what that session finds.
 
 ## 7. On return
 
@@ -303,31 +259,26 @@ The session reading this after the restart does these in order, each once:
 
 1. **Re-arm your followers**, as the boot message says, before anything else:
    an unarmed follower is silent and reads as a quiet day.
-2. **Read the checkpoint** (`checkpoint.file` in your state directory). It holds
-   every list the next steps work through.
-3. **Relaunch the listed processes**, in the checkpoint's order, each with its
-   recorded command in its recorded directory, and confirm each one is up on its
-   recorded address. This is the first work resumed, before any subagent and
-   before "back": a requester told "back" tries the server next. A process that
-   cannot get its recorded address back is named in the "back" message with the
-   address it is on now, never left for a client to discover.
-4. **Confirm the restart took**: step 0's check reads `NONE`, and its running
-   version is the one the checkpoint was adopting, or newer (`claude --update`
+2. **Confirm the restart took**: step 0's check reads `NONE`, and its running
+   version is the one the can's `why` was adopting, or newer (`claude --update`
    takes the latest at relaunch). `PENDING` means the old process is still
-   running: the `/exit` did not take (*Failure modes*).
-5. **Resume each handed-off subagent**: where the harness can continue a stopped
-   subagent with its context, continue it by its id with a message naming its
-   note; otherwise, or when that fails, spawn a fresh one whose brief is the
-   note. Run the recorded commands again.
-6. **Post "back"** in the request thread, with the version now running; and when
+   running: the `/exit` did not take (*Failure modes*), and nothing is restored
+   into a session that is still to be replaced.
+3. **Restore from the agent-level can** (`can.py list` names it; `/canning`
+   section 6, the agent level): each task can whose wait has cleared, in order,
+   its processes relaunched on their recorded addresses before its subagents are
+   continued or respawned from their notes. A task can still waiting on a person
+   stays canned. This is the work resumed before "back": a requester told "back"
+   tries the server next. A process that cannot get its recorded address back is
+   named in the "back" message with the address it is on now, never left for a
+   client to discover.
+4. **Post "back"** in the request thread, with the version now running; and when
    step 5 notified a health agent, answer that notice the same way, so it can
-   stand down.
-7. **Delete the checkpoint**, its session-start pointer, and each handoff note
-   once its work has resumed: they are one-shot state, not documentation. Delete
-   each by its literal path, written out in the command, never through a
-   variable: a variable path in a loop is the shape the harness's delete guard
-   stops on, and in a session nobody is watching that prompt blocks it until
-   someone answers.
+   stand down. The can's Owed section holds both addresses.
+5. **Close the agent-level can** (`can.py close <dir> --outcome restored`), and
+   take its entry out of the record of open requests: both are one-shot state,
+   not documentation. Close it last: a can closed before the restore is done no
+   longer exists when the restore fails.
 
 ## Failure modes
 
@@ -337,7 +288,9 @@ The session reading this after the restart does these in order, each once:
   already holds text, and a dialog on screen takes the keys; either way the last
   line of its log reads `FAILED` and says why (`/self-compact` section 3 names
   the log). Re-arm your followers first, since step 6 stopped them; then read the
-  log and the pane, clear the cause, and send again. Do not post "back".
+  log and the pane, clear the cause, and send again. Do not post "back", and
+  leave the can open and unrestored: it is what the session the `/exit` starts
+  restores from.
 - **The exit dialog takes the `/exit`.** Claude Code asks before it exits a
   session with background work running: the pane reads `Background work is
   running`, lists what will stop (`1 monitor`), and offers `1. Exit and stop
@@ -369,9 +322,9 @@ The session reading this after the restart does these in order, each once:
   heads-up is what tells the requester something is wrong, and the health agent
   notice, where there is one, is what lets that agent step in. `/agent-revive` is
   the procedure for a stalled session.
-- **A fresh session starts instead of the resumed one**: step 4's session-start
-  pointer leads it to the checkpoint.
-- **A newer version lands during the handoff**: harmless. `claude --update` takes
+- **A fresh session starts instead of the resumed one**: step 2-4's
+  session-start pointer, and `can.py list`, lead it to the can.
+- **A newer version lands while you can**: harmless. `claude --update` takes
   the latest at relaunch, and step 7 reports what is running.
 - **A subagent cannot commit** (a hook refuses the work-in-progress commit): its
   note says so and names the uncommitted files, which survive on disk in its
@@ -386,7 +339,7 @@ The session reading this after the restart does these in order, each once:
 | For | what needs a boot: new MCP servers, PATH and profile, config | a Claude binary already installed under a running session |
 | Ended by | `service.reboot_command` | `/exit` typed into its own pane by the self-compact sender |
 | Dev stack | the scoped teardown, then machine-wide `pkill` patterns | the scoped teardown only, each process's command recorded and relaunched |
-| In-flight subagents | stopped | handed off to notes on their branches, or drained when minutes from done |
+| Work in flight | canned at the agent level (`/canning`), read back after the boot | canned at the agent level (`/canning`), restored on return |
 | Who is told | the user, in chat | the request thread, and the health agent when there is one, before and after |
 | Comes back by | the boot starting every unit | the service relaunching on the clean exit |
 
@@ -400,7 +353,9 @@ install:
   `health_agent.address` names, in words), and any precondition of reaching it,
   such as the restarting agent's bot being a member of its channel;
 - the record of open requests each agent's charter reads at session start, which
-  step 4's pointer goes into;
+  step 2-4's pointer goes into;
+- what pins a dev server's address in its stack, and whether the teardown
+  removes it (step 2-4);
 - the service shape behind `return.expected_minutes` - the pre-sleep and the
   start timeout - so a reader can derive the number again.
 
@@ -434,15 +389,15 @@ the order.
 
 **Asks for:** the agent's service unit, written with the `<agent>` token (the
 example carries the fleet's own; on macOS it is the session job's launchd
-label); the checkpoint note's path under the agent's state directory, and the
-file name a subagent's handoff note takes; the dev stack's scoped teardown
-command, or none; the return time to announce, sized above the service's start
-timeout; and the health agent's name and chat address, or none. For
-`CONTEXT.md`: who may ask for a soft restart, the health agent and any
-precondition of reaching it, the record of open requests a charter reads at
-session start, and the service shape behind the return time.
+label); the dev stack's scoped teardown command, or none; the return time to
+announce, sized above the service's start timeout; and the health agent's name
+and chat address, or none. For `CONTEXT.md`: who may ask for a soft restart,
+the health agent and any precondition of reaching it, the record of open
+requests a charter reads at session start, what pins an address in the dev
+stack, and the service shape behind the return time.
 
 **Writes:** `config.json` and `CONTEXT.md`.
 
 **Steps:** none beyond writing the files above; "What CONTEXT.md carries" says
-what `CONTEXT.md` holds.
+what `CONTEXT.md` holds. The save is an agent-level can, so `canning` is listed
+beside this skill.
