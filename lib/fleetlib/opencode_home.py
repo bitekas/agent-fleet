@@ -65,6 +65,17 @@ class RenderRefused(Refused, ValueError):
 MODEL = re.compile(r"[a-z0-9-]+/[A-Za-z0-9._:-]+")
 VARIANT = re.compile(r"[a-z]+")
 
+# The config keys that declare a model, `<key>.<provider>.models.<id>`, and so
+# where a pinned variant must be listed (design 3.4, "The variant matters").
+# `providers` is what render() writes from models.json; opencode's config schema
+# (Config.ModelEncoded) makes its `variants` a list of {"id": ...}. `provider` is
+# the deprecated key opencode 2.5.1 still honours, which only an overlay sets:
+# the end-to-end test declares the fake model's variant there, as a mapping
+# keyed by name (fakemodel.py's header; plan T9 #16). Without `provider` the
+# check refuses that test's pinned variant; without `providers` it refuses
+# every production start that pins one, declared or not.
+MODEL_DECLARATIONS = ("providers", "provider")
+
 # opencode's built-in agents: what GET /api/agent lists with no charter rendered
 # (opencode 2.5.1). A charter with one of these names would replace the built-in.
 BUILTIN_AGENTS = frozenset({"build", "compaction", "explore", "general", "plan", "summary", "title"})
@@ -111,7 +122,8 @@ def declared_model(fleet, model):
     """The `models.json` entry for `model` ("<provider>/<id>"), or None when the
     file does not declare it. A missing or malformed file is the fleet checkout's
     fault (EnvironmentFault): the file ships with every release that ships this
-    module, and without it a variant typo would reach the model unchecked."""
+    module, and without it the pinned model would start with no declared entry -
+    no prices for the spend figures, no variants to pin."""
     path = Path(fleet) / PIN_DIR / "models.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -299,6 +311,46 @@ def _project(home, project_dir):
     return home / rel
 
 
+def _variant_names(entry):
+    """The variant names a model entry declares: the `id` of each object in a
+    `variants` list, or the keys of a `variants` mapping (MODEL_DECLARATIONS).
+    Any other shape declares none."""
+    variants = entry.get("variants") if isinstance(entry, dict) else None
+    if isinstance(variants, dict):
+        return [name for name in variants if isinstance(name, str)]
+    if isinstance(variants, list):
+        return [v["id"] for v in variants if isinstance(v, dict) and isinstance(v.get("id"), str)]
+    return []
+
+
+def _check_variant(config, provider, model_id, variant):
+    """Refuse `variant` unless the config, as it will be written (the overlay
+    applied), declares it for the pinned model (design 3.4, "The variant
+    matters"). opencode stores any session variant as given (R8), so a typo
+    that passed here would reach the model and only weaken its reasoning.
+
+    The model needs an entry under a MODEL_DECLARATIONS key, and EVERY entry it
+    has must list the variant: when both keys name the model, which entry
+    opencode applies is unmeasured, so one that lacks the variant could be the
+    one in force. A model declared nowhere cannot take a variant."""
+    model = f"{provider}/{model_id}"
+    entries = []
+    for key in MODEL_DECLARATIONS:
+        block = config.get(key)
+        models = block.get(provider) if isinstance(block, dict) else None
+        models = models.get("models") if isinstance(models, dict) else None
+        if isinstance(models, dict) and model_id in models:
+            entries.append((key, models[model_id]))
+    if not entries:
+        raise RenderRefused(f"the variant {variant!r} is not one {model} declares: "
+                            f"the config has no entry for {model}")
+    for key, entry in entries:
+        names = _variant_names(entry)
+        if variant not in names:
+            raise RenderRefused(f"the variant {variant!r} is not one {model} declares "
+                                f"(its entry under {key} declares {', '.join(names) or 'none'})")
+
+
 def render(home, agent, fleet, project_dir, model, port, *, variant=None, overlay=None, subagents=True,
            login_path=None):
     """Write the opencode config, the charters, the skills tree and the shell
@@ -310,7 +362,9 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
     project_dir  the agent's checkout, a directory name under `home`
     model        "<provider>/<model id>", the unit's FLEET_OPENCODE_MODEL
     port         the unit's FLEET_OPENCODE_PORT
-    variant      the unit's FLEET_OPENCODE_VARIANT, None when empty
+    variant      the unit's FLEET_OPENCODE_VARIANT, None when empty; it must
+                 be declared for `model` in the config as written, the overlay
+                 applied (_check_variant)
     overlay      a dict whose top-level keys replace the config's, a None value
                  deleting one: the end-to-end test's seam to the fake model.
                  Nothing in production sets it
@@ -330,11 +384,6 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
     p = opencode_paths(home)
 
     entry = declared_model(fleet, model)
-    if variant is not None and entry is not None:
-        listed = [v.get("id") for v in entry.get("variants") or [] if isinstance(v, dict)]
-        if variant not in listed:
-            raise RenderRefused(f"the variant {variant!r} is not one {model} declares "
-                                f"({', '.join(map(str, listed)) or 'none'})")
     model_ref = {"providerID": provider, "model": model_id}
     if variant is not None:
         model_ref["variant"] = variant
@@ -368,6 +417,8 @@ def render(home, agent, fleet, project_dir, model, port, *, variant=None, overla
             config.pop(key, None)
         else:
             config[key] = value
+    if variant is not None:
+        _check_variant(config, provider, model_id, variant)
 
     names = credential_names(p.credential_file)
     path_value = read_login_path() if login_path is None else login_path

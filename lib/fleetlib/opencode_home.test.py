@@ -23,9 +23,26 @@ WHAT EACH PART IS LOAD-BEARING FOR - read before deleting one
   root. After a render every one is replaced, and the outside targets are
   byte-identical, file by file. A renderer that opened any of those paths
   (open() follows a link) writes through it and goes red here.
-* NOTHING WRITTEN ON REFUSAL. Each refusal asserts the agent home's `state/`
-  was never created: a refusal after the first write would leave a half-
-  rendered home that the next start reads as rendered.
+* NOTHING WRITTEN ON REFUSAL. Each refusal asserts the agent home is byte for
+  byte what it was before the call, rendered or not: a refusal after the first
+  write would leave a half-rendered home that the next start reads as rendered.
+* THE VARIANT RULE (VariantTest, design 3.4 "The variant matters", R8). opencode
+  stores any session variant as given, so render() is the only guard against a
+  typo, and each case reds one wrong reading of the rule:
+    - a model declared nowhere, variant pinned: refused. A check that reads
+      models.json alone never looks at such a model and renders the typo into
+      every charter - the gap the rule closes;
+    - an overlay that deletes or narrows the models.json declaration: refused;
+      a model only the overlay declares, with the variant: rendered. A check of
+      models.json alone gets both wrong; the rule reads the MERGED config;
+    - the overlay-only case under `provider` as well as `providers`: the
+      end-to-end test's fake model (plan T9 #16) is declared under the
+      deprecated `provider` key, so a check of `providers` alone refuses it;
+    - the model under both keys, one entry without the variant: refused. A
+      check that passes when ANY entry lists the variant renders it;
+    - with no variant, a model declared nowhere, a deleted declaration, an
+      overlay-only model with no variants and a malformed declaration all
+      render: a check that runs regardless refuses them.
 * THE LOGIN PATH. The test profile prints noise and prepends a marker. The
   test first proves both reach a bare `bash -lc 'printf %s "$PATH"'` - if they
   do not, the profile was never read and the test is NO VERDICT, never a pass -
@@ -193,6 +210,15 @@ class Base(IsolatedTest):
         finally:
             self.log += buf.getvalue()
 
+    def refused(self, cls, pattern, **kw):
+        """render(**kw) raises `cls` matching `pattern` and leaves the agent home
+        byte for byte as it was, whether or not an earlier render wrote it."""
+        before = snapshot(self.ahome)
+        with self.assertRaisesRegex(cls, pattern) as cm:
+            self.render(**kw)
+        self.assertEqual(snapshot(self.ahome), before, "a refusal wrote into the agent home")
+        return cm.exception
+
     def config(self):
         return json.loads(self.cfg.read_text(encoding="utf-8"))
 
@@ -263,7 +289,8 @@ class ConfigTest(Base):
                          json.loads(json.dumps(ENTRY)))
 
     def test_an_undeclared_model_has_no_providers_key(self):
-        self.render(model="acme-ai/m-1.0")
+        # No variant: a pinned one would be refused here (VariantTest).
+        self.render(model="acme-ai/m-1.0", variant=None)
         cfg = self.config()
         self.assertNotIn("providers", cfg)
         self.assertEqual((cfg["model"], cfg["small_model"], cfg["enabled_providers"]),
@@ -271,7 +298,9 @@ class ConfigTest(Base):
 
     def test_overlay_replaces_and_deletes_top_level_keys(self):
         fake = {"fake": {"models": {"m": {"name": "scripted"}}}}
-        self.render(overlay={"providers": fake, "share": None, "enabled_providers": ["fake"]})
+        # No variant: replacing `providers` takes the pinned model's declaration
+        # away, so a pinned one would be refused here (VariantTest).
+        self.render(overlay={"providers": fake, "share": None, "enabled_providers": ["fake"]}, variant=None)
         cfg = self.config()
         want = self.expected_config(cfg["instructions"])
         want.update({"providers": fake, "enabled_providers": ["fake"]})
@@ -364,20 +393,10 @@ class CharterTest(Base):
 
 
 class RefusalTest(Base):
-    def refused(self, cls, pattern, **kw):
-        with self.assertRaisesRegex(cls, pattern) as cm:
-            self.render(**kw)
-        self.assertFalse(self.state.exists(), "a refusal wrote into the agent home")
-        return cm.exception
-
     def test_a_variant_the_model_does_not_declare(self):
         err = self.refused(ValueError, r"'hgih' is not one openai/gpt-6\.3-astra declares", variant="hgih")
         self.assertIsInstance(err, Refused)
         self.assertEqual(err.exit_code, 2)
-
-    def test_a_variant_of_an_undeclared_model_is_not_checked(self):
-        self.render(model="acme-ai/m-1", variant="hgih")
-        self.assertIn('"variant": "hgih"', text_of(self.agents / "astra.md"))
 
     def test_the_own_charter_missing_unparseable_or_a_built_in(self):
         os.unlink(self.project / ".claude/agents/astra.md")
@@ -412,6 +431,108 @@ class RefusalTest(Base):
         self.refused(EnvironmentFault, "not one JSON object")
         os.unlink(models)
         self.refused(EnvironmentFault, "cannot read the declared models")
+
+
+# The fake model the end-to-end test routes a session to, declared the way that
+# test's overlay declares it (fakemodel.py's header; plan T9 #16): under the
+# deprecated `provider` key, `variants` a mapping keyed by name.
+FAKE = "fake/m1"
+
+
+def fake_overlay(key="provider", **m1):
+    block = {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "Fake", "env": ["FAKE_API_KEY"],
+                      "options": {"baseURL": "http://127.0.0.1:1/v1"},
+                      "models": {"m1": dict({"name": "Fake m1", "tool_call": True}, **m1)}}}
+    return {key: block, "model": FAKE, "small_model": FAKE, "enabled_providers": ["fake"]}
+
+
+def astra_overlay(key, entry):
+    return {key: {"openai": {"models": {"gpt-6.3-astra": entry}}}}
+
+
+class VariantTest(Base):
+    """design 3.4 "The variant matters" and R8: a pinned variant must be declared
+    for the pinned model in the config render() writes, after the overlay.
+    opencode stores any session variant as given, so this is the only guard."""
+
+    def charter_variant(self):
+        """The variant in the rendered own charter's model object, or None."""
+        line = [x for x in frontmatter_lines(text_of(self.agents / "astra.md")) if x.startswith("model: ")]
+        self.assertEqual(len(line), 1, "the own charter has one model line")
+        return json.loads(line[0][len("model: "):]).get("variant")
+
+    def renders(self, variant, **kw):
+        self.render(variant=variant, **kw)
+        self.assertEqual(self.charter_variant(), variant)
+
+    def test_a_declared_variant_renders_and_an_undeclared_one_is_refused(self):
+        self.refused(oh.RenderRefused, r"^the variant 'nosuch' is not one openai/gpt-6\.3-astra declares "
+                     r"\(its entry under providers declares low, medium, high, xhigh, max\)$", variant="nosuch")
+        self.renders("high")
+        self.assertEqual(self.config()["providers"]["openai"]["models"]["gpt-6.3-astra"], ENTRY)
+        # A refusal after a good render leaves the rendered home as it was.
+        self.refused(oh.RenderRefused, "'nosuch' is not one openai/gpt-6.3-astra declares", variant="nosuch")
+
+    def test_a_model_declared_nowhere_cannot_take_a_variant(self):
+        # The gap this rule closes: models.json does not declare the model, so
+        # the check that read models.json alone never looked, and the typo
+        # reached every rendered charter.
+        err = self.refused(oh.RenderRefused, r"^the variant 'high' is not one acme-ai/m-1 declares: "
+                           r"the config has no entry for acme-ai/m-1$", model="acme-ai/m-1", variant="high")
+        self.assertEqual(err.exit_code, 2)
+        # An overlay that declares some other model of the provider does not declare this one.
+        self.refused(oh.RenderRefused, "the config has no entry for acme-ai/m-1", model="acme-ai/m-1",
+                     variant="high", overlay={"provider": {"acme-ai": {"models": {"m-2": {"variants": {"high": {}}}}}}})
+
+    def test_a_model_only_the_overlay_declares(self):
+        # The end-to-end test's own form (plan T9 #16), then the form the config
+        # schema gives `providers` (Config.ModelEncoded: a list of {"id": ...}).
+        for key, declared, other in (("provider", {"high": {}}, {"low": {}}),
+                                     ("providers", [{"id": "high"}], [{"id": "low"}])):
+            with self.subTest(key=key):
+                self.renders("high", model=FAKE, overlay=fake_overlay(key, variants=declared))
+                self.assertEqual(self.config()[key]["fake"]["models"]["m1"]["variants"], declared)
+                self.refused(oh.RenderRefused, rf"^the variant 'high' is not one fake/m1 declares "
+                             rf"\(its entry under {key} declares none\)$", model=FAKE, variant="high",
+                             overlay=fake_overlay(key))
+                self.refused(oh.RenderRefused, rf"\(its entry under {key} declares low\)$", model=FAKE,
+                             variant="high", overlay=fake_overlay(key, variants=other))
+
+    def test_the_check_reads_the_config_after_the_overlay(self):
+        # models.json declares high, and the overlay takes the declaration away:
+        # a check of models.json alone renders both of these.
+        self.refused(oh.RenderRefused, "the config has no entry for openai/gpt-6.3-astra",
+                     overlay={"providers": None})
+        low_only = dict(ENTRY, variants=[{"id": "low"}])
+        self.refused(oh.RenderRefused, r"\(its entry under providers declares low\)$",
+                     overlay=astra_overlay("providers", low_only))
+        self.renders("low", overlay=astra_overlay("providers", low_only))
+
+    def test_every_entry_for_the_model_must_declare_it(self):
+        # models.json's entry under `providers` lists high; an overlay adds a
+        # second entry for the same model under `provider` that does not. Which
+        # of the two opencode applies is unmeasured, so both must list it.
+        self.refused(oh.RenderRefused, r"\(its entry under provider declares none\)$",
+                     overlay=astra_overlay("provider", {"name": "no variants"}))
+        self.renders("high", overlay=astra_overlay("provider", {"variants": {"high": {}}}))
+
+    def test_a_malformed_declaration_is_a_refusal_not_a_crash(self):
+        for bad in ("x", {"fake": []}, {"fake": {"models": []}}, {"fake": {"models": {"m1": None}}},
+                    {"fake": {"models": {"m1": "x"}}}, {"fake": {"models": {"m1": {"variants": "high"}}}},
+                    {"fake": {"models": {"m1": {"variants": ["high"]}}}},
+                    {"fake": {"models": {"m1": {"variants": [{"id": ["high"]}, {"name": "high"}]}}}}):
+            with self.subTest(bad=bad):
+                self.refused(oh.RenderRefused, "^the variant 'high' is not one fake/m1 declares", model=FAKE,
+                             variant="high", overlay={"provider": bad})
+
+    def test_with_no_variant_nothing_is_checked(self):
+        for name, kw in (("a model declared nowhere", dict(model="acme-ai/m-1")),
+                         ("the declaration deleted", dict(overlay={"providers": None})),
+                         ("an overlay model with no variants", dict(model=FAKE, overlay=fake_overlay())),
+                         ("a malformed declaration", dict(model=FAKE, overlay={"provider": "x"}))):
+            with self.subTest(name):
+                self.renders(None, **kw)
+                self.assertNotIn('"variant"', text_of(self.agents / "astra.md"))
 
 
 class SkillsTest(Base):
