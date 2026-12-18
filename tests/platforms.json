@@ -22,6 +22,11 @@
       "path": "systemd/opencode/contract.test.py",
       "only": "linux",
       "reason": "runs the pinned opencode binary, and systemd/opencode/package.json pins Linux builds only"
+    },
+    {
+      "path": "systemd/opencode/session.test.py",
+      "only": "linux",
+      "reason": "runs the pinned opencode binary, and systemd/opencode/package.json pins Linux builds only; its leftover-process sweep reads /proc"
     }
   ]
 }
