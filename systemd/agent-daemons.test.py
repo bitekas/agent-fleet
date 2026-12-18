@@ -3824,6 +3824,10 @@ def oc_line_pending(oc):
     """Item 5: a line the stub answers 503 is tried again with the same id while
     the cursor stays; once the stub recovers it is posted with that id and the
     cursor moves past it. (tried, stayed, recovered, moved)."""
+    # The cursor first takes every line already in the log: it is saved after the
+    # stub has answered, so a line the caller has just seen posted may not be
+    # counted yet, and `before` would then move under the 503.
+    oc.wait(lambda: oc.cursor()["offset"] == os.path.getsize(oc.log), 5)
     # 503 first: a pass between the append and the switch would deliver the
     # line at once, and the check would red at random.
     oc.set(post_status=503)
