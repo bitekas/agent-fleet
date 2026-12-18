@@ -3751,9 +3751,13 @@ def oc_read(path):
 def oc_env_exact(oc):
     """Item 3: the stub's environment holds exactly design 3.3 step 4's keys,
     with their values. PATH is the login PATH, which the shell environment
-    render() wrote carries too. A key the platform's Python adds to its own
-    environment at start (macOS, PEP 538) is not the supervisor's, unless the
-    supervisor's own environment had it."""
+    render() wrote carries too. The two keys in `added` are set by the stub's
+    own process at its start (macOS sets __CF_USER_TEXT_ENCODING in every
+    process, PEP 538 may set LC_CTYPE), whatever environment it was given, so
+    they are not read as the supervisor's: on macOS CI the stub reported
+    __CF_USER_TEXT_ENCODING while the environment start_server builds holds no
+    such key. A leak of the supervisor's own environment is still caught, by
+    SECRET_PROBE, which only that environment holds."""
     env = oc.stub_env()
     if env is None:
         return False
@@ -3769,7 +3773,7 @@ def oc_env_exact(oc):
             "OPENCODE_PTY_SOCKET_DIR": str(p.pty), "OPENCODE_PASSWORD": OC_PASSWORD,
             "FLEET_OPENCODE_SHELL_ENV": str(p.shell_env), "OPENAI_API_KEY": OC_KEY,
             **dict.fromkeys(OC_SWITCHES, "1")}
-    added = {k for k in ("__CF_USER_TEXT_ENCODING", "LC_CTYPE") if k not in oc.env}
+    added = {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"} - set(want)
     return {k: v for k, v in env.items() if k not in added} == want
 
 
