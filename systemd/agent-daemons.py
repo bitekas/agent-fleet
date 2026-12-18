@@ -1671,8 +1671,8 @@ def cmd_uninstall(agents) -> None:
 #      checked BEFORE the server starts, so none leaves a server running - except
 #      the model checks of steps 6a and 7, which need the server's answers and
 #      stop it before they exit;
-#   3  a host fault that can clear by itself (models.json, the login PATH, the
-#      pinned binary): the unit tries again every 5 s;
+#   3  a host fault that can clear by itself (models.json, providers.json, the
+#      login PATH, the pinned binary): the unit tries again every 5 s;
 #   1  the server died, or did not answer: the unit restarts;
 #   0  stopped by SIGTERM or SIGINT, the server stopped first.
 #
@@ -1928,9 +1928,14 @@ class Supervisor:
         return clock_now(self.a.clock)
 
     def redact(self, text: str) -> str:
+        """Every secret replaced with <redacted>, then every CR and LF written as
+        \\r and \\n, so a line cannot become two journal lines and a name holding a
+        newline cannot forge one (design 3.3 step 5). The secrets go first, so a
+        secret holding a newline is still found whole. Before step 2 there are
+        no secrets yet and only the escaping applies."""
         for s in self.secrets:
             text = text.replace(s, "<redacted>")
-        return text
+        return text.replace("\r", "\\r").replace("\n", "\\n")
 
     def log(self, line: str) -> None:
         print(self.redact(line), flush=True)
@@ -2067,11 +2072,26 @@ class Supervisor:
                 f.write(secrets.token_urlsafe(32))
             self.log(f"OPENCODE-PASSWORD created {p.password_file}")
         try:
+            st = os.stat(p.password_file)
+        except OSError:
+            st = None                   # gone or unreadable: read_password() names that fault, exit 3
+        if st is not None and st.st_mode & 0o077:
+            self.fail(2, no + f"the password file {p.password_file} has mode "
+                              f"{stat.S_IMODE(st.st_mode):o}; it must be 600")
+        try:
             password = O.read_password(self.home)
         except fleetlib().FleetError as e:
             self.fail(e.exit_code, f"OPENCODE-ENVIRONMENT {e}")
         self.password = password
-        self.secrets = (password, base64.b64encode(f"opencode:{password}".encode()).decode())
+        # What redact() replaces: the password, its Basic-auth form, and every
+        # credential value of 8 characters or more (a provider error can echo the
+        # key, T15 F5). A shorter value is left alone: it would garble every line
+        # that happens to contain it. Longest first, so a secret that contains
+        # another is replaced whole; then by text, so the order is the same on
+        # every start.
+        basic = base64.b64encode(f"opencode:{password}".encode()).decode()
+        values = {v for v in self.credential_env.values() if len(v) >= 8}
+        self.secrets = tuple(sorted({password, basic} | values, key=lambda s: (-len(s), s)))
 
     def render(self) -> None:
         """Step 3, and the binary: every fault of the host is exit 3, every refusal 2.
@@ -2415,7 +2435,10 @@ class Supervisor:
         err = idle.get("error") if isinstance(idle.get("error"), dict) else {}
         if (idle.get("outcome") == "failed" and err.get("type") in HOLD_TYPES and self.state["hold"] is None
                 and self.sid not in self.client.active()):
-            self.state["hold"] = {"type": err["type"], "message": str(err.get("message", "")), "since": int(now)}
+            # Stored redacted as the log lines are: bridge.json, FLEET-PROVIDER-RETRY's
+            # text and opencode-facts' problem all read this copy (design 3.3).
+            self.state["hold"] = {"type": err["type"], "message": self.redact(str(err.get("message", ""))),
+                                  "since": int(now)}
             self.log(f"OPENCODE-HOLD {err['type']}: {err.get('message', '')}")
             return True
         if idle.get("outcome") == "succeeded" and self.state["hold"] is not None:
@@ -2570,10 +2593,14 @@ def opencode_facts(agent: str, now: float):
              "database_bytes": 0, "problem": None}
     if facts["unit_active"] != "active":
         problems.append(f"{unit} is {facts['unit_active']}")
-    try:
-        facts["database_bytes"] = os.path.getsize(p.database)
-    except OSError:
-        pass
+    # The database file plus its write-ahead log, which holds every change not
+    # yet written back into the file and can be several times its size (design
+    # 3.9). Either may be absent; with neither, the reading is 0.
+    for part in (p.database, f"{p.database}-wal"):
+        try:
+            facts["database_bytes"] += os.path.getsize(part)
+        except OSError:
+            pass
     try:
         facts["pinned"] = O.pinned_version(FLEET)
     except lib.EnvironmentFault as e:
@@ -2657,9 +2684,17 @@ def opencode_facts(agent: str, now: float):
                 if idle:
                     facts["last_outcome"] = idle.get("outcome")
                     facts["last_error"] = idle.get("error")
-                    err = idle.get("error") or {}
-                    if idle.get("outcome") == "failed" and err.get("type") == "provider.auth" and not hold:
-                        problems.append(f"the provider refused the key: {err.get('message', '')}")
+                    err = idle.get("error") if isinstance(idle.get("error"), dict) else {}
+                    kind = err.get("type")
+                    # A failed last turn (design 3.9): a provider refusal of the key, or any
+                    # other provider error, such as a rate-limit 429 or a 5xx that opencode
+                    # gave up retrying, which ends the turn with no hold (R12). Under a
+                    # provider hold, the hold's own problem says it.
+                    if (idle.get("outcome") == "failed" and isinstance(kind, str) and kind.startswith("provider.")
+                            and not hold):
+                        message = err.get("message", "")
+                        problems.append(f"the provider refused the key: {message}" if kind == "provider.auth"
+                                        else f"the last turn failed: {kind}: {message}")
                 rec = next((m for m in msgs if isinstance(m, dict) and m.get("type") == "compaction"
                             and m.get("status") in ("completed", "failed")), None)
                 if rec:

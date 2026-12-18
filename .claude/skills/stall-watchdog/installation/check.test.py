@@ -283,6 +283,7 @@ def main():
             os.makedirs(d)
         with open(pw_file, "w") as f:
             f.write("pw-FAKE-check\n")
+        os.chmod(pw_file, 0o600)    # as the supervisor makes it: read_password refuses a mode the group or others share
         with open(sess_file, "w") as f:
             f.write("ses_fleet_ada_20261217T120000\n")
         stub = stub_cls(lambda m, p, q: (200, {"data": {"id": "ses_fleet_ada_20261217T120000",

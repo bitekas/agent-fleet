@@ -176,7 +176,9 @@ M1, M5, M6, M7, M9, M10 and M11 again on every pinned version.
 - **M11.** A provider 401 ends the turn at once as `provider.auth`; a 429 whose
   body has `type: insufficient_quota` ends it at once as `provider.quota`. Each
   is one request. Any other 429 is retried as a rate limit, so a provider cap
-  that answers that way shows as a busy agent, not as a hold.
+  that answers that way enters no hold: the agent is busy while opencode
+  retries, and once it gives up `opencode-facts` shows `problem`
+  `the last turn failed: provider.rate-limit: <message>`.
 - **M12.** The `automations` setting makes no difference to the tools the model
   is offered.
 
