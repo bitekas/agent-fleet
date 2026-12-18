@@ -5975,10 +5975,12 @@ def _sm_poll(cid, state, history, replies=(), is_dm=False):
     return out.getvalue().splitlines()
 
 
-_sm_tmp = tempfile.mkdtemp()
-# Under the REAL emit, for the reason section 18 gives.
-with _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
-              KNOWN_USERS={**w.KNOWN_USERS, "U0HOP": "Hopper"}):
+# Under the REAL emit, for the reason section 18 gives. The cursor files the
+# cases write go to a TemporaryDirectory that the block's end removes, so a run
+# leaves nothing in the caller's TMPDIR.
+with tempfile.TemporaryDirectory() as _sm_tmp, \
+        _patched(time=_SM_CLOCK, CACHE_DIR=_sm_tmp, emit=_REAL_EMIT,
+                 KNOWN_USERS={**w.KNOWN_USERS, "U0HOP": "Hopper"}):
     # 19e. AN EVENT PRINTS THE LINE THE POLL PRINTS, BYTE FOR BYTE. Each message
     #      is delivered once through the poll (a real poll_channel over a page
     #      holding it) and once as an event, each on a fresh cursor, and the two

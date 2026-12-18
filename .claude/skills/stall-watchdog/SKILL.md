@@ -6,7 +6,8 @@ description: >
   agent loads to do work. One daemon per unattended agent session, running outside it,
   which answers a blocking confirmation prompt nobody is present to answer: it sends
   Escape once the prompt has sat unchanged past a timeout, then injects a notice saying
-  what it did. Load this file to install or reconfigure it for an agent, to change a
+  what it did; on an agent that runs on opencode it rejects the pending ask through the
+  agent's own server instead. Load this file to install or reconfigure it for an agent, to change a
   prompt pattern or the timeout, or when diagnosing a `WATCHDOG` line or a session that
   went silent. The mechanism and the safety argument are `technical/watchdog.md`; this
   file is the procedure and the values to customise.
@@ -17,11 +18,13 @@ requires_install: true
 
 A daemon that watches ONE unattended agent session from outside, over tmux, and
 answers a confirmation prompt that has been sitting unanswered. **It always answers
-no, and there is no approve path.**
+no, and there is no approve path.** An agent that runs on the opencode harness is
+watched over its own server's API instead: section "On an opencode agent" says what
+differs.
 
 **Read `technical/watchdog.md` sections 1 to 3 before installing this anywhere.**
 They are the safety argument - why refusing is the only automatic answer, and why
-both the signature and the unchanged-pane conditions are required. This file assumes
+both the signature and the unchanged-prompt conditions are required. This file assumes
 you have.
 
 **Nothing here is loaded to perform a task.** It is an operator procedure: the
@@ -50,7 +53,9 @@ service runs whether or not any agent has read a word of it.
 **The agent session runs inside tmux.** This is the load-bearing prerequisite and it
 is easy to miss: the watchdog captures the session's terminal *from outside*, so a
 session started directly in a terminal, or under a launcher that owns the TTY, cannot
-be watched at all. Nothing else here matters if this is not true.
+be watched at all. Nothing else here matters if this is not true. The one exception
+is an agent on the opencode harness, which has no terminal and is read through its
+server (section "On an opencode agent").
 
 **Python 3 and tmux on the system path.** No third-party packages: `watchdog.py` is
 stdlib only, and `/usr/bin/python3` is what the unit runs. On macOS the job runs the
@@ -87,7 +92,7 @@ Replace every placeholder:
 |---|---|
 | `tmux.tmpdir` | the `TMUX_TMPDIR` the session was created with |
 | `tmux.target` | the tmux target, `<session>:<window>` |
-| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered |
+| `stall.stall_secs` | how long a prompt must sit UNCHANGED before it is answered - twice this while the pane around it keeps moving (`technical/watchdog.md` section 3) |
 | `stall.poll_secs` | the sample interval; keep at least four samples inside the stall window |
 | `stall.prompt_patterns` | leave as shipped unless the terminal UI changed; see step 5 |
 | `stall.idle_patterns` | leave as shipped unless the terminal UI changed; `technical/watchdog.md` section 4 says why they matter more than the patterns |
@@ -223,7 +228,8 @@ STALL_WATCHDOG_CONFIG=<config> "${CLAUDE_SKILL_DIR}/watchdog.py" doctor
 #      Confirm the target named is the session you meant.
 
 STALL_WATCHDOG_CONFIG=<config> "${CLAUDE_SKILL_DIR}/watchdog.py" --probe
-#   -> the live pane, the digest, and which patterns hit. Takes no action.
+#   -> the live pane, the digest of what the stall clock times (on a prompt,
+#      which lines those are), and which patterns hit. Takes no action.
 ```
 
 **What `--probe` must show against a healthy session**, and BOTH lines are required:
@@ -384,6 +390,58 @@ State 1 is the reason it exists: absent is loud, stale is silent.
   agent, and teaches the next reader that STALE means nothing. The test is whether an
   install performed under the old text is now WRONG, not whether the text is now
   better.
+
+## On an opencode agent
+
+An agent that runs on the opencode harness (`FLEET_AGENT_HARNESS=opencode` in its
+session unit) has no terminal to read. Its watchdog is the same daemon, the same unit
+template and the same steps, with these differences.
+
+**The config reads the agent's own opencode server.** `capture.kind` is `opencode`
+(absent, it is `tmux`), and the `opencode` object names the server:
+
+| Key | What to put in it |
+|---|---|
+| `opencode.url` | `http://127.0.0.1:<port>`, the port being the session unit's `FLEET_OPENCODE_PORT` |
+| `opencode.password_file` | `<home>/secrets/personal/opencode-password`, exactly: the password is read by `fleetlib.opencode.read_password`, which takes the agent's home, so any other path is refused at start with `WATCHDOG-CONFIG` |
+| `opencode.session_file` | `<home>/state/opencode/session-id`, the file the session supervisor writes |
+
+`tmux.*`, `stall.prompt_patterns`, `stall.idle_patterns` and `stall.known_prompts` are
+not read and may be absent. Every other key of step 2, `stall.stall_secs` and
+`state.dir` included, means what it means there. A wrong `url` or `password_file` does
+not stop the start: every poll fails instead, and `installation/check` reports the
+watchdog BLIND.
+
+**What a poll reads, and what an answer is.** Each poll reads the session id, asks the
+server for that session's `location.directory`, and lists the permission requests and
+forms pending there - where the session's subagents ask too - so a session moved to
+another directory is followed. The stall clock times the set of ask ids: the asks are
+answered once that set has been unchanged for `stall_secs`, in any order the server
+lists them. There is no doubled window (`technical/watchdog.md` section 3 says why a
+terminal needs one): each ask has its own id, so an ask raised again after a person
+answered it is a new set with a fresh `stall_secs` of its own. The answer rejects every
+pending ask with `action.notice`, its `{duration}` filled, which the model receives as
+its tool's error, so nothing is typed into the session. An ask somebody else settled
+first is logged `already settled`, never a failure. It starts no program, so the
+unit's PATH and the tmux checks do not concern it.
+
+**The unit has no tmux lines.** Render the step 4 template without
+`Environment=TMUX_TMPDIR=` and without the `ReadWritePaths=` naming `<tmux-dir>`: there
+is no tmux directory, and an entry for a missing one fails the unit at start.
+`ReadWritePaths=<state dir>` stays. Under `ProtectHome=read-only` the daemon reads the
+password and session files and writes only its state directory. The opencode harness
+runs on Linux only, so there is no LaunchDaemon form.
+
+**Verifying it (step 5).** `watchdog.test.py` is unchanged. With the opencode config,
+`doctor` names the server and the session file and prints `reachable, session <id> at
+<directory>, N ask(s) pending`, and `--probe` lists the pending asks and the digest
+instead of a pane; neither rejects anything. The idle-exclusion measurement does not
+apply. After the install, `installation/check` reports the same three states. A failed
+poll records `capture_error` of kind `opencode`, which `check` prints as `STALE: <unit>
+is up and BLIND: its last call to the agent's opencode server failed ...`: either the
+session is not running, which clears at the first poll after it is back, or
+`opencode.url` and `opencode.password_file` do not match the agent's unit. Its OK line
+names `opencode.url` and the session file in place of a tmux target.
 
 ## Install
 

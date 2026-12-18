@@ -695,6 +695,8 @@ def main() -> None:
     # a tmux that cannot be started is the job's PATH, and pointing that reader at
     # TMUX_TMPDIR sends them to the wrong file. A tmux that ran and found no server
     # is ALSO what a session that is simply down looks like, so that line names both.
+    # An opencode watchdog's failure is its own kind: its `path` means nothing there
+    # (tmux is never started), so its line never prints it and names no tmux cause.
     try:
         with open(state_file, encoding="utf-8") as f:
             saved = json.load(f)
@@ -705,6 +707,11 @@ def main() -> None:
         when = cap.get("at")
         ago = f", {time.time() - when:.0f}s ago" if isinstance(when, (int, float)) else ""
         kind = cap.get("kind")
+        if kind == "opencode":
+            out(1, f"STALE: {unit} is up and BLIND: its last call to the agent's opencode server "
+                   f"failed{ago} ({cap.get('error')}). Either the session is not running (this "
+                   f"clears at the first poll after it is back), or opencode.url and "
+                   f"opencode.password_file do not match the agent's unit.")
         if kind == "start":
             if backend == "launchd":
                 fix = ("Re-render the job with installation/render-plist.py (`/adding-an-agent` "
@@ -774,9 +781,13 @@ def main() -> None:
                f"The fleet tree this check runs from ({FLEET_ROOT}) is older than the "
                f"install that was recorded: `fleet upgrade` to the tag that made it.")
 
+    if watchdog.OPENCODE:
+        watching = (f"watching opencode at {watchdog.OPENCODE_URL}, session file "
+                    f"{watchdog.OPENCODE_SESSION_FILE}")
+    else:
+        watching = f"watching {watchdog.TMUX_TARGET} in {watchdog.TMUX_TMPDIR}"
     out(0, f"OK: installed and current (version {want}) on {host} - {unit} active, "
-           f"watching {watchdog.TMUX_TARGET} in {watchdog.TMUX_TMPDIR}, "
-           f"stall {watchdog.STALL_SECS:.0f}s, state {state_file}")
+           f"{watching}, stall {watchdog.STALL_SECS:.0f}s, state {state_file}")
 
 
 if __name__ == "__main__":
