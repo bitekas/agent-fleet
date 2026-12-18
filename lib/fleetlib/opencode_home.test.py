@@ -86,6 +86,10 @@ WHAT EACH PART IS LOAD-BEARING FOR - read before deleting one
   too widely gets a pair wrong. The names are compared with a hand-written
   list, never one derived from the pairs: a parser that lost a name would agree
   with an oracle built from its own output.
+* ONE LINE (OneLineTest). one_line() is compared with escaped text written by
+  hand, and _log() is read from stderr: a renderer line naming a charter or a
+  skill whose name holds a newline must stay one line, and a _log() that
+  printed around one_line() reds the second test, not the first.
 """
 
 import contextlib
@@ -957,6 +961,21 @@ class CredentialFileTest(Base):
         for fn in (oh.credential_pairs, oh.credential_names):
             with self.assertRaisesRegex(oh.RenderRefused, r"cannot read the credential file \S+claude-auth\.env"):
                 fn(path)
+
+
+class OneLineTest(unittest.TestCase):
+    """one_line() writes CR and LF escaped, and the renderer's lines go through
+    it: a name holding a newline cannot start a journal line of its own."""
+
+    def test_cr_and_lf_are_written_escaped(self):
+        self.assertEqual(oh.one_line("a\r\nb"), "a\\r\\nb")
+        self.assertEqual(oh.one_line("no line break"), "no line break")
+
+    def test_the_renderer_logs_through_it(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            oh._log("skill x\nFORGED-LINE: y\r")
+        self.assertEqual(buf.getvalue(), "opencode_home: skill x\\nFORGED-LINE: y\\r\n")
 
 
 class LoginPathTest(Base):

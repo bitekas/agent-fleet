@@ -183,7 +183,13 @@ breaks exactly that property, and it must FAIL there:
   OCT5O CR/LF escaped before the secrets are replaced       a secret holding a newline is
                                                             still found whole
   OCT5S the 8-character threshold dropped                   a short value is left alone
+  OCT5I opencode_home.one_line() without the escaping       ...and redact() escapes through
+        (a copy of lib/ carries this mutant)                it (plan T5a part 3, T5a-P3-n)
   OCT5P the supervisor's password-mode check removed        a 644 password file is exit 2
+  OCT5C the supervisor's credential-mode check removed      a 644 credential file is exit 2
+                                                            and says the key is replaced
+  OCT5G opencode_home._log() without one_line()             a charter or skill name holding
+        (a copy of lib/ carries this mutant)                a newline forges no line
   OCT5F the provider.auth-only failed-turn rule             a rate-limit turn is a problem
   OCT5H the failed-turn problem added under a hold          a hold's problem stands alone
   OCT5E / OCT5K the idle's error, or its type, read         an error of another shape never
@@ -4532,14 +4538,19 @@ def oc_section():
     values_dropped = ("    long_values = {v for v in values if len(v) >= 8}\n", "    long_values = set()\n")
     control("OCT5V secret_set() without the credential values: the echoed key reaches the output",
             oc_mutant(*values_dropped), lambda s: keyed_probe(s, no_value))
-    escaped = r'        return replace_secrets(text, self.secrets).replace("\r", "\\r").replace("\n", "\\n")' + "\n"
+    escaped = "        return self.H.one_line(replace_secrets(text, self.secrets))\n"
     control("OCT5N redact() without the CR/LF step: the message's newline makes a line starting FORGED-LINE",
             oc_mutant(escaped, "        return replace_secrets(text, self.secrets)\n"),
             lambda s: keyed_probe(s, one_line))
     control("OCT5O CR and LF escaped before the secrets are replaced: a secret holding a newline is not found",
-            oc_mutant(escaped, r'        return replace_secrets(text.replace("\r", "\\r").replace("\n", "\\n"), '
-                               "self.secrets)\n"),
+            oc_mutant(escaped, "        return replace_secrets(self.H.one_line(text), self.secrets)\n"),
             lambda s: keyed_probe(s, no_newline_secret))
+    # The escaping lives in opencode_home.one_line() alone (plan T5a part 3): this
+    # mutant of it, in a copy of lib/, reaches the supervisor's own lines too.
+    control("OCT5I opencode_home.one_line() without the escaping, read by redact(): a line starts FORGED-LINE",
+            oc_lib_mutant("opencode_home.py", '    return text.replace("\\r", "\\\\r").replace("\\n", "\\\\n")\n',
+                          "    return text\n"),
+            lambda s: keyed_probe(s, one_line))
 
     # The threshold, a control by scenario: a short value is left alone, because
     # it would garble every line that happens to contain it (plan T5a).
@@ -4567,15 +4578,82 @@ def oc_section():
         oc = OC(script=script)
         os.chmod(oc.p.password_file, 0o644)
         rc, lines, started = oc.refused()
-        want = f"OPENCODE-CONFIG the password file {oc.p.password_file} has mode 644; it must be 600"
+        # Design 3.3 step 2: it says what the fault calls for, a new password,
+        # because a chmod alone keeps one another uid may have read (plan T5a part 3).
+        want = (f"OPENCODE-CONFIG the password file {oc.p.password_file} has mode 644; another uid may have read "
+                "the password: delete the file and start the unit again, and the supervisor writes a new one (a "
+                "chmod 600 would keep the old password in force)")
         return rc == 2 and lines == [want] and not started, (rc, lines, started, str(oc.p.password_file))
     ok, detail = mode_refused(OC_SCRIPT)
     check("T5a-2 a password file of mode 644: exit 2, ONE line `OPENCODE-CONFIG the password file <path> has mode "
-          "644; it must be 600`, and no server started", ok, str(detail))
+          "644; another uid may have read the password: delete the file ...`, and no server started", ok, str(detail))
     control("OCT5P the supervisor's own mode check removed: the start goes on to read_password() (exit 3)",
             oc_mutant("        if st is not None and st.st_mode & 0o077:\n", "        if False:\n"),
             # NO VERDICT unless the mutant reached step 2's read of that file: a line names it.
             lambda s: (lambda r: r[0] or not any(r[1][3] in line for line in r[1][1]))(mode_refused(s)))
+
+    # --- plan T5a part 3: the credential file's mode refusal says what to do (design 3.3 step 2) ---
+    def credential_mode_refused(script):
+        """A credential file left at 644: (refused with the line that says the key
+        is replaced at the provider, (exit code, lines, a server started))."""
+        oc = OC(script=script)
+        os.chmod(oc.p.credential_file, 0o644)
+        rc, lines, started = oc.refused()
+        want = (f"OPENCODE-CONFIG the credential file {oc.p.credential_file} has mode 644; it must be 600, and a "
+                "key another uid may have read is replaced at the provider, not only chmodded")
+        return rc == 2 and lines == [want] and not started, (rc, lines, started)
+    ok, detail = credential_mode_refused(OC_SCRIPT)
+    check("T5a-P3-3 a credential file of mode 644: exit 2, ONE line `OPENCODE-CONFIG the credential file <path> has "
+          "mode 644; it must be 600, and a key ... is replaced at the provider, not only chmodded`, and no server",
+          ok, str(detail))
+    control("OCT5C the credential file's mode check removed: the start goes on to a server",
+            oc_mutant("        if st.st_mode & 0o077:\n", "        if False:\n"),
+            # NO VERDICT unless the mutant got past step 2: it started a server.
+            lambda s: (lambda r: r[0] or not r[1][2])(credential_mode_refused(s)))
+
+    # --- plan T5a part 3: the renderer's own lines are one line each (design 3.3 step 5, T15 round 2) ---
+    # opencode_home logs a subagent charter it cannot render and a skill another
+    # one shadows, by name, on its own stderr line. Each name here holds a newline
+    # followed by a forged line, which written raw would start a journal line.
+    forged_charter, forged_skill = "helper\nFORGED-LINE: charter", "x\nFORGED-LINE: skill"
+
+    def render_lines(oc):
+        """(whether the opencode_home lines name both with \\n and no line starts
+        FORGED-LINE, the output lines), from one start that reached BOOT."""
+        agents = os.path.join(oc.project, ".claude", "agents")
+        with open(os.path.join(agents, forged_charter + ".md"), "w") as f:
+            f.write("no frontmatter\n")
+        source = os.path.join(oc.dir, "linked-skill")
+        os.makedirs(source)
+        with open(os.path.join(source, "SKILL.md"), "w") as f:
+            f.write("---\nname: x\ndescription: the linked skill\n---\nbody\n")
+        linked = os.path.join(oc.home, ".claude", "skills", forged_skill)
+        os.makedirs(os.path.dirname(linked), exist_ok=True)
+        os.symlink(source, linked)
+        shadowed = os.path.join(oc.project, ".claude", "skills", forged_skill)
+        os.makedirs(shadowed)
+        with open(os.path.join(shadowed, "SKILL.md"), "w") as f:
+            f.write("---\nname: x\ndescription: the checkout's copy\n---\nbody\n")
+        oc.start()
+        oc.booted()
+        lines = oc.lines()
+        # The escaped names written out by hand, not by one_line(): an oracle
+        # built from the function under test agrees with it when it is wrong.
+        want = [f"opencode_home: charter {agents}/helper\\nFORGED-LINE: charter.md skipped: line 1: the "
+                "frontmatter must open with '---'",
+                f"opencode_home: skill {oc.project}/.claude/skills/x\\nFORGED-LINE: skill is shadowed by "
+                f"{oc.home}/.claude/skills/x\\nFORGED-LINE: skill"]
+        return all(w in lines for w in want) and not any(line.startswith("FORGED-LINE") for line in lines), lines
+    ok, detail = oc_run_probe(OC_SCRIPT, render_lines)
+    check("T5a-P3-1 a subagent charter and a linked skill whose names hold a newline then FORGED-LINE: the "
+          "opencode_home lines carry \\n, and no output line starts with FORGED-LINE", ok, str(detail)[-1200:])
+    control("OCT5G opencode_home._log() without one_line() (a copy of lib/ carries it): lines start FORGED-LINE",
+            oc_lib_mutant("opencode_home.py", '    print(one_line(f"opencode_home: {message}"), file=sys.stderr, '
+                                              "flush=True)\n",
+                          '    print(f"opencode_home: {message}", file=sys.stderr, flush=True)\n'),
+            # NO VERDICT unless the mutant's renderer logged the charter at all.
+            lambda s: oc_run_probe(s, lambda oc: render_lines(oc)[0],
+                                   reached=lambda oc: "opencode_home: charter " in oc.out()))
 
     # --- plan T5a items 3 and 4: opencode-facts, the failed last turn (T15 F4, R12) and database_bytes ---
     # The stub alone, as the agent's server, with every model reading on the pin and

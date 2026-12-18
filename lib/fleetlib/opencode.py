@@ -224,7 +224,9 @@ def read_password(home):
         with open(pf, encoding="utf-8") as f:
             mode = os.fstat(f.fileno()).st_mode
             if mode & 0o077:
-                raise EnvironmentFault(f"{pf} has mode {stat.S_IMODE(mode):o}; it must be 600")
+                raise EnvironmentFault(f"{pf} has mode {stat.S_IMODE(mode):o}; another uid may have read the "
+                                       f"password: delete the file and restart the agent's session unit, which "
+                                       f"writes a new one (a chmod 600 would keep the old password in force)")
             text = f.read().strip()
     except FileNotFoundError:
         raise EnvironmentFault(f"{pf} does not exist: the agent's opencode supervisor creates it "

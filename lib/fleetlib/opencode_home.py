@@ -114,8 +114,17 @@ LOGIN_PATH_MARK = "FLEET-LOGIN-PATH-c41e"
 CATALOG = b"{}\n"
 
 
+def one_line(text):
+    """`text` with every CR written as \\r and every LF as \\n: one journal line,
+    however many a name inside it holds (design 3.3 step 5). The supervisor's
+    redact() and this module's lines both write through it."""
+    return text.replace("\r", "\\r").replace("\n", "\\n")
+
+
 def _log(message):
-    print(f"opencode_home: {message}", file=sys.stderr, flush=True)
+    # A charter or skill name can hold a newline; written raw, its tail would
+    # start a journal line of its own.
+    print(one_line(f"opencode_home: {message}"), file=sys.stderr, flush=True)
 
 
 # ------------------------------------------------------------------ the fleet

@@ -925,7 +925,11 @@ class PathsTest(OpencodeTest):
                 opencode.read_password(home)
             except EnvironmentFault as err:
                 self.assertEqual(err.exit_code, 3, f"exit code of {err!r}")
-                self.assertIn(f"{pf} has mode {mode:o}; it must be 600", str(err))
+                # Design 3.3 step 2: the refusal says what the fault calls for, a new
+                # password, because a chmod alone keeps one another uid may have read.
+                self.assertEqual(f"{pf} has mode {mode:o}; another uid may have read the password: delete the "
+                                 f"file and restart the agent's session unit, which writes a new one (a chmod 600 "
+                                 f"would keep the old password in force)", str(err))
                 self.assertNotIn(PW, str(err), "the refusal never carries the password")
             else:
                 self.fail(f"a password file of mode {mode:o} was read past: a password another uid "
