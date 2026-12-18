@@ -34,6 +34,7 @@ reason and not on its own plumbing (one ControlTest test per CONTROLS row):
   B  a prompt sent a description               test_post_and_compact_bodies
   O  messages without order=desc               test_sessions_active_messages_inbox
   T  a path off design 3.2's table             test_paths_equal_the_design_table
+  PM the password file's mode not checked      test_read_password_refuses_a_mode_that_grants_the_group_or_others_a_bit
   V  pin entries that disagree accepted        test_entries_that_disagree_are_a_fault
   M  aarch64 mapped to x64                     test_the_machine_type_picks_the_platform_package
   Y  a non-Linux system accepted               test_any_other_system_is_linux_only
@@ -901,9 +902,36 @@ class PathsTest(OpencodeTest):
         self.assertIn(str(pf), str(err))
         pf.parent.mkdir(parents=True)
         pf.write_text("  \n")
-        self.assertFleetError(EnvironmentFault, opencode.read_password, home, exit_code=3)
+        # 600 as the supervisor makes it: under the usual umask the file is 644,
+        # and the mode refusal would then answer for the emptiness under test.
+        pf.chmod(0o600)
+        err = self.assertFleetError(EnvironmentFault, opencode.read_password, home, exit_code=3)
+        self.assertIn(f"{pf} is empty", str(err))
         pf.write_text(PW + "\n")
         self.assertEqual(opencode.read_password(home), PW)
+
+    def test_read_password_refuses_a_mode_that_grants_the_group_or_others_a_bit(self):
+        """Design 3.2: a password another uid may have read is never used. Each
+        bit of 0o077 alone is refused, naming the file and the mode and never the
+        password; 600 and 400 are read."""
+        home = self.tmp / "agents" / A
+        pf = opencode.paths(home).password_file
+        pf.parent.mkdir(parents=True)
+        pf.write_text(PW + "\n")
+        for mode in (0o640, 0o620, 0o610, 0o604, 0o602, 0o601, 0o644):
+            pf.chmod(mode)
+            try:
+                opencode.read_password(home)
+            except EnvironmentFault as err:
+                self.assertEqual(err.exit_code, 3, f"exit code of {err!r}")
+                self.assertIn(f"{pf} has mode {mode:o}; it must be 600", str(err))
+                self.assertNotIn(PW, str(err), "the refusal never carries the password")
+            else:
+                self.fail(f"a password file of mode {mode:o} was read past: a password another uid "
+                          f"may have read is used")
+        for mode in (0o600, 0o400):
+            pf.chmod(mode)
+            self.assertEqual(opencode.read_password(home), PW, f"mode {mode:o} is the owner's alone")
 
 
 class PinTest(OpencodeTest):
@@ -996,6 +1024,7 @@ class ForAgentTest(OpencodeTest):
         pf = opencode.paths(self.agents / agent).password_file
         pf.parent.mkdir(parents=True, exist_ok=True)
         pf.write_text(PW + "\n")
+        pf.chmod(0o600)      # as the supervisor makes it; read_password() refuses any other
 
     def units(self, env):
         fake = self.tmp / "systemctl"
@@ -1102,6 +1131,8 @@ CONTROLS = {
           "WrapperTest.test_sessions_active_messages_inbox", "newest first is asked for"),
     "T": ('        password_file=secrets / "opencode-password",\n', '        password_file=secrets / "opencode.password",\n',
           "PathsTest.test_paths_equal_the_design_table", "design 3.2's table"),
+    "PM": ("            if mode & 0o077:\n", "            if False:\n",
+           "PathsTest.test_read_password_refuses_a_mode_that_grants_the_group_or_others_a_bit", "was read past"),
     "V": ("    if len(versions) != 1:\n", "    if False:\n",
           "PinTest.test_entries_that_disagree_are_a_fault", "EnvironmentFault not raised"),
     "M": ('"aarch64": "arm64"', '"aarch64": "x64"',

@@ -103,6 +103,7 @@ import os
 import platform
 import re
 import socket
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -210,11 +211,19 @@ def read_password(home):
     """The server password in the agent home's password_file, surrounding
     whitespace stripped. The supervisor generates it and hands it to the server;
     every reader takes it through this function, so a trailing newline can never
-    make one reader's password differ from another's. EnvironmentFault (exit 3)
-    names the file and never its content."""
+    make one reader's password differ from another's. The file must be mode 600:
+    one whose mode grants the group or others any bit is refused before a byte
+    of it is read, because another uid may already have read the password
+    (design 3.2). The mode is taken from the open file, so the file checked is
+    the file read, whatever replaces the name in between. EnvironmentFault
+    (exit 3) names the file and never its content."""
     pf = paths(home).password_file
     try:
-        text = pf.read_text(encoding="utf-8").strip()
+        with open(pf, encoding="utf-8") as f:
+            mode = os.fstat(f.fileno()).st_mode
+            if mode & 0o077:
+                raise EnvironmentFault(f"{pf} has mode {stat.S_IMODE(mode):o}; it must be 600")
+            text = f.read().strip()
     except FileNotFoundError:
         raise EnvironmentFault(f"{pf} does not exist: the agent's opencode supervisor creates it "
                                f"when the session starts") from None

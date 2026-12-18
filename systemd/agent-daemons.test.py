@@ -177,6 +177,18 @@ breaks exactly that property, and it must FAIL there:
   OC12V a variant "default" read as a variant               R8: "default" is no variant
   OC12F the readings not compared in opencode-facts         a mismatched default is a problem
   OC6 a line posted resume:true under a hold                the provider hold holds lines
+  OCT5V the secrets without the credential values           an echoed key reads <redacted>
+                                                            (plan T5a's items, T5a-n)
+  OCT5N redact() without the CR/LF step                     a newline cannot forge a line
+  OCT5O CR/LF escaped before the secrets are replaced       a secret holding a newline is
+                                                            still found whole
+  OCT5S the 8-character threshold dropped                   a short value is left alone
+  OCT5P the supervisor's password-mode check removed        a 644 password file is exit 2
+  OCT5F the provider.auth-only failed-turn rule             a rate-limit turn is a problem
+  OCT5H the failed-turn problem added under a hold          a hold's problem stands alone
+  OCT5E / OCT5K the idle's error, or its type, read         an error of another shape never
+        whatever its shape                                  crashes opencode-facts
+  OCT5D database_bytes from the database file alone         the -wal file is counted
   OC17F a first run marked by bridge.json's absence         the key's absence marks it
   OC17S a record marked seen whatever its post did          a 503 notice is posted again
   OC13L / OC10 the session list never read                  a child's cost is counted
@@ -4186,9 +4198,13 @@ def oc_section():
     control("OC12V a variant \"default\" read as a variant (fake/m1#default)",
             oc_mutant('    return None if v in (None, "default") else v\n', "    return v\n"),
             lambda s: oc_run_probe(s, no_variant_probe, reached=oc_booted, **fresh_kw))
+    # Its evidence is the creation line, not BOOT: a file created 644 is refused at
+    # step 2 by the supervisor's own mode check (plan T5a), so this mutant never
+    # boots, and BOOT as evidence would leave the control no verdict to give.
     control("OC2 the password file created with mode 644",
             oc_mutant("os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)", "os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)"),
-            lambda s: oc_run_probe(s, created_probe, reached=oc_booted, **fresh_kw))
+            lambda s: oc_run_probe(s, created_probe, **fresh_kw,
+                                   reached=lambda oc: f"OPENCODE-PASSWORD created {oc.p.password_file}" in oc.lines()))
 
     # --- item 4: a session check that fails or hangs ---
     for mode, why in (("fail", "OPENCODE-SESSION-CHECK failed: exit 1: boom"),
@@ -4349,7 +4365,243 @@ def oc_section():
                       "        return True\n"),
             lambda s: oc_run_probe(s, hold_probe, reached=oc_booted))
 
-    # --- items 7 and 17: the compaction watch ---
+    # --- plan T5a item 1: redaction and one line per line (T15 F5) ---
+    # The provider refuses the key and echoes it, which is how the key reached
+    # the journal, bridge.json and opencode-facts' hold in T15. The message also
+    # holds a newline and a forged line. SECOND_SECRET's value holds a newline of
+    # its own: it is found only when the secrets are replaced BEFORE CR and LF are
+    # escaped, so it is what shows that order.
+    t5a_key, t5a_two = "sk-FAKE-T5A-0123456789", "T5A-two\nlines-0123"
+    forged = "FORGED-LINE: a second journal line made by a newline in a message"
+
+    def keyed(value, script=None, **kw):
+        """An agent whose credential file names OPENAI_API_KEY and SECOND_SECRET.
+        The supervisor takes the names from the file and each value from its own
+        environment, as systemd's EnvironmentFile= hands it over (plan T5a's trap),
+        so the values go in both places."""
+        oc = OC(script=script, env={"OPENAI_API_KEY": value, "SECOND_SECRET": t5a_two}, **kw)
+        with open(oc.p.credential_file, "w") as f:
+            f.write(f"# the provider key\nOPENAI_API_KEY={value}\nSECOND_SECRET=see-the-unit\n")
+        return oc
+
+    def echoed(oc, value):
+        """(the OPENCODE-HOLD lines, bridge.json's hold) once the provider hold is
+        entered on a refusal whose message echoes both values and a forged line."""
+        oc.start()
+        oc.booted()
+        oc.set(messages=[oc_idle("failed", "provider.auth",
+                                 f"Incorrect API key provided: {value} (and {t5a_two})\n{forged}")])
+        oc.wait(lambda: (oc.bridge() or {}).get("hold"))
+        oc.wait(lambda: any(line.startswith("OPENCODE-HOLD ") for line in oc.lines()), 5)
+        return [line for line in oc.lines() if line.startswith("OPENCODE-HOLD ")], (oc.bridge() or {}).get("hold") or {}
+
+    def hold_logged(oc):
+        """A control's evidence that its mutant reached the property: the hold was entered and logged."""
+        return any(line.startswith("OPENCODE-HOLD ") for line in oc.lines())
+
+    redacted = r"Incorrect API key provided: <redacted> (and <redacted>)\n" + forged
+    oc = keyed(t5a_key)
+    holds, hold = echoed(oc, t5a_key)
+    out = oc.out()
+    check("T5a-1 a provider error echoing two credential values of 8 or more characters: the OPENCODE-HOLD line "
+          "reads <redacted> for each, and neither value is anywhere in the supervisor's output",
+          holds == ["OPENCODE-HOLD provider.auth: " + redacted] and t5a_key not in out and "lines-0123" not in out,
+          f"{holds} {out[-600:]}")
+    check("T5a-1 ...and the newline in the message is written \\n: no output line starts with FORGED-LINE",
+          bool(holds) and not any(line.startswith("FORGED-LINE") for line in out.splitlines()), out[-600:])
+    check("T5a-1 ...and bridge.json's hold.message is stored the same way, neither value in the file",
+          hold.get("message") == redacted and t5a_key not in oc_read(oc.p.bridge_state).decode()
+          and "lines-0123" not in oc_read(oc.p.bridge_state).decode(), str(hold))
+    oc.session_unit()
+    facts, rc, r = oc.facts()
+    check("T5a-1 ...and opencode-facts' hold and problem carry it redacted, as bridge.json holds it",
+          facts is not None and facts["hold"] == hold
+          and facts["problem"] == "provider hold provider.auth: " + redacted, json.dumps(facts)[:900])
+    oc.stop()
+
+    def keyed_probe(script, body, value=t5a_key):
+        """oc_run_probe for a keyed() agent: `body(oc)`, or True - the control then
+        reads NO VERDICT - unless the mutant entered and logged the hold, the
+        point every property below is read at. The agent is always killed."""
+        oc = keyed(value, script=script)
+        try:
+            result = body(oc)
+            return result if hold_logged(oc) else True
+        finally:
+            oc.kill()
+
+    def no_value(oc):
+        echoed(oc, t5a_key)
+        return t5a_key not in oc.out()
+
+    def one_line(oc):
+        echoed(oc, t5a_key)
+        return not any(line.startswith("FORGED-LINE") for line in oc.out().splitlines())
+
+    def no_newline_secret(oc):
+        echoed(oc, t5a_key)
+        return "lines-0123" not in oc.out()
+    control("OCT5V the secrets without the credential values: the echoed key reaches the output",
+            oc_mutant("        values = {v for v in self.credential_env.values() if len(v) >= 8}\n",
+                      "        values = set()\n"),
+            lambda s: keyed_probe(s, no_value))
+    control("OCT5N redact() without the CR/LF step: the message's newline makes a line starting FORGED-LINE",
+            oc_mutant(r'        return text.replace("\r", "\\r").replace("\n", "\\n")' + "\n",
+                      "        return text\n"),
+            lambda s: keyed_probe(s, one_line))
+    control("OCT5O CR and LF escaped before the secrets are replaced: a secret holding a newline is not found",
+            oc_mutant('        for s in self.secrets:\n            text = text.replace(s, "<redacted>")\n'
+                      r'        return text.replace("\r", "\\r").replace("\n", "\\n")' + "\n",
+                      r'        text = text.replace("\r", "\\r").replace("\n", "\\n")' + "\n"
+                      '        for s in self.secrets:\n            text = text.replace(s, "<redacted>")\n'
+                      "        return text\n"),
+            lambda s: keyed_probe(s, no_newline_secret))
+
+    # The threshold, a control by scenario: a short value is left alone, because
+    # it would garble every line that happens to contain it (plan T5a).
+    short = "sk-FAK7"
+
+    def short_kept(oc):
+        holds, _ = echoed(oc, short)
+        return holds == [f"OPENCODE-HOLD provider.auth: Incorrect API key provided: {short} (and <redacted>)\\n"
+                         + forged], holds
+    r = keyed_probe(OC_SCRIPT, short_kept, value=short)
+    ok, detail = (False, "the hold was never logged") if r is True else r
+    check("T5a-1 (control by scenario) a 7-character credential value is left as it is in the same line",
+          ok, str(detail))
+    control("OCT5S the 8-character threshold dropped: a 7-character value is redacted too",
+            oc_mutant("        values = {v for v in self.credential_env.values() if len(v) >= 8}\n",
+                      "        values = {v for v in self.credential_env.values() if len(v) >= 1}\n"),
+            lambda s: (lambda r: r is True or r[0])(keyed_probe(s, short_kept, value=short)))
+
+    # --- plan T5a item 2: the password file's mode (design 3.2, 3.3 step 2) ---
+    def mode_refused(script):
+        """A password file left at 644: (refused as the supervisor's own check
+        does it, (exit code, lines, a server started, the file)). read_password()
+        refuses that file too, at exit 3, which the unit restarts every 5 s; so the
+        exit code 2 and the OPENCODE-CONFIG line are what show the supervisor's
+        check, not the absence of a server, which either refusal gives."""
+        oc = OC(script=script)
+        os.chmod(oc.p.password_file, 0o644)
+        rc, lines, started = oc.refused()
+        want = f"OPENCODE-CONFIG the password file {oc.p.password_file} has mode 644; it must be 600"
+        return rc == 2 and lines == [want] and not started, (rc, lines, started, str(oc.p.password_file))
+    ok, detail = mode_refused(OC_SCRIPT)
+    check("T5a-2 a password file of mode 644: exit 2, ONE line `OPENCODE-CONFIG the password file <path> has mode "
+          "644; it must be 600`, and no server started", ok, str(detail))
+    control("OCT5P the supervisor's own mode check removed: the start goes on to read_password() (exit 3)",
+            oc_mutant("        if st is not None and st.st_mode & 0o077:\n", "        if False:\n"),
+            # NO VERDICT unless the mutant reached step 2's read of that file: a line names it.
+            lambda s: (lambda r: r[0] or not any(r[1][3] in line for line in r[1][1]))(mode_refused(s)))
+
+    # --- plan T5a items 3 and 4: opencode-facts, the failed last turn (T15 F4, R12) and database_bytes ---
+    # The stub alone, as the agent's server, with every model reading on the pin and
+    # no bridge.json: nothing but the case under test can set `problem`.
+    oc = OC()
+    oc.session_unit()
+    os.makedirs(oc.p.root)
+    with open(oc.p.session_file, "w") as f:
+        f.write(oc.sid + "\n")
+    oc.set(known=[oc.sid])
+    stub = oc.serve()
+
+    def turn_facts(messages, script=None):
+        oc.set(messages=messages)
+        facts, rc, r = oc.facts(script)
+        return facts, r
+
+    def failed(kind, message):
+        return [oc_idle("failed", kind, message, at=5)]
+
+    turns = [("provider.rate-limit", "Rate limit reached for requests",
+              "the last turn failed: provider.rate-limit: Rate limit reached for requests"),
+             ("provider.internal", "The server had an error while processing your request",
+              "the last turn failed: provider.internal: The server had an error while processing your request"),
+             ("provider.auth", "Incorrect API key provided",
+              "the provider refused the key: Incorrect API key provided")]
+    for kind, message, want in turns:
+        facts, r = turn_facts(failed(kind, message))
+        check(f"T5a-3 a newest idle failed with {kind} and no hold: problem is exactly `{want}`",
+              facts is not None and facts["answers"] and facts["problem"] == want, json.dumps(facts) + r.stderr[-400:])
+    rate_kind, rate_message, rate_want = turns[0]
+
+    def rate_problem(script):
+        """The rate-limit turn read by `script`'s opencode-facts: True (NO VERDICT)
+        when that run printed no answering facts, else whether problem is the rule's."""
+        facts, r = turn_facts(failed(rate_kind, rate_message), script)
+        return facts is None or not facts["answers"] or facts["problem"] == rate_want
+    control("OCT5F the provider.auth-only rule: a rate-limit turn prints problem null",
+            oc_mutant('isinstance(kind, str) and kind.startswith("provider.")', 'kind == "provider.auth"'),
+            rate_problem)
+    facts, r = turn_facts(failed("permission.rejected", "the user rejected permission to use this tool"))
+    check("T5a-3 a failed turn whose type is permission.rejected (not provider.*): no problem",
+          facts is not None and facts["answers"] and facts["last_outcome"] == "failed" and facts["problem"] is None,
+          json.dumps(facts))
+    shapes = [("an error that is a string", {"id": "msg_idle6", "type": "idle", "time": {"created": 6},
+                                             "outcome": "failed", "error": "boom"}),
+              ("an error whose type is null", oc_idle("failed", None, at=6) | {"error": {"type": None}})]
+    for what, m in shapes:
+        facts, r = turn_facts([m])
+        check(f"T5a-3 a failed turn with {what}: exit 0, no problem, no traceback",
+              facts is not None and facts["answers"] and facts["problem"] is None and "Traceback" not in r.stderr,
+              r.stdout[-300:] + r.stderr[-600:])
+
+    def shape_read(script, m, crash):
+        """`m` read by `script`'s opencode-facts: True (NO VERDICT) unless the run
+        crashed with `crash`, the defect its mutant carries, else whether it passed."""
+        facts, r = turn_facts([m], script)
+        ok = facts is not None and facts["answers"] and facts["problem"] is None
+        return ok or crash not in r.stderr
+    control("OCT5E the idle's error read with .get whatever it is: a string error crashes opencode-facts",
+            oc_mutant('                    err = idle.get("error") if isinstance(idle.get("error"), dict) else {}\n',
+                      '                    err = idle.get("error") or {}\n'),
+            lambda s: shape_read(s, shapes[0][1], "'str' object has no attribute 'get'"))
+    control("OCT5K the error type not checked to be a string: a null type crashes opencode-facts",
+            oc_mutant('isinstance(kind, str) and kind.startswith("provider.")', 'kind.startswith("provider.")'),
+            lambda s: shape_read(s, shapes[1][1], "'NoneType' object has no attribute 'startswith'"))
+
+    with open(oc.p.bridge_state, "w") as f:
+        json.dump({"hold": {"type": "provider.quota", "message": "quota exceeded", "since": t0}, "last_retry": None}, f)
+    held_want = "provider hold provider.quota: quota exceeded"
+    for kind, message, _ in turns:
+        facts, r = turn_facts(failed(kind, message))
+        check(f"T5a-3 the same {kind} turn while bridge.json holds a provider hold: problem is the hold's alone",
+              facts is not None and facts["answers"] and facts["problem"] == held_want, json.dumps(facts))
+
+    def held_problem(script):
+        facts, r = turn_facts(failed(rate_kind, rate_message), script)
+        return facts is None or not facts["answers"] or facts["problem"] == held_want
+    control("OCT5H the failed-turn problem added under a provider hold too",
+            oc_mutant("\n                            and not hold):\n", "):\n"), held_problem)
+    os.remove(oc.p.bridge_state)
+
+    # database_bytes: the database file plus its -wal file.
+    oc.set(messages=[])
+    os.makedirs(os.path.dirname(oc.p.database))
+    wal = f"{oc.p.database}-wal"
+    with open(oc.p.database, "wb") as f:
+        f.write(b"d" * 100)
+    with open(wal, "wb") as f:
+        f.write(b"w" * 300)
+
+    def db_bytes(script=None):
+        facts, rc, r = oc.facts(script)
+        return facts and facts["database_bytes"]
+    got = db_bytes()
+    check("T5a-4 database_bytes with a 100-byte database and a 300-byte -wal file reads 400", got == 400, str(got))
+    control("OCT5D database_bytes read from the database file alone",
+            oc_mutant('    for part in (p.database, f"{p.database}-wal"):\n', "    for part in (p.database,):\n"),
+            lambda s: (lambda b: b is None or b == 400)(db_bytes(s)))
+    os.remove(wal)
+    got = db_bytes()
+    check("T5a-4 ...and with the database file alone, 100", got == 100, str(got))
+    os.remove(oc.p.database)
+    with open(wal, "wb") as f:
+        f.write(b"w" * 300)
+    got = db_bytes()
+    check("T5a-4 ...and with the -wal file alone, 300", got == 300, str(got))
+    os.remove(wal)
+    oc_kill(stub)
     three = [oc_compaction(3), oc_compaction(2), oc_compaction(1)]
     compacted = ("FLEET-COMPACTED (auto): your context was compacted. Your charter is your system prompt and is "
                  "still loaded (its source file is {charter}). Load the agent skill again. Then look under "
