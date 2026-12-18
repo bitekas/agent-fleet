@@ -233,12 +233,17 @@ next:
    total once D is the answer:
 
    1. the provider (`openai`), the part of the model name before the `/`;
-   2. the variable its key goes in, which is the provider's own name for it
-      (`OPENAI_API_KEY` for OpenAI);
+   2. the variable its key goes in: the one
+      `<fleet>/systemd/opencode/providers.json` names in that provider's `env`
+      (`OPENAI_API_KEY` for OpenAI), because the agent's server reads the key
+      from that variable only. Read it there and tell the person; it is not
+      theirs to pick. A provider that file does not name cannot be chosen,
+      because the agent's start refuses its model;
    3. the model, `<provider>/<model id>`: an entry of
       `<fleet>/systemd/opencode/models.json`, the models the fleet declares to
-      the opencode it pins. A model not declared there must be in opencode's
-      bundled catalog, or the agent's start refuses it;
+      the opencode it pins. They are the only models the agent's server knows,
+      its subagents included: opencode's own catalog is replaced by an empty
+      one, so the agent's start refuses a model not declared there;
    4. the variant, which for an OpenAI model is the reasoning level: one of
       the `variants` that model's `models.json` entry lists, or none;
    5. **the spend limits**: for each of daily, weekly, monthly and total, an
