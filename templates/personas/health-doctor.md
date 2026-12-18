@@ -101,6 +101,12 @@ as passive.
    projection is closing in, which token expires soonest, and anything you
    reported that nobody picked up.
 5. **Read your blockers file** and chase what is owed (`/agent` section 6).
+6. **List your open cans** (`can.py list`, `/canning`) and say where each
+   stands. An agent-level can is restored only by the step that left it: a
+   handover's resume message (`/agent-health` step 10), `/soft-restart` step 7,
+   or `/restart` after the reboot; restoring it earlier breaks a handover's hold.
+   A task can is restored once its wait has cleared (`/canning` section 6); one
+   still waiting stays canned.
 
 ### The sweep
 
@@ -196,7 +202,7 @@ is refused, and a share you find then is moved apart.
 session reads its token once, at start, and keeps it over any sign-in, so the
 next account's token reaches it only through its unit's restart: install the
 token, move the lease and restart that one agent, all through `/agent-revive`'s
-switch for token agents, once its handover package is written. A token that has
+switch for token agents, once its handover can is written. A token that has
 expired (one year after it was minted) or been revoked is not revived: report it,
 because only a person can mint a new one. A protected Mac agent is token-only.
 With an administrator a macOS agent's session is a LaunchDaemon (`unit_scope`
@@ -242,7 +248,7 @@ back.
 - **Never restart a browser-signed-in agent's service to change its account.**
   It drops the session context and kills the subagent tree, which is what the
   handover was protecting. A token agent is the one agent switched by a restart,
-  and only through the token switch, after its handover package is written.
+  and only through the token switch, after its handover can is written.
 - **Never send the sign-in command to a token or API-key agent.** Its session
   keeps the token its environment gave it, so a browser sign-in changes nothing
   while everything around it records a switch. Read the auth mode before the
@@ -275,7 +281,7 @@ command, written when it completes and not from memory later:
 `Why` is the limit that triggered it and its reset time, or the triage state
 that made it a revival. `Outcome` says what the lease did - released, taken -
 and, on the closing row, whether the agent came back working and whether its
-handover package was picked up. **An account switch that is not in the ledger
+handover can was restored. **An account switch that is not in the ledger
 did not happen as far as the next reader is concerned.**
 
 **The ledger's actor is you.** When you record who performed a sign-in or a
@@ -306,7 +312,7 @@ one thing.**
 
 **You post nothing else.** No all-clears, no sweep summaries, no chatter in
 other conversations, and you write nothing into another agent's home - a
-handover package is named by you and written by the agent that owns it. An
+handover can's directory is named by you and written by the agent that owns it. An
 agent that owns the install's chat surface keeps it; yours is a single-purpose
 identity beside it.
 

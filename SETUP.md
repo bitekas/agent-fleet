@@ -40,7 +40,7 @@ skills yet. It:
    fetches into the clone already there (`git -C ~/agent-fleet fetch --tags
    origin`), and checks out the newest release tag, which `git describe --tags
    --abbrev=0 --match 'v[0-9]*' origin/HEAD` names (a clone `fleet install`
-   made read-only moves with `fleet upgrade <tag>` instead); `git` is all this
+   made read-only moves with `fleet upgrade <tag>` instead, section 9); `git` is all this
    needs, and when it is missing the session installs it, asking first;
 2. reads `~/agent-fleet/.claude/skills/install-agent-fleet/SKILL.md` and
    follows it: from its first step to install, its Upgrade section to upgrade.
@@ -108,8 +108,10 @@ python3 ~/agent-fleet/bin/fleet install --agents-root ~/agents --units none
 ~/.local/bin/fleet link --config-dir ~/.claude --install <your checkout of the project>
 ```
 
-`~/agent-fleet` is then read-only, and moves to a newer release with `fleet
-upgrade <tag>`.
+`~/agent-fleet` is then read-only, and moves to a newer release with
+`FLEET_CONTEXT_ROOT=<your checkout of the project> fleet upgrade <tag>`: the
+upgrade judges the release by the project's deny list, and your checkout is
+not under `~/agents`, where it looks for installs.
 
 **Without Claude Code**, on the machine the fleet will run on, with nothing
 installed yet:
@@ -414,9 +416,12 @@ git -C <agents-root>/fleet checkout --detach <tag>
 `--part checkout` enables the commit hooks on the checkout, runs `npm ci` in
 each of its Node sub-packages (every directory holding a tracked
 `package-lock.json`: a skill's, and the pinned opencode in `systemd/opencode`)
-and makes the tracked files and directories read-only, writes its user's host
-settings (for `fleet upgrade`) and, the first time, the identities
-`fleet upgrade` trusts (below); `--part agents` does everything else below.
+and makes the tracked files and directories read-only, and, the first time,
+writes the identities `fleet upgrade` trusts (below); `--part agents` creates
+the claims directory and renders the units. Every part writes its own user's
+host settings and `~/.local/bin` (below), so the administrator, who runs
+`fleet upgrade`, has `fleet` and the pinned gitleaks the upgrade's leak check
+runs as much as the agents user has.
 
 **The identities `fleet upgrade` trusts** for its outside-work refusal are
 `~/.config/agent-fleet/identities.json` of the checkout's owner (beside its host
@@ -444,6 +449,17 @@ also the daemons' unit templates, which need an agent home holding its checkout
 of the install repository, so `/adding-an-agent` runs it with the first agent
 (step 7); `none` nothing. It never writes under /etc, it refuses to run from a
 linked worktree, and running it again prints `nothing changed`.
+
+Last, it asks your own login shell, started as a fresh login starts it,
+whether `fleet` finds this checkout's command. When it does not - Ubuntu's
+default `~/.profile` puts `~/.local/bin` on the PATH only if it existed at
+login, macOS's profiles never do - it exits 1 with a `FINDING:` line ending in
+the exact command that adds the line to the profile your shell reads (for
+bash on Ubuntu, `printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >>
+~/.profile`); run it, log in again, and `fleet` is found. When a fresh login
+finds it and the shell you ran the install from does not yet, a `NOTE:` says
+so: a new login finds it. The profile is yours, so install never edits it.
+`fleet status` reports the same check as a row.
 
 The read-only checkout has two consequences:
 
@@ -648,6 +664,42 @@ fleet upgrade <tag>              # refuses a dirty checkout, an untagged or fail
 fleet upgrade <tag> --rollback   # to an older tag
 ```
 
+Run it at a login shell of the checkout's owner, where `fleet install` put
+`fleet` (section 3). A command sent over SSH (`ssh <host> '<command>'`) runs
+without the login profile, so there it is `<fleet>/bin/fleet upgrade <tag>`.
+It needs no environment variable when the installs are under the agents
+root: its leak check judges the release's commits in one run by the private
+deny lists of every install there (`upstream.deny_list`) together, printing
+which `deny#` lines are whose, and by the public patterns alone only where no
+install has a list (each sets it to null or declares no `upstream`), saying
+which. No install in sight (one outside the agents root is named with
+`FLEET_CONTEXT_ROOT=<its checkout>`), an agent home holding two installs, a
+list the gate refuses on its own (no entry) or the checkout's owner cannot
+read, or an install that declares `upstream` without `deny_list` stops it with
+nothing changed.
+
+The upgrade runs the code of the release the checkout is on, so a checkout at
+v4.4.0 or older takes one upgrade the long way, as the checkout's owner: that
+release finds no deny list from a plain login, and its `--part checkout`
+installs neither `fleet` nor gitleaks for the administrator.
+
+```bash
+mkdir -p ~/.local/bin && bash <fleet>/tools/leak-gate/install-gitleaks.sh ~/.local/bin
+f=$(mktemp) && awk 1 <each install's deny list> > "$f"
+FLEET_LEAK_DENY_FILE="$f" <fleet>/bin/fleet upgrade <tag>
+rm -f "$f"
+<fleet>/bin/fleet install --agents-root <agents-root> --part checkout
+```
+
+`mktemp` makes a file only you can read, which the joined private values
+need. `awk 1` joins the lists line by line (`upstream.deny_list` in each
+install's `.claude/fleet.json`, relative to the install). On a host whose
+installs have no list, the joined file is one line that matches nothing:
+`printf 'sub:no-commit-says-this\n' > "$f"`. With no administrator the last
+line has no `--part checkout`. It ends with a
+`FINDING:` when your login shell does not find `fleet` (section 3); after the
+line it names and a new login, `fleet upgrade <tag>` is the whole command.
+
 Skill text takes effect at once in every running session, daemons at the
 refresh timer's next run, and watchdogs within one cycle; no session restarts.
 `fleet upgrade` runs as the checkout's owner - the administrator, or with no
@@ -672,11 +724,13 @@ example or `config.example.json`; on macOS
 or watchdog by `/adding-an-agent` section 5 step 6 or 7 and install it with the
 root command that prints. A unit installed again restarts nothing; its new
 shape applies at the next restart.
-`fleet status`, run as the agents user, reports a link in its `~/.local/bin`
-to a command the upgraded checkout does not have as drift; the agents user's
-`fleet install --agents-root <agents-root> --part agents` (with no
-administrator, the one user's `fleet install --agents-root <agents-root>`)
-removes it.
+`fleet status` reports a link in the `~/.local/bin` of the user running it
+to a command the upgraded checkout does not have as drift, naming that user's
+`fleet install` line, which removes it: the administrator's
+`--part checkout`, the agents user's `--part agents`, or with no
+administrator the one user's `fleet install --agents-root <agents-root>`. The
+same line, run after an upgrade, also fetches gitleaks again when the release
+pinned another version.
 For a MAJOR tag, try one agent first: `fleet link <agent-name> --from <a worktree
 at the tag>` and `fleet pin-daemons <agent-name> --from <same>`, then upgrade
 the host and return that agent with `fleet link <agent-name>` and
@@ -701,7 +755,8 @@ example's value or stays out of the file.
 - [ ] `house_rules.questions_per_message`
 - [ ] `house_rules.blocker_chase.every_minutes`, `house_rules.blocker_chase.tz`,
       `house_rules.blocker_chase.days`, `house_rules.blocker_chase.start`,
-      `house_rules.blocker_chase.end`
+      `house_rules.blocker_chase.end`, `house_rules.blocker_chase.wait_minutes`,
+      `house_rules.blocker_chase.can_minutes`
 - [ ] `house_rules.state_the_fact`
 - [ ] `house_rules.times.cities[].name`, `house_rules.times.cities[].tz`
 - [ ] `house_rules.ascii_skill_prose`
@@ -725,6 +780,9 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `share.funnel_port`, `share.novnc_dir`, `share.page`, `share.minutes`,
       `share.tailscale`
 - [ ] `architecture-map` - `design.packages_dir`
+- [ ] `availability` - `hours.file`, `absences.file`, `absences.writer`,
+      `default_hours.time_zone`, `default_hours.days`, `default_hours.hours`,
+      `announcements.address`
 - [ ] `definition-of-done` - `repo.landing_branch`,
       `repo.dev_stack_command`, `repo.deploy_command`, `e2e.runner`,
       `e2e.specs_dir`, `process.consistency_scan_prompt`, `checklist.dir`,
@@ -798,7 +856,7 @@ skill, and for a key the example marks `_optional`, when it is left out.
 - [ ] `restart` - `service.unit`, `service.reattach_command` (each keeps its
       <agent> token, which the reading agent fills),
       `service.reboot_command`, `stack.teardown_command`,
-      `stack.stray_process_patterns`, `handoff.file`
+      `stack.stray_process_patterns`
 - [ ] `scheduled-tasks`, one file per agent - required:
       `owner.claude_config_dir`, `db.path`, `defaults.tz`; optional, both or
       neither: `requester.directory_file`, `requester.directory_key`; every
@@ -821,7 +879,7 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `socket.app_token_path`, `socket.poll_secs`,
       `slack.api_base`, `known_users.<user-id>`
 - [ ] `soft-restart` - `service.unit` (keeps its <agent> token, which the
-      reading agent fills), `checkpoint.file`, `handoff.note`,
+      reading agent fills),
       `stack.teardown_command`, `return.expected_minutes`; for a fleet with
       a health agent `health_agent.name` and `health_agent.address`, and
       for one without, that block left out
