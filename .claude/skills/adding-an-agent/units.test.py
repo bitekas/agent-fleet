@@ -107,6 +107,31 @@ O. The opencode agent unit (templates/opencode-agent.service.example through
    refuses it, and control C17 removes that guard. And with `harness=bogus` the
    agent-unit block, and the watchdog-unit block, each print their own NOT
    RENDERED naming the harness and render nothing.
+   O runs the block once more for each other value path D adds, in the system
+   form, the one that prints a root command: `model` holding a newline before
+   `ExecStartPre=+/usr/bin/id`, a trailing newline, a backslash before `n`, and
+   a backslash before `|`; `variant='high x'`; and `port='478a0'`. Each must
+   exit 1 with its own guard's line, `NOT RENDERED: <name>=<value> holds a
+   character outside <set>` naming the whole value, print no root command,
+   write no unit in either form's place, and run no word of the value (the
+   world puts an `x` first on PATH that leaves a file when it runs). Each value
+   reaching the `sed` is a fault the block's later checks do not see: a
+   newline ends the `sed` command and leaves an empty unit that the block calls
+   rendered; backslash-n writes `ExecStartPre=+/usr/bin/id` as a line of its
+   own, which systemd runs as root in a system unit, and the system form prints
+   the root command; backslash-pipe writes a `|` into the model, and `478a0`
+   is rendered as the port, each with the root command printed; and a space in
+   an unquoted value runs the word after it in the operator's shell. Controls
+   C31-C36
+   remove one guard each and C37 unquotes `variant`. The first newline value
+   also holds `=` and `+`, which the set refuses on any line, so only the
+   trailing newline sees the model guard turned into a `grep` that reads line
+   by line (C39). One more run renders a model holding every class the model
+   guard admits, `OpenAI/gpt-6.3_astra:v2`, in the system form with its root
+   command; control C40 drops `.` from the guard. No run can see `port`,
+   `model` or `limits` lose its quotes, because none of their values holds a
+   space, so O also reads the rule where it is written: the first line
+   single-quotes each of the four once. Control C38 unquotes `port` there.
 W. The opencode watchdog (`watchdog-unit`, `harness=opencode port=47800`), in
    both forms: B's root command, unchanged; a rendered unit with no
    TMUX_TMPDIR line and no tmux ReadWritePaths= line (the state directory's is
@@ -175,6 +200,21 @@ back:
   C30 P's system-units run with the block reading no system unit -> P picks the
       port a system unit names (C24 drops both halves at once, so it cannot
       see the system half go alone)
+  C31 the agent-unit block without its `case "$model"` guard, model holding a
+      newline before ExecStartPre=+/usr/bin/id             -> O's refusal check
+  C32 the same, model holding a trailing newline            -> O's refusal check
+  C33 the same, model holding a backslash before `n`        -> O's refusal check
+  C34 the same, model holding a backslash before `|`        -> O's refusal check
+  C35 without its `case "$variant"` guard, variant='high x' -> O's refusal check
+  C36 without its `case "$port"` guard, port='478a0'         -> O's refusal check
+      (C31-C36: the run then writes a unit, or its sed fails; either way no
+      NOT RENDERED line naming the value)
+  C37 the first line writing variant=<variant> unquoted, the guard kept
+      -> O's refusal check sees the word x run
+  C38 the first line writing port=<port> unquoted            -> O's statement check
+  C39 the model guard as a grep, which reads line by line, model holding a
+      trailing newline -> O's refusal check (the grep passes each line alone)
+  C40 the model guard without `.` in its set -> O's admitted-model run is refused
 
 `systemd-analyze verify` checks that every Exec command exists. A host without
 /usr/bin/tmux cannot pass the real agent unit for that reason alone, so there
@@ -493,17 +533,87 @@ def opencode_findings(text, agents, form, oc):
 
 
 def refusal_findings(p, needle, written):
-    """A block run that must refuse: exit 1, one `NOT RENDERED: <needle>` line,
-    no root command, and none of the paths `written` created."""
+    """A block run that must refuse: exit 1, a line starting `NOT RENDERED:
+    <needle>`, no root command, and none of the paths `written` created. The
+    needle may span lines: a refused value holding a newline is echoed across
+    two, and the line must still name all of it."""
     out = []
     if p.returncode != 1:
         out.append(f"the block exited {p.returncode}, not 1")
-    if not any(ln.startswith("NOT RENDERED: " + needle) for ln in p.stdout.splitlines()):
-        out.append(f"the block did not print NOT RENDERED: {needle} ...: "
+    if "\nNOT RENDERED: " + needle not in "\n" + p.stdout:
+        out.append(f"the block did not print NOT RENDERED: {needle!r} ...: "
                    f"{(p.stdout + p.stderr).strip()[-300:]!r}")
     if any(ln.startswith("sudo ") for ln in p.stdout.splitlines()):
         out.append("the block printed a root command")
     out += [f"a file was written at {path}" for path in written if os.path.exists(path)]
+    return out
+
+
+# The values path D adds besides `limits`, each refused by its own guard before
+# the block's sed (design 3.10): the set each guard's refusal line names, and
+# one run per value that reached the sed unguarded. A label, the field, the value.
+# The first model value also holds `=` and `+`, which the set refuses on any
+# line, so it is refused by a guard that reads line by line too; the trailing
+# newline (a pasted answer) is the value whose ONE character outside the set is
+# the newline, the only run that sees the guard turned into a `grep` (C39).
+OC_SETS = {"port": "0-9", "model": "A-Z a-z 0-9 . _ : / -", "variant": "a-z"}
+OC_REFUSALS = [
+    ("model-newline", "model", "openai/gpt-6.3-astra\nExecStartPre=+/usr/bin/id"),
+    ("model-trailing-newline", "model", "openai/gpt-6.3-astra\n"),
+    ("model-backslash-n", "model", "openai/gpt-6.3-astra\\nExecStartPre=+/usr/bin/id"),
+    ("model-backslash-pipe", "model", "openai/gpt\\|x"),
+    ("variant-space", "variant", "high x"),
+    ("port-letter", "port", "478a0"),
+]
+# A model holding every class the set admits, which must render: a guard
+# narrower than its set refuses a real model id (`openai/gpt-6.3-astra` holds a
+# `.`), and the O runs' OC_MODEL holds no `.`, `_`, `:` or capital.
+OC_ADMITTED_MODEL = "OpenAI/gpt-6.3_astra:v2"
+# The first line's values every system-form run here starts from; a run replaces one.
+OC_SYSTEM_RUN = dict(auth="api-key", harness="opencode", form="system", port=OC_PORT,
+                     model=OC_MODEL, variant="high", limits="total=2300")
+# The model guard as a grep, which reads line by line (C39's fault).
+OC_MODEL_GUARD = ('case "$model" in *[!A-Za-z0-9._:/-]*) echo "NOT RENDERED: model=$model holds a character '
+                  'outside A-Z a-z 0-9 . _ : / -"; exit 1 ;; esac')
+OC_MODEL_GREP = ("if printf '%s\\n' \"$model\" | grep -q '[^A-Za-z0-9._:/-]'; then echo \"NOT RENDERED: "
+                 "model=$model holds a character outside A-Z a-z 0-9 . _ : / -\"; exit 1; fi")
+
+
+def word_world(base, home, agents):
+    """An `x` first on the block's PATH that leaves `x.ran` beside itself when it
+    runs: `variant='high x'` names it, so a value that is not quoted on the first
+    line is seen running its second word as a command."""
+    with open(os.path.join(base, "bin", "x"), "w") as f:
+        f.write('#!/bin/sh\n: > "$0.ran"\n')
+    os.chmod(os.path.join(base, "bin", "x"), 0o755)
+
+
+def oc_refusal_findings(p, base, home, agents, field, value):
+    """The refusal of one OC_REFUSALS run: exit 1, the field's own guard line
+    naming the whole value and its set, no root command, no unit in either
+    form's place, and no word of the value run as a command."""
+    needle = f"{field}={value} holds a character outside {OC_SETS[field]}"
+    out = refusal_findings(p, needle, [agent_unit_path(home, agents, f) for f in ("system", "user")])
+    if os.path.exists(os.path.join(base, "bin", "x.ran")):
+        out.append("the word x of a value ran as a command in the operator's shell")
+    return out
+
+
+# Each value path D adds, single-quoted on the agent-unit block's first line.
+OC_QUOTED = (("port", "port"), ("model", "model"), ("variant", "variant"), ("limits", "spend-limits"))
+
+
+def quoting_findings(body):
+    """The first line's statement that each value path D adds is single-quoted.
+    Only `variant='high x'` holds a space, so no run sees `port`, `model` or
+    `limits` lose its quotes: the rule is read where it is written."""
+    first = body.split("\n", 1)[0]
+    out = []
+    for name, ph in OC_QUOTED:
+        n = len(re.findall(rf"(?<!\S){name}='<{ph}>'(?!\S)", first))
+        if n != 1:
+            out.append(f"the agent-unit block's first line does not write {name}='<{ph}>' once (found {n}): "
+                       "a space in an unquoted value runs a word in the operator's shell")
     return out
 
 
@@ -932,6 +1042,25 @@ def main():
         for f in found:
             check(False, "O limits='total=23|00': " + f)
         check(not found, "O limits='total=23|00' is refused before the sed: NOT RENDERED, exit 1, no unit")
+        oc = dict(OC_SYSTEM_RUN, model=OC_ADMITTED_MODEL)
+        p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-model-set", **oc)
+        found = agent_findings(p, base, home, agents, "system", "opencode", dict(oc, fleet=FLEET))
+        for f in found:
+            check(False, f"O model={OC_ADMITTED_MODEL!r}: " + f)
+        check(not found, f"O model={OC_ADMITTED_MODEL!r}, every class the model guard admits, renders and verifies "
+                         "in the system form with its root command")
+        for label, field, value in OC_REFUSALS:
+            p, base, home, agents = run_block("agent-unit", FLEET, tmp, "oc-refuse-" + label, prepare=word_world,
+                                              **dict(OC_SYSTEM_RUN, **{field: value}))
+            found = oc_refusal_findings(p, base, home, agents, field, value)
+            for f in found:
+                check(False, f"O {field}={value!r}: " + f)
+            check(not found, f"O {field}={value!r} is refused before the sed by its own guard, in the system form: "
+                             "NOT RENDERED naming it, exit 1, no unit, no root command, no word run")
+        found = quoting_findings(block("agent-unit"))
+        for f in found:
+            check(False, "O " + f)
+        check(not found, "O the agent-unit block's first line single-quotes port, model, variant and limits")
         p, base, home, agents = run_block("agent-unit", FLEET, tmp, "bogus-unit", harness="bogus")
         found = refusal_findings(p, "harness=bogus ", [agent_unit_path(home, agents, "user")])
         for f in found:
@@ -1104,6 +1233,34 @@ def main():
                                           run=dict(prepare=port_world),
                                           judge=lambda p, b, h, a, f: port_findings(p, SYSTEM_UNIT_PORT + 1)),
              "not 'port"),
+            # C31-C36: each O refusal run with its own field's guard removed, as
+            # C17 removes the one on limits.
+            *[(f"C{31 + i}", "agent-unit", dict(edit=(f'case "${field}" in', 'case "" in'),
+                                                run=dict(OC_SYSTEM_RUN, prepare=word_world, **{field: value}),
+                                                judge=lambda p, b, h, a, f, field=field, value=value:
+                                                oc_refusal_findings(p, b, h, a, field, value)),
+               "did not print NOT RENDERED")
+              for i, (_, field, value) in enumerate(OC_REFUSALS)],
+            # The guard kept and the quotes taken off: the word runs before any guard.
+            ("C37", "agent-unit", dict(edit=("variant='<variant>'", "variant=<variant>"),
+                                       run=dict(OC_SYSTEM_RUN, prepare=word_world, variant="high x"),
+                                       judge=lambda p, b, h, a, f: oc_refusal_findings(p, b, h, a, "variant", "high x")),
+             "ran as a command"),
+            # C38 runs nothing; it follows this list. C39: the model guard as a
+            # grep, which passes each line of a value on its own, so the trailing
+            # newline reaches the sed.
+            ("C39", "agent-unit", dict(edit=(OC_MODEL_GUARD, OC_MODEL_GREP),
+                                       run=dict(OC_SYSTEM_RUN, prepare=word_world, model="openai/gpt-6.3-astra\n"),
+                                       judge=lambda p, b, h, a, f: oc_refusal_findings(p, b, h, a, "model",
+                                                                                       "openai/gpt-6.3-astra\n")),
+             "did not print NOT RENDERED"),
+            # The model guard one class narrower than its set: a real model id refused.
+            ("C40", "agent-unit", dict(edit=("*[!A-Za-z0-9._:/-]*", "*[!A-Za-z0-9_:/-]*"),
+                                       run=dict(OC_SYSTEM_RUN, model=OC_ADMITTED_MODEL),
+                                       judge=lambda p, b, h, a, f: agent_findings(
+                                           p, b, h, a, "system", "opencode",
+                                           dict(OC_SYSTEM_RUN, model=OC_ADMITTED_MODEL, fleet=f))),
+             "root command is not ONE"),
         ]
         for cid, info, how, needle in controls:
             if info == "watchdog-unit" and needle == "not ONE sudo line":
@@ -1145,6 +1302,17 @@ def main():
             if unit and refused not in p.stdout:
                 print(f"GREEN {cid}: no NOT RENDERED line naming {refused.split(': ', 1)[1].strip()}")
                 green.append(cid)
+        # C38 runs nothing: O's statement check, read on a first line whose `port`
+        # is unquoted, which no run sees (no run's port holds a space).
+        body, quoted = block("agent-unit"), "port='<port>'"
+        if quoted not in body.split("\n", 1)[0]:
+            raise NoVerdict(f"control C38: {quoted} is not on the agent-unit block's first line, so the fault "
+                            "cannot be planted")
+        found = quoting_findings(body.replace(quoted, "port=<port>", 1))
+        hit = [f for f in found if quoted in f]
+        print(f"{'red   ' if hit else 'GREEN '}C38 block text: {hit[0] if hit else found or 'no finding'}")
+        if not hit:
+            green.append("C38")
         if green:
             raise NoVerdict(f"control(s) {', '.join(sorted(set(green)))} stayed green: the checks cannot "
                             f"see that fault, so their passes above mean nothing")

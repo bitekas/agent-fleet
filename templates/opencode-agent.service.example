@@ -48,8 +48,10 @@
 #                       lowest free one from 47800 to 47899
 #   <model>             the pinned model, provider/model-id in lowercase provider
 #                       letters, digits and hyphens: an entry of
-#                       systemd/opencode/models.json (a model not declared there
-#                       must be in opencode's bundled catalog, or the start refuses it)
+#                       systemd/opencode/models.json, whose provider
+#                       systemd/opencode/providers.json names; the agent's server
+#                       knows no other model, so the start refuses one not
+#                       declared there
 #   <variant>           the model variant - for an OpenAI model the reasoning level -
 #                       lowercase letters, one of the variants the model's
 #                       models.json entry lists; EMPTY for none

@@ -233,12 +233,17 @@ next:
    total once D is the answer:
 
    1. the provider (`openai`), the part of the model name before the `/`;
-   2. the variable its key goes in, which is the provider's own name for it
-      (`OPENAI_API_KEY` for OpenAI);
+   2. the variable its key goes in: the one
+      `<fleet>/systemd/opencode/providers.json` names in that provider's `env`
+      (`OPENAI_API_KEY` for OpenAI), because the agent's server reads the key
+      from that variable only. Read it there and tell the person; it is not
+      theirs to pick. A provider that file does not name cannot be chosen,
+      because the agent's start refuses its model;
    3. the model, `<provider>/<model id>`: an entry of
       `<fleet>/systemd/opencode/models.json`, the models the fleet declares to
-      the opencode it pins. A model not declared there must be in opencode's
-      bundled catalog, or the agent's start refuses it;
+      the opencode it pins. They are the only models the agent's server knows,
+      its subagents included: opencode's own catalog is replaced by an empty
+      one, so the agent's start refuses a model not declared there;
    4. the variant, which for an OpenAI model is the reasoning level: one of
       the `variants` that model's `models.json` entry lists, or none;
    5. **the spend limits**: for each of daily, weekly, monthly and total, an
@@ -789,7 +794,7 @@ too, and only the watchdog needs root.
    block; every other line runs as written:
 
    ```bash agent-unit
-   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form> harness=<harness> port=<port> model='<model>' variant=<variant> limits='<spend-limits>'
+   a=<agent-name> n='<Agent-Name>' root='<agents-root>' fleet='<fleet>' proj=<project-dir> job=<watch-job> var=<watch-config-env> auth=<auth-mode> form=<unit-form> harness=<harness> port='<port>' model='<model>' variant='<variant>' limits='<spend-limits>'
    case "$harness" in claude-code) src="$fleet/templates/claude-agent.service.example" ;; opencode) src="$fleet/templates/opencode-agent.service.example" ;; *) echo "NOT RENDERED: harness=$harness is neither claude-code nor opencode"; exit 1 ;; esac; me=$(id -un)
    case "$form" in
      system) unit="$root/$a/config/claude-agent-$a.service" keep=system drop=user ;;
@@ -797,6 +802,9 @@ too, and only the watchdog needs root.
      *) echo "NOT RENDERED: form=$form is neither system nor user"; exit 1 ;;
    esac
    install -d "${unit%/*}"
+   case "$port" in *[!0-9]*) echo "NOT RENDERED: port=$port holds a character outside 0-9"; exit 1 ;; esac
+   case "$model" in *[!A-Za-z0-9._:/-]*) echo "NOT RENDERED: model=$model holds a character outside A-Z a-z 0-9 . _ : / -"; exit 1 ;; esac
+   case "$variant" in *[!a-z]*) echo "NOT RENDERED: variant=$variant holds a character outside a-z"; exit 1 ;; esac
    case "$limits" in *[!a-z0-9=.,]*) echo "NOT RENDERED: limits=$limits holds a character outside a-z 0-9 = . ,"; exit 1 ;; esac
    sed -e "/^#$drop: /d" -e "s/^#$keep: //" -e "s|<agent-name>|$a|g" -e "s|<Agent-Name>|$n|g" -e "s|<agents-root>|$root|g" \
        -e "s|<fleet>|$fleet|g" -e "s|<project-dir>|$proj|g" -e "s|<watch-job>|$job|g" -e "s|<agents-user>|$me|g" \
@@ -825,13 +833,21 @@ too, and only the watchdog needs root.
    `<variant>` are question 6's answers (`<variant>` empty for none), and
    `<spend-limits>` is the value question 6 built, empty for no limit; for A, B
    and C all four are empty, and the Claude template has none of their
-   placeholders. The `case` on `$limits` refuses, before the `sed`, a value
-   holding any character outside `a-z 0-9 = . ,`, because the `sed` replacement
-   reads `|`, `&` and `\` as its own syntax; the rest of the grammar is the
-   supervisor's to check when the agent starts, so D's read-back after the
-   start is what proves the value well formed. The two greps are section 2
-   step 4's check, and the second also finds a form marker the render left:
-   when the control prints 0 the pattern is blind, and the second line's
+   placeholders. The four are single-quoted on the first line because a space
+   in an unquoted value runs the word after it as a command in the operator's
+   shell; a single quote inside a value ends that quoting before any line
+   below runs, so no value is filled in holding one. Before the `sed`, one
+   `case` per value refuses a character outside its set - `port` outside
+   `0-9`, `model` outside `A-Z a-z 0-9 . _ : / -`, `variant` outside `a-z`,
+   `limits` outside `a-z 0-9 = . ,` - because the `sed` replacement reads `|`,
+   `&`, `\` and a newline as its own syntax, where one can empty the unit or
+   write a line of its own (in the system form an `ExecStartPre=+` line runs
+   as root) while the block still prints `rendered`. An empty value passes
+   all four. The rest of each grammar is the supervisor's to check when the
+   agent starts, so D's read-back after the start is what proves the values
+   well formed. The two greps are section 2 step 4's check, and the second
+   also finds a form marker the render left: when the control prints 0 the
+   pattern is blind, and the second line's
    silence means nothing. The template's
    `#system: ` and `#user: ` lines are the whole difference between the forms
    (its header). The system form is rendered into the agent's config directory
