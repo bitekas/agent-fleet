@@ -20,3 +20,7 @@
 .claude/skills/slack-communication/watch.test.py:77d1a4b3af971af3d3905a8cabf7e492b9aa5ccab471c6ae8b8a8838d9716fd5
 # install-agent-fleet: a systemd user manager's unit name, user@<uid>.service, which the email pattern reads as an address.
 .claude/skills/install-agent-fleet/bootstrap-target.test.py:befad7434672e6aafb891ebdccaf7702ef8d4356f6dc1f58c537d575969a2887
+# canning: the placeholder Slack conversation ids of can.test.py's waiting-on addresses; no real id.
+.claude/skills/canning/can.test.py:d86ca2db0fd0c1870a8f2c5e5dd6ded041c81666c1fd412ca8ebeee65f326104
+.claude/skills/canning/can.test.py:3f5ea2b33b29df70b408e49369729a313c9e5b9c8ad07c7cc80791559dae2e73
+.claude/skills/canning/can.test.py:5b1fd5aa4414e6f0a8a4507810e354a37f9af4014743eaed26208f804548291a
