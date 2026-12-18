@@ -331,7 +331,9 @@ def calls():
 
 
 # The test's environment, and nothing inherited that could point the subject at
-# a real host: every AGENT_DAEMONS_* and FLEET_* variable of the caller is dropped.
+# a real host: every AGENT_DAEMONS_* and FLEET_* variable of the caller is dropped
+# but FLEET_OPENCODE_TEST_UNCHECKED_LISTENER, which names no host: run-all.sh sets
+# it off Linux, where fleetlib.opencode's Client refuses every request without it.
 # Sections 1-13 test the systemd backend, forced, so they run unchanged on macOS;
 # section LD below runs the same subject under launchd with the fake launchctl.
 # XDG_CONFIG_HOME is dropped with the fleet's own variables: the user unit
@@ -343,6 +345,7 @@ ENV.update({"FLEET_HOST_CONFIG": HOST, "FLEET_TRANSPORTS_DIR": REGISTRY,
             "AGENT_DAEMONS_SYSTEMCTL": FAKE, "AGENT_DAEMONS_PROC": PROC,
             "FLEET_SERVICE_BACKEND": "systemd",
             "FAKE_STATE": STATE, "FAKE_CALLS": CALLS, "HOME": os.path.join(TMP, "home")})
+ENV.update({k: os.environ[k] for k in ("FLEET_OPENCODE_TEST_UNCHECKED_LISTENER",) if k in os.environ})
 for k in [k for k in os.environ if k.startswith(("AGENT_DAEMONS_", "FLEET_")) or k == "XDG_CONFIG_HOME"]:
     del os.environ[k]
 os.environ.update({k: ENV[k] for k in ("FLEET_HOST_CONFIG", "FLEET_TRANSPORTS_DIR",

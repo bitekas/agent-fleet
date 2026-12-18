@@ -78,7 +78,7 @@ names; nothing builds an opencode path itself.
 | field | path |
 |---|---|
 | `credential_file` | `<home>/secrets/personal/claude-auth.env` |
-| `password_file` | `<home>/secrets/personal/opencode-password` (mode 600, made by the supervisor at any start that finds it absent) |
+| `password_file` | `<home>/secrets/personal/opencode-password` (mode 600, made by the supervisor at any start that finds it absent). It is sent only to `127.0.0.1:<port>`, and only while every listener there is the caller's own uid: a port another user holds gets no request, and the watchdog's BLIND line and `opencode-facts`' `problem` name the port and both uids |
 | `root` | `<home>/state/opencode` |
 | `session_file` | `<root>/session-id` (one line: the session id) |
 | `bridge_state` | `<root>/bridge.json` (the bridge's state and the spend ledger) |

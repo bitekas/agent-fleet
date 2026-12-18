@@ -27,7 +27,10 @@
 # manifest; FLEET_CONTEXT_ROOT is unset otherwise, and FLEET_LEAK_DENY_FILE is
 # always unset. So no test reads this host's real host config, install or deny
 # list: when the fixture host config is absent, a test sees a machine that is
-# not a fleet host. The census prints which of these applied.
+# not a fleet host. The census prints which of these applied. On every system
+# but Linux, FLEET_OPENCODE_TEST_UNCHECKED_LISTENER=1: there the opencode
+# Client has no listener check and refuses every request without it, and the
+# tests drive it against stubs of their own uid (lib/fleetlib/opencode.py).
 #
 # Exit codes: 0 every discovered test ran and passed, or was skipped by
 # tests/platforms.json; 1 a test failed, a discovered test has no recorded
@@ -50,6 +53,7 @@ case "$(uname -s)" in
   Darwin) os=macos ;;
   *) os="$(uname -s)" ;;
 esac
+[ "$os" = linux ] || export FLEET_OPENCODE_TEST_UNCHECKED_LISTENER=1
 
 roots=()
 for d in .claude/skills bin lib systemd tools; do [ -d "$d" ] && roots+=("$d"); done

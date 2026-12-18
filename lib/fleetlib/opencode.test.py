@@ -40,18 +40,47 @@ reason and not on its own plumbing (one ControlTest test per CONTROLS row):
   X  a missing binary not named missing        test_a_missing_or_unexecutable_binary_names_the_path_and_fleet_upgrade
   W  the own shell's port not taken from env   test_in_the_agents_own_shell_both_come_from_the_environment
   Z  another agent's environment trusted       test_anywhere_else_the_port_comes_from_the_session_unit
+  Q  the listener check gone from _request     test_a_foreign_uid_listener_gets_no_request
+  QW 0.0.0.0 not counted as taking 127.0.0.1   test_a_foreign_uid_listener_gets_no_request
+  Q6 the tcp6 table not read                   test_a_foreign_uid_listener_gets_no_request
+  QM one own listener excusing a foreign one   test_own_and_foreign_together_is_refused
+  QN no listener let through                   test_no_listener_is_refused
+  QS an entry not in LISTEN counted            test_a_foreign_established_entry_is_ignored
+  QP a listener on another port counted        test_a_foreign_listener_on_another_port_is_ignored
+  QA a listener on any address counted         test_a_foreign_listener_on_another_address_is_ignored
+  QX a malformed line skipped                  test_malformed_text_is_refused
+  QR an unreadable table read as empty         test_an_unreadable_file_is_refused
+  QE a missing tcp table read as empty         test_a_missing_tcp6_table_means_no_ipv6_listener
+  QI a missing tcp6 table refused              test_a_missing_tcp6_table_means_no_ipv6_listener
+  QH a host other than 127.0.0.1 let through   test_a_host_other_than_127_0_0_1_is_refused
+  QC the check made once and kept              test_the_check_runs_on_every_request
+  QY binary() not reading SYSTEMS              test_admitting_a_system_forces_its_check
+  QO outside SYSTEMS sent with no seam         test_outside_the_systems_binary_refuses_and_a_request_is_refused
+  QV the seam read inside SYSTEMS              test_inside_the_systems_the_variable_is_never_read
+  QT the seam ignored outside SYSTEMS          test_outside_the_systems_the_variable_sends_unchecked
+  QL the check gone, against the live kernel   test_live_a_foreign_uid_listener_gets_no_request     (Linux)
+  QK ::ffff:0.0.0.0 not counted, live          test_live_the_kernel_prints_the_five_forms           (Linux)
 
 and test_the_leak_check_can_fail is plan T1's own control for S: a test-only
 subclass that puts the password into its error must fail the same check.
+
+THE LISTENER CHECK is tested from synthetic socket tables (ListenerTest,
+OtherSystemsTest: table() points the reader at text written here and pins the
+system to Linux), so those tests and their controls run on every system; and
+against the running kernel (LiveTest, Linux only, skipped inside this file so
+the rest still runs on macOS), where the uid the check requires is replaced,
+because a listener of a second uid needs privilege.
 
 Deleting a control turns its check back into one nobody showed can fail.
 """
 
 import ast
 import base64
+import functools
 import importlib.util
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
@@ -74,6 +103,11 @@ from fleetlib.opencode import ApiError, Ask, Client, Unreachable  # noqa: E402
 
 HERE = Path(os.path.realpath(__file__)).parent
 INCONCLUSIVE = []
+# The reader the table() fixtures wrap, taken before any test replaces it. A
+# getattr: LiveTest's RED runs this file against the module as it was before the
+# listener check, which has no such function.
+LISTENER_UIDS = getattr(opencode, "listener_uids", None)
+LINUX = platform.system() == "Linux"
 SEAMS = ("FLEET_SERVICE_BACKEND", "FLEET_SYSTEMCTL", "AGENT_DAEMONS_SYSTEMCTL", "FLEET_LAUNCHCTL",
          "FLEET_OPENCODE_PORT", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
          "ALL_PROXY", "no_proxy", "NO_PROXY")
@@ -81,6 +115,38 @@ PW = "pw-FAKE-" + os.urandom(8).hex()
 TOKEN = base64.b64encode(f"opencode:{PW}".encode()).decode()
 A = "ada"
 REF = {"providerID": "openai", "id": "gpt-example-1", "variant": "high"}
+OWN = os.getuid()
+FOREIGN = OWN + 1
+LISTEN, ESTABLISHED, TIME_WAIT = "0A", "01", "06"
+# The kernel's socket-table headers and the local-address forms it prints, written
+# out by hand as it printed them on an x86_64 host (2026-12-18): fixtures built from
+# opencode.py's own sets would agree with any change to them. LiveTest checks the
+# five forms that take a connection to 127.0.0.1 against the running kernel.
+TCP_HEADER = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+              "timeout inode")
+TCP6_HEADER = ("  sl  local_address                         remote_address                        st "
+               "tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode")
+FORMS = {"127.0.0.1": "0100007F", "0.0.0.0": "00000000", "127.0.0.2": "0200007F",
+         "::": "00000000000000000000000000000000", "::ffff:127.0.0.1": "0000000000000000FFFF00000100007F",
+         "::ffff:0.0.0.0": "0000000000000000FFFF000000000000", "::1": "00000000000000000000000001000000"}
+TAKES_LOOPBACK = ("127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0")
+
+
+def table_row(n, address, port, state, uid):
+    """One row as the kernel prints it: slot, ADDRESS:PORT, remote, state, queues,
+    timer, retransmits, uid, timeout, inode and the rest."""
+    form = FORMS[address]
+    return (f"{n:4d}: {form}:{port:04X} {'0' * len(form)}:0000 {state} 00000000:00000000 00:00000000 "
+            f"00000000 {uid:5d}        0 {70000 + n} 1 0000000000000000 100 0 0 10 0")
+
+
+def tables(rows):
+    """(tcp text, tcp6 text) holding `rows`, (address, port, state, uid) each, in
+    the table its address belongs to."""
+    v4 = [r for r in rows if len(FORMS[r[0]]) == 8]
+    v6 = [r for r in rows if len(FORMS[r[0]]) == 32]
+    return ("\n".join([TCP_HEADER] + [table_row(n, *r) for n, r in enumerate(v4)]) + "\n",
+            "\n".join([TCP6_HEADER] + [table_row(n, *r) for n, r in enumerate(v6)]) + "\n")
 
 
 def _services_test():
@@ -178,6 +244,20 @@ class OpencodeTest(IsolatedTest):
     def client(self, stub, **kw):
         return Client(stub.url, PW, **kw)
 
+    def table(self, *rows, tcp=None, tcp6=None):
+        """The listener check reads synthetic tables from here on, on a system the
+        test pins to Linux: `rows` is (address, port, state, uid) each; `tcp` and
+        `tcp6` replace a table's text whole. A second call rewrites the files."""
+        t4, t6 = tables(rows)
+        self._tcp = self._tcp if hasattr(self, "_tcp") else (self.tmp / "proc-net-tcp", self.tmp / "proc-net-tcp6")
+        self._tcp[0].write_text(t4 if tcp is None else tcp)
+        self._tcp[1].write_text(t6 if tcp6 is None else tcp6)
+        if not hasattr(self, "_table_patched"):
+            self._table_patched = True
+            self.enterContext(mock.patch.object(opencode, "listener_uids", functools.partial(
+                LISTENER_UIDS, tcp=str(self._tcp[0]), tcp6=str(self._tcp[1]))))
+            self.enterContext(mock.patch.object(opencode.platform, "system", return_value="Linux"))
+
     def assertNoSecret(self, texts):
         found = [(t[:120], name) for t in texts for name, s in (("password", PW), ("its base64", TOKEN)) if s in t]
         self.assertEqual(found, [], "an exception text or repr carries the password")
@@ -228,6 +308,9 @@ class CallTest(OpencodeTest):
 
     def test_a_refused_port_is_unreachable(self):
         port = free_port()
+        # The table claims a listener of this uid, so the listener check passes and
+        # the connect itself is refused: the path control U mutates.
+        self.table(("127.0.0.1", port, LISTEN, OWN))
         try:
             Client(f"http://127.0.0.1:{port}", PW).info()
             err = None
@@ -473,6 +556,306 @@ class WrapperTest(OpencodeTest):
         self.assertLessEqual({m for m in relative if m not in (".", "FAULT", "EnvironmentFault", "FleetError",
                                                                "Refused")}, {"paths", "services"})
         self.assertIn("services", relative, "control: the relative imports were read")
+
+
+# ===================================================================== the listener check
+
+class ListenerTest(OpencodeTest):
+    """The check from synthetic socket tables (plan T1a acceptance 1): a real
+    stub of this uid listens on the port, so a request the check lets through is
+    recorded, and the tables say who listens there."""
+
+    def sent(self, stub, why):
+        """The request goes through, and the stub records it."""
+        n = len(stub.requests)
+        try:
+            self.client(stub).info()
+        except Unreachable as exc:
+            self.fail(f"{why}: refused ({exc})")
+        self.assertEqual(len(stub.requests), n + 1, f"{why}: the stub recorded the request")
+
+    def refused(self, stub, why, *words):
+        """Unreachable, naming `words` and that no request was made, and the stub
+        records nothing."""
+        n = len(stub.requests)
+        try:
+            self.client(stub).info()
+            err = None
+        except Unreachable as exc:
+            err = exc
+        self.assertEqual(len(stub.requests), n, f"{why}: the request was made")
+        self.assertIsNotNone(err, f"{why}: no Unreachable")
+        for w in ("no request was made",) + words:
+            self.assertIn(w, str(err), why)
+        return err
+
+    def test_own_uid_listeners_are_allowed(self):
+        s = self.stub()
+        for address in TAKES_LOOPBACK:
+            self.table((address, s.port, LISTEN, OWN))
+            self.sent(s, f"a listener of this uid on {address} is allowed")
+
+    def test_a_foreign_uid_listener_gets_no_request(self):
+        s = self.stub()
+        for address in TAKES_LOOPBACK:
+            with self.subTest(address=address):
+                self.table((address, s.port, LISTEN, FOREIGN))
+                self.refused(s, f"a listener of another uid on {address} received the request",
+                             f"127.0.0.1:{s.port}", f"uid {FOREIGN}", f"uid is {OWN}")
+
+    def test_a_caller_of_another_uid_root_included_is_refused(self):
+        # Every caller runs as the agents user; any other caller, root included,
+        # finds the agents uid's server foreign, and both uids are named.
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, 4242))
+        for caller in (0, 4243):
+            with mock.patch.object(opencode, "own_uid", return_value=caller):
+                self.refused(s, f"a caller of uid {caller} sent to the agents uid's listener",
+                             "uid 4242", f"uid is {caller}")
+
+    def test_no_listener_is_refused(self):
+        s = self.stub()
+        self.table(("127.0.0.1", s.port + 1 if s.port < 65535 else s.port - 1, LISTEN, OWN),
+                   ("127.0.0.1", s.port, TIME_WAIT, OWN))
+        self.refused(s, "no listener: the request went out anyway", f"no listener on 127.0.0.1:{s.port}")
+        self.table()
+        self.refused(s, "no listener: the request went out anyway", f"no listener on 127.0.0.1:{s.port}")
+
+    def test_own_and_foreign_together_is_refused(self):
+        # One listener of this uid does not vouch for the others: every one must be.
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, FOREIGN))
+        err = self.refused(s, "own and foreign together: the own listener excused the foreign one",
+                           f"uid {FOREIGN}", f"uid is {OWN}")
+        self.assertNotIn(f"uid {OWN},", str(err), "only the foreign uid is named as a listener's")
+
+    def test_a_foreign_established_entry_is_ignored(self):
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN), ("127.0.0.1", s.port, ESTABLISHED, FOREIGN),
+                   ("0.0.0.0", s.port, TIME_WAIT, 0))
+        self.sent(s, "an entry not in LISTEN is not a listener")
+
+    def test_a_foreign_listener_on_another_port_is_ignored(self):
+        s = self.stub()
+        other = s.port + 1 if s.port < 65535 else s.port - 1
+        self.table(("127.0.0.1", s.port, LISTEN, OWN), ("127.0.0.1", other, LISTEN, FOREIGN),
+                   ("::", other, LISTEN, FOREIGN))
+        self.sent(s, "a listener on another port is not one of this port's")
+
+    def test_a_foreign_listener_on_another_address_is_ignored(self):
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN), ("127.0.0.2", s.port, LISTEN, FOREIGN),
+                   ("::1", s.port, LISTEN, FOREIGN))
+        self.sent(s, "a listener on 127.0.0.2 or ::1 cannot take a connection to 127.0.0.1")
+
+    def test_malformed_text_is_refused(self):
+        # Each table also holds a good row of this uid's listener, so a parser that
+        # skipped the bad line would let the request through.
+        s = self.stub()
+        good = table_row(0, "127.0.0.1", s.port, LISTEN, OWN)
+        bad_rows = {
+            "a uid that is not a number": table_row(1, "127.0.0.1", s.port, LISTEN, FOREIGN).replace(
+                f" {FOREIGN:5d} ", "   uid "),
+            "a short row": f"   1: 0100007F:{s.port:04X} 00000000:0000 0A",
+            "an address of the wrong width": table_row(1, "::", s.port, LISTEN, FOREIGN),
+            "an address that is not hex": table_row(1, "127.0.0.1", s.port, LISTEN, FOREIGN).replace(
+                "0100007F", "0100007G"),
+            "a port of 5 digits": table_row(1, "127.0.0.1", s.port, LISTEN, FOREIGN).replace(
+                f":{s.port:04X} ", f":0{s.port:04X} "),
+            "a slot without its colon": table_row(1, "127.0.0.1", s.port, LISTEN, FOREIGN).replace("   1:", "   1"),
+            "a blank line": "",
+        }
+        for name, bad in bad_rows.items():
+            with self.subTest(name):
+                self.table(tcp=f"{TCP_HEADER}\n{good}\n{bad}\n")
+                self.refused(s, f"malformed ({name}): the table was read in part", "does not parse",
+                             "proc-net-tcp line 3")
+        for name, text in (("no header", f"{good}\n"), ("an empty file", ""), ("not ascii", f"{TCP_HEADER}\n{good}\né\n")):
+            with self.subTest(name):
+                self.table(tcp=text)
+                self.refused(s, f"malformed ({name}): the table was read in part", "proc-net-tcp")
+
+    def test_an_unreadable_file_is_refused(self):
+        # A directory, and a file this uid may not read: OSErrors other than a
+        # missing file, refused for either table (a missing tcp6 is the next test's).
+        s = self.stub()
+        for i, name in enumerate(("tcp", "tcp6")):
+            with self.subTest(name):
+                self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, OWN))
+                self._tcp[i].unlink()
+                self._tcp[i].mkdir()
+                self.refused(s, f"an unreadable {name} table read as empty", "cannot read the kernel's socket table",
+                             str(self._tcp[i]))
+                self._tcp[i].rmdir()
+                if os.geteuid() != 0:            # root reads a mode-000 file
+                    self.table(("127.0.0.1", s.port, LISTEN, OWN), ("::", s.port, LISTEN, OWN))
+                    self._tcp[i].chmod(0)
+                    self.refused(s, f"an unreadable {name} table read as empty",
+                                 "cannot read the kernel's socket table", str(self._tcp[i]))
+                    self._tcp[i].chmod(0o644)
+
+    def test_a_missing_tcp6_table_means_no_ipv6_listener(self):
+        # The kernel makes tcp6 whenever IPv6 is present; a host without IPv6 has
+        # no tcp6 and no IPv6 listener. A missing tcp is not that: it refuses.
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN))
+        self._tcp[1].unlink()
+        self.sent(s, "a missing tcp6 table refused a host without IPv6")
+        self.table(("127.0.0.1", s.port, LISTEN, FOREIGN))
+        self._tcp[1].unlink()
+        self.refused(s, "a missing tcp6 table excused a foreign tcp listener", f"uid {FOREIGN}")
+        self.table()
+        self._tcp[1].unlink()
+        self.refused(s, "a missing tcp6 table excused no listener", f"no listener on 127.0.0.1:{s.port}")
+        self.table(("::", s.port, LISTEN, OWN))
+        self._tcp[0].unlink()
+        self.refused(s, "a missing tcp table read as empty", "cannot read the kernel's socket table",
+                     str(self._tcp[0]))
+
+    def test_a_host_other_than_127_0_0_1_is_refused(self):
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, OWN))
+        for url in (f"http://localhost:{s.port}", f"http://127.0.0.2:{s.port}", f"https://127.0.0.1:{s.port}",
+                    f"http://user@127.0.0.1:{s.port}", f"http://127.0.0.1:0{s.port}", "http://127.0.0.1",
+                    f"http://[::1]:{s.port}"):
+            with self.subTest(url):
+                n = len(s.requests)
+                with self.assertRaises(Unreachable, msg=f"another host ({url}) was sent the request") as cm:
+                    Client(url, PW).info()
+                self.assertIn("no request was made", str(cm.exception), f"another host ({url}) was sent the request")
+                self.assertIn("http://127.0.0.1:<port> only", str(cm.exception))
+                self.assertEqual(len(s.requests), n, f"another host ({url}) was sent the request")
+        self.sent(s, "control: the stub's own http://127.0.0.1:<port> goes through")
+
+    def test_the_check_runs_on_every_request(self):
+        # The server restarts under a long-lived Client: one passed check is not
+        # carried to the next request.
+        s = self.stub()
+        c = self.client(s)
+        self.table(("127.0.0.1", s.port, LISTEN, OWN))
+        c.info()
+        self.table(("127.0.0.1", s.port, LISTEN, FOREIGN))
+        with self.assertRaises(Unreachable, msg="the check was cached from the first request"):
+            c.info()
+        self.assertEqual(len(s.requests), 1, "the check was cached from the first request")
+
+    def test_the_parser_reads_a_kernel_shaped_table(self):
+        tcp, tcp6 = tables([("127.0.0.1", 47800, LISTEN, OWN), ("127.0.0.1", 47800, ESTABLISHED, 0),
+                            ("0.0.0.0", 22, LISTEN, 0), ("127.0.0.1", 47801, LISTEN, FOREIGN),
+                            ("::", 47800, LISTEN, FOREIGN), ("::1", 47800, LISTEN, 7)])
+        p4, p6 = self.tmp / "tcp", self.tmp / "tcp6"
+        p4.write_text(tcp)
+        p6.write_text(tcp6)
+        self.assertEqual(opencode.listener_uids(47800, tcp=str(p4), tcp6=str(p6)), [OWN, FOREIGN])
+        self.assertEqual(opencode.listener_uids(22, tcp=str(p4), tcp6=str(p6)), [0])
+        self.assertEqual(opencode.listener_uids(47802, tcp=str(p4), tcp6=str(p6)), [])
+
+
+class OtherSystemsTest(OpencodeTest):
+    """Plan T1a acceptance 3: SYSTEMS is the one predicate binary() and the check
+    read; outside it the Client refuses unless the test suites' seam is set."""
+
+    def on(self, system, unchecked=None):
+        env = mock.patch.dict(os.environ)
+        self.enterContext(env)
+        os.environ.pop(opencode.UNCHECKED, None)
+        if unchecked is not None:
+            os.environ[opencode.UNCHECKED] = unchecked
+        self.enterContext(mock.patch.object(opencode.platform, "system", return_value=system))
+        self.enterContext(mock.patch.object(opencode.platform, "machine", return_value="arm64"))
+
+    def no_proc(self):
+        def read(*a, **kw):
+            raise AssertionError("outside SYSTEMS the /proc reader was called")
+        self.enterContext(mock.patch.object(opencode, "listener_uids", read))
+
+    def test_outside_the_systems_binary_refuses_and_a_request_is_refused(self):
+        s = self.stub()
+        self.on("Darwin")
+        self.no_proc()
+        err = self.assertFleetError(EnvironmentFault, opencode.binary, self.tmp / "fleet", exit_code=3)
+        self.assertIn("the opencode harness runs on Linux only in this release", str(err))
+        for value in (None, "0", "yes", "1 "):
+            with self.subTest(value=value):
+                if value is not None:
+                    os.environ[opencode.UNCHECKED] = value
+                with self.assertRaises(Unreachable, msg="outside SYSTEMS the request was sent unchecked") as cm:
+                    self.client(s).info()
+                self.assertIn("the listener check runs on Linux only; this host runs Darwin", str(cm.exception))
+                self.assertEqual(s.requests, [], "outside SYSTEMS the request was sent unchecked")
+
+    def test_outside_the_systems_the_variable_sends_unchecked(self):
+        s = self.stub()
+        self.on("Darwin", unchecked="1")
+        self.no_proc()
+        try:
+            self.client(s).info()
+        except Unreachable as exc:
+            self.fail(f"the seam did not let the request through: {exc}")
+        self.assertEqual(len(s.requests), 1, "the seam did not let the request through")
+
+    def test_inside_the_systems_the_variable_is_never_read(self):
+        s = self.stub()
+        self.table(("127.0.0.1", s.port, LISTEN, FOREIGN))
+        self.on("Linux", unchecked="1")
+        with self.assertRaises(Unreachable, msg="inside SYSTEMS the variable let a foreign listener through"):
+            self.client(s).info()
+        self.assertEqual(s.requests, [], "inside SYSTEMS the variable let a foreign listener through")
+
+    def test_admitting_a_system_forces_its_check(self):
+        s = self.stub()
+        self.on("Darwin", unchecked="1")
+        self.enterContext(mock.patch.object(opencode, "SYSTEMS", frozenset({"Linux", "Darwin"})))
+        missing = self.tmp / "no-proc" / "tcp"
+        self.enterContext(mock.patch.object(opencode, "listener_uids", functools.partial(
+            LISTENER_UIDS, tcp=str(missing), tcp6=str(missing))))
+        with self.assertRaises(Unreachable, msg="an admitted system was sent the request unchecked") as cm:
+            self.client(s).info()
+        self.assertIn(str(missing), str(cm.exception))
+        self.assertEqual(s.requests, [], "an admitted system was sent the request unchecked")
+        err = self.assertFleetError(EnvironmentFault, opencode.binary, self.tmp / "fleet", exit_code=3)
+        self.assertNotIn("Linux only", str(err), "binary() reads SYSTEMS: an admitted system gets past it")
+        self.assertIn("is missing", str(err))
+
+
+@unittest.skipUnless(LINUX, "the live listener check reads /proc/net/tcp, which only Linux has")
+class LiveTest(OpencodeTest):
+    """Plan T1a acceptance 2, against the running kernel's own tables. A second
+    uid needs privilege, so the uid the check requires is replaced instead: the
+    stub then listens as a foreign uid. `create=True`: the RED is this test run
+    against the module as it was before the check, which has no own_uid()."""
+
+    def test_live_a_foreign_uid_listener_gets_no_request(self):
+        s = self.stub()
+
+        def carrying():
+            return sum(r["headers"].get("Authorization") == f"Basic {TOKEN}" for r in s.requests)
+        self.client(s).info()
+        self.assertEqual(carrying(), 1, "control: the real table shows the stub as this uid's, and it got the password")
+        with mock.patch.object(opencode, "own_uid", create=True, return_value=OWN + 1):
+            try:
+                self.client(s).info()
+                err = None
+            except Unreachable as exc:
+                err = exc
+        self.assertEqual(carrying(), 1, "live: a listener of another uid received the password")
+        self.assertEqual(len(s.requests), 1, "live: a listener of another uid received a request")
+        self.assertIsNotNone(err)
+        self.assertIn(f"127.0.0.1:{s.port} has a listener of uid {OWN}, and this process's uid is {OWN + 1}",
+                      str(err))
+
+    def test_live_the_kernel_prints_the_five_forms(self):
+        # Each address bound for real: the five that take a connection to
+        # 127.0.0.1 read as listeners of this uid, the two that do not read as none.
+        for address, counted in [(a, True) for a in TAKES_LOOPBACK] + [("127.0.0.2", False), ("::1", False)]:
+            with self.subTest(address=address):
+                sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM)
+                self.addCleanup(sock.close)
+                sock.bind((address, 0))
+                sock.listen(1)
+                port = sock.getsockname()[1]
+                self.assertEqual(opencode.listener_uids(port), [OWN] if counted else [],
+                                 f"the kernel's form of {address} is not read as the module expects")
 
 
 # ===================================================================== paths, pin, binary
@@ -724,7 +1107,7 @@ CONTROLS = {
           "PinTest.test_entries_that_disagree_are_a_fault", "EnvironmentFault not raised"),
     "M": ('"aarch64": "arm64"', '"aarch64": "x64"',
           "BinaryTest.test_the_machine_type_picks_the_platform_package", "aarch64 picks cli-linux-arm64"),
-    "Y": ('    if system != "Linux":\n', "    if False:\n",
+    "Y": ("    if system not in SYSTEMS:\n        raise EnvironmentFault(", "    if False:\n        raise EnvironmentFault(",
           "BinaryTest.test_any_other_system_is_linux_only", "EnvironmentFault not raised"),
     "X": ("    if not path.is_file():\n", "    if False:\n",
           "BinaryTest.test_a_missing_or_unexecutable_binary_names_the_path_and_fleet_upgrade",
@@ -735,7 +1118,76 @@ CONTROLS = {
     "Z": ('        if own_home is not None and own_home.name == agent and os.environ.get("FLEET_OPENCODE_PORT"):\n',
           '        if own_home is not None and os.environ.get("FLEET_OPENCODE_PORT"):\n',
           "ForAgentTest.test_anywhere_else_the_port_comes_from_the_session_unit", "another agent's environment is never read"),
+    # The listener check (plan T1a), from synthetic tables, so each runs on every system.
+    "Q": ("        refusal = _refusal(self.base_url)\n", "        refusal = None\n",
+          "ListenerTest.test_a_foreign_uid_listener_gets_no_request",
+          "a listener of another uid on 127.0.0.1 received the request"),
+    "QW": ('TCP_LOOPBACK = frozenset({"0100007F", "00000000"})', 'TCP_LOOPBACK = frozenset({"0100007F"})',
+           "ListenerTest.test_a_foreign_uid_listener_gets_no_request",
+           "a listener of another uid on 0.0.0.0 received the request"),
+    "Q6": ("(tcp, 8, TCP_LOOPBACK, False),\n                                                    (tcp6, 32, TCP6_LOOPBACK, True))",
+           "(tcp, 8, TCP_LOOPBACK, False),)",
+           "ListenerTest.test_a_foreign_uid_listener_gets_no_request",
+           "a listener of another uid on :: received the request"),
+    "QM": ("    foreign = sorted(set(uids) - {own})\n",
+           "    foreign = [] if own in uids else sorted(set(uids) - {own})\n",
+           "ListenerTest.test_own_and_foreign_together_is_refused", "own and foreign together"),
+    "QN": ("    if not uids:\n", "    if False:\n",
+           "ListenerTest.test_no_listener_is_refused", "no listener: the request went out anyway"),
+    "QS": ('            if row["state"].upper() != LISTEN:\n                continue\n', "",
+           "ListenerTest.test_a_foreign_established_entry_is_ignored", "an entry not in LISTEN is not a listener"),
+    "QP": ('            if int(row["port"], 16) != port:\n                continue\n', "",
+           "ListenerTest.test_a_foreign_listener_on_another_port_is_ignored", "a listener on another port"),
+    "QA": ('            if row["address"].upper() not in accepting:\n                continue\n', "",
+           "ListenerTest.test_a_foreign_listener_on_another_address_is_ignored",
+           "cannot take a connection to 127.0.0.1"),
+    "QX": ('                raise ValueError(f"{path} line {n} does not parse: {line.strip()[:120]!r}")\n',
+           "                continue\n",
+           "ListenerTest.test_malformed_text_is_refused", "the table was read in part"),
+    "QR": ("    except (OSError, ValueError) as exc:\n",
+           "    except OSError:\n        return None\n    except ValueError as exc:\n",
+           "ListenerTest.test_an_unreadable_file_is_refused", "table read as empty"),
+    "QE": ("(tcp, 8, TCP_LOOPBACK, False)", "(tcp, 8, TCP_LOOPBACK, True)",
+           "ListenerTest.test_a_missing_tcp6_table_means_no_ipv6_listener", "a missing tcp table read as empty"),
+    "QI": ("(tcp6, 32, TCP6_LOOPBACK, True)", "(tcp6, 32, TCP6_LOOPBACK, False)",
+           "ListenerTest.test_a_missing_tcp6_table_means_no_ipv6_listener",
+           "a missing tcp6 table refused a host without IPv6"),
+    "QH": ('    if parts.scheme != "http" or port is None or parts.netloc != f"{LOOPBACK}:{port}":\n',
+           "    if port is None:\n",
+           "ListenerTest.test_a_host_other_than_127_0_0_1_is_refused", "was sent the request"),
+    "QC": ("        refusal = _refusal(self.base_url)\n",
+           '        refusal = self.__dict__.setdefault("_once", _refusal(self.base_url))\n',
+           "ListenerTest.test_the_check_runs_on_every_request", "the check was cached"),
+    "QY": ("    if system not in SYSTEMS:\n        raise EnvironmentFault(",
+           '    if system != "Linux":\n        raise EnvironmentFault(',
+           "OtherSystemsTest.test_admitting_a_system_forces_its_check", "binary() reads SYSTEMS"),
+    "QO": ('        return f"the listener check runs on {SYSTEMS_TEXT} only; this host runs {system}"\n',
+           "        return None\n",
+           "OtherSystemsTest.test_outside_the_systems_binary_refuses_and_a_request_is_refused",
+           "outside SYSTEMS the request was sent unchecked"),
+    "QV": ('    system = platform.system()\n    if system not in SYSTEMS:\n        if os.environ.get(UNCHECKED) == "1":\n'
+           "            return None\n",
+           '    system = platform.system()\n    if os.environ.get(UNCHECKED) == "1":\n        return None\n'
+           "    if system not in SYSTEMS:\n",
+           "OtherSystemsTest.test_inside_the_systems_the_variable_is_never_read",
+           "inside SYSTEMS the variable let a foreign listener through"),
+    "QT": ('        if os.environ.get(UNCHECKED) == "1":\n', "        if False:\n",
+           "OtherSystemsTest.test_outside_the_systems_the_variable_sends_unchecked",
+           "the seam did not let the request through"),
 }
+# LiveTest is skipped on any system but Linux, where its mutant run would pass
+# by judging nothing and read as a control that cannot fail: its rows exist on
+# Linux only, and the synthetic rows above carry the same properties everywhere.
+if LINUX:
+    CONTROLS.update({
+        "QL": ("        refusal = _refusal(self.base_url)\n", "        refusal = None\n",
+               "LiveTest.test_live_a_foreign_uid_listener_gets_no_request",
+               "live: a listener of another uid received the password"),
+        "QK": ('"0000000000000000FFFF00000100007F",\n                           "0000000000000000FFFF000000000000"})',
+               '"0000000000000000FFFF00000100007F"})',
+               "LiveTest.test_live_the_kernel_prints_the_five_forms",
+               "the kernel's form of ::ffff:0.0.0.0 is not read"),
+    })
 
 
 class ControlTest(unittest.TestCase):
