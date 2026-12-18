@@ -1902,6 +1902,25 @@ class DeliveringFollower(Follower):
         b.posted = True
 
 
+def secret_set(password: str, values) -> tuple:
+    """What is redacted, by the supervisor and by opencode-facts alike (design 3.3
+    step 5, 3.9): the server password, its Basic-auth form, and every credential
+    value of 8 characters or more (a provider error can echo the key, T15 F5). A
+    shorter value is left alone: it would garble every line that happens to
+    contain it. Longest first, so a secret that contains another is replaced
+    whole; then by text, so the order is the same on every call."""
+    basic = base64.b64encode(f"opencode:{password}".encode()).decode()
+    long_values = {v for v in values if len(v) >= 8}
+    return tuple(sorted({password, basic} | long_values, key=lambda s: (-len(s), s)))
+
+
+def replace_secrets(text: str, secrets) -> str:
+    """`text` with each of `secrets` (secret_set(), in its order) replaced by <redacted>."""
+    for s in secrets:
+        text = text.replace(s, "<redacted>")
+    return text
+
+
 class Supervisor:
     """`agent-daemons.py opencode <agent>`: start steps 1-8, then the bridge loop."""
 
@@ -1933,9 +1952,7 @@ class Supervisor:
         newline cannot forge one (design 3.3 step 5). The secrets go first, so a
         secret holding a newline is still found whole. Before step 2 there are
         no secrets yet and only the escaping applies."""
-        for s in self.secrets:
-            text = text.replace(s, "<redacted>")
-        return text.replace("\r", "\\r").replace("\n", "\\n")
+        return replace_secrets(text, self.secrets).replace("\r", "\\r").replace("\n", "\\n")
 
     def log(self, line: str) -> None:
         print(self.redact(line), flush=True)
@@ -2083,15 +2100,7 @@ class Supervisor:
         except fleetlib().FleetError as e:
             self.fail(e.exit_code, f"OPENCODE-ENVIRONMENT {e}")
         self.password = password
-        # What redact() replaces: the password, its Basic-auth form, and every
-        # credential value of 8 characters or more (a provider error can echo the
-        # key, T15 F5). A shorter value is left alone: it would garble every line
-        # that happens to contain it. Longest first, so a secret that contains
-        # another is replaced whole; then by text, so the order is the same on
-        # every start.
-        basic = base64.b64encode(f"opencode:{password}".encode()).decode()
-        values = {v for v in self.credential_env.values() if len(v) >= 8}
-        self.secrets = tuple(sorted({password, basic} | values, key=lambda s: (-len(s), s)))
+        self.secrets = secret_set(password, self.credential_env.values())
 
     def render(self) -> None:
         """Step 3, and the binary: every fault of the host is exit 3, every refusal 2.
@@ -2172,7 +2181,7 @@ class Supervisor:
         self.client = self.O.Client(f"http://127.0.0.1:{self.port}", self.password, timeout=CLIENT_SECS)
 
     def _relay(self) -> None:
-        """The server's output, line by line, with the password redacted."""
+        """The server's output, line by line, with every secret redacted and CR and LF escaped."""
         for raw in iter(self.server.stdout.readline, b""):
             self.log("opencode: " + raw.decode("utf-8", "replace").rstrip("\n"))
 
@@ -2552,8 +2561,9 @@ def cmd_opencode(a) -> None:
 
 
 def opencode_facts(agent: str, now: float):
-    """(the opencode-facts object, exit code): design 3.9. Reads the agent's unit,
-    its server and its bridge.json; writes nothing."""
+    """(the opencode-facts object, exit code, the secrets its printed text is
+    redacted of): design 3.9. Reads the agent's unit, its server, its
+    bridge.json and its credential file; writes nothing."""
     O, H = opencode_lib()
     lib = fleetlib()
     S = svc()
@@ -2632,6 +2642,17 @@ def opencode_facts(agent: str, now: float):
     except lib.EnvironmentFault as e:
         problems.append(str(e))
         port = password = None
+    # The secrets the printed text is redacted of (design 3.9): secret_set(), as
+    # the supervisor builds it, with each value read from the credential file.
+    # `values` None: the file cannot be read, and the provider's own message is
+    # then left out where it is shown (last_error, the failed-turn problem).
+    secrets, values = (), ()
+    if password:
+        try:
+            values = [v for _, v in H.credential_pairs(p.credential_file)]
+        except H.RenderRefused:
+            values = None
+        secrets = secret_set(password, values or ())
     if port and password:
         facts["url"] = f"http://127.0.0.1:{port}"
         c = O.Client(facts["url"], password, timeout=CLIENT_SECS)
@@ -2686,6 +2707,8 @@ def opencode_facts(agent: str, now: float):
                     facts["last_error"] = idle.get("error")
                     err = idle.get("error") if isinstance(idle.get("error"), dict) else {}
                     kind = err.get("type")
+                    if values is None and facts["last_error"] is not None:
+                        facts["last_error"] = {"type": kind if isinstance(kind, str) else None}
                     # A failed last turn (design 3.9): a provider refusal of the key, or any
                     # other provider error, such as a rate-limit 429 or a 5xx that opencode
                     # gave up retrying, which ends the turn with no hold (R12). Under a
@@ -2693,7 +2716,8 @@ def opencode_facts(agent: str, now: float):
                     if (idle.get("outcome") == "failed" and isinstance(kind, str) and kind.startswith("provider.")
                             and not hold):
                         message = err.get("message", "")
-                        problems.append(f"the provider refused the key: {message}" if kind == "provider.auth"
+                        problems.append(f"the last turn failed: {kind}" if values is None
+                                        else f"the provider refused the key: {message}" if kind == "provider.auth"
                                         else f"the last turn failed: {kind}: {message}")
                 rec = next((m for m in msgs if isinstance(m, dict) and m.get("type") == "compaction"
                             and m.get("status") in ("completed", "failed")), None)
@@ -2723,7 +2747,7 @@ def opencode_facts(agent: str, now: float):
             if sid:
                 facts["tokens_total"] = session_tokens(family)
     facts["problem"] = "; ".join(problems) or None
-    return facts, 0 if facts["answers"] else 1
+    return facts, 0 if facts["answers"] else 1, secrets
 
 
 def session_family(c, sid, root_session, failed):
@@ -2780,8 +2804,12 @@ def session_tokens(family):
 
 
 def cmd_opencode_facts(a) -> None:
-    facts, code = opencode_facts(a.agent, clock_now(a.clock))
-    print(json.dumps(facts, indent=2))
+    facts, code, secrets = opencode_facts(a.agent, clock_now(a.clock))
+    # The whole text, just before it is printed (design 3.9): last_error and
+    # problem carry the provider's own message, and that can echo the key. JSON
+    # writes a quote, a backslash, a control or a non-ASCII character escaped, so
+    # each secret is looked for as JSON writes it.
+    print(replace_secrets(json.dumps(facts, indent=2), [json.dumps(s)[1:-1] for s in secrets]))
     sys.exit(code)
 
 
