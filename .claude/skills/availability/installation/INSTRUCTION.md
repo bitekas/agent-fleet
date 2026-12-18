@@ -1,7 +1,7 @@
 # Installing `availability`
 
-Four steps. No step is per agent: the files are the install's and the host's,
-and every agent reads the same ones. When they are done, `installation/check`
+Five steps. No step is per agent: the files and the manifest are the install's
+and the host's, and every agent reads the same ones. When they are done, `installation/check`
 exits `0`.
 
 **Dependencies: none beyond the fleet.** `availability.py` is Python 3.11 or
@@ -69,7 +69,29 @@ Both commands leave an existing file alone: re-running this step never empties
 a table people have filled in. A path that uses `$VAR` rather than `~` is
 expanded by the script and not by these lines; create such a file by hand.
 
-## 4. Check
+## 4. Open the blocker-chase window
+
+With `availability` listed, each person's own hours are the only limit on the
+blockers reminder (`/agent` section 6), so the install's window must not be a
+second one. In the install manifest, `.claude/fleet.json` at the install root
+(in the working clone the change is made in), set these three keys of
+`house_rules.blocker_chase` and keep its others:
+
+```json
+"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+"start": "00:00",
+"end": "23:59"
+```
+
+An install whose manifest has no `blocker_chase` adds the object with just these
+three keys: a key it leaves out keeps the fleet default (`CONVENTIONS.md`).
+Then read the window back as every agent will:
+
+```bash
+fleet settings house_rules.blocker_chase    # expect: all seven days, 00:00, 23:59
+```
+
+## 5. Check
 
 ```bash
 python3 "<skill dir>/installation/check"    # expect: OK: installed and current (version N) ...

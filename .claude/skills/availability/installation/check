@@ -26,15 +26,31 @@ open, the way it would fail an agent's call. The one leg judged before validate
 runs is config.json's presence, which is what tells "not installed" (2) from
 "installed and broken" (1).
 
+IT ALSO READS THE BLOCKER-CHASE WINDOW, house_rules.blocker_chase in the install
+manifest, and requires it open: every day, 00:00 to 23:59. With availability
+listed, each person's own hours are the only limit on the hourly reminder
+(/agent section 6), and the window is a second, install-wide limit on top of
+them: a person whose stated hours fall outside it (a night shift, a weekend, a
+zone far from the window's) is never reminded, and nothing else reds. An install
+that takes this skill later edits the manifest by INSTRUCTION.md step 4, and
+this leg is what tells it the step was missed: exit 1 naming each narrowed key
+and its value. The window is read through fleetlib's manifest.load() and
+settings(), the parser every agent's `fleet settings` uses, so the defaults a
+manifest leaves out are merged exactly as the agents see them; parsing
+fleet.json here would be a second answer to what the window is.
+
 ITS CONTROLS are cases of availability.test.py (class InstallCheck): a valid
 fake install exits 0, a malformed hours row exits 1 naming the row, the example
-config copied unfilled exits 1 naming its placeholder, and a missing config.json
-exits 2. If any of them PASSES where it should fail, this check is measuring its
+config copied unfilled exits 1 naming its placeholder, a window narrowed in each
+of its three keys, or left at the fleet default, exits 1 naming exactly the
+narrowed keys, an unreadable manifest exits 1 NO VERDICT, and a missing
+config.json exits 2. If any of them PASSES where it should fail, this check is measuring its
 own plumbing: treat its greens as NO VERDICT until the case is fixed.
 
 The fleet root comes from realpath(__file__): through an agent's personal skill
 link, abspath would name the link's directory.
 """
+import json
 import os
 import re
 import subprocess
@@ -56,6 +72,24 @@ def declared_version():
     return int(m.group(1)) if m else 0
 
 
+OPEN_FROM, OPEN_TO = "00:00", "23:59"
+
+
+def window_findings():
+    """One finding per house_rules.blocker_chase key that narrows the window.
+    Raises when the manifest cannot be read: no verdict, never a pass."""
+    from fleetlib import manifest, paths
+    chase = manifest.settings(manifest.load(paths.install_root()))["house_rules"]["blocker_chase"]
+    found = []
+    if sorted(chase["days"], key=manifest.DAYS.index) != list(manifest.DAYS):
+        found.append(f"house_rules.blocker_chase.days is {json.dumps(chase['days'])}, not all seven days")
+    if chase["start"] != OPEN_FROM:
+        found.append(f"house_rules.blocker_chase.start is {chase['start']}, not {OPEN_FROM}")
+    if chase["end"] != OPEN_TO:
+        found.append(f"house_rules.blocker_chase.end is {chase['end']}, not {OPEN_TO}")
+    return found
+
+
 def main():
     version = declared_version()
     sys.path.insert(0, os.path.join(FLEET_ROOT, "lib"))
@@ -68,16 +102,27 @@ def main():
     if not os.path.lexists(config):
         out(2, f"NOT INSTALLED: no {config}. Follow installation/INSTRUCTION.md: "
                f"`install -m 644 {os.path.join(SKILL, 'config.example.json')} {config}`, then fill it in.")
+    try:
+        window = window_findings()
+    except Exception as e:  # noqa: BLE001 - an unreadable manifest is no verdict, never a pass
+        out(1, f"NO VERDICT: the install manifest's blocker_chase window cannot be read "
+               f"({type(e).__name__}: {e})")
     p = subprocess.run([sys.executable, os.path.join(SKILL, "availability.py"), "validate"],
                        capture_output=True, text=True, timeout=120)
     lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
-    if p.returncode == 0 and lines == ["VALID"]:
-        out(0, f"OK: installed and current (version {version}); availability.py validate: VALID")
+    found = []
     if p.returncode == 3 and lines and all(ln.startswith("NO VERDICT: ") for ln in lines):
-        found = "; ".join(ln[len("NO VERDICT: "):] for ln in lines)
-        out(1, f"NOT CURRENT (version {version}): availability.py validate finds: {found}")
-    detail = " | ".join(lines + [ln.strip() for ln in p.stderr.splitlines() if ln.strip()][-3:])
-    out(1, f"NO VERDICT: availability.py validate exited {p.returncode} without its result lines: {detail}")
+        found.append("availability.py validate finds: " + "; ".join(ln[len("NO VERDICT: "):] for ln in lines))
+    elif not (p.returncode == 0 and lines == ["VALID"]):
+        detail = " | ".join(lines + [ln.strip() for ln in p.stderr.splitlines() if ln.strip()][-3:])
+        out(1, f"NO VERDICT: availability.py validate exited {p.returncode} without its result lines: {detail}")
+    if window:
+        found.append(f"the install manifest narrows the blocker-chase window, which availability opens "
+                     f"to every day, {OPEN_FROM} to {OPEN_TO} (INSTRUCTION.md step 4): " + "; ".join(window))
+    if found:
+        out(1, f"NOT CURRENT (version {version}): " + "; ".join(found))
+    out(0, f"OK: installed and current (version {version}); availability.py validate: VALID; "
+           f"blocker-chase window open")
 
 
 if __name__ == "__main__":

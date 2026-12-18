@@ -251,8 +251,13 @@ default hours (time zone, days, hours) that stand in for a person with no row,
 and the address of the channel where people announce absences.
 
 **Writes:** `config.json`; at `hours.file`, the hours table with its header and
-no rows; at `absences.file`, an absences file holding no entries.
+no rows; at `absences.file`, an absences file holding no entries; in the install
+manifest, `house_rules.blocker_chase` opened to every day, `00:00` to `23:59`,
+because with this skill each person's own hours are the only limit on the
+blockers reminder (`/agent` section 6). `installation/check` names any of the
+three keys left narrower.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
-`installation/check` runs `availability.py validate`. An install may also write
-a CONTEXT.md naming the channel and the writer for people.
+`installation/check` runs `availability.py validate` and reads the window. An
+install may also write a CONTEXT.md naming the channel and the writer for
+people.
