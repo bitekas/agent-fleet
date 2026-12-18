@@ -65,17 +65,6 @@ class RenderRefused(Refused, ValueError):
 MODEL = re.compile(r"[a-z0-9-]+/[A-Za-z0-9._:-]+")
 VARIANT = re.compile(r"[a-z]+")
 
-# The config keys that declare a model, `<key>.<provider>.models.<id>`, and so
-# where a pinned variant must be listed (design 3.4, "The variant matters").
-# `providers` is what render() writes from models.json; opencode's config schema
-# (Config.ModelEncoded) makes its `variants` a list of {"id": ...}. `provider` is
-# the deprecated key opencode 2.5.1 still honours, which only an overlay sets:
-# the end-to-end test declares the fake model's variant there, as a mapping
-# keyed by name (fakemodel.py's header; plan T9 #16). Without `provider` the
-# check refuses that test's pinned variant; without `providers` it refuses
-# every production start that pins one, declared or not.
-MODEL_DECLARATIONS = ("providers", "provider")
-
 # opencode's built-in agents: what GET /api/agent lists with no charter rendered
 # (opencode 2.5.1). A charter with one of these names would replace the built-in.
 BUILTIN_AGENTS = frozenset({"build", "compaction", "explore", "general", "plan", "summary", "title"})
@@ -311,28 +300,46 @@ def _project(home, project_dir):
     return home / rel
 
 
-def _variant_names(entry):
-    """The variant names a model entry declares: the `id` of each object in a
-    `variants` list, or the keys of a `variants` mapping (MODEL_DECLARATIONS).
-    Any other shape declares none."""
-    variants = entry.get("variants") if isinstance(entry, dict) else None
-    if isinstance(variants, dict):
-        return [name for name in variants if isinstance(name, str)]
-    if isinstance(variants, list):
-        return [v["id"] for v in variants if isinstance(v, dict) and isinstance(v.get("id"), str)]
-    return []
+def _variant_ids(variants):
+    """`providers` form, opencode's config schema (Config.ModelEncoded): a list
+    of {"id": ...}."""
+    if not isinstance(variants, list):
+        return []
+    return [v["id"] for v in variants if isinstance(v, dict) and isinstance(v.get("id"), str)]
+
+
+def _variant_keys(variants):
+    """`provider` form, as the end-to-end test declares it (R8): a mapping
+    keyed by name."""
+    if not isinstance(variants, dict):
+        return []
+    return [name for name in variants if isinstance(name, str)]
+
+
+# The config keys that declare a model, `<key>.<provider>.models.<id>`, and so
+# where a pinned variant must be listed (design 3.4, "The variant matters"),
+# each with the one `variants` form read under it. `providers` is what render()
+# writes from models.json. `provider` is the deprecated key opencode 2.5.1 still
+# honours, which only an overlay sets: the end-to-end test declares the fake
+# model's variant there (fakemodel.py's header; plan T9 #16). Without `provider`
+# the check refuses that test's pinned variant; without `providers` it refuses
+# every production start that pins one, declared or not. A form under the other
+# key declares nothing: whether opencode reads it there is unmeasured, and a
+# refusal is loud where a wrong acceptance is silent.
+MODEL_DECLARATIONS = {"providers": _variant_ids, "provider": _variant_keys}
 
 
 def _check_variant(config, provider, model_id, variant):
     """Refuse `variant` unless the config, as it will be written (the overlay
     applied), declares it for the pinned model (design 3.4, "The variant
-    matters"). opencode stores any session variant as given (R8), so a typo
-    that passed here would reach the model and only weaken its reasoning.
+    matters"). opencode stores any session variant as given (R8), so nothing
+    after this check refuses a typo.
 
     The model needs an entry under a MODEL_DECLARATIONS key, and EVERY entry it
     has must list the variant: when both keys name the model, which entry
     opencode applies is unmeasured, so one that lacks the variant could be the
-    one in force. A model declared nowhere cannot take a variant."""
+    one in force. A model declared nowhere cannot take a variant. The model is
+    the pinned one, never the config's `model`, which an overlay may change."""
     model = f"{provider}/{model_id}"
     entries = []
     for key in MODEL_DECLARATIONS:
@@ -345,7 +352,8 @@ def _check_variant(config, provider, model_id, variant):
         raise RenderRefused(f"the variant {variant!r} is not one {model} declares: "
                             f"the config has no entry for {model}")
     for key, entry in entries:
-        names = _variant_names(entry)
+        variants = entry.get("variants") if isinstance(entry, dict) else None
+        names = MODEL_DECLARATIONS[key](variants)
         if variant not in names:
             raise RenderRefused(f"the variant {variant!r} is not one {model} declares "
                                 f"(its entry under {key} declares {', '.join(names) or 'none'})")

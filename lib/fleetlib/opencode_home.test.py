@@ -38,8 +38,16 @@ WHAT EACH PART IS LOAD-BEARING FOR - read before deleting one
     - the overlay-only case under `provider` as well as `providers`: the
       end-to-end test's fake model (plan T9 #16) is declared under the
       deprecated `provider` key, so a check of `providers` alone refuses it;
-    - the model under both keys, one entry without the variant: refused. A
-      check that passes when ANY entry lists the variant renders it;
+    - each key read in its own `variants` form only (a list of {"id": ...}
+      under `providers`, a mapping under `provider`): the other form under a
+      key is refused, so a check that accepts either form anywhere renders it;
+    - the model under both keys, one entry without the variant, in each
+      direction: refused. A check that passes when ANY entry lists the
+      variant, or that reads one key when both are present, renders one;
+    - an overlay whose `model` is not the pinned model: the PINNED model is
+      checked, so a check that reads the config's `model` gets it wrong both
+      ways;
+    - malformed declarations under either key are refusals, not crashes;
     - with no variant, a model declared nowhere, a deleted declaration, an
       overlay-only model with no variants and a malformed declaration all
       render: a check that runs regardless refuses them.
@@ -439,11 +447,14 @@ class RefusalTest(Base):
 FAKE = "fake/m1"
 
 
-def fake_overlay(key="provider", **m1):
+def fake_overlay(key="provider", model=FAKE, others=None, **m1):
+    """The fake provider under `key`, m1 carrying `m1`, plus the `others` models;
+    the overlay's `model` and `small_model` are `model`."""
+    models = {"m1": dict({"name": "Fake m1", "tool_call": True}, **m1)}
+    models.update(others or {})
     block = {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "Fake", "env": ["FAKE_API_KEY"],
-                      "options": {"baseURL": "http://127.0.0.1:1/v1"},
-                      "models": {"m1": dict({"name": "Fake m1", "tool_call": True}, **m1)}}}
-    return {key: block, "model": FAKE, "small_model": FAKE, "enabled_providers": ["fake"]}
+                      "options": {"baseURL": "http://127.0.0.1:1/v1"}, "models": models}}
+    return {key: block, "model": model, "small_model": model, "enabled_providers": ["fake"]}
 
 
 def astra_overlay(key, entry):
@@ -509,21 +520,44 @@ class VariantTest(Base):
         self.renders("low", overlay=astra_overlay("providers", low_only))
 
     def test_every_entry_for_the_model_must_declare_it(self):
-        # models.json's entry under `providers` lists high; an overlay adds a
-        # second entry for the same model under `provider` that does not. Which
-        # of the two opencode applies is unmeasured, so both must list it.
+        # The model under both keys, the variant missing from one entry, in
+        # each direction. Which of the two opencode applies is unmeasured, so
+        # both must list it: a check that reads one key when both are present
+        # renders one of these two.
         self.refused(oh.RenderRefused, r"\(its entry under provider declares none\)$",
                      overlay=astra_overlay("provider", {"name": "no variants"}))
+        low_only = dict(ENTRY, variants=[{"id": "low"}])
+        self.refused(oh.RenderRefused, r"\(its entry under providers declares low\)$",
+                     overlay=dict(astra_overlay("providers", low_only),
+                                  **astra_overlay("provider", {"variants": {"high": {}}})))
         self.renders("high", overlay=astra_overlay("provider", {"variants": {"high": {}}}))
 
+    def test_the_pinned_model_is_checked_not_the_overlays_model(self):
+        # The overlay points `model` at m2 (the end-to-end test's 6a control
+        # does); the pin stays fake/m1, and the pin is what takes the variant.
+        self.refused(oh.RenderRefused, r"^the variant 'high' is not one fake/m1 declares \(its entry under "
+                     r"provider declares none\)$", model=FAKE, variant="high",
+                     overlay=fake_overlay(model="fake/m2", others={"m2": {"variants": {"high": {}}}}))
+        self.renders("high", model=FAKE, overlay=fake_overlay(model="fake/m2", others={"m2": {"name": "m2"}},
+                                                              variants={"high": {}}))
+
+    def test_each_key_is_read_in_its_own_form(self):
+        # `providers` takes the schema's list of {"id": ...}, `provider` the
+        # mapping the end-to-end test measured; the other form declares nothing.
+        for key, form in (("providers", {"high": {}}), ("provider", [{"id": "high"}])):
+            with self.subTest(key=key):
+                self.refused(oh.RenderRefused, rf"\(its entry under {key} declares none\)$", model=FAKE,
+                             variant="high", overlay=fake_overlay(key, variants=form))
+
     def test_a_malformed_declaration_is_a_refusal_not_a_crash(self):
-        for bad in ("x", {"fake": []}, {"fake": {"models": []}}, {"fake": {"models": {"m1": None}}},
-                    {"fake": {"models": {"m1": "x"}}}, {"fake": {"models": {"m1": {"variants": "high"}}}},
-                    {"fake": {"models": {"m1": {"variants": ["high"]}}}},
-                    {"fake": {"models": {"m1": {"variants": [{"id": ["high"]}, {"name": "high"}]}}}}):
-            with self.subTest(bad=bad):
-                self.refused(oh.RenderRefused, "^the variant 'high' is not one fake/m1 declares", model=FAKE,
-                             variant="high", overlay={"provider": bad})
+        for key in ("provider", "providers"):
+            for bad in ("x", {"fake": []}, {"fake": {"models": []}}, {"fake": {"models": {"m1": None}}},
+                        {"fake": {"models": {"m1": "x"}}}, {"fake": {"models": {"m1": {"variants": "high"}}}},
+                        {"fake": {"models": {"m1": {"variants": ["high"]}}}},
+                        {"fake": {"models": {"m1": {"variants": [{"id": ["high"]}, {"name": "high"}]}}}}):
+                with self.subTest(key=key, bad=bad):
+                    self.refused(oh.RenderRefused, "^the variant 'high' is not one fake/m1 declares",
+                                 model=FAKE, variant="high", overlay={key: bad})
 
     def test_with_no_variant_nothing_is_checked(self):
         for name, kw in (("a model declared nowhere", dict(model="acme-ai/m-1")),
