@@ -192,28 +192,41 @@ def read_login_path(timeout=30):
     return parts[1]
 
 
-def credential_names(path):
-    """The variable names of a credential file, never its values. Lines are
-    `NAME=value`, read as systemd's EnvironmentFile= reads them: blank lines and
-    lines starting with `#` or `;` are skipped, and a leading `export ` is
-    dropped (removing one name too many from a shell environment costs nothing;
-    one too few leaks a key). A file that cannot be read is a refusal, because
-    without its names the shell environment cannot be scrubbed."""
+def credential_pairs(path):
+    """The (name, value) pairs of a credential file, in file order: the one
+    parser of that file. Lines are `NAME=value`, read as systemd's
+    EnvironmentFile= reads them: blank lines and lines starting with `#` or `;`
+    are skipped, and a leading `export ` is dropped (removing one name too many
+    from a shell environment costs nothing; one too few leaks a key). The value
+    is the text after the first `=`, stripped, with one pair of matching
+    surrounding quotes (`"..."` or `'...'`) removed: opencode-facts redacts the
+    values (design 3.9), and a quoted value read with its quotes is never found
+    in a message that echoes the key. A file that cannot be read is a refusal."""
     try:
         text = Path(path).read_text(encoding="utf-8", errors="surrogateescape")
     except OSError as e:
         raise RenderRefused(f"cannot read the credential file {path}: {e.strerror}") from None
-    names = []
+    pairs = []
     for line in text.splitlines():
         line = line.strip()
         if not line or line[0] in "#;" or "=" not in line:
             continue
-        name = line.split("=", 1)[0].strip()
+        name, value = line.split("=", 1)
+        name, value = name.strip(), value.strip()
         if name.startswith("export "):
             name = name[len("export "):].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
         if name:
-            names.append(name)
-    return names
+            pairs.append((name, value))
+    return pairs
+
+
+def credential_names(path):
+    """The variable names of a credential file, never its values, by
+    credential_pairs()' rules. A file that cannot be read is a refusal, because
+    without its names the shell environment cannot be scrubbed."""
+    return [name for name, _ in credential_pairs(path)]
 
 
 def _port(port):

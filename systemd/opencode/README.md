@@ -178,7 +178,9 @@ M1, M5, M6, M7, M9, M10 and M11 again on every pinned version.
   is one request. Any other 429 is retried as a rate limit, so a provider cap
   that answers that way enters no hold: the agent is busy while opencode
   retries, and once it gives up `opencode-facts` shows `problem`
-  `the last turn failed: provider.rate-limit: <message>`.
+  `the last turn failed: provider.rate-limit: <message>`, with every secret in
+  the message written `<redacted>`, and with no message at all when the
+  credential file cannot be read.
 - **M12.** The `automations` setting makes no difference to the tools the model
   is offered.
 

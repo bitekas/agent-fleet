@@ -177,7 +177,7 @@ breaks exactly that property, and it must FAIL there:
   OC12V a variant "default" read as a variant               R8: "default" is no variant
   OC12F the readings not compared in opencode-facts         a mismatched default is a problem
   OC6 a line posted resume:true under a hold                the provider hold holds lines
-  OCT5V the secrets without the credential values           an echoed key reads <redacted>
+  OCT5V secret_set() without the credential values          an echoed key reads <redacted>
                                                             (plan T5a's items, T5a-n)
   OCT5N redact() without the CR/LF step                     a newline cannot forge a line
   OCT5O CR/LF escaped before the secrets are replaced       a secret holding a newline is
@@ -189,6 +189,18 @@ breaks exactly that property, and it must FAIL there:
   OCT5E / OCT5K the idle's error, or its type, read         an error of another shape never
         whatever its shape                                  crashes opencode-facts
   OCT5D database_bytes from the database file alone         the -wal file is counted
+  OCT5R opencode-facts printed without replace_secrets()    an echoed key reads <redacted>
+                                                            in last_error and problem
+                                                            (plan T5a part 2, T5a-P2-n)
+  OCT5W secret_set() without the credential values, as      ...and facts builds its set
+        opencode-facts reads it                             with the supervisor's function
+  OCT5J each secret looked for as written, not as JSON      a value holding a quote is
+        writes it                                           still found in the JSON text
+  OCT5Q credential_pairs() without the quote rule           a quoted value is redacted too
+        (a copy of lib/ carries this mutant)
+  OCT5U the unreadable-file fallback removed                no message is printed when
+                                                            the credential file cannot
+                                                            be read
   OC17F a first run marked by bridge.json's absence         the key's absence marks it
   OC17S a record marked seen whatever its post did          a 503 notice is posted again
   OC13L / OC10 the session list never read                  a child's cost is counted
@@ -3442,6 +3454,27 @@ def oc_mutant(old, new):
     return oc_tree(src.replace(old, new)) if src.count(old) == 1 else None
 
 
+def oc_lib_mutant(module, old, new):
+    """oc_tree() with a COPY of lib/ in place of the link to the real library,
+    lib/fleetlib/<module> carrying the edit: the mutant of a rule the library
+    holds, which oc_mutant() cannot reach (a mutant written through the link
+    would change the real file). None when `old` does not occur exactly once."""
+    p = oc_tree()
+    if p is None:
+        return None
+    lib = os.path.join(os.path.dirname(os.path.dirname(p)), "lib")
+    os.unlink(lib)
+    shutil.copytree(os.path.join(FLEET, "lib"), lib, ignore=shutil.ignore_patterns("__pycache__"))
+    target = os.path.join(lib, "fleetlib", module)
+    with open(target) as f:
+        src = f.read()
+    if src.count(old) != 1:
+        return None
+    with open(target, "w") as f:
+        f.write(src.replace(old, new))
+    return p
+
+
 def oc_boot_text(oc, jobs="sched"):
     """BOOT as design 3.3 step 8 words it: the oracle, restated on purpose."""
     charter = os.path.join(oc.project, ".claude", "agents", f"{oc.agent}.md")
@@ -4140,8 +4173,10 @@ def oc_section():
         oc.start()
         oc.booted()
         return oc_redacted(oc)
+    # The mutant is in replace_secrets(), which opencode-facts uses too: the
+    # supervisor's output going unredacted with it shows redact() keeps no copy.
     control("OC9 the supervisor's output not redacted",
-            oc_mutant("        for s in self.secrets:\n", "        for s in ():\n"),
+            oc_mutant("    for s in secrets:\n", "    for s in ():\n"),
             lambda s: oc_run_probe(s, redact_probe, reached=oc_booted, control={"print_password": True}))
 
     def raw_probe(oc):
@@ -4491,20 +4526,19 @@ def oc_section():
     def no_newline_secret(oc):
         echoed(oc, t5a_key)
         return "lines-0123" not in oc.out()
-    control("OCT5V the secrets without the credential values: the echoed key reaches the output",
-            oc_mutant("        values = {v for v in self.credential_env.values() if len(v) >= 8}\n",
-                      "        values = set()\n"),
-            lambda s: keyed_probe(s, no_value))
+    # secret_set() is the one statement of what is redacted, for the supervisor
+    # and opencode-facts alike (plan T5a part 2): this mutant of it is read by
+    # both, OCT5V here and OCT5W below, so neither can keep a copy of its own.
+    values_dropped = ("    long_values = {v for v in values if len(v) >= 8}\n", "    long_values = set()\n")
+    control("OCT5V secret_set() without the credential values: the echoed key reaches the output",
+            oc_mutant(*values_dropped), lambda s: keyed_probe(s, no_value))
+    escaped = r'        return replace_secrets(text, self.secrets).replace("\r", "\\r").replace("\n", "\\n")' + "\n"
     control("OCT5N redact() without the CR/LF step: the message's newline makes a line starting FORGED-LINE",
-            oc_mutant(r'        return text.replace("\r", "\\r").replace("\n", "\\n")' + "\n",
-                      "        return text\n"),
+            oc_mutant(escaped, "        return replace_secrets(text, self.secrets)\n"),
             lambda s: keyed_probe(s, one_line))
     control("OCT5O CR and LF escaped before the secrets are replaced: a secret holding a newline is not found",
-            oc_mutant('        for s in self.secrets:\n            text = text.replace(s, "<redacted>")\n'
-                      r'        return text.replace("\r", "\\r").replace("\n", "\\n")' + "\n",
-                      r'        text = text.replace("\r", "\\r").replace("\n", "\\n")' + "\n"
-                      '        for s in self.secrets:\n            text = text.replace(s, "<redacted>")\n'
-                      "        return text\n"),
+            oc_mutant(escaped, r'        return replace_secrets(text.replace("\r", "\\r").replace("\n", "\\n"), '
+                               "self.secrets)\n"),
             lambda s: keyed_probe(s, no_newline_secret))
 
     # The threshold, a control by scenario: a short value is left alone, because
@@ -4520,8 +4554,7 @@ def oc_section():
     check("T5a-1 (control by scenario) a 7-character credential value is left as it is in the same line",
           ok, str(detail))
     control("OCT5S the 8-character threshold dropped: a 7-character value is redacted too",
-            oc_mutant("        values = {v for v in self.credential_env.values() if len(v) >= 8}\n",
-                      "        values = {v for v in self.credential_env.values() if len(v) >= 1}\n"),
+            oc_mutant(values_dropped[0], "    long_values = {v for v in values if len(v) >= 1}\n"),
             lambda s: (lambda r: r is True or r[0])(keyed_probe(s, short_kept, value=short)))
 
     # --- plan T5a item 2: the password file's mode (design 3.2, 3.3 step 2) ---
@@ -4653,6 +4686,83 @@ def oc_section():
     got = db_bytes()
     check("T5a-4 ...and with the -wal file alone, 300", got == 300, str(got))
     os.remove(wal)
+
+    # --- plan T5a part 2: opencode-facts redacts the text it prints (design 3.9, T15 F5) ---
+    # A rate-limit turn whose message echoes the key, as a provider error can. The
+    # facts run has none of the unit's environment: it reads the values from the
+    # credential file, so the file is what each case changes.
+    def credential_text(text):
+        with open(oc.p.credential_file, "w") as f:
+            f.write(text)
+
+    def echo_facts(key, script=None):
+        return turn_facts(failed("provider.rate-limit", f"Rate limit reached for the key {key}"), script)
+
+    def redacted_facts(key):
+        """(the check, its detail): last_error.message and problem read <redacted>
+        where the message held `key`, and stdout holds the key in no form - as
+        given, or as JSON writes it."""
+        facts, r = echo_facts(key)
+        red = "Rate limit reached for the key <redacted>"
+        ok = (facts is not None and facts["answers"]
+              and facts["last_error"] == {"type": "provider.rate-limit", "message": red}
+              and facts["problem"] == f"the last turn failed: provider.rate-limit: {red}"
+              and key not in r.stdout and json.dumps(key)[1:-1] not in r.stdout)
+        return ok, r.stdout[-900:] + r.stderr[-400:]
+
+    def key_kept_out(key):
+        """A control's probe of `script`'s opencode-facts on the echoing turn: True
+        (NO VERDICT) unless the run printed answering facts that read the failed
+        idle message - the point the redaction is read at - else whether stdout
+        holds the key in no form."""
+        def probe(script):
+            facts, r = echo_facts(key, script)
+            if facts is None or not facts["answers"] or facts["last_outcome"] != "failed":
+                return True
+            return key not in r.stdout and json.dumps(key)[1:-1] not in r.stdout
+        return probe
+
+    credential_text(f"# the provider key\nOPENAI_API_KEY={t5a_key}\n")
+    ok, detail = redacted_facts(t5a_key)
+    check("T5a-P2-1 a rate-limit turn whose message echoes the credential file's key: opencode-facts prints "
+          "last_error.message and problem with <redacted>, and the key nowhere", ok, detail)
+    control("OCT5R opencode-facts printed without replace_secrets(): the echoed key is printed",
+            oc_mutant("    print(replace_secrets(json.dumps(facts, indent=2), [json.dumps(s)[1:-1] for s in secrets]))\n",
+                      "    print(json.dumps(facts, indent=2))\n"),
+            key_kept_out(t5a_key))
+    control("OCT5W secret_set() without the credential values (OCT5V's mutant), read by opencode-facts",
+            oc_mutant(*values_dropped), key_kept_out(t5a_key))
+
+    credential_text(f'OPENAI_API_KEY="{t5a_key}"\n')
+    ok, detail = redacted_facts(t5a_key)
+    check('T5a-P2-2 ...the same with the value written OPENAI_API_KEY="<key>": still redacted', ok, detail)
+    control("OCT5Q credential_pairs() without the quote rule: the value is looked for with its quotes",
+            oc_lib_mutant("opencode_home.py", "if len(value) >= 2 and value[0] == value[-1]", "if False"),
+            key_kept_out(t5a_key))
+
+    # A value holding a double quote is in the JSON text only as \" : looked for
+    # as given, it is never found there.
+    quoted_key = 'sk-FAKE-T5A-"q"-0123456789'
+    credential_text(f"OPENAI_API_KEY={quoted_key}\n")
+    ok, detail = redacted_facts(quoted_key)
+    check("T5a-P2 ...and a value holding a double quote, which JSON writes \\\": still redacted", ok, detail)
+    control("OCT5J each secret looked for as given, not as JSON writes it: the escaped value is printed",
+            oc_mutant("[json.dumps(s)[1:-1] for s in secrets]", "secrets"), key_kept_out(quoted_key))
+
+    # The credential file unreadable: a directory of the same name, which no uid
+    # reads as a file, root included (a mode-000 file stays readable to root, so
+    # the case would pass for the wrong reason under it).
+    os.remove(oc.p.credential_file)
+    os.mkdir(oc.p.credential_file)
+    facts, r = echo_facts(t5a_key)
+    check("T5a-P2-3 the credential file replaced by a directory: last_error is {\"type\": \"provider.rate-limit\"}, "
+          "problem is `the last turn failed: provider.rate-limit`, and the key is nowhere",
+          facts is not None and facts["answers"] and facts["last_error"] == {"type": "provider.rate-limit"}
+          and facts["problem"] == "the last turn failed: provider.rate-limit" and t5a_key not in r.stdout,
+          r.stdout[-900:] + r.stderr[-400:])
+    control("OCT5U the unreadable-file fallback removed: the message is printed with the key in it",
+            oc_mutant("            values = None\n", "            values = []\n"), key_kept_out(t5a_key))
+    os.rmdir(oc.p.credential_file)
     oc_kill(stub)
     three = [oc_compaction(3), oc_compaction(2), oc_compaction(1)]
     compacted = ("FLEET-COMPACTED (auto): your context was compacted. Your charter is your system prompt and is "

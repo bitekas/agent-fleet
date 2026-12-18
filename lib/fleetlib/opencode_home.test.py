@@ -77,6 +77,15 @@ WHAT EACH PART IS LOAD-BEARING FOR - read before deleting one
 * THE WRAPPER ROUND TRIP. The real systemd/opencode/shell/bash reads the file
   write_shell_env wrote: the two halves agree on the record format because a
   test runs them together, not because two docstrings say the same thing.
+* THE CREDENTIAL FILE (CredentialFileTest). credential_pairs() is the one
+  parser of it: credential_names() scrubs the shell environment with its names,
+  and opencode-facts redacts its values (design 3.9). Each rule has a line on
+  both sides of it - a comment and a `#` inside a value, `export NAME` and a
+  name that starts with `export`, matching quotes and ones that do not match,
+  do not surround, or come twice - so a parser that drops a rule or applies it
+  too widely gets a pair wrong. The names are compared with a hand-written
+  list, never one derived from the pairs: a parser that lost a name would agree
+  with an oracle built from its own output.
 """
 
 import contextlib
@@ -881,6 +890,73 @@ class ShellEnvTest(Base):
             capture_output=True, text=True, timeout=60)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(r.stdout, f"http://127.0.0.1:{PORT}|a b=c|{LOGIN_PATH}|absent")
+
+
+class CredentialFileTest(Base):
+    """credential_pairs(), the one parser of the credential file, and
+    credential_names() built on it. Every rule is pinned from both sides, so a
+    parser that over- or under-applies one gets a pair wrong."""
+
+    def credential_file(self, text):
+        return write(self.ahome / "secrets" / "personal" / "claude-auth.env", text, 0o600)
+
+    LINES = ("# HASHED=sk-FAKE-a-comment\n"
+             "\n"
+             "   \n"
+             "; SEMI=sk-FAKE-a-systemd-comment\n"
+             "NO_EQUALS_SIGN\n"
+             "=sk-FAKE-no-name\n"
+             "PLAIN=sk-FAKE-plain\n"
+             "HASH_INSIDE=sk-FAKE#kept\n"
+             "export EXPORTED=sk-FAKE-exported\n"
+             "exportable=sk-FAKE-a-name-that-starts-with-export\n"
+             "  SPACED  =  sk-FAKE-spaced  \n"
+             'DOUBLE="sk-FAKE-double"\n'
+             "SINGLE='sk-FAKE-single'\n"
+             'INNER_SPACE=" sk-FAKE inner "\n'
+             "MIXED=\"sk-FAKE-mixed'\n"
+             'INSIDE=sk-"FAKE"-inside\n'
+             'LONE="\n'
+             'EMPTY=""\n'
+             'TWICE=""sk-FAKE-twice""\n'
+             "EQUALS=sk-FAKE=a=b\n")
+
+    def test_pairs_by_the_line_rules(self):
+        self.assertEqual(oh.credential_pairs(self.credential_file(self.LINES)), [
+            ("PLAIN", "sk-FAKE-plain"),
+            ("HASH_INSIDE", "sk-FAKE#kept"),                       # only a line's FIRST character comments it
+            ("EXPORTED", "sk-FAKE-exported"),                      # `export ` dropped...
+            ("exportable", "sk-FAKE-a-name-that-starts-with-export"),  # ...only with its space
+            ("SPACED", "sk-FAKE-spaced"),
+            ("DOUBLE", "sk-FAKE-double"),                          # one pair of matching quotes removed
+            ("SINGLE", "sk-FAKE-single"),
+            ("INNER_SPACE", " sk-FAKE inner "),                    # stripped before, not inside, the quotes
+            ("MIXED", "\"sk-FAKE-mixed'"),                         # quotes that do not match are kept
+            ("INSIDE", 'sk-"FAKE"-inside'),                        # quotes that do not surround are kept
+            ("LONE", '"'),                                         # one character is no pair
+            ("EMPTY", ""),
+            ("TWICE", '"sk-FAKE-twice"'),                          # ONE pair only
+            ("EQUALS", "sk-FAKE=a=b"),                             # the value is after the FIRST `=`
+        ])
+
+    def test_names_are_what_they_were(self):
+        # Written out by hand, never from credential_pairs(): every name a line
+        # rule keeps is one the shell environment is scrubbed of.
+        self.assertEqual(oh.credential_names(self.ahome / "secrets/personal/claude-auth.env"),
+                         ["OPENAI_API_KEY", "OTHER_SECRET"])
+        self.assertEqual(oh.credential_pairs(self.ahome / "secrets/personal/claude-auth.env"),
+                         [("OPENAI_API_KEY", "sk-FAKE-not-a-key"), ("OTHER_SECRET", "x")])
+        self.assertEqual(oh.credential_names(self.credential_file(self.LINES)),
+                         ["PLAIN", "HASH_INSIDE", "EXPORTED", "exportable", "SPACED", "DOUBLE", "SINGLE",
+                          "INNER_SPACE", "MIXED", "INSIDE", "LONE", "EMPTY", "TWICE", "EQUALS"])
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        path = self.ahome / "secrets/personal/claude-auth.env"
+        os.unlink(path)
+        os.mkdir(path)
+        for fn in (oh.credential_pairs, oh.credential_names):
+            with self.assertRaisesRegex(oh.RenderRefused, r"cannot read the credential file \S+claude-auth\.env"):
+                fn(path)
 
 
 class LoginPathTest(Base):
