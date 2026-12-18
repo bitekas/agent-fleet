@@ -120,6 +120,15 @@ CHECKS (the facts measured on opencode 2.5.1 that each pins):
                on neither message alone. The run prints which one it saw.
   E4           OPENCODE_DISABLE_FREE_MODELS=1 lists no opencode/* model when no
                provider restriction is set.
+  empty        with OPENCODE_MODELS_PATH naming the {} file render() writes, and
+  catalog      the config render() writes for openai/gpt-6.3-astra with variant
+  (R10)        high (only the entry's baseURL moved to a loopback listener):
+               GET /api/model lists exactly that one model, with variants
+               ["high"]; the default settles on it; and a prompt reaches the
+               listener for gpt-6.3-astra with "Authorization: Bearer <key>",
+               the key read from the variable providers.json names. This is
+               what refuses a subagent tool call naming any other model: with
+               the catalog emptied, nothing else is known.
 
 NEGATIVE CONTROLS (each must FAIL its check, against a mutant server or input):
 
@@ -141,6 +150,11 @@ NEGATIVE CONTROLS (each must FAIL its check, against a mutant server or input):
   declared     the same config without `providers`: the default settles on
   model        something that is NOT the pin (the fallback).
   charter      a charter with no model line: data.model has no variant.
+  empty        the same config without providers.openai.env: the request
+  catalog      reaches the listener with NO Authorization header (with the
+               catalog emptied, the env is the only place opencode learns the
+               key's variable); the same home without OPENCODE_MODELS_PATH:
+               the bundled catalog lists more than one OpenAI model.
   sweep        the /proc sweep must find this run's live servers before
                teardown.
 """
@@ -920,6 +934,121 @@ def declared_section(run, binary):
           fallback[:1] == [d_settled], [fallback, d_settled])
 
 
+class Listener:
+    """A stand-in for the provider's API on loopback (stdlib http.server, a
+    thread of this process): it records each request's path, its body's
+    `model` and its Authorization header, and answers 400, so no turn ever
+    succeeds and nothing is retried as a rate limit."""
+
+    def __init__(self):
+        import http.server
+        import threading
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    model = json.loads(raw).get("model")
+                except (ValueError, AttributeError):
+                    model = None
+                seen.append({"path": self.path, "model": model, "authorization": self.headers.get("Authorization")})
+                body = b'{"error": {"message": "contract-test listener", "type": "invalid_request_error"}}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def empty_catalog_section(run, binary):
+    """design 3.4 and R10: with OPENCODE_MODELS_PATH naming a file holding {},
+    opencode knows only the models the config declares, and the key reaches
+    the provider only through the `env` providers.json gives. The config is the
+    one render() writes for the pin with variant high, read back from the home,
+    with only the entry's baseURL moved to a loopback Listener."""
+    from fleetlib import opencode_home
+    provider, _, mid = PIN_MODEL.partition("/")
+    out = {}
+    for name, with_env, with_path in (("ecat", True, True), ("ecnoenv", False, True), ("ecbundled", True, False)):
+        h = Home(run, name, binary)
+        (h.checkout / ".claude" / "agents").mkdir(parents=True)
+        (h.checkout / ".claude" / "agents" / f"{AGENT}.md").write_text(
+            f"---\nname: {AGENT}\ndescription: The contract test's agent.\n---\nCHARTER {AGENT}\n")
+        h.p.credential_file.parent.mkdir(parents=True)
+        h.p.credential_file.write_text(f"OPENAI_API_KEY={FAKE_KEY}\n")
+        listener = Listener()
+        try:
+            opencode_home.render(h.home, AGENT, FLEET, "checkout", PIN_MODEL, free_port(), variant="high",
+                                 login_path=SYSTEM_PATH)
+            # render() wrote this process's environment there; this section runs no shell
+            h.p.shell_env.write_bytes(b"")
+            cfg = json.loads(h.p.config_file.read_text())
+            block = cfg["providers"][provider]
+            block["models"][mid]["settings"] = dict(block["models"][mid].get("settings") or {}, baseURL=listener.url)
+            if not with_env:
+                del block["env"]
+            h.config(cfg)
+            keys = {"OPENAI_API_KEY": FAKE_KEY}
+            if with_path:
+                keys["OPENCODE_MODELS_PATH"] = str(h.p.catalog_file)
+            h.start(keys)
+
+            def listing():
+                rows = data(h.client.call("GET", "/api/model")) or []
+                return {model_name(m): [v.get("id") if isinstance(v, dict) else v for v in m.get("variants") or []]
+                        for m in rows if isinstance(m, dict)}
+            listed = wait_for(lambda: (lambda d: d if PIN_MODEL in d else None)(listing()), 20, 0.1) or listing()
+            settled = wait_for(lambda: model_name(h.client.default_model()) == PIN_MODEL, 20, 0.1)
+            sid = f"ses_fleet_{name}_{STAMP}"
+            h.client.ensure_session(sid, AGENT, str(h.checkout), name, ref(PIN_MODEL, "high"))
+            h.client.post(sid, "prompt", f"msg_fleet_{STAMP}_{name}", "EMPTY-CATALOG hello")
+            wait_for(lambda: listener.seen, 30, 0.1)
+            time.sleep(1.0)
+            out[name] = {"listed": listed, "settled": bool(settled), "requests": list(listener.seen)}
+            fact(f"empty catalog ({name}): OpenAI models listed, requests to the listener (path, model, auth)",
+                 [sum(1 for m in listed if m.startswith(provider + "/")),
+                  [(q["path"], q["model"], {None: None, f"Bearer {FAKE_KEY}": "Bearer <FAKE_KEY>"}.get(
+                      q["authorization"], "other")) for q in listener.seen[:3]]])
+        finally:
+            listener.close()
+            if h.server:
+                run.stop(h.server)
+
+    def bearer(r):
+        return [q for q in r["requests"] if q["model"] == mid and q["authorization"] == f"Bearer {FAKE_KEY}"]
+    r = out["ecat"]
+    check("empty catalog: GET /api/model lists exactly one model, openai/gpt-6.3-astra, with variants [\"high\"]",
+          r["listed"] == {PIN_MODEL: ["high"]}, r["listed"])
+    check("empty catalog: the default settles on openai/gpt-6.3-astra", r["settled"])
+    check("empty catalog: a prompt reaches the listener for gpt-6.3-astra with Authorization: Bearer <FAKE_KEY>, "
+          "and every request it gets is that", bool(r["requests"]) and bearer(r) == r["requests"], r["requests"])
+    n = out["ecnoenv"]
+    control("empty catalog: the same config without providers.openai.env",
+            any(q["model"] == mid for q in n["requests"]), bool(n["requests"]) and bearer(n) == n["requests"],
+            f"requests {n['requests']}: they must reach the listener with no Authorization")
+    check("empty catalog control: without env the request carries no Authorization header at all",
+          bool(n["requests"]) and all(q["authorization"] is None for q in n["requests"]), n["requests"])
+    b = out["ecbundled"]
+    openai_listed = sorted(m for m in b["listed"] if m.startswith(provider + "/"))
+    control("empty catalog: the same config without OPENCODE_MODELS_PATH", PIN_MODEL in b["listed"],
+            b["listed"] == {PIN_MODEL: ["high"]}, f"{len(openai_listed)} OpenAI models listed; must be more than one")
+    check("empty catalog control: without OPENCODE_MODELS_PATH the bundled catalog lists more than one OpenAI model",
+          len(openai_listed) > 1, openai_listed[:5])
+
+
 def main():
     signal.signal(signal.SIGALRM, _deadline)
     signal.signal(signal.SIGTERM, _deadline)
@@ -939,6 +1068,7 @@ def main():
     try:
         version_section(run, binary, pinned)
         declared_section(run, binary)
+        empty_catalog_section(run, binary)
         e4_section(run, binary)
         main_section(run, binary, pinned)
         m1_control(run, binary)

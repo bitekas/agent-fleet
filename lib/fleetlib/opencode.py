@@ -110,6 +110,7 @@ class OpencodePaths:
     supervisor_pid: Path
     lock: Path
     shell_env: Path
+    catalog_file: Path
     xdg_config: Path
     xdg_data: Path
     xdg_state: Path
@@ -137,6 +138,7 @@ def paths(home):
         supervisor_pid=root / "supervisor.pid",
         lock=root / "supervisor.lock",
         shell_env=root / "shell.env",
+        catalog_file=root / "catalog.json",
         xdg_config=xdg / "config",
         xdg_data=xdg / "data",
         xdg_state=xdg / "state",

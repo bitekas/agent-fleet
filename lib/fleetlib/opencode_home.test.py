@@ -51,6 +51,25 @@ WHAT EACH PART IS LOAD-BEARING FOR - read before deleting one
     - with no variant, a model declared nowhere, a deleted declaration, an
       overlay-only model with no variants and a malformed declaration all
       render: a check that runs regardless refuses them.
+* THE ONE DECLARED MODEL (OneDeclaredModelTest, design 3.4, 3.5, R10). With
+  the catalog emptied, the config is all opencode knows, so each part is pinned
+  from both sides:
+    - the catalog is compared with the literal b"{}\n", after a tampered and a
+      deleted one and on the paths that write no `providers` key: opencode
+      takes anything that parses as an object as the whole catalog, and a
+      missing file silently as the bundled one, so a renderer that writes
+      something else, or skips the write on one path, reopens the subagent
+      tool's `model` parameter to all 73 bundled models;
+    - `env` is changed in providers.json and must follow: a renderer that
+      writes the name it already knows passes the default fixture;
+    - the variants: a pinned one, another pinned one, none, and a source with
+      no `variants` key, against reduced(): a renderer that copies the entry
+      whole lets `#<variant>` pick any of them, and one that drops the key
+      when it is empty leaves opencode the source's;
+    - providers.json missing, malformed, without the provider, or with a bad
+      `env`: refused, exit 3, home untouched; and a pin models.json does not
+      declare needs no provider entry. A renderer that does not read the file
+      sends the key nowhere (R10: no Authorization), silently.
 * THE LOGIN PATH. The test profile prints noise and prepends a marker. The
   test first proves both reach a bare `bash -lc 'printf %s "$PATH"'` - if they
   do not, the profile was never read and the test is NO VERDICT, never a pass -
@@ -87,6 +106,7 @@ ENTRY = {
     "variants": [{"id": v, "settings": {"reasoningEffort": v}} for v in VARIANTS],
     "cost": {"input": 8, "output": 40}, "limit": {"context": 1000, "output": 100},
 }
+PROVIDERS = {"openai": {"env": ["OPENAI_API_KEY"]}}
 LOGIN_PATH = "/login/bin:/usr/bin:/bin"
 PORT = 40123
 SUBST = "${CLAUDE_SKILL_DIR}"
@@ -144,6 +164,13 @@ def expected_quoted(variant="high"):
             "mode: subagent\n" + model_line(variant) + "---\n" + QUOTED_BODY)
 
 
+def reduced(variant):
+    """ENTRY as render() must write it with `variant` pinned: the variants list
+    holding that one source object whole (its settings carry reasoningEffort),
+    or [] for none. Written out from the fixture, never from the module."""
+    return dict(ENTRY, variants=[{"id": variant, "settings": {"reasoningEffort": variant}}] if variant else [])
+
+
 def write(path, text, mode=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +217,7 @@ class Base(IsolatedTest):
         self.cfg = self.state / "opencode" / "xdg" / "config" / "opencode" / "opencode.jsonc"
         self.agents = self.state / "opencode" / "xdg" / "config" / "opencode" / "agents"
         self.shell_env = self.state / "opencode" / "shell.env"
+        self.catalog = self.state / "opencode" / "catalog.json"
         self.skills = self.state / "opencode" / "skills"
         agents_src = self.project / ".claude" / "agents"
         for name, text in (("astra", OWN), ("helper", HELPER), ("quoted", QUOTED), ("plan", PLAN),
@@ -201,6 +229,7 @@ class Base(IsolatedTest):
               "# credential header\nOPENAI_API_KEY=sk-FAKE-not-a-key\n\n; a systemd comment\nexport OTHER_SECRET=x\n",
               0o600)
         write(self.fleet / "systemd" / "opencode" / "models.json", json.dumps({MODEL: ENTRY}, indent=2))
+        write(self.fleet / "systemd" / "opencode" / "providers.json", json.dumps(PROVIDERS) + "\n")
         write(self.ahome / ".claude" / "skills" / "agent" / "SKILL.md", "---\nname: agent\n---\nno variable here\n")
         self.log = ""
 
@@ -230,7 +259,7 @@ class Base(IsolatedTest):
     def config(self):
         return json.loads(self.cfg.read_text(encoding="utf-8"))
 
-    def expected_config(self, instructions, providers=True):
+    def expected_config(self, instructions, providers=True, variant="high"):
         cfg = {
             "$schema": "https://opencode.ai/config.json",
             "update": "disable",
@@ -241,7 +270,7 @@ class Base(IsolatedTest):
             "model": MODEL,
             "small_model": MODEL,
             "enabled_providers": ["openai"],
-            "providers": {"openai": {"models": {"gpt-6.3-astra": ENTRY}}},
+            "providers": {"openai": {"env": ["OPENAI_API_KEY"], "models": {"gpt-6.3-astra": reduced(variant)}}},
             "skills": [str(self.ahome / "state" / "opencode" / "skills")],
             "instructions": instructions,
             "shell": str(self.fleet / "systemd" / "opencode" / "shell" / "bash"),
@@ -294,7 +323,7 @@ class ConfigTest(Base):
     def test_declared_model_entry_round_trips(self):
         self.render()
         self.assertEqual(self.config()["providers"]["openai"]["models"]["gpt-6.3-astra"],
-                         json.loads(json.dumps(ENTRY)))
+                         json.loads(json.dumps(reduced("high"))))
 
     def test_an_undeclared_model_has_no_providers_key(self):
         # No variant: a pinned one would be refused here (VariantTest).
@@ -319,7 +348,7 @@ class ConfigTest(Base):
 
     def test_second_render_changes_nothing(self):
         first = self.render()
-        for p in (self.cfg, self.agents / "astra.md", self.shell_env, self.skills / "agent"):
+        for p in (self.catalog, self.cfg, self.agents / "astra.md", self.shell_env, self.skills / "agent"):
             self.assertIn(str(p), first)
         self.assertEqual(self.render(), [])
 
@@ -477,10 +506,12 @@ class VariantTest(Base):
         self.assertEqual(self.charter_variant(), variant)
 
     def test_a_declared_variant_renders_and_an_undeclared_one_is_refused(self):
+        # The rendered entry lists the pinned variant only (OneDeclaredModelTest),
+        # so an undeclared one leaves it none.
         self.refused(oh.RenderRefused, r"^the variant 'nosuch' is not one openai/gpt-6\.3-astra declares "
-                     r"\(its entry under providers declares low, medium, high, xhigh, max\)$", variant="nosuch")
+                     r"\(its entry under providers declares none\)$", variant="nosuch")
         self.renders("high")
-        self.assertEqual(self.config()["providers"]["openai"]["models"]["gpt-6.3-astra"], ENTRY)
+        self.assertEqual(self.config()["providers"]["openai"]["models"]["gpt-6.3-astra"], reduced("high"))
         # A refusal after a good render leaves the rendered home as it was.
         self.refused(oh.RenderRefused, "'nosuch' is not one openai/gpt-6.3-astra declares", variant="nosuch")
 
@@ -567,6 +598,108 @@ class VariantTest(Base):
             with self.subTest(name):
                 self.renders(None, **kw)
                 self.assertNotIn('"variant"', text_of(self.agents / "astra.md"))
+
+
+class OneDeclaredModelTest(Base):
+    """design 3.4 "The pinned model is declared, not looked up, and it is the
+    only model opencode knows", 3.5 "The declared providers", R10."""
+
+    def providers_json(self, text):
+        write(self.fleet / "systemd" / "opencode" / "providers.json", text)
+
+    def entry(self):
+        return self.config()["providers"]["openai"]
+
+    def test_the_catalog_is_exactly_an_empty_object_on_every_path(self):
+        self.render()
+        self.assertEqual(self.catalog.read_bytes(), b"{}\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.catalog).st_mode), 0o600)
+        # A catalog that names models, then none at all: each brings opencode's
+        # bundled catalog back (silently, for a missing one), and the next
+        # render puts the empty object back and says so.
+        write(self.catalog, json.dumps({"openai": {"id": "openai", "models": {}}}))
+        self.assertEqual(self.render(), [str(self.catalog)])
+        os.unlink(self.catalog)
+        self.assertEqual(self.render(), [str(self.catalog)])
+        self.assertEqual(self.catalog.read_bytes(), b"{}\n")
+        # A pin models.json does not declare, and an overlay: written there too.
+        for kw in (dict(model="acme-ai/m-1.0", variant=None), dict(overlay={"providers": None}, variant=None)):
+            with self.subTest(**kw):
+                os.unlink(self.catalog)
+                self.render(**kw)
+                self.assertEqual(self.catalog.read_bytes(), b"{}\n")
+
+    def test_env_is_read_from_providers_json(self):
+        self.render()
+        self.assertEqual(self.entry()["env"], ["OPENAI_API_KEY"])
+        # Another value in the file reaches the config: the renderer reads it,
+        # it does not know the name.
+        self.providers_json(json.dumps({"openai": {"env": ["OTHER_KEY", "OPENAI_API_KEY"], "note": "x"}}))
+        self.render()
+        self.assertEqual(self.entry(), {"env": ["OTHER_KEY", "OPENAI_API_KEY"],
+                                        "models": {"gpt-6.3-astra": reduced("high")}})
+
+    def test_the_variants_are_reduced_to_the_pinned_one(self):
+        for variant in ("xhigh", "low", None):
+            with self.subTest(variant=variant):
+                self.render(variant=variant)
+                self.assertEqual(self.entry()["models"]["gpt-6.3-astra"], reduced(variant))
+        self.assertEqual(json.loads((self.fleet / "systemd/opencode/models.json").read_text()), {MODEL: ENTRY},
+                         "models.json is read, never written")
+
+    def test_no_variant_writes_an_empty_list_even_when_the_source_has_none(self):
+        write(self.fleet / "systemd/opencode/models.json",
+              json.dumps({MODEL: {k: v for k, v in ENTRY.items() if k != "variants"}}))
+        self.render(variant=None)
+        got = self.entry()["models"]["gpt-6.3-astra"]
+        self.assertIn("variants", got)
+        self.assertEqual(got["variants"], [])
+
+    def test_providers_json_missing_malformed_or_without_the_provider(self):
+        path = self.fleet / "systemd/opencode/providers.json"
+        bad_entry = r"the entry 'openai' of \S+providers\.json is not an object whose \"env\" is a non-empty list"
+        for text, pattern in (
+                ("{not json", r"the declared providers \S+providers\.json are not JSON"),
+                ("[]", r"the declared providers \S+providers\.json are not one JSON object"),
+                (json.dumps({"acme-ai": {"env": ["ACME_KEY"]}}),
+                 r"^\S+providers\.json declares no provider 'openai', which models\.json's "
+                 r"'openai/gpt-6\.3-astra' needs$"),
+                (json.dumps({"openai": "OPENAI_API_KEY"}), bad_entry),
+                (json.dumps({"openai": {}}), bad_entry),
+                (json.dumps({"openai": {"env": []}}), bad_entry),
+                (json.dumps({"openai": {"env": "OPENAI_API_KEY"}}), bad_entry),
+                (json.dumps({"openai": {"env": ["OPENAI_API_KEY", 7]}}), bad_entry),
+                (json.dumps({"openai": {"env": [""]}}), bad_entry)):
+            with self.subTest(text=text):
+                self.providers_json(text)
+                err = self.refused(EnvironmentFault, pattern)
+                self.assertEqual(err.exit_code, 3)
+        os.unlink(path)
+        self.refused(EnvironmentFault, r"cannot read the declared providers \S+providers\.json")
+        # A refusal after a good render leaves the rendered home as it was.
+        self.providers_json(json.dumps(PROVIDERS))
+        self.render()
+        os.unlink(path)
+        self.refused(EnvironmentFault, "cannot read the declared providers")
+
+    def test_a_pin_models_json_does_not_declare_needs_no_provider_entry(self):
+        # The other side of "without the provider": no models.json entry, no
+        # `providers` key, so nothing needs the provider's env.
+        self.providers_json(json.dumps({"openai": {"env": ["OPENAI_API_KEY"]}}))
+        self.render(model="acme-ai/m-1.0", variant=None)
+        self.assertNotIn("providers", self.config())
+        # The file itself is still required, as models.json is (design 3.5).
+        os.unlink(self.fleet / "systemd/opencode/providers.json")
+        self.refused(EnvironmentFault, "cannot read the declared providers", model="acme-ai/m-1.0", variant=None)
+
+    def test_an_overlay_that_replaces_providers_replaces_env_and_the_reduction(self):
+        whole = {"openai": {"models": {"gpt-6.3-astra": ENTRY}}}
+        self.render(overlay={"providers": whole})
+        self.assertEqual(self.config()["providers"], whole)
+
+    def test_declared_provider(self):
+        self.assertEqual(oh.declared_provider(self.fleet, "openai"), {"env": ["OPENAI_API_KEY"]})
+        self.assertIsNone(oh.declared_provider(self.fleet, "acme-ai"))
 
 
 class SkillsTest(Base):
