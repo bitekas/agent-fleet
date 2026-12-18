@@ -36,7 +36,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 # -- system packages ---------------------------------------------------------------------------------------------------
 # Three groups, in CONTRIBUTING.md section 9's order: the browser tests' tools, the libraries Playwright's Chromium loads
 # on Ubuntu 26.04 (no font package), the base the jobs and tests use. Then what an Ubuntu host has and this base image
-# does not, each named by the test or step that needs it: procps, for the `ps` the suite runs (measured 2026-12-16).
+# does not, each named by the test or step that needs it: procps, for the `ps` the suite runs (measured 2026-12-16);
+# locales, whose en_US.UTF-8 (generated here; the base image has only C, C.utf8 and POSIX) is the collating locale
+# adding-an-agent/units.test.py's check L runs the skill's case guards under. The image sets no LANG or LC_ALL: the
+# test names the locale itself, and a job keeps the locale a systemd service has.
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
       xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick \
@@ -44,7 +47,8 @@ RUN apt-get update -qq \
       libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
       libxfixes3 libxkbcommon0 libxrandr2 libfontconfig1 libfreetype6 \
       git curl ca-certificates xz-utils xauth tmux coreutils systemd jq lsof \
-      procps \
+      procps locales \
+ && localedef -i en_US -f UTF-8 en_US.UTF-8 \
  && rm -rf /var/lib/apt/lists/*
 
 # The host's AppArmor profiles attach to a binary by its resolved path, and a job's exec of such a path enters the
@@ -54,10 +58,19 @@ RUN apt-get update -qq \
 # hostname, locale, lsblk, systemd-detect-virt and who. Each one this repository runs moves (dpkg-divert) to a path no
 # profile names, with a link left at its own path: the exec resolves the link, so the profile never attaches, whatever
 # PATH the caller pins. A copy ahead on PATH would miss agent-revive's installation check tests, which run `hostname`
-# with PATH=<fakes>:<python>:/usr/bin:/bin. Today that is hostname alone; domainname and its family link to it.
+# with PATH=<fakes>:<python>:/usr/bin:/bin. Today that is hostname (domainname and its family link to it) and locale,
+# whose `locale -a` units.test.py's check L reads: undiverted it exits 127 in a job, and the check sees no locale at
+# all. The last two lines prove, at build time, what check L needs: `locale -a` runs and lists en_US.utf8, and under
+# it bash with globasciiranges off puts B inside [a-z] (C.UTF-8 does not). grep without -q reads all of its input, so
+# pipefail cannot see a SIGPIPE'd locale.
 RUN mkdir -p /usr/libexec/unattached \
  && dpkg-divert --quiet --local --rename --divert /usr/libexec/unattached/hostname --add /usr/bin/hostname \
- && ln -s /usr/libexec/unattached/hostname /usr/bin/hostname
+ && ln -s /usr/libexec/unattached/hostname /usr/bin/hostname \
+ && dpkg-divert --quiet --local --rename --divert /usr/libexec/unattached/locale --add /usr/bin/locale \
+ && ln -s /usr/libexec/unattached/locale /usr/bin/locale \
+ && locale -a | grep -x 'en_US.utf8' \
+ && { LC_ALL=en_US.UTF-8 bash +O globasciiranges -c 'case B in [a-z]) exit 0 ;; esac; exit 1' \
+      || { echo "en_US.UTF-8 does not put B inside [a-z]: check L of units.test.py cannot run under it" >&2; exit 1; }; }
 
 RUN useradd --create-home --uid 1001 --shell /bin/bash runner
 
