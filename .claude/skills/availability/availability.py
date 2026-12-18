@@ -48,6 +48,17 @@ slug() folds `/`, `_` and a leading `-`, which made `telegram:-100123` and
 `telegram:100123` one key. A name's key is casefolded NFKC, so it is lowercase
 too.
 
+A USER ID TYPED WITHOUT ITS TRANSPORT IS NO VERDICT (World.typed_person). A
+value with no `:` is a name, so `U0ABC` for the chat id `slack:U0ABC` matched no
+row, answered from the default hours while the person's row lists the chat id,
+and keyed a mark or an absence apart from it. Every mode refuses, as a 3 naming
+the chat id to pass, a typed value with no `:` equal in any case to the user id
+of a chat id in the hours table, or, matching no row, fitting the user-id shape
+(`ids.user`) of a transport the install enables. The shapes are the descriptors'
+own and case-sensitive, so a name is refused only when it looks exactly like an
+id (`UNKNOWN1` against slack's). Only TYPED values are checked: a stored entry or
+mark written under such a value still resolves, so it can be listed and removed.
+
 A DEFECT BLOCKS ONLY WHAT IT COULD CONCERN. The hours table and the absences
 file are read into good items, bad items and structural faults (read_table,
 read_absences). A structural fault (no readable file, no table, no header or
@@ -967,11 +978,42 @@ class World:
             raise Fault(*[f for b in blocking for f in b.findings])
         return p
 
+    def typed_person(self, arg):
+        """person() for a value typed on the command line, refusing a user id
+        typed without its transport (see the header)."""
+        v = (arg or "").strip()
+        bare = bool(v) and ":" not in v
+        if bare:
+            ids = list(dict.fromkeys(c for r in (*self.rows, *self.bad_rows) for c in r.chat_ids
+                                     if ":" in c and c.split(":", 1)[1].lower() == v.lower()))
+            if ids:
+                raise Fault(f"{v!r} is the user id of {' and '.join(ids)} in the hours table, not a name: "
+                            f"pass {' or '.join(ids)}")
+        p = self.person(arg)
+        if bare and p.default:
+            shaped = [t for t, rx in enabled_user_ids().items() if rx.fullmatch(v)]
+            if shaped:
+                raise Fault(f"{v!r} matches no row and has the shape of a {' and '.join(shaped)} user id, "
+                            f"not a name: pass {' or '.join(f'{t}:{v}' for t in shaped)}")
+        return p
+
     def require_writer(self):
         me = caller()
         if me != self.config.writer:
             raise Refused(f"only {self.config.writer} writes the absences file (`absences.writer`); "
                           f"this is {me}")
+
+
+def enabled_user_ids():
+    """{transport: its descriptor's ids.user, compiled} for each transport the
+    install's manifest enables (`transports.enabled`)."""
+    fl = fleetlib()
+    from fleetlib import manifest, transports  # noqa: PLC0415
+    try:
+        enabled = manifest.load(fl.paths.install_root())["transports"]["enabled"]
+        return {d["name"]: re.compile(d["ids"]["user"]) for d in transports.all() if d["name"] in enabled}
+    except (fl.FleetError, re.error) as e:
+        raise Fault(f"the user-id shapes of the install's transports cannot be read: {e}")
 
 
 def mine(person, absences):
@@ -1118,7 +1160,7 @@ def mode_check(args, now):
     except ValueError as e:
         raise Refused(f"bad --at: {e}; give ISO 8601 with a zone, e.g. 2027-01-04T09:00Z")
     w = World(now)
-    p = w.person(args.person)
+    p = w.typed_person(args.person)
     with about(p):
         absences = w.absences_of(p)
         pdir = presence_dir(create=False)
@@ -1194,7 +1236,7 @@ def write_absences(path, entries, now):
 def mode_absence_add(args, now):
     w = World(now)
     w.require_writer()
-    p = w.person(args.person)
+    p = w.typed_person(args.person)
     with about(p):
         if args.kind not in KINDS:
             raise Refused(f"--kind {args.kind!r} is not one of {', '.join(KINDS)}")
@@ -1296,7 +1338,7 @@ def mode_absence_list(args, now):
     read or place, and exits 3 when there is any: the list is then incomplete."""
     w = World(now)
     if args.person is not None:
-        who = w.person(args.person)
+        who = w.typed_person(args.person)
         with about(who):
             lines = [absence_line(a, who) for a in w.absences_of(who) if a.end is None or a.end > now]
         return Result(0, lines or [("NONE", who)])
@@ -1316,7 +1358,7 @@ def mode_absence_list(args, now):
 
 def mode_presence_set(args, now):
     w = World(now)
-    p = w.person(args.person)
+    p = w.typed_person(args.person)
     with about(p):
         check_address(args.question, "--question")
         me = caller()
@@ -1341,7 +1383,7 @@ def mode_presence_set(args, now):
 
 def mode_presence_clear(args, now):
     w = World(now)
-    p = w.person(args.person)
+    p = w.typed_person(args.person)
     with about(p):
         check_address(args.source, "--source")
         pdir = presence_dir(create=False)

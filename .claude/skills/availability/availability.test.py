@@ -713,6 +713,53 @@ class Faults(Case):
         self.assertFalse((w.claims / "presence" / "slack.uexamplenora.json").exists())
         self.expect(w.run("check", "Nora Example"), 0, f"WORKING Nora Example until {ends}")
 
+    def test_a_bare_user_id_is_refused_naming_the_chat_id_to_pass(self):
+        """A chat id typed without its transport was read as a name: it matched no
+        row and answered from the default hours while the person's row lists the
+        chat id, and a mark or an absence set that way was keyed apart from the
+        chat id's. Every mode that takes a person refuses a value with no `:` equal,
+        in any case, to the user id of a chat id in the hours table (no verdict,
+        nothing written), naming the chat id to pass. Controls: that chat id
+        answers from the row, and a name no row's chat id holds still answers from
+        the default hours."""
+        w = World(self)
+        bare = ADA_ID.split(":", 1)[1]
+        before = w.absences.read_bytes()
+        for typed in (bare, bare.lower()):
+            line = (f"NO VERDICT: {typed!r} is the user id of {ADA_ID} in the hours table, not a name: "
+                    f"pass {ADA_ID}")
+            for args, agent in ((("check", typed, "--at", "2027-01-04T10:00Z"), "scout"),
+                                (("absence", "add", typed, "--from", "2027-02-01", "--until", "2027-02-02",
+                                  "--kind", "holiday", "--source", SRC), "scribe"),
+                                (("absence", "list", typed), "scout"),
+                                (("presence", "set", typed, "--question", Q), "scout"),
+                                (("presence", "clear", typed, "--source", SRC), "scout")):
+                self.expect(w.run(*args, agent=agent), 3, line)
+        self.assertEqual(w.absences.read_bytes(), before, "a refused add wrote the absences file")
+        self.assertFalse((w.claims / "presence").exists() and any((w.claims / "presence").iterdir()),
+                         "a refused presence set left a mark")
+        self.expect(w.run("check", ADA_ID, "--at", "2027-01-04T10:00Z"), 0,
+                    "WORKING Ada Example until 2027-01-04T16:30Z")
+        self.expect(w.run("check", "Zed Example", "--at", "2027-01-04T16:00Z"), 0,
+                    f"WORKING Zed Example until 2027-01-05T00:00Z{SUFFIX}")
+
+    def test_a_bare_value_shaped_like_an_enabled_transports_user_id_is_refused(self):
+        """A user id typed without its transport for a person with no row is keyed
+        as a name, so a row added later listing the chat id does not find what was
+        set under it. A value with no `:` matching no row that has the shape of the
+        user ids of a transport the install enables (its descriptor's ids.user) is
+        refused the same way. Controls: a name the shape does not fit (the shape is
+        case-sensitive) answers from the default hours, and so does a value shaped
+        like the user ids of a transport the install does not enable (telegram's
+        digits; the test install enables slack alone)."""
+        w = World(self)
+        self.expect(w.run("check", "UEXAMPLENORA", "--at", "2027-01-04T16:00Z"), 3,
+                    "NO VERDICT: 'UEXAMPLENORA' matches no row and has the shape of a slack user id, not a name: "
+                    "pass slack:UEXAMPLENORA")
+        for name in ("Uexamplenora", "12345678"):
+            self.expect(w.run("check", name, "--at", "2027-01-04T16:00Z"), 0,
+                        f"WORKING {name} until 2027-01-05T00:00Z{SUFFIX}")
+
     def test_name_matching_two_rows_refused(self):
         w = World(self, rows={"Ada Example": ROWS["Ada Example"], "ada  example": ("", "UTC", "mon-fri",
                                                                                   "09:00-17:00")})

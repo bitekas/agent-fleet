@@ -150,7 +150,10 @@ Every line about a person on the default hours ends ` [default hours]`.
   it.** A value holding `:` is a chat id (`<transport>:<user id>`), matched
   exactly against every row's `Chat ids`. Anything else is a name, matched by
   key. Either, matching no row, is a person on the default hours, keyed by what
-  was given. A name matching two rows, or a chat id in two rows, is refused
+  was given. A user id typed without its transport (`U0ABC` for `slack:U0ABC`) is
+  no verdict (exit 3) naming the chat id to pass, when a row's `Chat ids` holds
+  it in any case or, matching no row, it has the user-id shape of a transport
+  the install enables. A name matching two rows, or a chat id in two rows, is refused
   (`validate` lists both rows). **Quote a name with a space**: an unquoted second word is refused
   as an extra argument rather than read as a different person.
 - **`<d>`** is `YYYY-MM-DD` (the whole day in the person's zone: on `--from` and
