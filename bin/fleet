@@ -304,6 +304,15 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     names, present and non-empty (a config.json a JSON object). A marker written
     once would say configured after the config it vouched for was deleted.
 
+  * A GROUP'S REQUIRES HOLD ON THE SELECTION AND FOLD INTO ITS MEMBERS' STATE.
+    templates/skill-groups.json may give a group `requires`: the fleet skills
+    outside it that its members need. --select refuses a list that takes a
+    member without them, judged on the list it writes; --ask offers the group
+    only once the answers so far take them, and says in one line why it did
+    not; the list reads each selected member `not configured` until every
+    required skill's own row of that same run is `configured` or `nothing to
+    install`. A group with no `requires` is exactly what it was before.
+
   * ATTACH READS THE SESSION FROM ITS UNIT. The tmux socket directory is the
     TMUX_TMPDIR the agent's session unit sets (services.definition, system
     manager then user manager), never rebuilt from the naming convention: the
@@ -2615,6 +2624,27 @@ def skill_rows(root, data, required, home=None, env=None):
         rows.append((name, sel, form, state))
     rows += [(n, "yes", "-", f"not configured: this fleet tree has no {FLEET_ROOT / SKILLS / n / 'SKILL.md'}")
              for n in selected if n not in tree]
+    return fold_requires(rows, skill_groups(tree))
+
+
+def fold_requires(rows, groups):
+    """`rows` with each selected member of a group read as not configured while a
+    skill its group `requires` is not met: met is selected and `configured` or
+    `nothing to install`, read from that skill's own row of this same run, so the
+    fold is discovered each time like every other state."""
+    def unmet(n):
+        r = next((r for r in rows if r[0] == n), None)   # rows as folded so far
+        if r is None:
+            return f"{n}, which this fleet tree has no SKILL.md for"
+        if r[1] == "no":
+            return f"{n}, which is not selected"
+        return None if r[3] in ("configured", "nothing to install") else f"{n}, which is not configured"
+
+    for g, d in groups.items():
+        why = [u for u in map(unmet, d["requires"]) if u]
+        if why:
+            rows = [(*r[:3], f"not configured: the {g} group requires {', and '.join(why)}")
+                    if r[0] in d["skills"] and r[1] != "no" else r for r in rows]
     return rows
 
 
@@ -2710,6 +2740,12 @@ def select_skills(path, text, data, names, required):
     if missing:
         refuse(f"the selection lacks {', '.join(missing)} (chat-transport and every enabled transport's "
                f"skill are required)")
+    # Checked on the list this call writes, which replaces the manifest's: a required
+    # skill already listed but left out of `names` is removed by this very write.
+    for g, taken, lacking in unmet_requires(skill_groups(tree), names):
+        refuse(f"the selection lacks {', '.join(lacking)}, which the {g} group requires (the selection "
+               f"takes {', '.join(taken)} of it): add {'it' if len(lacking) == 1 else 'them'}, or leave "
+               f"the group out")
     current = data["skills"]
     if names == current:
         print("nothing changed")
@@ -2726,16 +2762,37 @@ def select_skills(path, text, data, names, required):
 
 
 def skill_groups(tree):
-    """{group: [member, ...]} of this tree's templates/skill-groups.json, each
-    member a fleet skill of `tree` ({} when the file is absent)."""
+    """{group: {"skills": [member, ...], "requires": [name, ...]}} of this
+    tree's templates/skill-groups.json ({} when the file is absent): each member
+    a fleet skill of `tree`, and `requires` the fleet skills outside the group
+    that a member needs ([] when it names none), kept whether `tree` has them or
+    not, so a missing one is reported rather than dropped."""
     p = FLEET_ROOT / GROUPS
     if not p.is_file():
         return {}
     try:
-        groups = manifest.strip_comments(json.loads(p.read_text(encoding="utf-8")))
-        return {g: [n for n in v["skills"] if n in tree] for g, v in groups.items()}
+        out = {}
+        for g, v in manifest.strip_comments(json.loads(p.read_text(encoding="utf-8"))).items():
+            req = v.get("requires", [])
+            if not (isinstance(req, list) and all(isinstance(n, str) for n in req)):
+                raise TypeError(f"group {g}: `requires` is not a list of skill names")
+            out[g] = {"skills": [n for n in v["skills"] if n in tree], "requires": req}
+        return out
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         fault(f"{p} is not a skill-groups file: {type(exc).__name__}: {exc}")
+
+
+def unmet_requires(groups, names):
+    """[(group, [member in `names`], [required name not in `names`])] for each
+    group a member of which `names` takes while a skill its `requires` names is
+    left out."""
+    out = []
+    for g, d in groups.items():
+        taken = [n for n in names if n in d["skills"]]
+        lacking = [n for n in d["requires"] if n not in names]
+        if taken and lacking:
+            out.append((g, taken, lacking))
+    return out
 
 
 YES_NO = {"y": True, "yes": True, "n": False, "no": False}
@@ -2770,23 +2827,37 @@ def answer(prompt, words, default, hint):
 def ask_skills(current, required):
     """The selection --ask makes: one prompt per skill group and per other
     non-required fleet skill, each defaulting to the current selection, so
-    Enter at every prompt changes nothing."""
+    Enter at every prompt changes nothing. A group whose `requires` the answers
+    so far leave out (each skill read from its answer, else the current
+    selection) is not offered: one line says why, and its members leave the
+    selection."""
     tree = fleet_skills()
     unknown = [n for n in current if n not in tree]
     if unknown:
         refuse(f"the manifest's `skills` names {', '.join(unknown)}, which this fleet tree has no SKILL.md for; "
                f"choose with --select instead")
-    groups = {g: [n for n in m if n not in required] for g, m in skill_groups(tree).items()}
+    found = skill_groups(tree)
+    groups = {g: [n for n in d["skills"] if n not in required] for g, d in found.items()}
     grouped = {n for m in groups.values() for n in m}
     for n in required:
         print(f"skill {n}: required, not asked")
+    # Every single skill is asked before any group, so a group's requires are answered first.
     items = [("skill", n, [n]) for n in tree if n not in required and n not in grouped]
     items += [("group", g, m) for g, m in groups.items() if m]
     chosen = {}
     for kind, name, members in items:
         have = sum(n in current for n in members)
+        needs = found[name]["requires"] if kind == "group" else []
+        lacking = [n for n in needs if n not in required and not chosen.get(n, n in current)]
+        if lacking:
+            dropped = [n for n in members if n in current]
+            print(f"group {name}: not offered: it requires {', '.join(lacking)}, which this selection leaves out"
+                  + (f"; dropped from the selection: {', '.join(dropped)}" if dropped else ""))
+            chosen.update((n, False) for n in members)
+            continue
         what = (f"(install: {install_form(tree[name])[0]})" if kind == "skill"
-                else f"({len(members)} skills: {', '.join(members)}; {have} selected)")
+                else f"({len(members)} skills: {', '.join(members)}; {have} selected"
+                     + (f"; requires {', '.join(needs)})" if needs else ")"))
         if 0 < have < len(members):   # Enter must change nothing, so keep is the default
             pick = answer(f"{kind} {name} {what} [keep/all/none] ", KEEP_ALL_NONE, None, "keep, all or none")
         else:
@@ -2914,7 +2985,8 @@ def parser():
                         "changes), print each added skill's Install section, then the list")
     g.add_argument("--ask", action="store_true",
                    help="choose on a terminal: one question per skill group and per other skill, each "
-                        "defaulting to the current selection; refused without a terminal")
+                        "defaulting to the current selection, a group offered only with the skills it "
+                        "requires; refused without a terminal")
     p.set_defaults(fn=cmd_skills, mutates=False)
     p = sub.add_parser("leak-scan", help="run the leak check with this host's deny list, "
                                          "in the working directory's repository")

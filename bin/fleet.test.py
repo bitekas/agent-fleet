@@ -3477,6 +3477,119 @@ def skills_ask_end_of_input_at_a_prompt_changes_nothing():
     same(before, snap(w.root))
 
 
+# A group's `requires`: the fleet skills outside it that a member needs. These
+# cases rewrite the synthetic skill-groups.json in a writable tree, so the ops
+# group requires demo-skill (whose state FAKE_DEMO_RC sets) and stall-watchdog
+# (nothing to install). Every other skills case runs the ops group with no
+# `requires`, and so holds that a group without one behaves as it always did.
+REQUIRES = ["demo-skill", "stall-watchdog"]
+
+
+def requires_world(skills):
+    w = World(readonly=False, manifest=manifest_doc(skills=skills))
+    groups = json.loads(json.dumps(GROUPS))
+    groups["ops"]["requires"] = list(REQUIRES)
+    write(w.fleet / "templates/skill-groups.json", json.dumps(groups, indent=2))
+    return w
+
+
+@case
+def skills_select_refuses_a_group_member_without_what_its_group_requires():
+    w = requires_world(SKILLS)
+    root = ada_root(w)
+    man = root / ".claude/fleet.json"
+    base = ["chat-transport", "slack-communication"]
+    for select, lacks in ((base + ["agent-revive"], REQUIRES),
+                          (base + ["demo-skill", "agent-health"], ["stall-watchdog"]),
+                          (base + ["stall-watchdog", "agent-revive", "agent-health"], ["demo-skill"])):
+        before = snap(w.root)
+        r = w.fleet_cmd("skills", "--select", ",".join(select), FLEET_CONTEXT_ROOT=root)
+        refused(r, f"lacks {', '.join(lacks)}, which the ops group requires")
+        named = r.stderr[r.stderr.index("lacks "):r.stderr.index(", which the ops group")]
+        assert [n for n in REQUIRES if n in named] == lacks, f"names a required skill the selection has: {r.stderr}"
+        same(before, snap(w.root), select)
+    # Control: with both, the group is taken. A selection without the group needs neither.
+    names = base + REQUIRES + ["agent-revive", "agent-health"]
+    ok(w.fleet_cmd("skills", "--select", ",".join(names), FLEET_CONTEXT_ROOT=root))
+    assert json.loads(man.read_text())["skills"] == names, man.read_text()
+    # Dropping a required skill while keeping a member is refused from a manifest that has both.
+    before = snap(w.root)
+    refused(w.fleet_cmd("skills", "--select", ",".join(n for n in names if n != "demo-skill"),
+                        FLEET_CONTEXT_ROOT=root), "lacks demo-skill, which the ops group requires")
+    same(before, snap(w.root))
+    ok(w.fleet_cmd("skills", "--select", ",".join(base), FLEET_CONTEXT_ROOT=root))
+    assert json.loads(man.read_text())["skills"] == base, man.read_text()
+
+
+@case
+def skills_reads_a_group_member_not_configured_until_what_its_group_requires_is():
+    # The manifest is written by hand here, as an install may: members selected,
+    # a required skill not. The state is discovered each run, never recorded, so
+    # each row below is the same manifest read again after one fact changed.
+    w = requires_world(SKILLS + ["agent-revive", "agent-health"])
+    root = ada_root(w)
+    slack_files(w)
+    members = ("agent-revive", "agent-health")
+    for rc, want in (("1", "not configured: the ops group requires demo-skill, which is not configured, "
+                           "and stall-watchdog, which is not selected"),
+                     ("0", "not configured: the ops group requires stall-watchdog, which is not selected")):
+        r = w.fleet_cmd("skills", FAKE_DEMO_RC=rc, FLEET_CONTEXT_ROOT=root)
+        ok(r, 1)
+        rows = skill_table(r.stdout)[0]
+        assert [rows[n][2] for n in members] == [want, want], (rc, r.stdout)
+    write(root / ".claude/fleet.json", json.dumps(manifest_doc(skills=SKILLS + ["stall-watchdog", *members])))
+    r = w.fleet_cmd("skills", FAKE_DEMO_RC="1", FLEET_CONTEXT_ROOT=root)
+    ok(r, 1)
+    rows, last = skill_table(r.stdout)
+    want = "not configured: the ops group requires demo-skill, which is not configured"
+    assert [rows[n][2] for n in members] == [want, want], r.stdout
+    assert rows["stall-watchdog"][2] == "nothing to install", "control: a required skill with nothing to install is met"
+    assert last == "9 fleet skills; 7 selected: 2 configured, 2 nothing to install, 3 not configured", last
+    # Control: every required skill met, each member reads its OWN state again.
+    r = w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=root)
+    ok(r, 1)
+    rows = skill_table(r.stdout)[0]
+    assert rows["agent-health"][2] == "nothing to install", r.stdout
+    assert rows["agent-revive"][2].startswith("not configured: CONTEXT.md is missing"), r.stdout
+    write(root / ".claude/skills/agent-revive/CONTEXT.md", "# Accounts\n")
+    r = w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=root)
+    ok(r)
+    assert skill_table(r.stdout)[0]["agent-revive"][2] == "configured", r.stdout
+
+
+@case
+def skills_ask_offers_a_group_only_with_what_it_requires():
+    w = requires_world(SKILLS)
+    root = ada_root(w)
+    man = root / ".claude/fleet.json"
+    # demo-skill answered no: the group is not asked, and one line says why.
+    code, out, err, prompts = ask(w, lambda kind, item, default: "n" if item == "demo-skill" else "",
+                                  FLEET_CONTEXT_ROOT=root)
+    assert code == 0, f"exit {code}\n{out}\n{err}"
+    assert "ops" not in [item for _, item, _ in prompts], prompts
+    why = [ln for ln in out.splitlines() if ln.startswith("group ops")]
+    assert why == ["group ops: not offered: it requires demo-skill, stall-watchdog, which this selection "
+                   "leaves out"], out
+    assert json.loads(man.read_text())["skills"] == SKILLS[:3], man.read_text()
+    # Both taken: the group is offered, its prompt names what it requires, and yes takes it.
+    write(man, json.dumps(manifest_doc()))
+    code, out, err, prompts = ask(w, lambda kind, item, default: "y" if item in ("stall-watchdog", "ops") else "",
+                                  FLEET_CONTEXT_ROOT=root)
+    assert code == 0, f"exit {code}\n{out}\n{err}"
+    assert ("group", "ops", "y/N") in prompts, prompts
+    assert re.search(r"(?m)^group ops \(.*; requires demo-skill, stall-watchdog\) \[y/N\] ", out), out
+    assert json.loads(man.read_text())["skills"] == SKILLS + ["stall-watchdog", "agent-revive", "agent-health"]
+    # A required skill answered no while the group is selected: the group is
+    # dropped with it, said in the same line, and nothing else changes.
+    code, out, err, prompts = ask(w, lambda kind, item, default: "n" if item == "stall-watchdog" else "",
+                                  FLEET_CONTEXT_ROOT=root)
+    assert code == 0, f"exit {code}\n{out}\n{err}"
+    why = [ln for ln in out.splitlines() if ln.startswith("group ops")]
+    assert why == ["group ops: not offered: it requires stall-watchdog, which this selection leaves out; "
+                   "dropped from the selection: agent-revive, agent-health"], out
+    assert json.loads(man.read_text())["skills"] == SKILLS, man.read_text()
+
+
 # ------------------------------------------------------------------ main
 
 # ------------------------------------------------------------------ launchd (macOS)

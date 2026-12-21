@@ -20,7 +20,8 @@
     "reports each selected skill's install state. The fleet's optional skill groups, such as",
     "software-development (how agents develop, land and release software), are not listed here:",
     "templates/skill-groups.json defines each one, and an install takes a group by adding every",
-    "name in its `skills` to this list and setting the conventions keys it fills.",
+    "name in its `skills`, and every skill its `requires` names, to this list and setting the",
+    "conventions keys it fills.",
     "Required keys: schema, fleet, skills, transports. Every other key is optional; an absent",
     "key takes the fleet default shown in CONVENTIONS.md."
   ],

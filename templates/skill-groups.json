@@ -7,17 +7,23 @@
     "Each group, under its name: skills, the fleet skills it adds to the install manifest's `skills`",
     "(each a .claude/skills/<name>/SKILL.md in this tree); conventions, the conventions keys",
     "(CONVENTIONS.md) its skills fill, each value in the manifest's {\"skill\": \"<name>\"} form, naming",
-    "one of the group's skills, with an optional \"section\" as CONVENTIONS.md allows.",
+    "one of the group's skills, with an optional \"section\" as CONVENTIONS.md allows; and, optionally,",
+    "requires, the fleet skills OUTSIDE the group that its members need. `fleet skills` enforces",
+    "requires: --select refuses a list that takes a member without them, --ask offers the group only",
+    "once they are taken, and the list reads each selected member `not configured` until every",
+    "required skill is itself configured (or has nothing to install), a state it discovers on every",
+    "run and never records. A group with no requires needs nothing outside itself.",
     "",
-    "Taking a group is a manifest edit and nothing else: every name in its `skills` goes into the",
-    "manifest's `skills` (`fleet skills --select`, or `fleet skills --ask`, which offers the group as",
-    "one item), and the conventions keys it fills are set to its values, or to the install's own",
-    "skill or document where the install keeps one (a key the group fills is still the install's to",
-    "set). A manifest that takes no group is exactly what templates/fleet.example.json writes.",
-    "The install-agent-fleet skill offers each group as one item; its Upgrade section says how an",
-    "existing install takes one later. This file is the one list of a group's skills: the installer,",
-    "`fleet skills --ask`, the skill-references gate and the manifest tests read it, and README.md's",
-    "bullet for the group is held to it."
+    "Taking a group is a manifest edit and nothing else: every name in its `skills`, and in its",
+    "`requires`, goes into the manifest's `skills` (`fleet skills --select`, or `fleet skills --ask`,",
+    "which offers the group as one item), and the conventions keys it fills are set to its values, or",
+    "to the install's own skill or document where the install keeps one (a key the group fills is",
+    "still the install's to set). A manifest that takes no group is exactly what",
+    "templates/fleet.example.json writes. The install-agent-fleet skill offers each group as one",
+    "item, together with what it requires; its Upgrade section says how an existing install takes one",
+    "later. This file is the one list of a group's skills and of what it requires: the installer,",
+    "`fleet skills`, the skill-references gate and the manifest tests read it, and README.md's bullet",
+    "for the group is held to it."
   ],
   "software-development": {
     "_comment": [
@@ -37,5 +43,17 @@
       "release": { "skill": "release" },
       "environments": { "skill": "repo-and-environments" }
     }
+  },
+  "figma-screens": {
+    "_comment": [
+      "Building screens from a Figma design: extract and freeze a screen's design truth",
+      "(figma-screen-reference), write the screen from it (figma-implement-screen), prove it matches",
+      "(verify-screen-vs-figma). For an install whose UI is built from a Figma file through",
+      "figma-workspace, staged by ui-design, which is why it requires both. Fills no conventions key:",
+      "sibling skills cite each other by name."
+    ],
+    "requires": ["figma-workspace", "ui-design"],
+    "skills": ["figma-screen-reference", "figma-implement-screen", "verify-screen-vs-figma"],
+    "conventions": {}
   }
 }
