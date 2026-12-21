@@ -1891,9 +1891,8 @@ file refers to the toolchain by role:
 - **the cache tool** - keeps and restores artifact sets under
   `artifacts.cache_root` (`populate`, `status`, `restore`; a refusal exits 3).
 
-An install that lacks one of these follows the rule at the top of this file
-("Two tools this skill describes are the install's own, and optional"); the
-artifacts keep the same contract either way.
+An install that lacks one of these follows "The install's own tools, and an
+install without one" above; the artifacts keep the same contract either way.
 
 ### 1. `reference-tree.json`: the component tree
 
@@ -2036,7 +2035,7 @@ Every generic component the screen uses (buttons, controls, sheets, nav, chart e
 
 ## Definition of done
 
-All five artifacts present under `<artifacts.dir>/<screen>/` **before the freeze runs** (the baseline witnesses the images too, so freezing early witnesses a shorter set - `write` refuses, and the remedy is to finish the extraction); tree validation passes; **the truth baseline is frozen and STAGED** (the witness's `write` on the tree, then commit `<artifacts.dir>/<screen><artifacts.baseline_suffix>`; its `check` on the tree then reports a match, not INCONCLUSIVE); wireframe visually cross-checked against the reference PNG; every raster flag and schema extension reported to the user. Where the install has no truth-baseline witness (or no validator or renderer), the line that tool would have checked follows the rule at the top of this file ("Two tools this skill describes are the install's own, and optional"), and the extraction is done with that gap named in its report.
+All five artifacts present under `<artifacts.dir>/<screen>/` **before the freeze runs** (the baseline witnesses the images too, so freezing early witnesses a shorter set - `write` refuses, and the remedy is to finish the extraction); tree validation passes; **the truth baseline is frozen and STAGED** (the witness's `write` on the tree, then commit `<artifacts.dir>/<screen><artifacts.baseline_suffix>`; its `check` on the tree then reports a match, not INCONCLUSIVE); wireframe visually cross-checked against the reference PNG; every raster flag and schema extension reported to the user. Where the install has no truth-baseline witness (or no validator or renderer), the line that tool would have checked follows "The install's own tools, and an install without one" above, and the extraction is done with that gap named in its report.
 
 The baseline is the only part of the artifact set that is **tracked** - everything else under `<artifacts.dir>/<screen>/` is gitignored, so a merge carries the code and drops the evidence. An extraction that skips the freeze therefore leaves nothing behind that anything can check, and the next engagement re-derives the truth from scratch with no way to tell whether it drifted.
 
