@@ -22,13 +22,16 @@ gate below. **What must not be wrapped** in the content column is the section
 
 `naming.scale_fn` is `sz()`. `sheet((sz) => ...)` replaces the static
 stylesheet constructor and `useSz()` scales inline props. **One deliberate
-exception:** the status-bar overlay stays inset-anchored.
+exception:** the status-bar overlay stays inset-anchored. **OS font scaling is
+off** app-wide: `app/ui/Text.tsx` passes `allowFontScaling={false}`, and every
+screen imports `Text` from it.
 
 ## Tools and procedures behind the roles
 
 | Role in `SKILL.md` | On this install |
 |---|---|
-| Truth-baseline witness | `node checks/truth.js check <tree>`; write mode `write`; image-set mode `sets-check <dir>`; image-change override `--accept-images` |
+| Cross-resolution gate | `node checks/crossres.js sweep`, with `FIXTURE_FLAT_FEED=1` |
+| Truth-baseline witness | `node checks/truth.js check <tree>`; write mode `write`; image-set mode `sets-check <dir>`; image-change override `--accept-images`; truth-change override `--accept-truth` |
 | Registry probe | `checks/registry-ids.test.sh` |
 | Tooling index | `docs/tools.md` |
 | UI evidence gate | `docs/screenshots.md` (viewports `wide`, `tall`) |
