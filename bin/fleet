@@ -305,13 +305,16 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     once would say configured after the config it vouched for was deleted.
 
   * A GROUP'S REQUIRES HOLD ON THE SELECTION AND FOLD INTO ITS MEMBERS' STATE.
-    templates/skill-groups.json may give a group `requires`: the fleet skills
-    outside it that its members need. --select refuses a list that takes a
-    member without them, judged on the list it writes; --ask offers the group
-    only once the answers so far take them, and says in one line why it did
-    not; the list reads each selected member `not configured` until every
-    required skill's own row of that same run is `configured` or `nothing to
-    install`. A group with no `requires` is exactly what it was before.
+    templates/skill-groups.json may give a group `requires`: fleet skills in
+    no group that its members need (skill_groups faults on any other shape).
+    --select refuses a list that takes a member without them, judged on the
+    list it writes. --ask refuses, before any prompt, a manifest that already
+    takes a member without them (Enter would drop it, and Enter changes
+    nothing); a required skill answered no takes the group out, its selected
+    members dropped, in one line saying so. The list reads each selected
+    member `not configured` until every required skill's own row of that same
+    run is `configured` or `nothing to install`. A group with no `requires` is
+    never refused, skipped or folded.
 
   * ATTACH READS THE SESSION FROM ITS UNIT. The tmux socket directory is the
     TMUX_TMPDIR the agent's session unit sets (services.definition, system
@@ -2631,9 +2634,13 @@ def fold_requires(rows, groups):
     """`rows` with each selected member of a group read as not configured while a
     skill its group `requires` is not met: met is selected and `configured` or
     `nothing to install`, read from that skill's own row of this same run, so the
-    fold is discovered each time like every other state."""
+    fold is discovered each time like every other state. A required skill is in
+    no group (skill_groups refuses one that is), so its own row is never folded
+    and the order of the groups does not matter."""
+    by_name = {r[0]: r for r in rows}
+
     def unmet(n):
-        r = next((r for r in rows if r[0] == n), None)   # rows as folded so far
+        r = by_name.get(n)
         if r is None:
             return f"{n}, which this fleet tree has no SKILL.md for"
         if r[1] == "no":
@@ -2764,18 +2771,28 @@ def select_skills(path, text, data, names, required):
 def skill_groups(tree):
     """{group: {"skills": [member, ...], "requires": [name, ...]}} of this
     tree's templates/skill-groups.json ({} when the file is absent): each member
-    a fleet skill of `tree`, and `requires` the fleet skills outside the group
+    a fleet skill of `tree`, and `requires` the fleet skills in no group
     that a member needs ([] when it names none), kept whether `tree` has them or
-    not, so a missing one is reported rather than dropped."""
+    not, so a missing one is reported rather than dropped. A `requires` that is
+    not a list of names, or names a member of any group, is a fault: the
+    skill-references gate holds the same shape."""
     p = FLEET_ROOT / GROUPS
     if not p.is_file():
         return {}
     try:
+        groups = manifest.strip_comments(json.loads(p.read_text(encoding="utf-8")))
+        owner = {n: g for g, v in groups.items() for n in v["skills"]}
         out = {}
-        for g, v in manifest.strip_comments(json.loads(p.read_text(encoding="utf-8"))).items():
+        for g, v in groups.items():
             req = v.get("requires", [])
             if not (isinstance(req, list) and all(isinstance(n, str) for n in req)):
                 raise TypeError(f"group {g}: `requires` is not a list of skill names")
+            # Outside EVERY group, as the skill-references gate holds: then a required skill
+            # is a single --ask item, asked before every group, and its row is never folded.
+            grouped = [n for n in req if n in owner]
+            if grouped:
+                raise ValueError(f"group {g}: `requires` names " + ", ".join(
+                    f"{n}, a member of the {owner[n]} group" for n in grouped))
             out[g] = {"skills": [n for n in v["skills"] if n in tree], "requires": req}
         return out
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2827,21 +2844,28 @@ def answer(prompt, words, default, hint):
 def ask_skills(current, required):
     """The selection --ask makes: one prompt per skill group and per other
     non-required fleet skill, each defaulting to the current selection, so
-    Enter at every prompt changes nothing. A group whose `requires` the answers
-    so far leave out (each skill read from its answer, else the current
-    selection) is not offered: one line says why, and its members leave the
-    selection."""
+    Enter at every prompt changes nothing. A manifest that already takes a
+    group's member without what the group requires is refused before any
+    prompt, since Enter would otherwise drop that member. A group whose
+    `requires` the answers leave out (each required skill read from its
+    answer: it is in no group, so it is asked first) is not offered: one line
+    says why, and the group's members leave the selection."""
     tree = fleet_skills()
     unknown = [n for n in current if n not in tree]
     if unknown:
         refuse(f"the manifest's `skills` names {', '.join(unknown)}, which this fleet tree has no SKILL.md for; "
                f"choose with --select instead")
     found = skill_groups(tree)
+    for g, taken, lacking in unmet_requires(found, current):
+        refuse(f"the manifest's `skills` takes {', '.join(taken)} of the {g} group without "
+               f"{', '.join(lacking)}, which it requires; choose with --select instead: add "
+               f"{'it' if len(lacking) == 1 else 'them'}, or leave the group out")
     groups = {g: [n for n in d["skills"] if n not in required] for g, d in found.items()}
     grouped = {n for m in groups.values() for n in m}
     for n in required:
         print(f"skill {n}: required, not asked")
-    # Every single skill is asked before any group, so a group's requires are answered first.
+    # Every single skill is asked before any group, and a required skill is in no group
+    # (skill_groups), so a group's requires are always answered before the group is.
     items = [("skill", n, [n]) for n in tree if n not in required and n not in grouped]
     items += [("group", g, m) for g, m in groups.items() if m]
     chosen = {}

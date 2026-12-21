@@ -212,8 +212,8 @@ it is.
   work is run between people, a design file and a codebase; it pairs with
   software-development, and its install records the design map). The
   figma-screens group below builds on it.
-- **Figma screens** (optional, taken as one unit with the two skills it
-  requires, `figma-workspace` and `ui-design`; the group and its `requires` are
+- **Figma screens** (optional, taken as one unit with the skills it requires,
+  `figma-workspace` and `ui-design`; the group and its `requires` are
   defined in `templates/skill-groups.json`, and `fleet skills` enforces them):
   [figma-screen-reference](.claude/skills/figma-screen-reference/SKILL.md)
   (extract a screen's design truth from Figma and freeze it before building),

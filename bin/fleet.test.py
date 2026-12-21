@@ -3477,11 +3477,12 @@ def skills_ask_end_of_input_at_a_prompt_changes_nothing():
     same(before, snap(w.root))
 
 
-# A group's `requires`: the fleet skills outside it that a member needs. These
+# A group's `requires`: the fleet skills, in no group, that a member needs. These
 # cases rewrite the synthetic skill-groups.json in a writable tree, so the ops
 # group requires demo-skill (whose state FAKE_DEMO_RC sets) and stall-watchdog
 # (nothing to install). Every other skills case runs the ops group with no
-# `requires`, and so holds that a group without one behaves as it always did.
+# `requires`, and so holds that a group without one is never refused, skipped
+# or folded.
 REQUIRES = ["demo-skill", "stall-watchdog"]
 
 
@@ -3555,6 +3556,14 @@ def skills_reads_a_group_member_not_configured_until_what_its_group_requires_is(
     r = w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=root)
     ok(r)
     assert skill_table(r.stdout)[0]["agent-revive"][2] == "configured", r.stdout
+    # Only where it should be: an install that does not take the group, its requires
+    # unmet too, lists each member unselected with no state, as it always lists one.
+    write(root / ".claude/fleet.json", json.dumps(manifest_doc()))
+    r = w.fleet_cmd("skills", FAKE_DEMO_RC="1", FLEET_CONTEXT_ROOT=root)
+    ok(r, 1)
+    rows = skill_table(r.stdout)[0]
+    assert rows["stall-watchdog"][0] == "no" and rows["demo-skill"][2].startswith("not configured"), r.stdout
+    assert [rows[n][0::2] for n in members] == [("no", "-"), ("no", "-")], r.stdout
 
 
 @case
@@ -3588,6 +3597,55 @@ def skills_ask_offers_a_group_only_with_what_it_requires():
     assert why == ["group ops: not offered: it requires stall-watchdog, which this selection leaves out; "
                    "dropped from the selection: agent-revive, agent-health"], out
     assert json.loads(man.read_text())["skills"] == SKILLS, man.read_text()
+
+
+@case
+def skills_ask_refuses_a_manifest_taking_a_member_without_what_its_group_requires():
+    # Enter at every prompt changes nothing. A manifest written by hand that already
+    # takes a member without what its group requires would otherwise lose that member
+    # to Enter alone (the required skill defaults to no), so --ask refuses it before
+    # any prompt, naming both and the fix, as it refuses a skill name it cannot ask about.
+    w = requires_world(SKILLS + ["agent-revive"])   # demo-skill selected, stall-watchdog not
+    root = ada_root(w)
+    man = root / ".claude/fleet.json"
+    before = snap(w.root)
+    code, out, err, prompts = ask(w, lambda kind, item, default: "", FLEET_CONTEXT_ROOT=root)
+    assert (code, prompts) == (2, []), f"exit {code} {prompts}\n{out}\n{err}"
+    assert ("takes agent-revive of the ops group without stall-watchdog, which it requires" in err
+            and "--select" in err), err
+    same(before, snap(w.root))
+    # Control: the same members with what the group requires, Enter everywhere, nothing changed.
+    write(man, json.dumps(manifest_doc(skills=SKILLS + ["stall-watchdog", "agent-revive"])))
+    before = snap(w.root)
+    code, out, err, prompts = ask(w, lambda kind, item, default: "", FLEET_CONTEXT_ROOT=root)
+    assert code == 0 and "nothing changed" in out, f"exit {code}\n{out}\n{err}"
+    assert ("group", "ops", "keep/all/none") in prompts, prompts
+    same(before, snap(w.root))
+
+
+@case
+def skills_faults_on_a_requires_the_groups_file_cannot_hold():
+    # bin/fleet holds the shape the skill-references gate holds: `requires` is a list of
+    # names, none of them a member of any group (so a required skill is always a single
+    # --ask item asked before every group, and its row is never itself folded).
+    w = World(readonly=False)
+    for groups, named in (
+            ({"ops": {"skills": ["agent-revive", "agent-health"], "requires": "demo-skill", "conventions": {}}},
+             "`requires` is not a list of skill names"),
+            ({"ops": {"skills": ["agent-revive", "agent-health"], "conventions": {}},
+              "solo": {"skills": ["stall-watchdog"], "requires": ["agent-revive"], "conventions": {}}},
+             "`requires` names agent-revive, a member of the ops group"),
+            ({"ops": {"skills": ["agent-revive", "agent-health"], "requires": ["agent-health"], "conventions": {}}},
+             "`requires` names agent-health, a member of the ops group")):
+        write(w.fleet / "templates/skill-groups.json", json.dumps(groups))
+        r = w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=ada_root(w))
+        ok(r, 3)
+        assert named in r.stderr, f"stderr does not name {named!r}:\n{r.stderr}"
+    # Control: a list naming a skill in no group is read.
+    write(w.fleet / "templates/skill-groups.json",
+          json.dumps({"ops": {"skills": ["agent-revive", "agent-health"], "requires": ["stall-watchdog"],
+                              "conventions": {}}}))
+    ok(w.fleet_cmd("skills", FAKE_DEMO_RC="0", FLEET_CONTEXT_ROOT=ada_root(w)), 1)
 
 
 # ------------------------------------------------------------------ main
