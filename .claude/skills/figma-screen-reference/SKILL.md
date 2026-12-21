@@ -899,8 +899,9 @@ first. Then, for each in-scope screen:
 
    **When the freeze lands before its build** (the landing branch's code and
    truth baselines still cite the old frames), **this same-commit write takes the
-   registry's provisional form, which its own header describes**,
-   and the build commit carries out each row's EXIT clause.
+   registry's provisional form**: a row written before the build exists, which
+   the build commit replaces (`CONTEXT.md`, "The artifact toolchain in this
+   repo", gives this install's literal form).
 
    **Resolution is unchanged: the freeze resolves live, by page id and section.
    The registry RECORDS what it found** - it is never a second source to resolve
@@ -919,8 +920,9 @@ first. Then, for each in-scope screen:
 
    **A frame whose id did NOT change needs no row change**, and a frame with
    no `<screen>/<state>` key (a child node, a screen with no truth baseline) gets
-   no state row: the registry's own header owns what earns one, and where an
-   ASSET's provenance is recorded instead.
+   no state row. What earns a row, and where an ASSET's provenance is recorded
+   instead, is the install's registry convention (`CONTEXT.md`, "The artifact
+   toolchain in this repo").
 
 3b. **REBIND EVERY COPIED INSTANCE TO A BUILD-PAGE-LOCAL MASTER, IN THE SAME
    PASS AS THE FREEZE. THE COPY IN STEP 2 LEFT EVERY INSTANCE INSIDE THE FROZEN
