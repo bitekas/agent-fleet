@@ -8,13 +8,13 @@ the agents user only reads it; in the one-user form it is still the code every
 agent runs. A file the agents user leaves in it - a __pycache__ is the usual one
 - is refused there, or, where it can write, is its own code inside the code it
 runs. So each command below runs against a COPY of this tree's tracked files
-(its own git repository, tagged v9.9.9), plainly, with no PYTHONDONTWRITEBYTECODE
+(its own git repository, tagged v9.9.9 and its own origin), plainly, with no PYTHONDONTWRITEBYTECODE
 of the caller's, and the copy is compared before and after:
 
   systemd/agent-daemons.py   jobs --json; follow ada sched --once;
                              refresh --dry-run; status ada
   bin/fleet                  session-check; status ada; check-all ada (every
-                             linked skill's installation/check)
+                             linked skill's installation/check); check-update
 
 THE TWO COPIES, and why both. Python writes bytecode silently wherever it can
 and skips it silently where it cannot, so a read-only copy alone can never show
@@ -76,7 +76,8 @@ def git(*args, cwd):
 
 
 def copy_tree(dst):
-    """This tree's tracked files at `dst`, as a git repository tagged v9.9.9."""
+    """This tree's tracked files at `dst`, as a git repository tagged v9.9.9 whose
+    origin is itself, so check-update reaches its verdict."""
     names = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True,
                            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")}).stdout
     for n in [x for x in names.decode().split("\0") if x]:
@@ -93,6 +94,7 @@ def copy_tree(dst):
     git("add", "-A", cwd=dst)
     git("commit", "-q", "-m", "copy", cwd=dst)
     git("tag", "-a", "v9.9.9", "-m", "v9.9.9", cwd=dst)
+    git("remote", "add", "origin", str(dst), cwd=dst)
 
 
 def snapshot(root):
@@ -149,7 +151,8 @@ def commands(fleet, project):
             ("daemons status", [sys.executable, d, "status", "ada"]),
             ("session-check", [sys.executable, f, "session-check", "--project", project]),
             ("fleet status", [sys.executable, f, "status", "ada"]),
-            ("check-all", [sys.executable, f, "check-all", "ada"])]
+            ("check-all", [sys.executable, f, "check-all", "ada"]),
+            ("check-update", [sys.executable, f, "check-update"])]
 
 
 def skills_with_checks():
@@ -201,6 +204,8 @@ def main():
                 rows = [l for l in r.stdout.splitlines()[1:] if l.split()[:1] and l.split()[0] in SKILLS_WITH_CHECKS]
                 check(len(rows) == len(SKILLS_WITH_CHECKS),
                       f"check-all ran every linked skill's check ({len(rows)} of {len(SKILLS_WITH_CHECKS)} rows)")
+            if what == "check-update":
+                check(r.stdout == "UP-TO-DATE v9.9.9\n", f"check-update reached its verdict {r.stdout[-300:]}")
             if what == "fleet status":
                 check("ada: " in r.stdout and "host checkout" in r.stdout, f"fleet status reported ada {r.stdout[-300:]}")
         set_writable(fleet, False)

@@ -39,6 +39,7 @@ DESIGN_HOUSE_RULES = {
     "ascii_skill_prose": True,
 }
 DESIGN_SECRETS = {"legacy_env": None, "default_dir": "~/.fleet-secrets"}
+DESIGN_FLEET_UPDATES = {"owner": None, "notify": None}
 
 
 def setp(d, dotted, value):
@@ -178,6 +179,23 @@ REFUSALS = [
      "conventions.release.doc"),
     ("placeholder in a list", [("house_rules.times.cities.0.name", "<city name>")],
      "house_rules.times.cities[0].name"),
+    ("fleet_updates not an object", [("fleet_updates", ["ada"])], "fleet_updates"),
+    ("unknown fleet_updates key", [("fleet_updates.owners", ["ada"])], "fleet_updates.owners"),
+    ("fleet_updates.owner not an agent name", [("fleet_updates.owner", "Ada Example")], "fleet_updates.owner"),
+    ("fleet_updates.owner a path", [("fleet_updates.owner", "../ada")], "fleet_updates.owner"),
+    ("fleet_updates.owner a number", [("fleet_updates.owner", 1)], "fleet_updates.owner"),
+    ("placeholder fleet_updates.owner", [("fleet_updates.owner", "<the owning agent>")], "fleet_updates.owner",
+     "placeholder"),
+    ("fleet_updates.notify not an address", [("fleet_updates.notify", "ada")], "fleet_updates.notify",
+     "not a chat address"),
+    ("fleet_updates.notify of another kind", [("fleet_updates.notify", "slack:thread:DEXAMPLEADA")],
+     "fleet_updates.notify", "not a chat address"),
+    ("fleet_updates.notify on a transport not enabled",
+     [("fleet_updates.notify", "discord:dm:123456789012345678")], "fleet_updates.notify", "does not name"),
+    ("fleet_updates.notify with a malformed conversation", [("fleet_updates.notify", "slack:dm:not-an-id")],
+     "fleet_updates.notify", "conversation"),
+    ("fleet_updates.notify with a malformed thread", [("fleet_updates.notify", "slack:channel:CEXAMPLE1:noon")],
+     "fleet_updates.notify", "thread"),
 ]
 
 # Bracketed values that are install data, not the template's placeholder form.
@@ -185,6 +203,18 @@ NOT_PLACEHOLDERS = [
     ("chat mention as reviewer", "upstream.outside_pr_reviewer", "<@ada>"),
     ("bracketed address", "upstream.identity.email", "<ada@example.com>"),
     ("one-word read-time placeholder as a section", "conventions.branch_naming.section", "<version>"),
+]
+
+# fleet_updates values that load: a null of either key, each address form of the
+# chat-transport grammar, the legacy forms included.
+FLEET_UPDATES_VALUES = [
+    {"owner": None, "notify": None},
+    {"owner": "doc-1", "notify": "slack:channel:CEXAMPLE1"},
+    {"owner": "ada", "notify": "slack:channel:CEXAMPLE1:1767000000.000100"},
+    {"owner": "ada", "notify": "dm:DEXAMPLEADA"},
+    {"owner": "ada", "notify": "slack:CEXAMPLE1"},
+    {"owner": "ada"},
+    {},
 ]
 
 
@@ -250,6 +280,13 @@ class LoadTest(IsolatedTest):
                 err = self.assertFleetError(ManifestError, self.load, m, exit_code=2, key=key)
                 for text in says:
                     self.assertIn(text, str(err))
+
+    def test_every_fleet_updates_form_loads_and_reads_back_with_defaults(self):
+        for value in FLEET_UPDATES_VALUES:
+            with self.subTest(value=value):
+                m = fixture()
+                m["fleet_updates"] = value
+                self.assertEqual(manifest.settings(self.load(m))["fleet_updates"], {**DESIGN_FLEET_UPDATES, **value})
 
     def test_minimal_manifest_loads(self):
         self.assertEqual(self.load(MINIMAL), MINIMAL)
@@ -489,12 +526,14 @@ class SettingsTest(IsolatedTest):
     def test_defaults_equal_the_design(self):
         self.assertEqual(manifest.DEFAULT_HOUSE_RULES, DESIGN_HOUSE_RULES)
         self.assertEqual(manifest.DEFAULT_SECRETS, DESIGN_SECRETS)
+        self.assertEqual(manifest.DEFAULT_FLEET_UPDATES, DESIGN_FLEET_UPDATES)
         self.assertEqual(manifest.DEFAULT_CONVENTIONS, {k: None for k in manifest.CONVENTION_KEYS})
 
     def test_minimal_manifest_gets_every_default(self):
         s = manifest.settings(MINIMAL)
         self.assertEqual(s["house_rules"], DESIGN_HOUSE_RULES)
         self.assertEqual(s["secrets"], DESIGN_SECRETS)
+        self.assertEqual(s["fleet_updates"], DESIGN_FLEET_UPDATES)
         self.assertEqual(s["conventions"], {k: None for k in manifest.CONVENTION_KEYS})
         self.assertNotIn("upstream", s, "upstream has no defaults")
         self.assertEqual((s["schema"], s["fleet"], s["skills"], s["transports"]),
@@ -634,6 +673,12 @@ class ConventionsDocTest(unittest.TestCase):
     def test_names_every_convention_key(self):
         for k in manifest.CONVENTION_KEYS:
             self.assertIn(f"| `{k}` |", self.TEXT, k)
+
+    def test_states_every_fleet_updates_key_with_its_default(self):
+        rows = dict(re.findall(r"^\| `fleet_updates\.([a-z_]+)` \| `(.+?)` \|", self.TEXT, re.M))
+        self.assertEqual(sorted(rows), sorted(manifest.FLEET_UPDATES_KEYS), "one row per key, no more")
+        for k, v in rows.items():
+            self.assertEqual(json.loads(v), manifest.DEFAULT_FLEET_UPDATES[k], k)
 
     def test_states_every_house_rule_with_its_default(self):
         leaves = {"questions_per_message": ("questions_per_message",),

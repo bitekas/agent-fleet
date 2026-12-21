@@ -9,6 +9,7 @@ fleet - the agent fleet's host command.
   fleet unlink <agent> | --config-dir <dir>
   fleet pin-daemons <agent> --from <dir> | --clear
   fleet upgrade <tag> [--rollback] [--reviewed-outside] [--ack-leak <sha>[,<sha>...]]
+  fleet check-update
   fleet status [<agent>...]
   fleet where <skill> [<file>]
   fleet settings [<dotted.key>]
@@ -24,6 +25,8 @@ Exit codes, every subcommand: 0 ok; 1 drift or finding; 2 usage error or
 refused, and then NOTHING CHANGED; 3 environment fault. A mutating subcommand
 prints one line per thing it changed, or `nothing changed`; a repeat is a
 success, so install, link, unlink, pin-daemons and upgrade are safe to run twice.
+`check-update` exits 0 UP-TO-DATE, 1 UPDATE (a newer release is published) and
+3 NO VERDICT.
 `attach` exits 2 when it lists the live sessions instead (no agent, or one this
 host does not have) or refuses to attach (no terminal, or run from inside the
 agent's own tmux server), and 1 when the agent's session is not running; once it
@@ -233,6 +236,23 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     checkout's ref. Every development worktree shares the host checkout's
     refs, so any of them can tag an origin/main commit locally, and without
     the check that tag drives an upgrade to a release nobody published.
+
+  * CHECK-UPDATE NEVER SAYS UP-TO-DATE WITHOUT A VERDICT, AND KEEPS NOTHING IT
+    WRITES. It compares the release tag the host checkout's HEAD is at with the
+    newest release tag `git ls-remote --tags origin` lists: vMAJOR.MINOR.PATCH,
+    annotated (a lightweight tag lists no peeled `^{}` line, and `upgrade`
+    refuses one), in version order and never text order (v1.10.0 follows
+    v1.9.0). Every failure - no host settings, a checkout at no release tag,
+    origin unreachable or publishing no release - prints `NO VERDICT: <why>`
+    and exits 3: an UP-TO-DATE by default would keep the weekly ask (the agent
+    skill, section 9) silent for ever. The newer release's CHANGELOG.md is
+    fetched, one commit deep, into a private temporary repository removed
+    after: the host checkout is only read (a fetch there would move its refs,
+    and the agents user cannot write the administrator's checkout), and
+    nothing from the fetched tree runs. A changelog that cannot be read is one
+    `changes:` line under the verdict, which stands without it. Git is told
+    never to prompt (GIT_TERMINAL_PROMPT=0): the weekly run has nobody at a
+    terminal, and every git call has a timeout.
 
   * THE CHECKOUT IS READABLE BY EVERY USER, WHATEVER THE CALLER'S UMASK. The
     agents user reads the administrator's checkout as `other`, and git (fetch,
@@ -513,12 +533,12 @@ def trusted_trees():
     return trees
 
 
-def git(tree, *args, check=True):
+def git(tree, *args, check=True, timeout=900):
     real = os.path.realpath(tree)
     safe = ["-c", f"safe.directory={real}"] if real in trusted_trees() else []
     argv = ["git", *safe, "-C", str(tree), *args]
     if check:
-        return run(argv, env=git_env(), what=f"git {args[0]} in {tree}").strip()
+        return run(argv, env=git_env(), timeout=timeout, what=f"git {args[0]} in {tree}").strip()
     return subprocess.run(argv, env=git_env(), capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
 
@@ -1771,6 +1791,96 @@ def cmd_upgrade(a):
     return OK
 
 
+# ------------------------------------------------------------------ check-update
+
+CHANGELOG = "CHANGELOG.md"
+# A CHANGELOG.md entry starts at its release's `## vMAJOR.MINOR.PATCH` heading
+# and runs to the next `## ` heading.
+CHANGELOG_HEADING = re.compile(r"## (v\d+\.\d+\.\d+)(?=\s|$)")
+NETWORK_TIMEOUT = 120   # seconds a git call that reaches origin may take
+
+
+def published_releases(hc):
+    """The release tags origin publishes, oldest first by version: annotated
+    vMAJOR.MINOR.PATCH tags, from `git ls-remote --tags origin` (an annotated
+    tag also lists its peeled `^{}` line, a lightweight one does not)."""
+    refs = {ln.split("\t", 1)[1] for ln in git(hc, "ls-remote", "--tags", "origin", timeout=NETWORK_TIMEOUT)
+            .splitlines() if "\t" in ln}
+    names = [r[len("refs/tags/"):] for r in refs if r.startswith("refs/tags/") and f"{r}^{{}}" in refs]
+    return sorted((n for n in names if TAG_RE.fullmatch(n)), key=version)
+
+
+def changelog_entries(text, cur, new):
+    """The lines of every entry of `text` whose version v has cur < v <= new,
+    in the file's order, trailing blank lines dropped."""
+    out, keep = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            m = CHANGELOG_HEADING.match(line)
+            keep = bool(m) and version(cur) < version(m.group(1)) <= version(new)
+        if keep:
+            out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def release_notes(hc, cur, new):
+    """What changed from `cur` to `new`, as lines: `new`'s CHANGELOG.md entries
+    after `cur`, read from `new`'s tree, fetched one commit deep into a private
+    temporary repository removed after. One `changes:` line when there are none
+    or they cannot be read."""
+    tmp = tempfile.mkdtemp(prefix="fleet-check-update-")
+    try:
+        url = git(hc, "remote", "get-url", "origin")
+        t = ["git", "-c", "init.defaultBranch=main", "-C", tmp]
+        run([*t, "init", "-q"], env=git_env(), timeout=60, what="git init in a temporary directory")
+        run([*t, "fetch", "-q", "--depth=1", "--no-tags", url, f"refs/tags/{new}"], env=git_env(),
+            timeout=NETWORK_TIMEOUT, what=f"git fetch of {new} into a temporary directory")
+        if not run([*t, "ls-tree", "--name-only", "FETCH_HEAD", "--", CHANGELOG], env=git_env(),
+                   timeout=60, what="git ls-tree").strip():
+            return [f"changes: {new} carries no {CHANGELOG}"]
+        text = run([*t, "show", f"FETCH_HEAD:{CHANGELOG}"], env=git_env(), timeout=60, what="git show")
+    except Exit as exc:
+        return [f"changes: not read ({exc})"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    entries = changelog_entries(text, cur, new)
+    if not entries:
+        return [f"changes: {CHANGELOG} at {new} has no entry after {cur}"]
+    return [f"changes ({CHANGELOG} at {new}):", *entries]
+
+
+def cmd_check_update(a):
+    """CHECK-UPDATE NEVER SAYS UP-TO-DATE WITHOUT A VERDICT (docstring): every
+    failure is NO VERDICT, exit 3."""
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"   # git_env() copies it into every git call
+    try:
+        hc = Path(host()["fleet_checkout"])
+        if not is_fleet_tree(hc):
+            fault(f"the host checkout {hc} is not a fleet tree")
+        head = git(hc, "rev-parse", "HEAD")
+        cur = tag_of(hc, exact=True)
+        if version(cur) is None:
+            fault(f"the host checkout {hc} is at {head[:12]}, which carries no release tag vMAJOR.MINOR.PATCH, so "
+                  "there is no installed release to compare; `fleet status` reports it")
+        published = published_releases(hc)
+        if not published:
+            fault("origin publishes no release tag (an annotated vMAJOR.MINOR.PATCH tag)")
+    except (Exit, fleetlib.FleetError, OSError) as exc:
+        print(f"NO VERDICT: {exc}")
+        return FAULT
+    new = published[-1]
+    if version(new) <= version(cur):
+        print(f"UP-TO-DATE {cur}")
+        return OK
+    print(f"UPDATE {cur} -> {new}")
+    print(f"to apply: fleet upgrade {new}")
+    for line in release_notes(hc, cur, new):
+        print(line)
+    return DRIFT
+
+
 # ------------------------------------------------------------------ status
 
 def proc_script(pid):
@@ -2976,6 +3086,15 @@ def parser():
     p.add_argument("--reviewed-outside", action="store_true")
     p.add_argument("--ack-leak", action="append", default=[], metavar="SHA[,SHA...]")
     p.set_defaults(fn=cmd_upgrade, mutates=True)
+    p = sub.add_parser("check-update", help="say whether origin publishes a release newer than the host "
+                                            "checkout's, and what it changes; changes nothing",
+                       description="Compare the release tag the host checkout is at with the newest release tag "
+                                   "origin publishes (git ls-remote; annotated vMAJOR.MINOR.PATCH tags, in "
+                                   "version order). Prints `UP-TO-DATE <tag>` (exit 0), or `UPDATE <tag> -> "
+                                   "<newer>`, the `fleet upgrade` line that applies it and the newer release's "
+                                   "CHANGELOG.md entries since <tag> (exit 1), or `NO VERDICT: <why>` (exit 3) "
+                                   "when it cannot tell. Writes nothing it keeps.")
+    p.set_defaults(fn=cmd_check_update, mutates=False)
     p = sub.add_parser("status", help="report drift of the host checkout and each agent")
     p.add_argument("agents", nargs="*")
     p.set_defaults(fn=cmd_status, mutates=False)

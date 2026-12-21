@@ -19,8 +19,8 @@ must list, and is_skill_name(name) of a skill name's form: validate() reads
 both, and so does `fleet skills --select`, which applies the skills rules alone
 to a manifest whose other values may still be placeholders.
 
-settings(m) is the view skills read: house rules, conventions and secrets with
-the fleet defaults applied. `fleet settings` prints it, after check_paths(m,
+settings(m) is the view skills read: house rules, conventions, secrets and
+fleet_updates with the fleet defaults applied. `fleet settings` prints it, after check_paths(m,
 root) has refused a convention or a deny list that names a file neither the
 install nor, for a skill the manifest lists, the fleet tree has.
 
@@ -38,10 +38,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import EnvironmentFault, ManifestError
 from . import transports as _transports
-from .paths import fleet_root
+from .paths import AGENT_NAME, fleet_root
 
 TOP_KEYS = ("schema", "fleet", "skills", "transports", "conventions",
-            "house_rules", "secrets", "upstream")
+            "house_rules", "secrets", "upstream", "fleet_updates")
 REQUIRED = ("schema", "fleet", "skills", "transports")
 FLEET_KEYS = ("repo", "min_tag")
 TRANSPORT_KEYS = ("enabled", "default")
@@ -56,6 +56,7 @@ CITY_KEYS = ("name", "tz")
 SECRETS_KEYS = ("legacy_env", "default_dir")
 UPSTREAM_KEYS = ("identity", "deny_list", "outside_pr_reviewer")
 IDENTITY_KEYS = ("name", "email")
+FLEET_UPDATES_KEYS = ("owner", "notify")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 CHAT_TRANSPORT_SKILL = "chat-transport"
 
@@ -75,6 +76,9 @@ DEFAULT_HOUSE_RULES = {
     "ascii_skill_prose": True,
 }
 DEFAULT_SECRETS = {"legacy_env": None, "default_dir": "~/.fleet-secrets"}
+# No agent checks for fleet updates until the install names one (the `agent`
+# skill, section 9): `adding-an-agent` writes both keys with the first agent.
+DEFAULT_FLEET_UPDATES = {"owner": None, "notify": None}
 
 _SKILL = re.compile(r"[a-z0-9][a-z0-9-]*")
 _TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
@@ -96,6 +100,7 @@ def schema_keys():
     keys += [f"secrets.{k}" for k in SECRETS_KEYS]
     keys += [f"upstream.{k}" for k in UPSTREAM_KEYS]
     keys += [f"upstream.identity.{k}" for k in IDENTITY_KEYS]
+    keys += [f"fleet_updates.{k}" for k in FLEET_UPDATES_KEYS]
     return keys
 
 
@@ -165,6 +170,26 @@ class _Checker:
             if isinstance(x, str) and _PLACEHOLDER.fullmatch(x):
                 self.fail(sub, f"still holds the template's placeholder {x!r}; replace it with this install's value")
             self.no_placeholder(x, sub)
+
+    def address(self, v, key, enabled, registry):
+        """Refuse `v` unless it is a chat address in the chat-transport grammar
+        (`<transport>:channel|dm:<conversation>[:<thread>]`, or the legacy
+        `slack:<id>` and `dm:<id>`) on an enabled transport, its ids in that
+        transport's shapes."""
+        self.string(v, key)
+        parts = v.split(":")
+        if len(parts) == 2 and parts[0] in ("slack", "dm"):
+            parts = ["slack", "channel" if parts[0] == "slack" else "dm", parts[1]]
+        if len(parts) not in (3, 4) or parts[1] not in ("channel", "dm") or not all(parts):
+            self.fail(key, f"is {v!r}, which is not a chat address (<transport>:channel|dm:<conversation>"
+                           f"[:<thread>])")
+        if parts[0] not in enabled:
+            self.fail(key, f"is {v!r}, on transport {parts[0]!r}, which transports.enabled does not name")
+        ids = registry[parts[0]]["ids"]
+        if not re.fullmatch(ids["conversation"], parts[2]):
+            self.fail(key, f"is {v!r}, whose conversation is not a {parts[0]} conversation id")
+        if len(parts) == 4 and not re.fullmatch(ids["message"], parts[3]):
+            self.fail(key, f"is {v!r}, whose thread is not a {parts[0]} message id")
 
     def zone(self, v, key):
         self.string(v, key)
@@ -325,6 +350,15 @@ def validate(m, *, skills_dir=None, source="install manifest"):
     if missing:
         c.fail("skills", f"lacks {', '.join(missing)} (chat-transport and every enabled transport's skill)")
 
+    if not isinstance(m.get("fleet_updates", {}), dict):
+        c.fail("fleet_updates", "is not an object")
+    u = _merge(DEFAULT_FLEET_UPDATES, m.get("fleet_updates", {}))
+    c.obj(u, "fleet_updates", FLEET_UPDATES_KEYS)
+    if u["owner"] is not None and not (isinstance(u["owner"], str) and AGENT_NAME.fullmatch(u["owner"])):
+        c.fail("fleet_updates.owner", "is not null or an agent name (the name of its home under the agents root)")
+    if u["notify"] is not None:
+        c.address(u["notify"], "fleet_updates.notify", t["enabled"], registry)
+
 
 _READ_TIME = re.compile(r"<[^<>]*>")  # search: a doc path that is filled in when it is read
 
@@ -416,7 +450,8 @@ def settings(m):
 
     `upstream` has NO defaults and stays absent when the manifest omits it: a
     defaulted `deny_list` of null would read as the install's statement that it
-    has no private values, which only the install may make.
+    has no private values, which only the install may make. `fleet_updates` is
+    merged over its defaults like house_rules.
     """
     out = {
         "schema": m["schema"],
@@ -426,6 +461,7 @@ def settings(m):
         "conventions": {**DEFAULT_CONVENTIONS, **copy.deepcopy(m.get("conventions", {}))},
         "house_rules": _merge(DEFAULT_HOUSE_RULES, m.get("house_rules", {})),
         "secrets": _merge(DEFAULT_SECRETS, m.get("secrets", {})),
+        "fleet_updates": _merge(DEFAULT_FLEET_UPDATES, m.get("fleet_updates", {})),
     }
     if "upstream" in m:
         out["upstream"] = copy.deepcopy(m["upstream"])

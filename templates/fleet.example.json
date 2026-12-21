@@ -122,6 +122,18 @@
     "legacy_env": null,
     "default_dir": "~/.fleet-secrets"
   },
+  "fleet_updates": {
+    "_comment": [
+      "Which ONE agent checks every week whether a newer fleet release is published, and asks a",
+      "person to apply it (the agent skill, section 9). owner: that agent's name, the install's",
+      "health doctor when it has one, else its first agent. notify: the chat address the ask",
+      "goes to, in the chat-transport grammar (<transport>:dm:<conversation>, or a channel), the",
+      "person who runs `fleet upgrade` on the host. adding-an-agent writes both with the first",
+      "agent and moves owner to a health doctor added later; null means no agent checks."
+    ],
+    "owner": null,
+    "notify": null
+  },
   "upstream": {
     "_comment": [
       "Only for an install whose agents contribute to the fleet repository.",

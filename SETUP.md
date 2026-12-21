@@ -524,6 +524,10 @@ or a fleet skill that `skills` lists and the fleet has; a doc path holding a
 - **`upstream`** matters only if your agents contribute to the fleet:
   `deny_list` names your private deny list for the commit gate, or is `null`
   when you have no private values.
+- **`fleet_updates`** names the one agent that checks every week for a newer
+  fleet release (`owner`) and the chat address of the person it asks to apply
+  one (`notify`). Leave both `null`: `/adding-an-agent` writes them with your
+  first agent (section 7).
 
 Commit `.claude/fleet.json` and `.claude/settings.json` in the install
 repository. They are the install's, and they stay there.
@@ -639,7 +643,9 @@ of the skills section 5 installed (each one's Install section says which),
 `templates/opencode-agent.service.example`) and its stall watchdog from
 `/stall-watchdog` (system units the administrator installs, "The two users"),
 the health check, the privilege check, and a test message that proves the
-agent hears its channel.
+agent hears its channel. With the install's first agent it also writes
+`fleet_updates` (section 4), and it moves `fleet_updates.owner` to a health
+doctor added later.
 
 ## 8. Check until clean
 
@@ -670,9 +676,18 @@ therefore reports that host's units of the same names.
 ## 9. Upgrading
 
 ```bash
+fleet check-update               # UP-TO-DATE <tag> (exit 0), or UPDATE <tag> -> <newer> (exit 1) and what changed
 fleet upgrade <tag>              # refuses a dirty checkout, an untagged or failing commit
 fleet upgrade <tag> --rollback   # to an older tag
 ```
+
+`fleet check-update` changes nothing. It compares the release the checkout is
+on with the newest release origin publishes and, when there is a newer one,
+prints the command that applies it and that release's `CHANGELOG.md` entries
+since yours; any user may run it. It ends `NO VERDICT: <why>` (exit 3) when it
+cannot tell, never `UP-TO-DATE`. The install's `fleet_updates.owner` agent runs
+it every week and asks `fleet_updates.notify` to upgrade while a newer release
+waits (the `agent` skill, section 9).
 
 Run it at a login shell of the checkout's owner, where `fleet install` put
 `fleet` (section 3). A command sent over SSH (`ssh <host> '<command>'`) runs
@@ -777,6 +792,8 @@ example's value or stays out of the file.
 - [ ] `secrets.legacy_env`, `secrets.default_dir`
 - [ ] `upstream.identity.name`, `upstream.identity.email`,
       `upstream.deny_list`, `upstream.outside_pr_reviewer`
+- [ ] `fleet_updates.owner`, `fleet_updates.notify` - keep the example's null
+      until the first agent: /adding-an-agent writes both (section 7)
 
 **Each skill's `config.json`**, from that skill's `config.example.json`, for
 every skill in the manifest's `skills` that ships one: every key the example
