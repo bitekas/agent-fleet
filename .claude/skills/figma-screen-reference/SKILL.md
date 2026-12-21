@@ -1113,6 +1113,12 @@ rests on the builder's own read and not on a confirmed decision.
 
 ### The in-build mark: a frozen frame is not yet a statement about the landing branch
 
+The practice - the mark is a status, and it comes off when the work has landed -
+is `/ui-design` section 2; below is how it is carried in Figma and read by
+everything that reads a frame name.
+
+
+
 **Every frame a freeze copies into the current page is renamed with the
 in-build mark in front of its name, `IN BUILD - <name>`, and keeps that name until the work implementing it has been
 tested and has landed on the landing branch.** Then the prefix comes off (phase 2
