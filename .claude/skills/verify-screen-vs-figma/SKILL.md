@@ -52,14 +52,14 @@ the frame-resolution rules), `/figma-workspace` (how the agent reaches Figma),
 check rules this kit applies), and the install's UI evidence gate (the viewport
 set and the screenshot rule).
 
-**The instruments are the install's own.** This skill describes two of them by
-their contract: the **correspondence kit**, the install's CLI that measures,
-compares and couples (its modes, exits and controls are under *The kit*), and
-the **pixel kit**, the install's capture-and-diff harness. Both are optional: an
-install without them applies the method by hand, and every rule below still
-holds. Where they live, how they are invoked, and the install's UI evidence
-gate are named in the install's `CONTEXT.md`, section "The kit: this
-install's tools by role".
+**The instruments are the install's own.** This skill describes two of them,
+the **correspondence kit** (the install's CLI that measures, compares and
+couples) and the **pixel kit** (the install's capture-and-diff harness), by
+their contract under *The kit*, which also says what an install without one
+does. Read every "the kit does X" below as that contract: what any instrument
+used in that role does. Where they live, how they are invoked, and the
+install's UI evidence gate are named in the install's `CONTEXT.md`, section
+"The kit: this install's tools by role".
 
 **Every install-specific value below is a key in `config.json`, and the local
 human layer is `CONTEXT.md`, both in the skill's install context (`fleet where
@@ -99,11 +99,13 @@ script-written file with a committed copy: it is identity rather than
 measurement; see the exceptions table below, and do not read this paragraph as
 covering it.)
 
-**The kit enforces this in code, not in this paragraph.** The correspondence
-kit's output root defaults under `/tmp`, and its output guard **refuses** any `--out`
-resolving inside **any git working tree**, with no override flag, because this
-failure mode only needs the door open once. A second line of defence sits in
-the repository's ignore rules, for artifacts moved by hand. *A skill whose prose
+**Where the install has the kit, it enforces this in code, not in this
+paragraph**: its output root defaults under `/tmp`, and its output guard
+**refuses** any `--out` resolving inside **any git working tree**, with no
+override flag, because this failure mode only needs the door open once. Without
+the kit nothing enforces it, so check `git status` after every run. A second
+line of defence belongs in the repository's ignore rules, for artifacts moved
+by hand. *A skill whose prose
 says "write to `/tmp`" while its scripts accept a repo path will have artifacts
 committed by the first person who runs it without reading.*
 
@@ -121,7 +123,8 @@ silently loses that protection, so **keep both arms.** Separately,
 an `--out` link sitting outside the repository but pointing inside is accepted
 while every write follows it straight through.
 
-**The kit's selftest probes all three, and its fixtures are built to FAIL.** A
+**Where the kit has this guard, its selftest probes all three, and its fixtures
+are built to FAIL.** A
 probe that is a plain absolute path under the current checkout catches none of
 them: that is the one case a lexical guard already handles. **And a no-`.git`
 probe using the real checkout root is decorative**: that root has a `.git`, so
@@ -145,7 +148,7 @@ moment when the rewrite is cheap: before the branch is shared.
 |---|---|
 | `<paths.screen_configs_dir>/<screen>-correspondence.js`: **the map's source** | Hand-authored while the screen is built and the correspondence is still fresh in the implementer's head. It is the input every future run depends on; in `/tmp` it dies on the next reboot and the screen loses its map |
 | `<paths.oracle_dir>/<screen>/figma-truth-*.json`: **the oracle** | Extracted from Figma by hand. An oracle that cannot be re-run is indistinguishable from one that never worked (see *"What a gate needs in order to remain auditable"* under **The kit**) |
-| `<paths.oracle_dir>/<screen>/correspondence.json`: **the resolved map** | **Identity, not numbers.** It records how each Figma node was resolved to an app element (testID, aria-label, tag, full DOM path, resolving rule and confidence), so the binding can be re-executed and re-reviewed without re-deriving it. A code change moves the numbers in `comparison.json` and leaves this file alone, which is what makes a diff of the map meaningful. Re-admitted by name in the repository's ignore rules beside the oracle, and hand-checked before it is committed |
+| `<paths.oracle_dir>/<screen>/correspondence.json`: **the resolved map** | **Identity, not numbers.** It records how each Figma node was resolved to an app element (testID, aria-label, tag, full DOM path, resolving rule and confidence), so the binding can be re-executed and re-reviewed without re-deriving it. A code change moves the numbers in `comparison.json` and leaves this file alone, which is what makes a diff of the map meaningful. Where the repository's ignore rules cover the oracle directory, they re-admit this path by name (the install's `CONTEXT.md`, "Repository paths", names them); hand-checked before it is committed |
 
 **The guard and this exception are not in conflict, and the mechanism has to be
 stated or the exception is unusable.** The output guard refuses a repository
@@ -153,19 +156,21 @@ stated or the exception is unusable.** The output guard refuses a repository
 copy is placed there **by hand, after a human has read it**, which is exactly
 the review step the exception exists for. The guard blocks a *script* from
 writing into the repository: it was never meant to block a person from
-committing a reviewed file, and the ignore rules re-admit this one path by name
-so that copy is not silently ignored on arrival.
+committing a reviewed file. Where the ignore rules cover the oracle directory,
+they must re-admit this one path by name, or that copy is silently ignored on
+arrival.
 
 The first two are not written by the scripts at all. `correspondence.json`
 **is** script-written, and is the one generated file whose committed copy is
 reviewed rather than regenerated, so when a run overwrites it, **read the diff,
 do not commit it blind.**
 
-**Working output goes to `/tmp/figma-correspondence-<screen>/`**: renders,
-captures, diffs, `app-measure-*.json`, `du-ratio-*.json`, the element images.
-Naming the convention matters: a reader who does not know where a run's
-artifacts land invents a location, and the location people invent is inside the
-repository.
+**Working output goes to one directory per screen under `/tmp`**: renders,
+captures, diffs, the measurement and ratio JSON, the element images. The kit's
+default directory is named in the install's `CONTEXT.md`, and a run by hand
+uses the same one. Naming the location matters: a reader who does not know
+where a run's artifacts land invents a location, and the location people invent
+is inside the repository.
 
 ### The general rule: the SOURCE is the artifact
 
@@ -223,7 +228,9 @@ as it must be and populated under `--perturb=`, so the proof and the numbers
 share one artifact. The instrument's standing ability to go red lives in the
 **committed `selftest`** (one case goes red by exactly the injected amount,
 another returns INCONCLUSIVE) and the **committed `--perturb=` path**, which
-anyone can re-execute at any later date.
+anyone can re-execute at any later date. Without the kit, run the
+red-capability control by hand (section 9) and carry its result in the same
+report as the numbers it vouches for, never in a separate one.
 
 **NEVER commit a frozen perturbation proof**: a stored run under `--perturb=`
 whose numbers stand as the evidence that the instrument can go red. Not for any
@@ -233,7 +240,8 @@ and it keeps reading as authoritative while it does. It is the same defect as an
 oracle that cannot be re-run (the thing this whole skill exists to prevent),
 merely pointed at the control instead of the gate. **Satisfy this rule with a
 re-runnable control, never with a stored artifact:** the kit's `selftest` proves
-the red capability on demand, today, against the code as it actually is.
+the red capability on demand, today, against the code as it actually is, and
+without the kit the control is re-run by hand, never quoted from a stored file.
 
 ---
 
@@ -287,7 +295,7 @@ and never in `/tmp`, which clears.
 
 Correspondence is knowledge that lives in the implementer's head and nowhere
 else. A map rebuilt after the fact from Figma metadata and a DOM walk is most of
-the verification work, and it still leaves pairs that cannot be resolved. **So
+the verification work, and it can still leave pairs that cannot be resolved. **So
 building or reskinning a screen includes writing its correspondence config**
 (part of building it, `/ui-design` section 5), alongside the reference tree and
 the reference PNGs.
@@ -320,7 +328,7 @@ they are text.
   tree, so a structure-preserving correspondence must be monotonically
   increasing in both. Without it, a node pairs with whatever happens to sit
   nearest - a system bar with a sub-path inside an icon - and prints a confident
-  four-number delta; with it, the position-resolved pairs fall sharply. Do not
+  four-number delta; with it, the position-resolved pairs can fall sharply. Do not
   remove it to "resolve more pairs": it resolves *fewer*, and the pairs it
   refuses are the ones that were wrong.
 - **A refusal radius.** Beyond a fixed distance a nearest neighbour is not a
@@ -391,8 +399,8 @@ screen, the map or the Figma frame moves, so a stale picture outlives the
 measurement it illustrated while still looking authoritative, the same failure
 mode as a gate whose oracle cannot be re-run.
 
-Regenerate and read them locally; the renderer writes under `/tmp` and refuses a
-repo path outright.
+Regenerate and read them locally; the kit's renderer writes under `/tmp` and
+refuses a repo path outright, and images made by hand go under `/tmp` too.
 
 ---
 
@@ -490,10 +498,15 @@ This text writes the install's scale function as `du` (design units): the ONE
 function every authored dimension passes through, whose real name
 `/figma-implement-screen`'s `naming.scale_fn` holds. It multiplies a design
 number by `factor(width) = min(cap, width / W0)`, where `W0` is the design
-width (`/figma-implement-screen`'s `design.frame_width`), so
-**`factor(W0) === 1.0` and therefore `du(n) === n` at the design width.** The
-install's own definition is named in its `CONTEXT.md`, section "The kit: this
-install's tools by role".
+width (`/figma-implement-screen`'s `design.frame_width`) and `cap` is the
+largest factor the scale function allows (unbounded where it has no cap), so
+the factor stops growing at the width `cap x W0`. Then **`factor(W0) === 1.0`
+and therefore `du(n) === n` at the design width.** This text assumes that
+shape: linear in the width up to `cap x W0`. A scale function of any other
+shape needs its own `deviceScaleFactor` derivation (section 5) before anything
+below that depends on it is used. The install's own definition, with its `W0`
+and `cap`, is named in its `CONTEXT.md`, section "The kit: this install's tools
+by role".
 
 An instrument that measures only at `W0` is blind here by construction. At that
 width **a raw-px literal and a `du()` value are numerically identical**, so no
@@ -519,16 +532,17 @@ other is UNEXAMINED.**
 **The trick that makes zero tolerance achievable:** set the browser context's
 `deviceScaleFactor = 2 x W0 / W`, so `factor(W) x dsf = 2` **exactly** and every
 `du` element renders at identical physical px **with no resampling**, at every
-width below the cap. Verify it for the install's `W0` at each width used, over
-the range of authored values, before relying on it. The math lives in ONE
+width below `cap x W0`, where `factor(W) = W / W0`. Verify it for the
+install's `W0` at each width used, over the range of authored values, before
+relying on it. The math lives in ONE
 module, the install's cross-resolution core, which the cross-resolution gates
 share (the install's `CONTEXT.md` names it and them). **Require it; never copy
 it.** An inline copy can sit twice inside a single file, where no cross-file
 search finds it.
 
-**Gate on CLUSTER SIZE, not aggregate percentage.** A single missed literal moves
-a whole-window average by hundredths of a percent; only the cluster arm catches
-it.
+**Gate on CLUSTER SIZE, not aggregate percentage.** A single missed literal can
+move a whole-window average by as little as hundredths of a percent; only the
+cluster arm catches it.
 
 ### Width guidance
 
@@ -540,26 +554,28 @@ instrument"* a measurable claim rather than a slogan. Measure the per-width
 census (`PURE-DU` / `MIXED` / `SVG-INHERITED` / `N/A`, balancing to the joined
 elements times four extents) at each candidate width, and say which width a
 result was taken at; take any coverage claim from a run's own census. The
-install's measured widths are in its `CONTEXT.md`, under its width-guidance
-heading.
+install's measured widths are in its `CONTEXT.md`, the section whose heading
+begins "Width guidance".
 
-- **The primary width sits inside the uncapped regime the install's
-  cross-resolution gates already sweep, and needs no product change**, so the
-  cap is *provably inert* rather than newly disabled. **Prefer the measurement
-  with fewer failure modes over the one with the bigger number.**
+- **The primary width is below `W0`** (the narrowest width the install
+  supports, say), **inside the regime the install's cross-resolution gates
+  already sweep, and needs no product change**: its separation is non-zero, and
+  `cap` is *provably inert* there rather than newly disabled. **Prefer the
+  measurement with fewer failure modes over the one with the bigger number.**
 - **A width near a cap discontinuity is NOT a safe middle.** A container that
-  stops growing at a cap width (a content column,
-  `/figma-implement-screen`'s `design.content_column_cap_pt`) puts a
-  discontinuity in the sweep, and a width within a CSS px of it produces far
-  more **false MIXED rows** at high du-share than the primary does, for all its
-  larger separation. Bigger separation is not automatically a better instrument.
-- **A width beyond the cap (3 x `W0`, say) is a TIEBREAKER FOR SMALL VALUES
+  stops growing at its own cap width (a content column,
+  `/figma-implement-screen`'s `design.content_column_cap_pt`, which may
+  coincide with `cap x W0`) puts a discontinuity in the sweep, and a width
+  within a CSS px of it can produce far more **false MIXED rows** at high
+  du-share than the primary does, for all its larger separation. Bigger
+  separation is not automatically a better instrument. Do not use it.
+- **A width beyond `cap x W0` (3 x `W0`, say) is a TIEBREAKER FOR SMALL VALUES
   ONLY**: it resolves extents the primary cannot, and that is the whole of its
-  warrant; it is not a better primary. It needs the cap removed from the scale
+  warrant; it is not a better primary. It needs `cap` removed from the scale
   function. That is an **experiment in a worktree, NEVER committed**, and it must
   be **proven reverted by the running bundle**: an in-page `factor` assertion
   going **red -> green -> red** across the experiment, reading exactly `W / W0`
-  during it and failing at the cap after the revert, which is what makes the
+  during it and failing at `cap` after the revert, which is what makes the
   middle number mean anything. An md5, a clean `git status`, and even *"the path
   is absent from every commit on this branch"* are necessary and **not
   sufficient**: every one of them is a claim about **disk**, and none of them
@@ -567,8 +583,8 @@ heading.
 
 ### Two traps, each producing a confident screen-wide FALSE FAILURE
 
-1. **A structural selector under the cap.** A container clamped at its cap
-   width **centres** at any larger width, inserting a margin a structural
+1. **A structural selector under a container's cap.** A container clamped at
+   its cap width **centres** at any larger width, inserting a margin a structural
    selector counts as inset, and a canary built on it reads a factor many times
    the true one. **Measure an element's WIDTH, addressed by testid.**
 2. **Viewport height must scale with the width.** A layout cap expressed as a
@@ -672,12 +688,13 @@ locally from one untouched 2x render plus each node's box.
   distinction to a PERSON and it becomes two name-as-links plus the sizes in
   words, per the counterpart rule above: the distinction survives, the form
   changes with the reader. **A recorded id can be dead, and checking takes
-  care**: on the connector's Plugin-API endpoint `getNodeByIdAsync` returns null
-  for a node on an UNLOADED page, which is indistinguishable from deletion, and
-  `loadAllPagesAsync` is unavailable, so load every page by hand and run the
-  walk with a positive control that resolves and a negative control that does
-  not (measured 2026-09-12). The rule ends at the frame registry
-  (`paths.frame_registry`), not at a transcription. Layer names repeat within
+  care**: a null lookup on an unloaded page means "not loaded", not "deleted"
+  (`/figma-screen-reference`, "Freeze mechanics: proving the write landed"), and
+  on the connector's Plugin-API endpoint `loadAllPagesAsync` is unavailable
+  (measured 2026-09-12), so load every page by hand and run the walk with a
+  positive control that resolves and a negative control that does not. The
+  rule ends at the frame registry (`paths.frame_registry`), not at a
+  transcription. Layer names repeat within
   one frame (several `Input`, `Vector`, `Text`), and a name can lie: a layer
   whose name says it is hidden by default can be visible and draw.
 - **Hidden subtrees carry stale geometry.** Hidden nodes leave auto-layout flow
@@ -703,7 +720,7 @@ locally from one untouched 2x render plus each node's box.
 When the app draws something the design has no node for, that row displaces
 every sibling below it: an error-caption row the code draws where the frame's
 error state has no node at all, recolouring the field label instead and going
-straight from the field to the next control, is the common case.
+straight from the field to the next control, is one such case.
 
 **Apply a measured offset to the siblings below.** **Never crop**: dropping
 those elements, or subtracting a blanket constant and calling the remainder
@@ -742,8 +759,8 @@ chasing ghosts.
 
 **Collapse on the vertical component alone**: **vertical flow propagates only
 the vertical component**, so `dy` is the grouping key by mechanism, not by
-convenience. Whole-vector grouping collapses almost nothing: rows that share
-one `dy` each carry a different `dx`/`dw`/`dh`.
+convenience. Whole-vector grouping can collapse almost nothing: rows that share
+one `dy` can each carry a different `dx`/`dw`/`dh`.
 
 **Report each dependent DECOMPOSED, never hidden:**
 
@@ -835,15 +852,16 @@ bundle.** A mutation that never reaches running code produces confident output
 anyway: a build failure's exit code can coincide with the test's prediction, and
 a changed capture checksum can look like proof while the screen does not render
 the element at all. The kit refuses (`NO VERDICT`) when a pin or perturbation
-leaves its target's rect unchanged.
+leaves its target's rect unchanged; by hand, read the target's rect before and
+after, and an unchanged rect is `NO VERDICT` the same way.
 
 **For a product-edit experiment: red -> green -> red.** The runtime reading is
 what makes the middle number mean anything.
 
-**Never let one instrument audit its own work.** An anchor rationale describing
-one state inside a harness for another, and a replacement constant that is the
-wrong quantity, are each invisible to the party that made it and plain to the
-other. **Neither error is findable by the party that made it.**
+**Never let one instrument audit its own work.** Have each result checked by a
+second party with its own instrument: an anchor rationale describing one state
+inside a harness for another, or a replacement constant that is the wrong
+quantity, is invisible to the party that made it and plain to the other.
 
 **A negative control that PASSES means NO VERDICT.** A check reporting GREEN
 while its own control also went green has not passed: its instrument is broken,
@@ -899,8 +917,9 @@ a transient defect is outside the whole table, and a `MATCH` on a hug-content
 control covers its outer box only. Both are worked in *Known blindness register:
 the layout-box / extent route*, below.
 
-**The runner PRINTS its coverage census and blind-region list on every
-invocation.** That is deliberate and it is the section most likely to be deleted
+**The kit's runner PRINTS its coverage census and blind-region list on every
+invocation, and a check run by hand states both in its report, beside its
+numbers.** That is deliberate and it is the section most likely to be deleted
 as noise. **Nothing this kit generates is committed** (see the rule at the top),
 so there is no standing report to carry the caveat: **the only place it can
 reliably reach a reader is the run itself.** Printing it beside the number is
@@ -2730,13 +2749,20 @@ directory holding each screen's committed oracle, map and rationale, the
 directory holding the per-screen correspondence configs, the directory whose
 `node_modules` supplies the kits' browser and image libraries, and the frame
 registry file (a new install creates it holding `{"screens": {}}` and commits
-it); and where the install's correspondence kit, pixel kit and UI evidence gate
-live and how each is invoked, or that the install has none.
+it); which screens the method applies to; who approves a deliberate divergence
+from the design; any retired scratchpad coordinate that must be recognised as
+dead; the repository's ignore rules that cover the configs and the oracle
+directory; and where the install's correspondence kit, pixel kit and UI
+evidence gate live and how each is invoked, or that the install has none.
 
 **Writes:** `config.json` and `CONTEXT.md`. `CONTEXT.md` carries the human
 layer: which screens the method applies to, who approves a deliberate divergence
 from the design, the page names a person finds in the Figma UI and any retired
-scratchpad target, the repository's ignore rules that keep the configs and the
-oracle tracked, the tools this skill names by role, and the worked instance.
+scratchpad target ("Figma coordinates"), the repository's ignore rules
+("Repository paths"), the kit's tools by role with the switches, documents and
+styles its contract names ("The kit: this install's tools by role"), the
+measured widths (a section whose heading begins "Width guidance"), and the
+worked instance with the measured instances the method cites ("The worked
+instance").
 
 **Steps:** none beyond writing the files above.

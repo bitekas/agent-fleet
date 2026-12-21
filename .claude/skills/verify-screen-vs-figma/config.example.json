@@ -39,12 +39,12 @@
   ],
   "figma": {
     "_comment": "The one design file this kit reads, and the three pages inside it. OWNED BY figma-screen-reference: file_key and pages.* restate that skill's config.json keys of the same names, so copy them from there and change them there first; the two must never differ. RESOLVE EVERY PAGE BY THE ID HELD HERE, NEVER BY ITS NAME: a page name moves between nodes and the by-name lookup returns no error, it just hands you the wrong board. That is why the keys are semantic ('current', 'incoming') rather than named after the labels the pages wear in the Figma UI - the labels are volatile data, the roles are not. Read by the agent (which board to verify against, where to write); a kit that loads this file only requires them to be present. Obtain file_key from a file URL (figma.com/design/<file_key>/...); obtain a page id from the page's own share link, or from get_metadata on the file.",
-    "file_key": "aBcDeFgHiJkLmNoPqRsTuV",
+    "file_key": "EXAMPLEDESIGNFILEKEY00",
     "pages": {
       "_comment": "current = the page mirroring what is shipped on repo.landing_branch; it carries the frames a task FROZE into it at the start of implementation, and it is THE ONLY PAGE THIS KIT VERIFIES AGAINST. incoming = the page where new designs land and move freely; a mismatch against it is new work, not a verification failure. scratchpad = the page every tooling write goes to, so a stray node has exactly one place to be found. Setting current and incoming the same way round as they are named is the whole safety property here: swapped, every run verifies the shipped code against a design nobody has accepted yet and reports the difference as a defect. The ids below are placeholders: a real id is the page's node id, two integers joined by a colon.",
-      "current": "1111:22222",
-      "incoming": "3333:44444",
-      "scratchpad": "5555:66666"
+      "current": "2222:2",
+      "incoming": "1111:1",
+      "scratchpad": "4444:4"
     }
   },
   "repo": {
