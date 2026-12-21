@@ -58,8 +58,8 @@ compares and couples (its modes, exits and controls are under *The kit*), and
 the **pixel kit**, the install's capture-and-diff harness. Both are optional: an
 install without them applies the method by hand, and every rule below still
 holds. Where they live, how they are invoked, and the install's UI evidence
-gate are named in the install's `CONTEXT.md`, section "The tools this skill
-names by role".
+gate are named in the install's `CONTEXT.md`, section "The kit: this
+install's tools by role".
 
 **Every install-specific value below is a key in `config.json`, and the local
 human layer is `CONTEXT.md`, both in the skill's install context (`fleet where
@@ -492,8 +492,8 @@ function every authored dimension passes through, whose real name
 number by `factor(width) = min(cap, width / W0)`, where `W0` is the design
 width (`/figma-implement-screen`'s `design.frame_width`), so
 **`factor(W0) === 1.0` and therefore `du(n) === n` at the design width.** The
-install's own definition is named in its `CONTEXT.md`, section "The tools this
-skill names by role".
+install's own definition is named in its `CONTEXT.md`, section "The kit: this
+install's tools by role".
 
 An instrument that measures only at `W0` is blind here by construction. At that
 width **a raw-px literal and a `du()` value are numerically identical**, so no
@@ -877,7 +877,8 @@ and only on bound nodes.
 **A stroke's width as a phone draws it, and a text run's advance, are the two
 classes the browser-based routes do not read.** Chromium floors a border to
 whole device pixels of the dsf it lays out at, where a device rounds at its own
-scale. Launched with `--force-device-scale-factor` at the context's dsf, a raw
+scale. Launched with `--force-device-scale-factor` at the context's dsf (the
+capture module's rule 6, *The pixel kit*), a raw
 2.5px border computes 2.5px at dsf 2 and 2.33333px at dsf 3; under Playwright's
 emulated `deviceScaleFactor` alone, which lays out and snaps at 1x, it computes
 2px at both (a 1.5px border: 1.5px / 1.33333px forced, 1px emulated; measured
@@ -886,7 +887,7 @@ Chromium sees it (`du(2.5)` is then 8/3 at dsf 3), a forced capture at a
 phone's own dsf would draw it as the phone does - but a parity canvas at dsf 2
 is not that capture. And Chromium draws a typeface at its own advance, which
 need not be the phone's. So for those two the instrument is the pixel kit's
-DEVICE arm (*The kit*; the install's `CONTEXT.md` names it). It covers those two
+DEVICE arm (*The pixel kit*, the device pixel arm). It covers those two
 and one more cut, a GRAPHIC's ink edges (a vector the app draws at one uniform
 scale: each ink run's outer edges, read through the *never recorded* SVG
 geometry row as extents, never as its path, its fill or its colour), and

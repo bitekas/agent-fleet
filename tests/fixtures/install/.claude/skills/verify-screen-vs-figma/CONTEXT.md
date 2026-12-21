@@ -35,15 +35,20 @@ has been retired.
   under `docs/figma-oracles/` is tracked.
 - The kits' dependencies install with `npm ci --prefix tests/e2e`.
 
-## The tools this skill names by role
+## The kit: this install's tools by role
 
-- **Correspondence kit:** none. This install applies the method by hand.
-- **Pixel kit:** none.
-- **UI evidence gate:** the screenshot rule in `docs/ui-evidence.md`.
-- **Screen-building procedure:** `/ui-design` section 5.
-- **Scale function:** the one figma-implement-screen's `naming.scale_fn`
-  names, defined in `src/theme/scale.ts`.
-- **Cross-resolution core:** none.
+| Role in `SKILL.md` | This install |
+|---|---|
+| the correspondence kit | none: this install applies the method by hand |
+| the pixel kit | `tests/e2e/pixel/`, run from `tests/e2e/` |
+| the screenshot shooter | `tests/e2e/pixel/shoot.js` |
+| the pixel differ | `tests/e2e/pixel/diff.js` |
+| the capture module | `tests/e2e/pixel/capture.js` |
+| the device pixel arm | none: no native build |
+| the cross-resolution core | none |
+| the scale function | the one figma-implement-screen's `naming.scale_fn` names, defined in `src/theme/scale.ts` |
+| the install's UI evidence gate | the screenshot rule in `docs/ui-evidence.md` |
+| the screen-building procedure | `/ui-design` section 5 |
 
 ## Width guidance
 
