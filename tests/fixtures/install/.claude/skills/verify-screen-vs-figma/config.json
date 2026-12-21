@@ -1,0 +1,28 @@
+{
+  "_comment": [
+    "FIXTURE install config for verify-screen-vs-figma. Synthetic values only; it",
+    "is what `fleet where verify-screen-vs-figma config.json` resolves to when",
+    "FLEET_CONTEXT_ROOT points at tests/fixtures/install. The design file and the",
+    "page ids restate the fixture's figma-screen-reference and definition-of-done",
+    "values and the ui-design design map (implemented page 100:1, approved page",
+    "200:1, scratch area 400:1), as a real install restates its owner's. Every",
+    "value differs from config.example.json, so this config reads as configured."
+  ],
+  "figma": {
+    "file_key": "ExAmPlEfIlEkEy0000000",
+    "pages": {
+      "current": "100:1",
+      "incoming": "200:1",
+      "scratchpad": "400:1"
+    }
+  },
+  "repo": {
+    "landing_branch": "main"
+  },
+  "paths": {
+    "oracle_dir": "docs/figma-oracles",
+    "screen_configs_dir": "tests/screen-configs",
+    "dependency_root": "tests/e2e",
+    "frame_registry": "tests/screen-configs/frame-registry.json"
+  }
+}
