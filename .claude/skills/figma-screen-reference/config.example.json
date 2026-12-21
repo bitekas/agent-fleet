@@ -79,7 +79,7 @@
     "design_font": "Example Display",
     "_comment_design_font": "The typeface family every text node in the app's design uses, as Figma names it. Any text WRITE requires this family to resolve in Figma's hosted sandbox, whose catalog is Google Fonts plus fonts uploaded to the authenticated account. A font absent from both makes setting node.characters throw, and a screenshot still renders it perfectly - see SKILL.md's TEXT-EDIT GATE.",
 
-    "screen_width_px": 999,
+    "screen_width_px": 400,
     "_comment_screen_width_px": "The design width of a real screen frame, in CSS px (a phone frame is typically 360 to 430 wide). Used as a discriminator: decorative label frames and nested instance copies that match a screen number are not this wide. Set it to your design's device width. It is the same number as figma-implement-screen's design.frame_width, which every authored dimension scales from: change the two together.",
 
     "retired_file_keys": ["EXAMPLERETIREDFILEKEY0"],
