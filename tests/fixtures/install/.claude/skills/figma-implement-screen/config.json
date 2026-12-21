@@ -3,7 +3,11 @@
     "FIXTURE install config for figma-implement-screen. Synthetic values only; it",
     "is what the skill's install context resolves to when FLEET_CONTEXT_ROOT points",
     "at tests/fixtures/install. Every value differs from config.example.json, so",
-    "this copy reads as configured. The paths name files no test creates."
+    "this copy reads as configured. The paths name files no test creates. The",
+    "fixture install is one example install, the one its CONTEXT.md states in its",
+    "first sentence: truth_baseline_template is the path figma-screen-reference's",
+    "fixture artifacts.dir and artifacts.baseline_suffix produce, and du_oracle is",
+    "`none yet` because that install has no cross-resolution gate."
   ],
   "design": {
     "_comment": "The fixture's design frame, and its cap past the widest phone.",
@@ -25,17 +29,17 @@
     "routes_module": "app/nav/routes.ts",
     "ui_practices_doc": "docs/screen-traps.md",
     "content_column": "app/layout/Column.tsx",
-    "du_oracle": "checks/crossres.js",
-    "truth_baseline_template": "checks/baselines/{screen}.truth.json"
+    "du_oracle": "none yet",
+    "truth_baseline_template": "tests/screen-artifacts/{screen}.witness.json"
   },
   "stack": {
-    "_comment": "The fixture app's flat-feed switch.",
+    "_comment": "The fixture app's flat-feed switch, which the pixel kit's flat-blue gate builds the web bundle with.",
     "flat_feed_env": "FIXTURE_FLAT_FEED"
   },
   "exemplars": {
     "_comment": "The fixture's divergence-marker pair, named by marker and entry.",
-    "divergence_code_site": "app/screens/7_settings.tsx, at its divergence marker",
-    "divergence_config_site": "checks/configs/7_settings.js, its expected-delta entry for the toggle row",
+    "divergence_code_site": "app/screens/02_home.tsx, at its divergence marker",
+    "divergence_config_site": "tests/e2e/pixel/screens/02_home.js, its expected-delta entry for the search field",
     "anchor": "FIXTURE DIVERGENCE"
   }
 }
