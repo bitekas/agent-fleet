@@ -203,7 +203,8 @@ next:
    says why), and the blocks that write it refuse any other name.
 2. **Role.** What it does, in one line. Offer the persona templates in the
    fleet tree's `templates/personas/` as starting points - lead engineer, health
-   doctor, root orchestrator - each with one line on what it is built for.
+   doctor, root orchestrator, QA engineer, graphic designer, architect - each
+   with one line on what it is built for.
 3. **Personality and voice.** How it writes and talks to people, in a short
    paragraph.
 4. **Who it answers to.** Who may direct it, whose approval its work needs, and

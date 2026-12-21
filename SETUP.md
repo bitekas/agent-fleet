@@ -921,7 +921,9 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `<transport-skill>`, `<watch-job>` (every template); `<peer-agents>`,
       `<escalation-order>` (lead engineer); `<revive-channel>`,
       `<agents-root>` (health doctor); `<agents-channel>`, `<intake-agents>`,
-      `<agents-root>` (root orchestrator)
+      `<agents-root>` (root orchestrator); `<peer-agents>` (QA engineer,
+      graphic designer); `<peer-agents>`, `<review-requesters>`,
+      `<design-home>` (architect)
 
 **Each agent's session unit**, from `templates/claude-agent.service.example`:
 

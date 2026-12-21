@@ -107,8 +107,9 @@ default, and `<tag>` the newest release. `SETUP.md` is the rest of the way.
   session in your terminal (`fleet attach <agent>`; `--read-only` to watch
   without typing into it; with no agent, the agents whose session is live).
 - **Templates** (`templates/`): the install manifest, the optional skill groups
-  (`skill-groups.json`), three persona charters (a lead engineer, a health
-  doctor, a root orchestrator), the agent's system unit and its launchd form,
+  (`skill-groups.json`), the persona charters (a lead engineer, a health
+  doctor, a root orchestrator, a QA engineer, a graphic designer, an
+  architect), the agent's system unit and its launchd form,
   and the root of an empty knowledge store.
   `examples/knowledge-base/` is an example store with a handful of generic
   lessons.
