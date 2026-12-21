@@ -1822,8 +1822,8 @@ The register above is scoped to the ink/cluster route. This one is its sibling
 for the **box** routes: section 3's extent comparison and the pixel kit's
 geometry audit. Both measure **a box, at rest**, and two whole classes sit
 outside that. Both entries below were **measured**, not reasoned about; the
-install's `CONTEXT.md` carries the measured instances, under each entry's
-heading.
+install's `CONTEXT.md` carries the measured instances, in the section each
+entry below names.
 
 ### 1. A right box over wrong internals
 
@@ -2149,8 +2149,9 @@ Only a patch an excluded rect reaches into is tested, so a run without rects is
 unchanged.
 
 **What it still cannot see**, both halves to be measured over every runner
-`diff` state the install has (its `CONTEXT.md`, under this register's heading,
-carries the counts):
+`diff` state the install has (its `CONTEXT.md`, section "Known blindness
+register: a patch's owner is its centre, its match is its texture", carries the
+counts):
 
 - **Texture touching the excluded edge VOTES.** A scored stroke drawn along an
   excluded rect's edge, and that rect's own anti-aliased edge bleeding one pixel
@@ -2364,7 +2365,8 @@ references are a version the app does not ship yet or the screen has no
 full-colour reference at all. **Count the scoreable states from the list, never
 from a sentence**, and say how few they are: the population behind any threshold
 argument is the scoreable states, nothing more. The install's `CONTEXT.md`,
-under this section's heading, carries the list and the per-cluster attribution.
+section "The acceptance criterion: it belongs to THIS gate, and to no other",
+carries the list and the per-cluster attribution.
 
 ### Per-control isolation diff (0 pixels off)
 
@@ -2648,26 +2650,28 @@ anywhere else and the state is unscoreable.
   audit reads by the same amount (*The named residue classes*, above), so where
   the install's web build applies a global text-rendering rule (next bullet) and
   a larger nudge would be needed, the typography opts out of that rule instead,
-  with the numbers recorded at the site. The install's `CONTEXT.md`, under this
-  section's heading, names its nudge and the styles that opt out.
+  with the numbers recorded at the site. The install's `CONTEXT.md`, section
+  "Known web-vs-Figma artifacts (reuse, don't rediscover)", names its nudge and
+  the styles that opt out.
 - Chrome's advance for a face differs from Figma's, and **the sign is ramp-,
   screen- and string-dependent** (measured 2026-09-09 and 2026-11-29, on one
   typeface): there is no one-directional narrowing and no percentage rule. Where
-  the install's web build draws its text runs and inputs with
-  `text-rendering: geometricPrecision` (its `CONTEXT.md`, under this section's
-  heading, says whether it does), that changes the QUANTISATION against Blink's
-  default rather than removing a bias: per glyph it moves the advance in both
-  directions, by different amounts along the ramp, and the sign can flip
-  between two strings at the SAME size and weight, so one specimen string does
-  not speak for every string at its step. A word-spacing nudge of a fixed amount
-  per space is a constant, not a correction. **So reach for an opt-out or a nudge
-  only with a measurement on THAT node at THAT size, and record the measurement
-  at the call site.** What a DEVICE draws is not this bullet's question, and a
-  web capture cannot answer it: the device's advance is measured by the device
-  pixel arm against the frame at the device's scale, so a web-only advance
-  residue is read beside that measurement, never argued from. The install's
-  `CONTEXT.md`, under this section's heading, names the document that owns its
-  per-ramp and per-screen advance tables and the call-site precedent.
+  the install's web build draws its text runs and inputs with `text-rendering:
+  geometricPrecision` (its `CONTEXT.md`, section "Known web-vs-Figma artifacts
+  (reuse, don't rediscover)", says whether it does), that changes the
+  QUANTISATION against Blink's default rather than removing a bias: per glyph it
+  moves the advance in both directions, by different amounts along the ramp, and
+  the sign can flip between two strings at the SAME size and weight, so one
+  specimen string does not speak for every string at its step. A word-spacing
+  nudge of a fixed amount per space is a constant, not a correction. **So reach
+  for an opt-out or a nudge only with a measurement on THAT node at THAT size,
+  and record the measurement at the call site.** What a DEVICE draws is not this
+  bullet's question, and a web capture cannot answer it: the device's advance is
+  measured by the device pixel arm against the frame at the device's scale, so a
+  web-only advance residue is read beside that measurement, never argued from.
+  The install's `CONTEXT.md`, section "Known web-vs-Figma artifacts (reuse,
+  don't rediscover)", names the document that owns its per-ramp and per-screen
+  advance tables and the call-site precedent.
 - Web safe-area insets are 0, so a web build used for verification must supply
   them (through the app's safe-area context, with defaults for the harness's
   device). **A frame drawn on
