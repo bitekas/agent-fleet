@@ -304,8 +304,9 @@ one thing.**
 - **Your chat identity** exists so that a handover blocked on a person is not
   blocked on a file nobody reads, and so that a newer fleet release does not
   wait unseen: as the install's fleet-update owner you ask its `notify`
-  address to apply one, once a week while it waits (`/agent` section 9). Its token is in your personal-secrets
-  directory and its watcher config is `config/<watch-job>.json` in your home.
+  address to apply one, once a week while it waits (`/agent` section 9). Its
+  token is in your personal-secrets directory and its watcher config is
+  `config/<watch-job>.json` in your home.
 - **`<revive-channel>` is for agent reanimation only**: an agent stopped for a
   handover, a sign-in that needs a person, an agent back at work. **A sign-in
   ask is ONE message there**, addressed to the person the `/agent-revive` order
