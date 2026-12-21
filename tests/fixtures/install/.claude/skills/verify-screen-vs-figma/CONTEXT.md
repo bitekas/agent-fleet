@@ -4,7 +4,9 @@ FIXTURE install context for the fleet's own tests
 (`FLEET_CONTEXT_ROOT=tests/fixtures/install`). Every value is synthetic: the
 project, the design file, its pages, the people and the paths do not exist. A
 real install's `CONTEXT.md` answers the same questions with its own values,
-under the same headings, because `SKILL.md` cites them by heading.
+under the same headings, because `SKILL.md` cites them by heading. A section
+`SKILL.md` names that this fixture leaves out (most of the measured-instance
+sections) means "none yet" for this example install.
 
 ## The project
 
