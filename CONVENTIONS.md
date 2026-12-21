@@ -8,11 +8,11 @@ An install tells the fleet how it works through two parts of its install manifes
 
 | Key | What it answers | Read by |
 |---|---|---|
-| `definition_of_done` | the check a task passes before it is reported complete | the `agent` skill, section 4; the `software-development` skill; the `root-orchestrator`, `lead-engineer`, `qa-engineer` and `architect` persona templates |
-| `feature_checklist` | where a feature's working checklist lives, re-read after a compaction | the `agent` skill, section 4; the `software-development` skill; the `definition-of-done` skill, *The feature checklist*; the `lead-engineer`, `qa-engineer` and `architect` persona templates |
+| `definition_of_done` | the check a task passes before it is reported complete | the `agent` skill, section 4; the `software-development` skill; the `figma-screen-reference` skill; the `root-orchestrator`, `lead-engineer`, `qa-engineer` and `architect` persona templates |
+| `feature_checklist` | where a feature's working checklist lives, re-read after a compaction | the `agent` skill, section 4; the `software-development` skill; the `figma-screen-reference` skill; the `definition-of-done` skill, *The feature checklist*; the `lead-engineer`, `qa-engineer` and `architect` persona templates |
 | `branch_naming` | how branches and commit subjects are named | the `agent` skill, section 4; the `software-development` skill; the `definition-of-done` skill, Rule 3; the `adding-an-agent` skill, section 2; the `install-agent-fleet` skill, step 6.7; the `health-doctor`, `root-orchestrator`, `lead-engineer`, `qa-engineer`, `graphic-designer` and `architect` persona templates |
-| `workspace` | where and how a write to a repository happens | the `software-development` skill; the `adding-an-agent` skill, section 2; the `install-agent-fleet` skill, step 6.7; the `root-orchestrator`, `lead-engineer`, `qa-engineer`, `graphic-designer` and `architect` persona templates |
-| `release` | how a release is cut and shipped | the `software-development` skill; the `lead-engineer` and `architect` persona templates |
+| `workspace` | where and how a write to a repository happens | the `software-development` skill; the `figma-screen-reference` skill; the `adding-an-agent` skill, section 2; the `install-agent-fleet` skill, step 6.7; the `root-orchestrator`, `lead-engineer`, `qa-engineer`, `graphic-designer` and `architect` persona templates |
+| `release` | how a release is cut and shipped | the `software-development` skill; the `figma-screen-reference` skill; the `lead-engineer` and `architect` persona templates |
 | `environments` | which environments exist and what deploys where | the `software-development` skill; the `lead-engineer` and `architect` persona templates |
 | `people_notes` | where the install records standing requests from people, such as how a person wants to receive questions | the `talking-to-humans` skill, rules 1, 4 and 5 |
 
