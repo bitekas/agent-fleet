@@ -762,8 +762,8 @@ prints them) with the new names added: a group's names are its `skills` in
 `conventions` names is set to that value unless the person keeps the
 install's own. A required skill is a new skill like any other: its install is
 done with the group's. Ask the values each new skill's `**Asks for:**` names as
-step 3 question 10 does, then do each new skill's install as step 6 item 5 does, so
-its install context is part of the change, and raise `fleet.min_tag` to a
+step 3 question 10 does, then do each new skill's install as step 6 item 5
+does, so its install context is part of the change, and raise `fleet.min_tag` to a
 release that carries the skill and `fleet skills`. `fleet settings` in
 `<work>` exits 0, and `fleet skills` there reports each new skill
 `configured`, or `not configured` only for a per-agent step or a person's

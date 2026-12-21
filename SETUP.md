@@ -549,14 +549,14 @@ fleet skills --select <name>,<name>,<name>   # the whole list, in that order
 `templates/skill-groups.json` as one item, each answer defaulting to the
 current selection; without a terminal it refuses. A group with a `requires`
 list there, such as figma-screens, is offered only when your answers take
-every skill it requires, and otherwise one line says which are missing. Either way only the manifest's `skills`
-changes, a name the fleet has no skill for, a list without a required skill,
-or a list taking a group's skill without the skills that group requires is
-refused with nothing changed, and the `## Install` section of each skill it
-added is printed. A group you take also fills conventions keys, which you set
-by hand (section 4). A selected skill of a group with `requires` reads `not
-configured` until each skill it requires is itself configured, the line
-naming which.
+every skill it requires, and otherwise one line says which are missing.
+Either way only the manifest's `skills` changes, a name the fleet has no skill
+for, a list without a required skill, or a list taking a group's skill
+without the skills that group requires is refused with nothing changed, and
+the `## Install` section of each skill it added is printed. A group you take
+also fills conventions keys, which you set by hand (section 4). A selected
+skill of a group with `requires` reads `not configured` until each skill it
+requires is itself configured, the line naming which.
 
 **Install each selected skill** that `fleet skills` reports neither
 `configured` nor `nothing to install`, by the `## Install` section at the end
