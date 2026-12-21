@@ -99,8 +99,8 @@ script-written file with a committed copy: it is identity rather than
 measurement; see the exceptions table below, and do not read this paragraph as
 covering it.)
 
-**This is enforced in code, not in this paragraph.** The correspondence kit's
-output root defaults under `/tmp`, and its output guard **refuses** any `--out`
+**The kit enforces this in code, not in this paragraph.** The correspondence
+kit's output root defaults under `/tmp`, and its output guard **refuses** any `--out`
 resolving inside **any git working tree**, with no override flag, because this
 failure mode only needs the door open once. A second line of defence sits in
 the repository's ignore rules, for artifacts moved by hand. *A skill whose prose
@@ -543,12 +543,12 @@ result was taken at; take any coverage claim from a run's own census. The
 install's measured widths are in its `CONTEXT.md`, under its width-guidance
 heading.
 
-- **The primary width sits below `W0`, inside the regime the install's
+- **The primary width sits inside the uncapped regime the install's
   cross-resolution gates already sweep, and needs no product change**, so the
   cap is *provably inert* rather than newly disabled. **Prefer the measurement
   with fewer failure modes over the one with the bigger number.**
 - **A width near a cap discontinuity is NOT a safe middle.** A container that
-  freezes at a capped width (a content column held at `du(W0)` times the cap,
+  stops growing at a cap width (a content column,
   `/figma-implement-screen`'s `design.content_column_cap_pt`) puts a
   discontinuity in the sweep, and a width within a CSS px of it produces far
   more **false MIXED rows** at high du-share than the primary does, for all its
