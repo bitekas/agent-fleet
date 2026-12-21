@@ -514,10 +514,11 @@ or a fleet skill that `skills` lists and the fleet has; a doc path holding a
   once `skills` lists it.
 - **`conventions`** is the slot for your development process (`CONVENTIONS.md`).
   For a skill group you take, set each key the group's `conventions` names
-  (`templates/skill-groups.json`) to that value. Any other key, or one you keep
-  your own, points at one of your own skills or documents, or is left `null`:
-  then you have no such convention, and the skills that read it skip that step
-  and say so.
+  (`templates/skill-groups.json`) to that value; a group whose `conventions` is
+  empty, such as figma-screens, sets none. Any other key, or one you keep your
+  own, points at one of your own skills or documents, or is left `null`: then
+  you have no such convention, and the skills that read it skip that step and
+  say so.
 - **`house_rules`** are the fleet's writing and cadence defaults; change only
   what you want different (`CONVENTIONS.md`).
 - **`upstream`** matters only if your agents contribute to the fleet:
@@ -546,11 +547,16 @@ fleet skills --select <name>,<name>,<name>   # the whole list, in that order
 
 `--ask` asks for every skill that is not required, and for each group of
 `templates/skill-groups.json` as one item, each answer defaulting to the
-current selection; without a terminal it refuses. Either way only the
-manifest's `skills` changes, a name the fleet has no skill for or a list
-without a required skill is refused with nothing changed, and the `## Install`
-section of each skill it added is printed. A group you take also fills
-conventions keys, which you set by hand (section 4).
+current selection; without a terminal it refuses. A group with a `requires`
+list there, such as figma-screens, is offered only when your answers take
+every skill it requires, and otherwise one line says which are missing. Either way only the manifest's `skills`
+changes, a name the fleet has no skill for, a list without a required skill,
+or a list taking a group's skill without the skills that group requires is
+refused with nothing changed, and the `## Install` section of each skill it
+added is printed. A group you take also fills conventions keys, which you set
+by hand (section 4). A selected skill of a group with `requires` reads `not
+configured` until each skill it requires is itself configured, the line
+naming which.
 
 **Install each selected skill** that `fleet skills` reports neither
 `configured` nor `nothing to install`, by the `## Install` section at the end
@@ -829,6 +835,26 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `e2e.instrument_fault.marker`, `e2e.instrument_fault.declaration_module`,
       `e2e.instrument_fault.classifier`, `e2e.instrument_fault.teeth`,
       `e2e.instrument_fault.remeasure_workers`
+- [ ] `figma-implement-screen` - `design.frame_width`,
+      `design.frame_height`, `design.content_column_cap_pt`,
+      `naming.screen_slug_template`, `naming.scale_fn`,
+      `paths.screen_assets_dir_template`,
+      `paths.component_assets_dir_template`, `paths.app_assets_dir`,
+      `paths.theme_module`, `paths.routes_module`, `paths.ui_practices_doc`,
+      `paths.content_column`, `paths.du_oracle`,
+      `paths.truth_baseline_template`, `stack.flat_feed_env`,
+      `exemplars.divergence_code_site`, `exemplars.divergence_config_site`,
+      `exemplars.anchor`
+- [ ] `figma-screen-reference` - `figma.file_key`, `figma.file_url_slug`,
+      `figma.pages.incoming`, `figma.pages.current`, `figma.pages.drafts`,
+      `figma.pages.scratchpad`, `figma.sections.canonical_name`,
+      `figma.sections.current_final`, `figma.sections.incoming_final`,
+      `figma.design_system_file_key`, `figma.design_font`,
+      `figma.screen_width_px`, `figma.retired_file_keys`, `mcp.endpoint`,
+      `mcp.credentials_path`, `repo.screens_dir`, `artifacts.dir`,
+      `artifacts.tools_dir`, `artifacts.tree_schema`,
+      `artifacts.baseline_suffix`, `artifacts.tamper_test`,
+      `artifacts.cache_root`, `numbering.registry`
 - [ ] `figma-workspace` - `files[].alias`, `files[].key`,
       `mcp.connector_name`, `tokens.read.path`, `tokens.write.path`,
       `tokens.content.path`, `names.token`, `names.cache_hours`,
@@ -899,6 +925,10 @@ skill, and for a key the example marks `_optional`, when it is left out.
       left out (the stall-watchdog skill, "On an opencode agent")
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
+- [ ] `verify-screen-vs-figma` - `figma.file_key`, `figma.pages.current`,
+      `figma.pages.incoming`, `figma.pages.scratchpad`,
+      `repo.landing_branch`, `paths.oracle_dir`, `paths.screen_configs_dir`,
+      `paths.dependency_root`, `paths.frame_registry`
 - [ ] `web-hierarchy-server` - `server.host`, `server.cap_kb`,
       `server.preferred_ip_prefix`, `transcripts.config_dir`,
       `transcripts.projects_subdir`, `identities.file`, `packages.repo_root`,

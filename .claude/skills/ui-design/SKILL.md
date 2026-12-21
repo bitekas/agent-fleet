@@ -20,9 +20,11 @@ requires_install: true
 How design work is run: practice, not process. The install's design map is its
 `CONTEXT.md` for this skill (`fleet where ui-design CONTEXT.md`): the design
 file, each stage page and the scratch area by id, the literal marks, the number
-registry, who holds each role, and the install's own design-tool skills, which
-outrank this file. Code, evidence, landing and delegating in general are
-`/software-development`; who may ask for design work is your charter's.
+registry, who holds each role, and the install's design-tool skills, which
+outrank this file: the fleet's figma-screens group, where the install takes it
+(that group requires this skill), and any skill of the install's own. Code,
+evidence, landing and delegating in general are `/software-development`; who
+may ask for design work is your charter's.
 
 Three roles recur: the **design approver** rules on what the product looks
 like, the **design-file owner** on the file itself (deletions, numbering), and
@@ -210,8 +212,9 @@ mark for a frame a new design supersedes or drops; where the screen-number
 registry lives, in one of three forms: a document in the install repository
 (its repository-relative path), a page or frame in the design file (its id), or
 another system (its link); who holds the design approver, design-file owner and
-code-change authorizer roles; and, optionally, the install's own design-tool
-skills.
+code-change authorizer roles; and, optionally, the install's design-tool
+skills: the figma-screens group's, where the install takes that group, and any
+of its own.
 
 **Writes:** `CONTEXT.md` in the install context
 (`fleet where ui-design CONTEXT.md`): the design map, as the table

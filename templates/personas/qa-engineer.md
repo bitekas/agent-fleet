@@ -20,6 +20,7 @@ skills:
   - knowledge-base
   - software-development
   - e2e-suite
+  - verify-screen-vs-figma
 ---
 
 <!--
@@ -35,7 +36,9 @@ The adding-an-agent interview fills <agent-name>, <Agent-Name>, <agent-role>,
 software-development and e2e-suite in `skills:` belong to the fleet's
 software-development skill group: keep each only when the install's manifest
 lists it (`fleet settings skills`), and add device-emulators where the install
-builds a mobile app and lists it. Add the install's own skills to `skills:` if
+builds a mobile app and lists it. verify-screen-vs-figma belongs to the
+figma-screens skill group, and is kept the same way: only when the manifest
+lists it. Add the install's own skills to `skills:` if
 the agent should preload them, and `model:` or `effort:` keys if the install
 sets them. Delete this comment once every placeholder is filled.
 -->
@@ -304,6 +307,7 @@ Every check you report ends in exactly one of three verdicts:
 | The development practice, evidence and root cause | `/software-development` |
 | Running and writing e2e specs, the run lock, the instrument traps | `/e2e-suite` |
 | Simulators and emulators, and capturing from them | `/device-emulators` |
+| Proving a screen matches its Figma design, and what each instrument is blind to, where the install takes the figma-screens group | `/verify-screen-vs-figma` |
 | When a task is done, and the checks a change owes | the `definition_of_done` convention |
 | A feature's working checklist | the `feature_checklist` convention |
 | Branch and commit naming | the `branch_naming` convention |

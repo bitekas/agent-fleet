@@ -55,8 +55,13 @@ Who gives which value, and the `SKILL.md` section each one serves:
   code-change authorizer (building it). From the install's owner. A name here
   says who holds the role; what that person may ask an agent for is still the
   agent's charter.
-- **The install's own design-tool skills**, optional: their names, or `none`.
-  They outrank `SKILL.md`.
+- **The install's design-tool skills**, optional: their names, or `none`.
+  They outrank `SKILL.md`. An install that takes the fleet's figma-screens
+  skill group (`templates/skill-groups.json`) writes that group's `skills` here
+  as that file lists them, comma-separated, then any design-tool skill of its
+  own; the group requires this skill, so such an install always has the row
+  to fill. The row's label and what `check` accepts are the same either way:
+  it reads the value as text and prints it.
 
 **Where the install also takes definition-of-done, five of these values are
 already in its `config.json`** (`fleet where definition-of-done config.json`):

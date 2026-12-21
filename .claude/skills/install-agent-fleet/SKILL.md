@@ -238,15 +238,23 @@ this order:
    `<clone>/templates/skill-groups.json` is ONE item**, read from that file
    when asking, never from a list written here, and its skills are not listed
    one by one: its name and, in one line, what its `_comment` says it is, what
-   its skills' installs ask for, and that its skills fill conventions keys of
-   question 7. Yes adds every name in the group's `skills` to the selection; no
-   adds none of them. The answer - the items to change from the proposal - is
-   one answer, however many items it names. The proposal, when the request does
-   not answer it: yes for every skill in the template's `skills`; a group yes
-   when `<project>` is a code repository the agents will change, no otherwise;
-   `ui-design` yes when the project's user interface is built from a design
-   file; every other skill no. The person decides. A skill taken after the
-   install is the Upgrade section's.
+   its skills' installs ask for, and, where it has them, that its skills fill
+   conventions keys of question 7. **A group with a `requires` list is offered
+   together with the skills it names, as one item**: the line says so ("with
+   `<x>` and `<y>`, which it requires"). Yes adds every name in the group's
+   `skills` and `requires` to the selection; no adds none of the group's
+   `skills`, and each required skill keeps its own answer, being an item of its
+   own too. Removing a required skill takes the group out with it: say so,
+   because `fleet skills --select` refuses a list that keeps the group without
+   it. The answer - the items to change from the proposal - is one answer,
+   however many items it names. The proposal, when the request does not answer
+   it: yes for every skill in the template's `skills`; the
+   software-development group yes when `<project>` is a code repository the
+   agents will change, no otherwise; `ui-design` yes when the project's user
+   interface is built from a design file; the figma-screens group yes when that
+   design file is in Figma and the agents reach it through `figma-workspace`,
+   no otherwise; every other skill and group no. The proposal is yours; the
+   person decides. A skill taken after the install is the Upgrade section's.
 4. **Where credentials and the knowledge store live on the target** ->
    `secrets.default_dir` (SETUP section 1 step 5; the template's
    `~/.fleet-secrets` is the proposal) and the knowledge store's root
@@ -465,13 +473,14 @@ before an agent exists. The target's agents then clone it from the remote.
      documentation: keep or delete them. `skills` is never edited by hand:
      once the edited file is back on the target, and never before, `cd <work>
      && fleet skills --select <names>` [target], `<names>` question 3's
-     selection comma-separated, every name of a group it took included. It
-     reads the required skills from the `transports.enabled` just written,
-     replaces only the `skills` array, prints what it added and removed and
-     the `## Install` section of each skill it added, and refuses (exit 2,
-     nothing changed) a name the fleet has no skill for or a list without a
-     required skill. Then `fleet settings`, run in `<work>` on the target,
-     exits 0; a refusal names its key.
+     selection comma-separated, every name of a group it took included, and
+     every name that group's `requires` lists. It reads the required skills
+     from the `transports.enabled` just written, replaces only the `skills`
+     array, prints what it added and removed and the `## Install` section of
+     each skill it added, and refuses (exit 2, nothing changed) a name the
+     fleet has no skill for, a list without a required skill, or a list taking
+     a group's skill without what that group requires. Then `fleet settings`,
+     run in `<work>` on the target, exits 0; a refusal names its key.
 5. **Each selected skill's install** [target], in `<work>`: for each skill
    in `skills` that `fleet skills` there reports `not configured`, follow the
    `## Install` section of its `SKILL.md` (SETUP section 5 is the manual
@@ -747,10 +756,13 @@ committed as step 6 of the install makes one, in a working clone `<work>` on
 the target (step 6 items 1 and 2). In `<work>`, `fleet skills --select
 <names>`, `<names>` the install's current `skills` (`fleet settings skills`
 prints them) with the new names added: a group's names are its `skills` in
-`<fleet>/templates/skill-groups.json`, and for a group, each key its
+`<fleet>/templates/skill-groups.json`, together with each skill its
+`requires` there names that the install does not take yet (`fleet skills
+--select` refuses the group without them), and for a group, each key its
 `conventions` names is set to that value unless the person keeps the
-install's own. Ask the values each new skill's `**Asks for:**` names as step 3
-question 10 does, then do each new skill's install as step 6 item 5 does, so
+install's own. A required skill is a new skill like any other: its install is
+done with the group's. Ask the values each new skill's `**Asks for:**` names as
+step 3 question 10 does, then do each new skill's install as step 6 item 5 does, so
 its install context is part of the change, and raise `fleet.min_tag` to a
 release that carries the skill and `fleet skills`. `fleet settings` in
 `<work>` exits 0, and `fleet skills` there reports each new skill

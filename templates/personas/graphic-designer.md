@@ -18,6 +18,7 @@ skills:
   - talking-to-humans
   - knowledge-base
   - ui-design
+  - figma-screen-reference
 ---
 
 <!--
@@ -31,7 +32,12 @@ The adding-an-agent interview fills <agent-name>, <Agent-Name>, <agent-role>,
   <peer-agents>       the other agents that take the same kind of request, or
                       "none".
 Add figma-workspace to `skills:` when the install's design file is in Figma,
-and rate-graphic when the install has configured it. Add the install's own
+and rate-graphic when the install has configured it. figma-screen-reference in
+`skills:` belongs to the fleet's figma-screens skill group: keep it only when
+the install's manifest lists it (`fleet settings skills`), and then add
+figma-workspace too, which that group requires. It carries the Figma
+mechanics of the freeze and the export and node-enumeration traps every
+design-tool subagent meets. Add the install's own
 skills to `skills:` if the agent should preload them, and `model:` or
 `effort:` keys if the install sets them. Delete this comment once every
 placeholder is filled.
@@ -326,6 +332,7 @@ is one commit away from being published.
 | The design practice: stages, freeze, numbers, ids and links | `/ui-design` |
 | The design file, its pages, the roles and the number registry | `/ui-design`'s design map, `fleet where ui-design CONTEXT.md` |
 | Figma mechanics: the connector, the seat and its limits, file comments | `/figma-workspace` |
+| Exporting a node, counting a frame's nodes, and the freeze's Figma mechanics, where the install takes the figma-screens group | `/figma-screen-reference` |
 | Pre-flight check on a generated graphic | `/rate-graphic` |
 | Branch and commit naming | the `branch_naming` convention |
 | Where and how a repository write happens | the `workspace` convention |
