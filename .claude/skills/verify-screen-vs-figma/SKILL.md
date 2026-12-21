@@ -27,7 +27,10 @@ requires_install: false
 agent reaching Figma through the hosted MCP connector (`/figma-workspace`) and
 staging design work through `/ui-design`. The instruments below measure the
 screen as a browser renders it (a web build of the app), with a device arm for
-the classes a browser draws differently from a phone.
+the classes a browser draws differently from a phone. They are described for
+React Native and React Native Web, under those names (a `testID`,
+`react-native-svg`); the method carries over to a similar component framework
+under that framework's own names.
 
 This skill exists because a screen-versus-design gate can report a clean,
 sub-pixel score on a screen whose element positions are visibly wrong.
@@ -59,7 +62,9 @@ their contract under *The kit*, which also says what an install without one
 does. Read every "the kit does X" below as that contract: what any instrument
 used in that role does. Where they live, how they are invoked, and the
 install's UI evidence gate are named in the install's `CONTEXT.md`, section
-"The kit: this install's tools by role".
+"The kit: this install's tools by role". Three tools the kits read are not
+theirs but `/figma-screen-reference`'s artifact toolchain, called here by that
+skill's role names (*The pixel kit* says which, and where they are stated).
 
 **Every install-specific value below is a key in `config.json`, and the local
 human layer is `CONTEXT.md`, both in the skill's install context (`fleet where
@@ -75,7 +80,7 @@ verify-screen-vs-figma`).** The keys this document refers to by name:
 | `paths.oracle_dir` | directory, relative to the install root, holding each screen's committed oracle, map and rationale |
 | `paths.screen_configs_dir` | directory, relative to the install root, holding the per-screen correspondence configs |
 | `paths.dependency_root` | directory, relative to the install root, whose `node_modules` the kits' runtime dependencies resolve from |
-| `paths.frame_registry` | path, relative to the install root, of the ONE table a FREEZE writes, mapping `<screen>/<state>` to the node id of the frame currently truth for it. An oracle names its row in its own `frameKey`, and the kit's loader REFUSES a config whose oracle disagrees - a freeze re-issues every copied frame's id, and nothing else in this kit can see an oracle still describing a frame that is gone, because every number it compares comes out of that oracle |
+| `paths.frame_registry` | path, relative to the install root, of the ONE record of design-file node ids, in two tables. **`screens`** holds a `<screen>/<state>` row per state frame, mapping it to the node id of the frame currently truth for it; a FREEZE writes it (`/figma-screen-reference`, "The two-phase FREEZE", phase 1 step 3a, says what a row carries). **`nodes`** holds a node row per exported asset, recording the asset's design-file provenance, keyed by the asset's repository path (with `#<symbol>` appended for an asset transcribed into a source file); `/figma-implement-screen`, "Assets", writes and cites it, and the install's registry convention may give that table further row forms. An oracle names its `screens` row in its own `frameKey`, and the kit's loader REFUSES a config whose oracle disagrees - a freeze re-issues every copied frame's id, and nothing else in this kit can see an oracle still describing a frame that is gone, because every number it compares comes out of that oracle |
 
 `figma.file_key` and the three `figma.pages.*` keys restate
 `/figma-screen-reference`'s keys of the same names, which own them: a change is
@@ -167,10 +172,10 @@ do not commit it blind.**
 
 **Working output goes to one directory per screen under `/tmp`**: renders,
 captures, diffs, the measurement and ratio JSON, the element images. The kit's
-default directory is named in the install's `CONTEXT.md`, and a run by hand
-uses the same one. Naming the location matters: a reader who does not know
-where a run's artifacts land invents a location, and the location people invent
-is inside the repository.
+default directory is named in the install's `CONTEXT.md`, section "The kit:
+this install's tools by role", and a run by hand uses the same one. Naming the
+location matters: a reader who does not know where a run's artifacts land
+invents a location, and the location people invent is inside the repository.
 
 ### The general rule: the SOURCE is the artifact
 
@@ -536,9 +541,9 @@ width below `cap x W0`, where `factor(W) = W / W0`. Verify it for the
 install's `W0` at each width used, over the range of authored values, before
 relying on it. The math lives in ONE
 module, the install's cross-resolution core, which the cross-resolution gates
-share (the install's `CONTEXT.md` names it and them). **Require it; never copy
-it.** An inline copy can sit twice inside a single file, where no cross-file
-search finds it.
+share (the install's `CONTEXT.md`, section "The kit: this install's tools by
+role", names it and them). **Require it; never copy it.** An inline copy can
+sit twice inside a single file, where no cross-file search finds it.
 
 **Gate on CLUSTER SIZE, not aggregate percentage.** A single missed literal can
 move a whole-window average by as little as hundredths of a percent; only the
@@ -608,19 +613,23 @@ observation.
 
 **Any Figma WRITE goes to the design file (`figma.file_key`), tooling
 scratchpad page (`figma.pages.scratchpad`), NEVER a design page** that people
-work from. That means neither the current page (`figma.pages.current`, which
+work from. That means not the current page (`figma.pages.current`, which
 mirrors what is shipped on the landing branch (`repo.landing_branch`), and is
-the page this kit VERIFIES AGAINST) nor the incoming page
-(`figma.pages.incoming`, where new designs land). Delete your own nodes when
-done; leave the page itself, which every verification run shares.
+the page this kit VERIFIES AGAINST), not the incoming page
+(`figma.pages.incoming`, where new designs land), and not the drafts page
+(`/figma-screen-reference`'s `figma.pages.drafts`, which takes design frames
+only). Delete your own nodes when done; leave the page itself, which every
+verification run shares.
 
 That page exists for **per-element comparison exports** (this kit's primary use
 of it) and takes the other two classes of tooling write too (flat-blue frame
 duplicates, clone-then-rescale of a single node). All three on one page, so a
 stray has exactly one place to be found: `/figma-screen-reference`, "The tooling
 scratchpad: THREE classes of write, ONE target". And after any node-creating
-operation, sweep **both** design pages for strays of your own, not just the page
-you think you are on.
+operation, sweep **every** design page for strays of your own - the drafts,
+incoming and current pages - not just the page you think you are on. The sweep
+is `/figma-screen-reference`'s: "`upload_assets` leaves STRAY FRAMES, and it
+drops them on the CURRENT page".
 
 **A RETIRED scratchpad target is still WRITABLE, so a stale coordinate returns
 a clean receipt for work that reaches nothing.** Retirement is by POLICY, not by
@@ -942,6 +951,13 @@ below). An install that lacks one follows `/figma-screen-reference` section
 part lives and how it is invoked; every other pointer below into the install's
 `CONTEXT.md` names the section it means.
 
+**Exit 3 is ONE state in every tool below, whatever word it prints**: a tool
+that prints INCONCLUSIVE and one that prints NO VERDICT both mean the instrument
+could not issue a verdict, and neither is ever a pass. (A check the install has
+no tool for is reported NOT RUN: that is not an exit at all,
+`/figma-screen-reference`, "The install's own tools, and an install without
+one".)
+
 ### The correspondence kit
 
 One CLI, run from the repository root, that measures the app, compares it with
@@ -1001,11 +1017,11 @@ falsified by anyone. Check with your VCS that the oracle's path is tracked. The
 kit refuses to measure against a truth file it cannot open.
 
 **And a tracked projection of the oracle cannot stand in for it.** A witness
-file (the truth witness, *The pixel kit*, below) that **deliberately strips
-`selector`**, which is *precisely* the field needed to re-bind the audit to the
-DOM, has a real benefit (legitimate rebinds stay green while truth edits go red)
-**and** a real cost (the surviving artifact cannot drive the surviving gate).
-**State both; each half alone is misleading.**
+file (the truth-baseline witness's tracked baseline, *The pixel kit*, below)
+that **deliberately strips `selector`**, which is *precisely* the field needed
+to re-bind the audit to the DOM, has a real benefit (legitimate rebinds stay
+green while truth edits go red) **and** a real cost (the surviving artifact
+cannot drive the surviving gate). **State both; each half alone is misleading.**
 
 ### What a gate needs in order to remain auditable
 
@@ -1329,12 +1345,20 @@ cross-resolution gates use `2` for FAIL).
   this refusal failing**: a gate whose references are absent exits 3 for that
   reason and never reads the origin; both are NO VERDICT, and that ordering is
   correct.
-- **The truth witness.** **An integrity witness for the ignored reference tree
-  AND for the reference IMAGES**, against a *tracked* baseline per screen. It
-  witnesses geometry, copy, colour, font and the audit's suppressions, and
-  deliberately IGNORES `selector`, so legitimate rebinds stay green and truth
-  edits go red. Its `images` block witnesses the 2x reference PNGs, the
-  flat-blue variants and the asset exports by **sha256 + intrinsic
+
+**Three tools the pixel kit reads are not its parts.** The truth-baseline
+witness, the cache tool and the geometry audit are `/figma-screen-reference`'s
+artifact toolchain: that skill states them by contract ("The install's own
+tools, and an install without one", and "Output artifacts"), and its install
+`CONTEXT.md` ("The artifact toolchain in this repo") locates them. What follows
+is only the contract this method relies on beyond that one:
+
+- **The truth-baseline witness.** **An integrity witness for the ignored
+  reference tree AND for the reference IMAGES**, against a *tracked* baseline
+  per screen. It witnesses geometry, copy, colour, font and the audit's
+  suppressions, and deliberately IGNORES `selector`, so legitimate rebinds stay
+  green and truth edits go red. Its `images` block witnesses the 2x reference
+  PNGs, the flat-blue variants and the asset exports by **sha256 + intrinsic
   dimensions**: a swapped reference of the SAME size is caught by the checksum,
   a re-export at the wrong scale by the dimensions (the dimensions are
   DIAGNOSTIC, not a second detector: they live inside the file, so nothing
@@ -1345,27 +1369,21 @@ cross-resolution gates use `2` for FAIL).
   one is red everywhere and refuses the gate by name. Its `write` refuses to
   re-freeze drifted truth, to DROP an absent image, or to RE-RECORD a swapped one
   without an explicit flag, and each flag unlocks only its own oracle. It is
-  enforced inside the tree loader, so every tool that reads the tree runs it.
-  **What it does NOT cover follows this list, under *THE TRUTH WITNESS COVERS
-  THE TOOLS THAT LOAD THE TREE*, and so does *NEVER RE-FREEZE TO CLOSE A RED*.**
-  Three states: `0` MATCH, `1` DRIFT, `3` **INCONCLUSIVE, never a pass**. A tamper
-  test is its own self-control.
-- **The tree cache.** **The machine-local CACHE for the ignored per-set
-  artifacts, and the reason a fresh or merged worktree can run a gate at all.**
-  Keyed by the set and the sha256 of that set's TRACKED witness, so the landing
-  branch and a branch that re-froze the same screen each find THEIR OWN copy:
-  there is no mutable per-set directory for a last writer to win, and there is
-  no second manifest and no second hash, because the membership list, the
-  checksums and the verification are all the witness's. Every reader restores
-  through it by COPY, never a symlink (one worktree's run must not mutate
-  another's oracle), and the restored copy goes through the same witness every
-  gate goes through before it may be used. **Only what the witness RECORDS
-  travels**: a file with no tracked identity could not be told from a stale copy
-  at the far end. Neither on disk nor cached (or a cached entry that fails its
-  witness) is **exit 3, NO VERDICT**, naming the set, the identity, the path
-  searched and the command that repopulates it: a failure that points at the
-  set, never a pass and never a finding about the screen. The witness's `write`
-  populates it as its LAST step.
+  enforced inside the tree loader, the step every tool that reads a tree runs
+  first (`/figma-screen-reference`'s tree validator), so every tool that reads
+  the tree runs it. **What it does NOT cover follows this list, under *THE
+  TRUTH-BASELINE WITNESS COVERS THE TOOLS THAT LOAD THE TREE*, and so does
+  *NEVER RE-FREEZE TO CLOSE A RED*.** Its exits and its tamper test are
+  `/figma-screen-reference`'s ("Output artifacts"); its `3` is **INCONCLUSIVE,
+  never a pass**.
+- **The cache tool.** The reason a fresh or merged worktree can run a gate at
+  all; its whole contract is `/figma-screen-reference`'s section "The artifact
+  cache", stated once there. This method relies on two parts of it: the cache
+  keeps no second manifest and no second hash (the membership list, the
+  checksums and the verification are all the truth-baseline witness's), and a
+  set that is neither on disk nor cached, or whose cached copy fails its
+  witness, is **exit 3, NO VERDICT**: a failure that points at the set, never a
+  pass and never a finding about the screen.
 - **The geometry audit.** **The LEGACY per-node audit of the reference tree
   against the DOM: read *Why the previous gate was blind*, below, before quoting
   it.** "Legacy" is a judgement about the AUDIT, not about the file: the same
@@ -1435,22 +1453,22 @@ cross-resolution gates use `2` for FAIL).
 
 Do not write new ad-hoc comparison scripts; add a config, or extend a runner.
 
-**THE TRUTH WITNESS COVERS THE TOOLS THAT LOAD THE TREE, NOT THE KIT. STATE THE
-GAP WHENEVER YOU QUOTE IT AS AN INTEGRITY GUARANTEE.** It is enforced inside the
-tree loader, so only the tools that open the tree through it are witnessed by
-it. **Its IMAGE half reaches further, and by a different route**: it runs from
-the reference-asset preflight, so every gate that goes through the runner, or
-that calls the preflight itself, has its reference PNGs verified before the
-browser starts, including the pixel and flat-blue routes that never open the
-tree. That is a real widening and it is still NOT the kit: a script that neither
-opens the tree nor preflights (the screenshot shooter, the differ, the
-displacement arm, the hotspot scanner, the spec overlay, invoked directly) is
-witnessed by neither half. The loader WARNS by name on a screen whose baseline
-witnesses no images rather than passing in silence; do not read a green from
-that screen as covering its references. **Which baselines witness their images
-is a count to RE-DERIVE from the MERGED tree, never to quote**: it moves with
-every freeze on every branch, and two agents adjusting a printed number by the
-delta they think they made merge cleanly and are both wrong.
+**THE TRUTH-BASELINE WITNESS COVERS THE TOOLS THAT LOAD THE TREE, NOT THE KIT.
+STATE THE GAP WHENEVER YOU QUOTE IT AS AN INTEGRITY GUARANTEE.** It is enforced
+inside the tree loader, so only the tools that open the tree through it are
+witnessed by it. **Its IMAGE half reaches further, and by a different route**:
+it runs from the reference-asset preflight, so every gate that goes through the
+runner, or that calls the preflight itself, has its reference PNGs verified
+before the browser starts, including the pixel and flat-blue routes that never
+open the tree. That is a real widening and it is still NOT the kit: a script
+that neither opens the tree nor preflights (the screenshot shooter, the differ,
+the displacement arm, the hotspot scanner, the spec overlay, invoked directly)
+is witnessed by neither half. The loader WARNS by name on a screen whose
+baseline witnesses no images rather than passing in silence; do not read a green
+from that screen as covering its references. **Which baselines witness their
+images is a count to RE-DERIVE from the MERGED tree, never to quote**: it moves
+with every freeze on every branch, and two agents adjusting a printed number by
+the delta they think they made merge cleanly and are both wrong.
 
 **An unwitnessed image set has two shapes with different causes**: a baseline
 with no `images` key at all (written by a witness that did not record images), or
@@ -1733,11 +1751,11 @@ width is `0px`. **A skip justified by a mechanism that is true of a NEIGHBOURING
 site is the banned kind wearing the legitimate one's clothes.**
 
 **A skip's rationale does NOT belong in the tree's style notes alone.** The tree
-is ignored, and the truth witness deliberately does not witness its notes (its
-own negative control asserts that), so a rationale kept only there is dropped by
-the next re-extraction with nothing anywhere going red, while tracked files go
-on citing it. Put it in the tracked config, and let the tree's copy be a
-convenience for whoever opens the tree.
+is ignored, and the truth-baseline witness deliberately does not witness its
+notes (its own negative control asserts that), so a rationale kept only there is
+dropped by the next re-extraction with nothing anywhere going red, while tracked
+files go on citing it. Put it in the tracked config, and let the tree's copy be
+a convenience for whoever opens the tree.
 
 **NEITHER IS AN `<svg>` GLYPH'S INK, AND IT IS THE SAME BUG WITH A DIFFERENT
 PROPERTY.** A Figma glyph is an INSTANCE carrying a `fill`; the app draws it as
@@ -1838,11 +1856,11 @@ number.** Say whether any verdict depended on it.
 ## Known blindness register: the layout-box / extent route
 
 The register above is scoped to the ink/cluster route. This one is its sibling
-for the **box** routes: section 3's extent comparison and the pixel kit's
-geometry audit. Both measure **a box, at rest**, and two whole classes sit
-outside that. Both entries below were **measured**, not reasoned about; the
-install's `CONTEXT.md` carries the measured instances, in the section each
-entry below names.
+for the **box** routes: section 3's extent comparison and the geometry audit
+(`/figma-screen-reference`'s artifact toolchain, *The pixel kit*). Both measure
+**a box, at rest**, and two whole classes sit outside that. Both entries below
+were **measured**, not reasoned about; the install's `CONTEXT.md` carries the
+measured instances, in the section each entry below names.
 
 ### 1. A right box over wrong internals
 
@@ -2798,21 +2816,45 @@ from it); the landing branch; four paths relative to the install root: the
 directory holding each screen's committed oracle, map and rationale, the
 directory holding the per-screen correspondence configs, the directory whose
 `node_modules` supplies the kits' browser and image libraries, and the frame
-registry file (a new install creates it holding `{"screens": {}}` and commits
-it); which screens the method applies to; who approves a deliberate divergence
-from the design; any retired scratchpad coordinate that must be recognised as
-dead; the repository's ignore rules that cover the configs and the oracle
-directory; and where the install's correspondence kit, pixel kit and UI
-evidence gate live and how each is invoked, or that the install has none.
+registry file (a new install creates it holding `{"screens": {}, "nodes": {}}`
+and commits it); which screens the method applies to; who approves a
+deliberate divergence from the design; any retired scratchpad coordinate that
+must be recognised as dead; the repository's ignore rules that cover the
+configs and the oracle directory; and where the install's correspondence kit,
+pixel kit and UI evidence gate live and how each is invoked, or that the
+install has none.
 
 **Writes:** `config.json` and `CONTEXT.md`. `CONTEXT.md` carries the human
-layer: which screens the method applies to, who approves a deliberate divergence
-from the design, the page names a person finds in the Figma UI and any retired
-scratchpad target ("Figma coordinates"), the repository's ignore rules
-("Repository paths"), the kit's tools by role with the switches, documents and
-styles its contract names ("The kit: this install's tools by role"), the
-measured widths (a section whose heading begins "Width guidance"), and the
-worked instance with the measured instances the method cites ("The worked
-instance").
+layer, each part under a section headed exactly as named here, because this
+file cites it by that heading:
+- which screens the method applies to ("The project");
+- who approves a deliberate divergence from the design ("Who approves what");
+- the page names a person finds in the Figma UI and any retired scratchpad
+  target ("Figma coordinates");
+- the repository's ignore rules ("Repository paths");
+- the kit's tools by role, its working output directory, the cross-resolution
+  core and the switches, documents and styles its contract names ("The kit:
+  this install's tools by role");
+- the measured widths (a section whose heading begins "Width guidance");
+- the worked instance ("The worked instance");
+- each measured instance the method cites, under a section headed exactly as
+  the section of this file that cites it: "What a gate needs in order to
+  remain auditable", "The pixel kit", "Why the previous gate was blind: the
+  pattern not to repeat", "The geometry audit's acceptance bar: TWO CLASSES,
+  and why it is not one number", "The named residue classes, and the largest
+  one is an INSTRUMENT artifact", "Known blindness register: the ink/cluster
+  route", "1. A right box over wrong internals", "2. Transients: a gate that
+  samples at rest cannot see one", "Known blindness register: the pixelmatch
+  routes (text colour)", "Known blindness register: the frame repeats itself",
+  "Known blindness register: a patch's owner is its centre, its match is its
+  texture", "Known blindness register: a co-banded group outvotes a smaller
+  one", "The acceptance criterion: it belongs to THIS gate, and to no other",
+  "Known web-vs-Figma artifacts (reuse, don't rediscover)" and "Figma rounds
+  TEXT-FRAME heights to whole pixels; Chrome quantizes to 1/64". A section the
+  install has no measured instance for yet is left out, and its absence means
+  "none yet";
+- and NOT the artifact toolchain this file reads (the truth-baseline witness,
+  the cache tool, the geometry audit): figma-screen-reference's install context
+  locates it.
 
 **Steps:** none beyond writing the files above.
