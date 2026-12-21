@@ -93,7 +93,7 @@ route-deletion example: none.
 |---|---|
 | `artifacts.dir` | `tests/screen-artifacts` |
 | `artifacts.tools_dir` | `tests/screen-tools`: none of the tools exists in the fixture |
-| `paths.frame_registry` (owned by `verify-screen-vs-figma`) | none |
+| `paths.frame_registry` (owned by `verify-screen-vs-figma`) | `tests/screen-configs/frame-registry.json`, as `verify-screen-vs-figma`'s `config.json` names it; a freeze writes its rows there |
 
 No registry probe and no artifact cache tool.
 

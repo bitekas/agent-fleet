@@ -90,14 +90,14 @@
     "_comment": "How the Figma MCP surface is reached, for the fallback path only. The normal route is the MCP server configured in the agent's harness (figma-workspace, section 2); these values matter when the whole MCP layer is absent from the session and the run has to talk JSON-RPC directly. The agent reads them.",
 
     "endpoint": "https://mcp.figma.example/mcp",
-    "_comment_endpoint": "Figma's hosted MCP endpoint. Vendor-fixed: it is the address the connector itself is added under, https://mcp.figma.com/mcp at the time of writing; re-check it against Figma's MCP documentation when the fallback fails to connect. Here rather than in SKILL.md only so the fallback recipe has one place to be corrected if Figma moves it.",
+    "_comment_endpoint": "Figma's hosted MCP endpoint. Vendor-fixed: it is the address the connector itself is added under, https://mcp.figma.com/mcp (recorded as the working address 2026-09-03); re-check it against Figma's MCP documentation when the fallback fails to connect. Here rather than in SKILL.md only so the fallback recipe has one place to be corrected if Figma moves it.",
 
     "credentials_path": "${CLAUDE_CONFIG_DIR}/.example-credentials.json",
     "_comment_credentials_path": "PATH TEMPLATE for the file holding the OAuth token for the account driving the MCP connection, expanded with the RUNNING session's environment so every agent uses its OWN sign-in and no agent opens another's file - which also holds that agent's own harness login. It is a per-agent credential, not an organization secret, so it is named through the session's config-directory variable rather than FLEET_SECRETS_DIR; a Claude Code session keeps it as .credentials.json in its config directory. Keep the variable and give it no default: a default resolves an unset session to some other login's file, while an unexpanded path names no file and fails loudly. The token itself never appears in this skill, and a worker never prints the file: it checks that keys exist. The account matters: it is also the account whose 'Your uploaded fonts' the text-edit gate depends on, and the account whose team seat decides whether a write can succeed at all - so every agent signs in as the same design account."
   },
 
   "repo": {
-    "_comment": "Where the consuming codebase is, in the terms SKILL.md refers to. A path is relative to the install root.",
+    "_comment": "Where the consuming codebase is, in the terms SKILL.md refers to. A path is relative to the install root. The agent reads it.",
 
     "screens_dir": "examples/screens",
     "_comment_screens_dir": "The routes directory whose files are prefixed with their screen number. It is rank 1 of the numbering source-of-truth order (/ui-design section 3): where it disagrees with any other source, it wins."
@@ -110,10 +110,10 @@
     "_comment_dir": "Root of the per-screen artifact set: <dir>/<screen>/ holds the tree, the assets, the reference PNGs and the wireframe. Normally gitignored, which is why the truth baseline exists.",
 
     "tools_dir": "examples/screen-tools",
-    "_comment_tools_dir": "Where the install's artifact toolchain lives: the tree validator, the truth-baseline witness and the wireframe renderer (CONTEXT.md names each file). It may be the same directory as artifacts.dir; separate keys because they need not be.",
+    "_comment_tools_dir": "Where the install's artifact toolchain lives, in its five roles: the tree validator, the truth-baseline witness, the geometry audit, the wireframe renderer and the cache tool (SKILL.md, 'Output artifacts'; CONTEXT.md names each file). It may be the same directory as artifacts.dir; separate keys because they need not be.",
 
     "tree_schema": "examples/screen-tools/reference-tree.schema.json",
-    "_comment_tree_schema": "The reference tree's contract, a JSON Schema file. It documents every field, so SKILL.md deliberately never restates the field list. Unknown fields are hard errors by design.",
+    "_comment_tree_schema": "The install's own reference-tree schema, a JSON Schema file and part of its artifact toolchain like the tools above; it is the tree's contract. It documents every field, so SKILL.md deliberately never restates the field list. Unknown fields are hard errors by design.",
 
     "baseline_suffix": ".example-truth-baseline.json",
     "_comment_baseline_suffix": "Suffix of the TRACKED truth baseline, written as <artifacts.dir>/<screen><suffix> - a FILE directly in artifacts.dir, deliberately outside a directory-only ignore rule. Tidying baselines into a subdirectory silently un-tracks every one of them and the witness keeps passing while witnessing nothing.",
@@ -126,7 +126,7 @@
   },
 
   "numbering": {
-    "_comment": "The screen-number register. `/ui-design` section 3 owns the numbering rules; this key says WHICH system holds the register, and the design map's Screen-number registry row (ui-design's install CONTEXT.md) says where in it.",
+    "_comment": "The screen-number register. `/ui-design` section 3 owns the numbering rules; this key says WHICH system holds the register, and the design map's Screen-number registry row (ui-design's install CONTEXT.md) says where in it. The agent reads it.",
 
     "registry": "Example Registry",
     "_comment_registry": "The name of the system of record in which a screen number is ISSUED, held and retired (a document tool, a spreadsheet, a page of the design file). Rank 2 of the source-of-truth order (`/ui-design` section 3), below the codebase and above both Figma pages. A registry that deletes its retired rows is a registry that will hand a number out again, so whatever this points at must be append-only in practice."

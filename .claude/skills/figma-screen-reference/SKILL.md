@@ -90,15 +90,26 @@ examples below write them `IN BUILD - ` and `MARKED FOR DELETION - `, and every
 procedure uses the design map's text, character for character, trailing space
 included.
 
+## The install's own tools, and an install without one
+
 **Two tools this skill describes are the install's own, and optional.** The
 **page-move harness** moves a page between two Figma files by driving the
 editor's own copy and paste; the **artifact toolchain** (`artifacts.tools_dir`)
-validates, witnesses and renders the extracted artifacts. This file states
-what each must do, as a contract: inputs, modes, exits and controls. The
-install's `CONTEXT.md` names where each lives and how it is invoked ("The file
-and its pages" for the harness, "The artifact toolchain in this repo" for the
-rest). An install without one does the same steps by hand, with the same
-checks.
+validates, witnesses, audits, renders and caches the extracted artifacts, in
+five roles - the tree validator, the truth-baseline witness, the geometry
+audit, the wireframe renderer and the cache tool ("Output artifacts" below
+states each). This file states what each must do, as a contract: inputs,
+modes, exits and controls. An install's own tool implements that interface, or
+the install's `CONTEXT.md` maps each flag, exit and summary field named here to
+its own; either way `CONTEXT.md` names where each tool lives and how it is
+invoked ("The file and its pages" for the harness, "The artifact toolchain in
+this repo" for the rest).
+
+**Where the install has no such tool, do the step by hand, with the same
+checks. A check only a tool can perform - the truth-baseline witness's verdict,
+a check against the tree schema - is reported NOT RUN, never passed:** "nothing
+checked it" is not "it checked clean", and a report that reads it as a pass
+hides exactly the drift the tool exists to catch.
 
 ## Figma coordinates (single source of truth)
 
@@ -118,8 +129,9 @@ is only a label:
   (`/ui-design`'s approved page).
 - **The CURRENT page (`figma.pages.current`) - the current version on the
   landing branch (the branch work lands on, which the install's `workspace`
-  convention names: `fleet settings conventions.workspace`; this skill holds no
-  copy)** (`/ui-design`'s implemented page). Changing that branch changes what
+    convention names: `fleet settings conventions.workspace`; this skill holds no
+  copy, and `/verify-screen-vs-figma` carries the same value as its own
+  `repo.landing_branch`)** (`/ui-design`'s implemented page). Changing that branch changes what
   "drift" means for this page.
 
 **A third page sits UPSTREAM of both: the DRAFTS page (`figma.pages.drafts`) -
@@ -202,7 +214,8 @@ Both halves of such a discriminator - *"these screens exist only on the
 incoming page"* and *"the current page uniquely retains those"* - can be true in
 the morning and false by the evening, from one ordinary freeze that copies the
 first set in and deletes the second. Each reading is correct when taken, which
-is why none is written down as a roster. This is one instance of the general rule stated below - **"do not
+is why none is written down as a roster. This is one instance of the general
+rule stated below - **"do not
 hardcode a roster of a board that renumbers"** - which owns the reasoning; a
 discriminator is just the most seductive form of it, because it looks like a
 technique rather than a cached number.
@@ -310,9 +323,9 @@ is a stray exactly as it is on any other design page.)
 Scattered scratch pages turn every stray into a search, and a stray that lands on
 a design page is indistinguishable, to the next person who opens the board, from
 a deliberate addition. Both stray traps documented further down this file
-(`upload_assets`, `node.clone()`) drop their node on the session's current page,
-which by default is the CURRENT page - the board engineers transcribe
-pixel-perfect.
+(`upload_assets`, `node.clone()`) drop their node on the session's
+`figma.currentPage`, which can be the CURRENT page - the board engineers
+transcribe pixel-perfect - and was, in the one file measured (2026-08-10).
 
 **Clean up your own nodes; never the page.** It is shared with every other
 verification run in flight, so deleting the page takes their scratch with it.
@@ -494,8 +507,9 @@ repair a traversal. Three reasons, in order of weight:
 
 1. **The walk is a read; `setCurrentPageAsync` is a write to session state.** It
    moves the file's current page, and `figma.currentPage` is where an unqualified
-   `clone()` and every `upload_assets` call drops its node - defaulting to the
-   page that mirrors the landing branch. A traversal that repairs itself by moving
+   `clone()` and every `upload_assets` call drops its node, which can be the
+   page that mirrors the landing branch (it was, in the one file measured,
+   2026-08-10). A traversal that repairs itself by moving
    the current page arms the stray-frame trap for whatever runs next.
 2. **The walk carries its own evidence.** It hands back the node list that proves
    the `findAll` was short. `setCurrentPageAsync` hands back another `findAll`
@@ -524,15 +538,15 @@ with no date reads as current forever. That is why the dated measurements are in
 `CONTEXT.md` and not here: this file is the mechanism, and the mechanism does not
 expire.
 
-### Every phone screen frame carries `cornerRadius 40` and clips its content
+### Every phone screen frame carries its corner radius and clips its content
 
 **A phone screen frame (`figma.screen_width_px` wide) on either design page
-carries the device's corner radius - `cornerRadius 40` unless the install's
-`CONTEXT.md` ("The file and its pages") gives another - with clip-content on its
+carries the install's phone frame corner radius, which `CONTEXT.md` ("The file
+and its pages") gives (for example `cornerRadius 40`), with clip-content on its
 ROOT frame, and nothing else about it changes; a screen created from scratch is
-created that way.** Components, sections and the agent
-drafts page are exempt - the rule is about the artboard that stands for a
-device, and a device is what has rounded corners.
+created that way.** Components, sections and the agent drafts page are exempt -
+the rule is about the artboard that stands for a device, and a device is what
+has rounded corners.
 
 **The gate consequence, and it is why the radius must be on the ROOT and must be
 the frame's real value:** the reference export of such a frame has transparent
@@ -542,8 +556,8 @@ from the extracted tree's root `radius`**, never at a constant (the install's
 pixel kit derives the corner mask; `CONTEXT.md`, "The artifact toolchain in this
 repo", names where). A frame whose root radius the extraction does not record
 is scored against a rectangle the app cannot draw, and nothing else in the kit
-can tell that the frame was rounded. A radius on any node that is NOT the root stays an ordinary
-app-drawn corner and is still asserted as one.
+can tell that the frame was rounded. A radius on any node that is NOT the root
+stays an ordinary app-drawn corner and is still asserted as one.
 
 ## Layout on every design page
 
@@ -596,7 +610,7 @@ a fill or icon swap - takes no backup, and neither does adding a frame: an edit
 is reversible from the file's own version history, while a deletion is what the
 backup exists to survive, and each backup and move costs real time and a page
 in the backups document. In the freeze, the first such write is phase 1 step 1
-(or step 4) - the deletion marker renames the frame being retired - so the
+(or step 4) - the superseded mark renames the frame being retired - so the
 backup is taken before it, and again before phase 2 step 1's delete. A freeze
 that only adds frames (phase 1 step 3 alone) takes none. Every other procedure
 follows the same test: a same-task re-freeze or an undone freeze that marks or
@@ -654,8 +668,8 @@ with their trailing spaces, and the canonical section's name:
 
 ```js
 // earlier, later: the two backup PAGE nodes, resolved as the calling step says
-const IN_BUILD = 'IN BUILD - ';            // the design map's In-build mark
-const SUPERSEDED = 'MARKED FOR DELETION - '; // the design map's Superseded mark
+const IN_BUILD = '<In-build mark>';     // the design map's row, e.g. 'IN BUILD - '
+const SUPERSEDED = '<Superseded mark>'; // the design map's row, e.g. 'MARKED FOR DELETION - '
 const CANONICAL = '<figma.sections.canonical_name>';
 const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const STATUS = new RegExp(`^(?:${esc(IN_BUILD)}|${esc(SUPERSEDED)})+`);
@@ -724,7 +738,9 @@ own copy and paste. Where the install has a page-move harness, it does this in
 a headless browser on a signed-in profile; `CONTEXT.md` ("The file and its
 pages") names the harness, its invocation, the two file keys and the profile.
 Where it has none, a person does the same acts in the editor, and the same
-checks apply. The harness's contract, which the steps below rely on:
+checks apply. The harness's contract, which the steps below rely on (an
+install's own harness implements it or maps it, "The install's own tools, and
+an install without one" above):
 
 ```
 <page-move harness> move --from <design file> --page "<backup page>" --to <backups document> --dry-run --replace
@@ -781,8 +797,9 @@ checks apply. The harness's contract, which the steps below rely on:
    Not equal: delete that partial page from the backups document with
    `use_figma` - the source still holds everything - and run the move again.
 4. **Unpublished variables.** A page using variables from an unpublished
-   library pastes with Figma's "Pasted with unpublished variables" toast. The
-   harness clicks its "Copy variables into this file" button when it appears
+   library pastes with Figma's "Pasted with unpublished variables" toast
+   (Figma's editor, measured 2026-10-05). The harness clicks its "Copy
+   variables into this file" button when it appears
    within 5 s of the first pasted layer, and logs the outcome either way;
    `summary.variables_copied: false` on such a page means its layers reference
    variables the backups document does not hold. Say so in the report.
@@ -830,7 +847,7 @@ first. Then, for each in-scope screen:
 1. **If a counterpart already exists in the current page's canonical section,
    mark the OLD frame for deletion.** Two markers, both required - one machine-
    legible, one visible at a glance on the board.
-      - **Rename it** with the superseded mark in front of its original name:
+   - **Rename it** with the superseded mark in front of its original name:
      `MARKED FOR DELETION - <original name>`. **The mark is a LITERAL,
      character for character, its trailing space included**: it is what an
      operator types into Figma and what other documents match on exactly, so
@@ -843,7 +860,7 @@ first. Then, for each in-scope screen:
      produces the identical marker and a human can scan the board for them: a
      `RECTANGLE` appended as the frame's **LAST child** (top of z-order),
      `x = 0`, `y = 0`, `width` = the frame's width, **height 24**, fill solid
-          **`#FF0000`**, opacity 1, named exactly the stripe name `CONTEXT.md`
+     **`#FF0000`**, opacity 1, named exactly the stripe name `CONTEXT.md`
      ("Literals that other files in this repo grep for") gives - in these
      examples **`MARKED FOR DELETION [DO_NOT_EXPORT]`** - which phase 2's
      deletion check matches byte for byte.
@@ -868,12 +885,12 @@ first. Then, for each in-scope screen:
    same in-build mark, and nothing is marked for deletion.
 
 3a. **WRITE THE FRAME REGISTRY, IN THE SAME COMMIT AS THE FREEZE.** For every
-      frozen state frame, in the registry named by `paths.frame_registry`
+   frozen state frame, in the registry named by `paths.frame_registry`
    (`/verify-screen-vs-figma`; `CONTEXT.md`, "The artifact toolchain in this
    repo", carries the install's path):
 
    - write the NEW id under the `<screen>/<state>` key, with the frame's name
-          WITHOUT the in-build mark as the row's `name` label (the mark is a
+     WITHOUT the in-build mark as the row's `name` label (the mark is a
      status, not part of the name; the in-build subsection below says why),
    - **append the OLD id to that row's `supersedes`** - the ledger is
      append-only, and appending is what makes every unmarked citation of the id
@@ -889,19 +906,19 @@ first. Then, for each in-scope screen:
    The registry RECORDS what it found** - it is never a second source to resolve
    from, and never filled by a by-name lookup.
 
-      **This is not bookkeeping.** Where the install's tools RESOLVE these ids
+   **This is not bookkeeping.** Where the install's tools RESOLVE these ids
    rather than carrying copies of them - a pixel gate's config binds the
    registry key, and the correspondence kit refuses to run a screen whose oracle
    disagrees with the registry - a missed row does not degrade gracefully: it
-   silently points the flat-blue gate at the pre-freeze frame, and it takes the
-   correspondence run down with "the oracle is STALE". **And the reverse binds
+   silently points the flat-blue gate at the pre-freeze frame, and the
+   correspondence kit refuses the run. **And the reverse binds
    too**: a state added to the registry that no gate binds has no gate at all,
    and nothing else would say so; where the install's registry probe checks
    that every registered state is bound, the addition reds it (`CONTEXT.md`,
    "The artifact toolchain in this repo", names the binding each gate needs).
 
    **A frame whose id did NOT change needs no row change**, and a frame with
-      no `<screen>/<state>` key (a child node, a screen with no truth baseline) gets
+   no `<screen>/<state>` key (a child node, a screen with no truth baseline) gets
    no state row: the registry's own header owns what earns one, and where an
    ASSET's provenance is recorded instead.
 
@@ -930,7 +947,7 @@ first. Then, for each in-scope screen:
    so the whole pass rolls back: no instance anywhere in the copied set still
    resolves to a master on the incoming (source) page - the final sweep count is
    **0** - and a fingerprint of the rendered tree (type, name, visible, characters,
-      size, position, fills) is identical before and after. The proof must allow
+   size, position, fills) is identical before and after. The proof must allow
    for three behaviours of the plugin API (measured 2026-10-11 to 2026-10-13):
    - **the fingerprint does not descend into invisible nodes** - a hidden
      instance in a fresh clone has an unresolved subtree (`children.length`
@@ -950,7 +967,7 @@ first. Then, for each in-scope screen:
    `CONTEXT.md` ("The artifact toolchain in this repo") names where the install
    keeps the full recipe.
 
-      **Two copy procedures in this skill sever a copy from off-page masters, in
+   **Two copy procedures in this skill sever a copy from off-page masters, in
    two different ways.** The backup clone DETACHES (its "cut the copy loose"
    step above `detachInstance()`s every off-page master) because it is a dead
    record; the freeze REBINDS to local masters because the current page is the
@@ -959,8 +976,8 @@ first. Then, for each in-scope screen:
    A freeze copy without this step inherits the incoming-page binding.
 4. **A screen on the current page with NO counterpart on the incoming page - the
    new design DROPS it - is marked exactly like a replacement.**
-   The same two markers: the red stripe and the `MARKED FOR DELETION - <original
-   name>` rename. Nothing is copied in. It is deleted in phase 2 on the
+   The same two markers: the red stripe and the rename that puts the superseded
+   mark in front of the original name. Nothing is copied in. It is deleted in phase 2 on the
    design-file owner's confirmation, like any other marked frame.
    **The board deliberately shows ONE marker for both cases.** A marked frame
    means "slated for deletion"; the canvas does not need to encode *why*, and a
@@ -1051,11 +1068,12 @@ rests on the builder's own read and not on a confirmed decision.
 ### Phase 2: on the design-file owner's confirmation (delete), then the code-change authorizer's (implement)
 
 1. **Delete the frames in scope that wear the superseded mark
-   (`MARKED FOR DELETION - *`), on the design-file owner's confirmation.** Figma operational judgment - not a code change.
+   (`MARKED FOR DELETION - *`), on the design-file owner's confirmation.** Figma
+   operational judgment - not a code change.
    Take the backup above before the first delete.
    **The deleted frames' ids must already be in the registry's `supersedes`
    ledgers from phase 1 step 3a.** Deleting a frame whose id was never ledgered
-      leaves every citation of it un-reddable: a registry probe polices ids the
+   leaves every citation of it un-reddable: a registry probe polices ids the
    registry records as dead, and an id nobody recorded is not one of them. If phase 1
    missed a row, write it BEFORE deleting, while the old id is still resolvable.
    For a freeze that landed before its build, the build commit writes that
@@ -1063,8 +1081,9 @@ rests on the builder's own read and not on a confirmed decision.
    branch.
 
    **THE PREDICATE THAT PICKS WHICH COPY TO DELETE MUST TEST A PROPERTY *THIS
-   TASK'S* EDIT INTRODUCED. NEVER THE MARKER, AND NEVER A DISCRIMINATOR BORROWED
-   FROM AN EARLIER TASK.** The marker cannot do it: phase 1 puts the rename and
+   TASK'S* EDIT INTRODUCED. NEVER THE TWO DELETION MARKERS, AND NEVER A
+   DISCRIMINATOR BORROWED FROM AN EARLIER TASK.** The markers (the superseded
+   mark and the stripe) cannot do it: phase 1 puts the rename and
    the stripe on the frame being retired, so matching on them finds "a frame
    somebody marked", which is true of every pending phase 2 on the page including
    other agents'. A borrowed discriminator is worse, because it *keeps returning
@@ -1078,8 +1097,8 @@ rests on the builder's own read and not on a confirmed decision.
    **The sound form is a conjunction, and the third clause is the only one that
    survives a repeat promotion:**
 
-      1. the name is the superseded mark followed by the name of a frame in YOUR
-      scope (`MARKED FOR DELETION - <a frame in YOUR scope>`),
+   1. the name is the superseded mark followed by the name of a frame in YOUR
+   scope (`MARKED FOR DELETION - <a frame in YOUR scope>`),
    2. the red stripe, by its exact stripe name, is the frame's last child,
    3. the frame **lacks this task's own content change**.
 
@@ -1096,12 +1115,12 @@ rests on the builder's own read and not on a confirmed decision.
 3. **When the implementation lands on the landing branch, parity is proven - as a
    per-task gate at definition of done.** The screens *this task* froze must
    match what shipped (the gate's scope also takes in every state on the
-      tester's step sheet), **no frame in scope wearing the superseded mark may
+   tester's step sheet), **no frame in scope wearing the superseded mark may
    remain** on the page, and **the in-build mark comes off every frame the task
    froze** - once the work has landed on the landing branch, never before -
    with each frame then moved to its place in its column (the default on top,
    nothing overlapping). Inside a release window, a landing on the release
-      candidate that takes the mark off also copies those frames into the release
+   candidate that takes the mark off also copies those frames into the release
    snapshot (the release procedure says when). A leftover marked frame leaves
    the mirror permanently wrong, next to a deletion nobody will dare make later.
    **The gate, the evidence it takes, and (equally load-bearing) what it does
@@ -1117,19 +1136,19 @@ The practice - the mark is a status, and it comes off when the work has landed -
 is `/ui-design` section 2; below is how it is carried in Figma and read by
 everything that reads a frame name.
 
-
-
 **Every frame a freeze copies into the current page is renamed with the
-in-build mark in front of its name, `IN BUILD - <name>`, and keeps that name until the work implementing it has been
-tested and has landed on the landing branch.** Then the prefix comes off (phase 2
-step 3) and nothing else about the frame changes. **The mark is a LITERAL,
+in-build mark in front of its name (`<in-build mark><name>`; `IN BUILD - <name>`
+in the examples), and keeps that name until the work implementing it has been
+tested and has landed on the landing branch.** Then the prefix comes off (phase
+2 step 3) and nothing else about the frame changes. **The mark is a LITERAL,
 character for character, its trailing space included**, under the same
 discipline as the superseded mark:
 `<N>` -> `IN BUILD - <N>`; `<N> - full view` -> `IN BUILD - <N> - full view`.
 
 **Why a name prefix and nothing else.** The name is what a person reads in the
 layers panel and in the frame's label on the canvas, so the mark is visible to
-both the agent and the human (the principle the deletion markers follow). It
+both the agent and the human (the principle the two deletion markers, the
+rename and the stripe, follow). It
 adds no layer: a child layer would sit inside the frame, composite into every
 export and pixel gate taken from it (the reason the deletion stripe needs
 `DO_NOT_EXPORT`), and appear as one more node in every extraction.
@@ -1138,7 +1157,8 @@ export and pixel gate taken from it (the reason the deletion stripe needs
 name treats it that way:**
 
 - **Screen-number parsing strips a leading in-build mark first.** Adding or
-  removing the mark is not a rename (`/ui-design` section 3) and burns nothing.
+  removing the mark is not a rename (the mark is a status, `/ui-design` section
+  2) and burns no number (`/ui-design` section 3).
 - **The resolution recipe below matches the prefix as optional**, because for
   the length of a build the frame the engineer builds from IS the marked one.
   It is a candidate only for the task that froze it; for every other purpose -
@@ -1162,10 +1182,10 @@ name treats it that way:**
    task's build reference and the concurrency rule below forbids touching it, so
    the second freeze waits for that build to land or be abandoned: it is an
    unresolved blocker. When the SAME task re-freezes a design that moved
-      mid-build, its own marked copy is superseded like any frame - renamed with
+   mid-build, its own marked copy is superseded like any frame - renamed with
    the superseded mark in front of its name without the in-build mark
    (`MARKED FOR DELETION - <name>`), its id appended to
-   `supersedes` - and the new copy wears the mark. **The deletion marker
+   `supersedes` - and the new copy wears the mark. **The superseded mark
    replaces the in-build mark; no frame ever wears both prefixes.**
 2. **A build abandoned.** Undoing the freeze (next paragraph) deletes the copied
    frame, so the mark and the frame go out together and nothing is left to
@@ -1185,7 +1205,8 @@ name treats it that way:**
 the cleanup.** Delete the copied frame and restore the old frame's name and
 z-order (drop the stripe). A dropped task that leaves both frames in place leaves
 the current page claiming to mirror a landing branch that will never contain
-those screens, next to a deletion marker nobody will ever action. It is the step
+those screens, next to two deletion markers (the rename and the stripe)
+nobody will ever action. It is the step
 most likely to be skipped, because abandoning a task feels like an ending rather
 than a cleanup.
 
@@ -1224,12 +1245,13 @@ component tweak.
   so.** Not as a tidy-up, not as the convenient way to fix one instance, not
   because the master is plainly wrong. Propose it and surface it instead. (This
   narrows the "change the master, don't detach" guidance without reversing it:
-  that route is still the correct one, and it is *asked for*.)
+  that route is still the correct one, and it must be *asked for*.)
 - **When you DO edit a master, report which screens on the current page that
   edit moves.** The edit is an edit, not a deprecation, so it takes no backup
-    ("Back the current page up before a frame is deprecated or deleted" above);
+  ("Back the current page up before a frame is deprecated or deleted" above);
   the file's version history is what reverses it. Enumerate the instances, name
-  the screens, and hand it over the same way a freeze mapping is handed over - by NAME as a Figma link, in that same
+  the screens, and hand it over the same way a freeze mapping is handed over -
+  by NAME as a Figma link, in that same
   report shape. The parity check at definition of done then re-verifies **those**
   screens, not only the ones the task set out to touch.
 - **A screen on the current page that no longer matches a previous extraction,
@@ -1264,10 +1286,10 @@ attached to them.
 
 - **`node.clone()` lands the copy on `figma.currentPage`, NOT in the source's
   parent.** `await figma.setCurrentPageAsync(...)` first, then `appendChild`
-  explicitly. **`figma.currentPage` defaults to the CURRENT page** (measured
-  2026-08-10): the page that mirrors the landing branch - so a stray from an
-  unqualified `clone()` or `upload_assets` lands *on the board engineers
-  transcribe pixel-perfect*. And a `setCurrentPageAsync` issued by an earlier
+  explicitly. **`figma.currentPage` can be the CURRENT page**, the page that
+  mirrors the landing branch, and was in the one file measured (2026-08-10) -
+  so a stray from an unqualified `clone()` or `upload_assets` can land *on the
+  board engineers transcribe pixel-perfect*. And a `setCurrentPageAsync` issued by an earlier
   call **does not hold across subsequent `upload_assets` calls**. Both are
   documented further down this file.
 - **`appendChild` RESETS the node's `x`/`y`.** Position **after** appending, never
@@ -1289,7 +1311,8 @@ attached to them.
 FIRST on any Figma-referenced bug report - ahead of whatever test the agent's
 charter applies before it fixes a bug without the code-change authorizer (its
 bug-fix exception), because it is cheaper and disposes of the whole class before
-the other tests are needed. It is a **single-file** test, against the current page. Stated in the two
+the other tests are needed. It is a **single-file** test, against the current
+page. Stated in the two
 pages' terms:
 
 - app **differs from** the current page -> that page mirrors the landing branch,
@@ -2189,8 +2212,8 @@ role, each page's name and link, the backups document and the backup and
 release-snapshot page name templates, the page-move harness if the install has
 one (where it lives, how it is invoked, whose signed-in browser profile it
 uses and who re-signs it), the stripe layer name, the phone frame corner
-radius when it is not 40, the install's dated measurements and retired-file
-history, the artifact toolchain, and the literals other files match exactly.
+radius, the install's dated measurements and retired-file history, the
+artifact toolchain, and the literals other files match exactly.
 
 **Writes:** `config.json` and `CONTEXT.md`: the coordinates and toolchain
 paths, and the local human layer named above.
