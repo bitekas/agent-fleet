@@ -1,0 +1,134 @@
+{
+  "_comment": [
+    "TEMPLATE. Copy to config.json in this skill's install context (`fleet where",
+    "figma-screen-reference`) and replace every placeholder.",
+    "",
+    "Everything file-, board- and repo-specific for the figma-screen-reference",
+    "skill. SKILL.md hardcodes NONE of it: the extraction procedure, the freeze",
+    "procedure and the export gates are the MECHANISM and are identical for every",
+    "install (the numbering rules are `/ui-design` section 3); only the",
+    "coordinates a run resolves against are here.",
+    "",
+    "The fleet skill ships no script, so nothing validates these values at",
+    "startup. The agent reads every key; an install's own tools may read some of",
+    "them too (an artifact cache reads artifacts.cache_root, a registry probe the",
+    "page and section ids), and CONTEXT.md names those tools. That is exactly why",
+    "the placeholders are obviously fake: an unreplaced one resolves to nothing and",
+    "fails loudly at the first MCP call, whereas an empty string would be read as",
+    "'the file has no such page' and the run would carry on against a board it",
+    "never found.",
+    "",
+    "PAGE IDS ARE THE POINT OF THIS FILE. SKILL.md refers to the two live pages",
+    "only as figma.pages.incoming and figma.pages.current, and to the page an",
+    "agent authors drafts on only as figma.pages.drafts - never by id and never",
+    "by name, because a page NAME moves between nodes and every document that",
+    "used the name then points at the wrong board. The names, each with its link,",
+    "are in CONTEXT.md.",
+    "",
+    "This file holds no credential. mcp.credentials_path is a PATH template for",
+    "the OAuth token file, never the token: a leaked config is embarrassing, not",
+    "exploitable.",
+    "",
+    "A repository path below is relative to the install root (the directory",
+    "holding .claude/fleet.json). JSON has no comments, so every _comment key here",
+    "is documentation that nothing reads; leave them in your config.json or",
+    "delete them."
+  ],
+
+  "figma": {
+    "_comment": "The one design file this skill extracts from, and the coordinates inside it. The agent reads every key here. Every id is re-derivable live and SHOULD be re-derived when a call fails: ids are the stable half of a Figma coordinate, but a file migration re-issues every one of them (SKILL.md, 'A file migration re-issues EVERY node id'). This skill OWNS figma.file_key and figma.pages.*: where another skill's config or the design map (ui-design's install CONTEXT.md) restates one, this file is the source and the two change together.",
+
+    "file_key": "EXAMPLEDESIGNFILEKEY00",
+    "_comment_file_key": "The design file's key: the segment after /design/ in any Figma URL for it. There is exactly ONE design file; a skill that extracts from two has a freeze problem, not a config problem.",
+
+    "file_url_slug": "Example-Design-File",
+    "_comment_file_url_slug": "The human-readable slug Figma puts after the file key in a URL. Cosmetic to Figma (any slug resolves), load-bearing to a reader, because it is what makes a pasted link recognisable. Take it from the URL bar.",
+
+    "pages": {
+      "_comment": "The four pages this skill ever touches, BY ID (`<a>:<b>`, the form the plugin API uses; a page's URL writes the same id `<a>-<b>`). Resolve every one of them by the id, never by the name in CONTEXT.md: the names move. Re-derive the id-to-name map at the start of every engagement by iterating figma.root.children in a read-only use_figma script - NOT with get_metadata and no nodeId, which under-reports the page list silently (SKILL.md, 'Enumerating PAGES'). Read each id from the page's link in Figma (node-id=<a>-<b>), or from that script.",
+
+      "incoming": "1111:1",
+      "_comment_incoming": "The page where NEW designs LAND and move freely (ui-design's approved page). Never built from, never written to. Work is copied OUT of it by the freeze.",
+
+      "current": "2222:2",
+      "_comment_current": "The page that MIRRORS what is shipped on the landing branch (the branch the install's workspace convention lands work on; ui-design's implemented page). Extractions and builds come from here and nowhere else. The only legitimate gap between it and the shipped code is a freeze in flight.",
+
+      "drafts": "3333:3",
+      "_comment_drafts": "The page an AGENT authors or explores a design on - the only page that takes an agent's new design frames. A design approver approves a draft there; only then is it MOVED (appendChild across pages - same node ids) to figma.pages.incoming, from where the freeze runs as for any other incoming frame. Obsolete drafts are deleted by the agent on the design-file owner's word, never on its own.",
+
+      "scratchpad": "4444:4",
+      "_comment_scratchpad": "The ONE sanctioned write target for tooling: per-element comparison exports, flat-blue duplicates, and clone-then-rescale exports (ui-design's scratch area). One target rather than a scratch page per recipe, so 'is there anything on a design page that should not be there' has a single answer. Clean up your own nodes; never the page - it is shared with every run in flight."
+    },
+
+    "sections": {
+      "_comment": "The canonical section is the only section extracted from. Section ids get RE-ALIASED by renames, so re-derive the section-to-name map from get_metadata on the page at the start of every extraction rather than trusting the ids here.",
+
+      "canonical_name": "Example Canonical Section",
+      "_comment_canonical_name": "The section name inside each live page holding the screens, exactly as Figma shows it. BOTH live pages carry a section with this name, so a file-wide or document-wide lookup by this name is ambiguous and silently wrong: scope by PAGE ID first, then take that page's section.",
+
+      "current_final": "2222:22",
+      "_comment_current_final": "The canonical section on figma.pages.current, by id - the only section anything is extracted from.",
+
+      "incoming_final": "1111:11",
+      "_comment_incoming_final": "The canonical section on figma.pages.incoming, by id - the freeze's SOURCE side."
+    },
+
+    "design_system_file_key": "EXAMPLELIBRARYFILEKEY0",
+    "_comment_design_system_file_key": "The library file the shared component masters are published FROM, by key (the segment after /design/ in its URL). Masters instanced on figma.pages.current are REMOTE from that file: editing one moves every frame that instances it, and an edit made in the library produces no event the install can observe. Set to the design-system file's key, or to null if this install has no library and all masters are local.",
+
+    "design_font": "Example Display",
+    "_comment_design_font": "The typeface family every text node in the app's design uses, as Figma names it. Any text WRITE requires this family to resolve in Figma's hosted sandbox, whose catalog is Google Fonts plus fonts uploaded to the authenticated account. A font absent from both makes setting node.characters throw, and a screenshot still renders it perfectly - see SKILL.md's TEXT-EDIT GATE.",
+
+    "screen_width_px": 400,
+    "_comment_screen_width_px": "The design width of a real screen frame, in CSS px (a phone frame is typically 360 to 430 wide). Used as a discriminator: decorative label frames and nested instance copies that match a screen number are not this wide. Set it to your design's device width. It is the same number as figma-implement-screen's design.frame_width, which every authored dimension scales from: change the two together.",
+
+    "retired_file_keys": ["EXAMPLERETIREDFILEKEY0"],
+    "_comment_retired_file_keys": "Design files this install has RETIRED or migrated away from, by key. 'Retired' is a policy status, not an access one: some are still readable and writable, so an agent carrying a stale coordinate gets a clean success back and concludes it accomplished something. Any document pointing at a key in this list is stale - re-point it at figma.file_key rather than following it. Leave the array empty if this install has never migrated."
+  },
+
+  "mcp": {
+    "_comment": "How the Figma MCP surface is reached, for the fallback path only. The normal route is the MCP server configured in the agent's harness (figma-workspace, section 2); these values matter when the whole MCP layer is absent from the session and the run has to talk JSON-RPC directly. The agent reads them.",
+
+    "endpoint": "https://mcp.figma.example/mcp",
+    "_comment_endpoint": "Figma's hosted MCP endpoint. Vendor-fixed: it is the address the connector itself is added under, https://mcp.figma.com/mcp at the time of writing; re-check it against Figma's MCP documentation when the fallback fails to connect. Here rather than in SKILL.md only so the fallback recipe has one place to be corrected if Figma moves it.",
+
+    "credentials_path": "${CLAUDE_CONFIG_DIR}/.example-credentials.json",
+    "_comment_credentials_path": "PATH TEMPLATE for the file holding the OAuth token for the account driving the MCP connection, expanded with the RUNNING session's environment so every agent uses its OWN sign-in and no agent opens another's file - which also holds that agent's own harness login. It is a per-agent credential, not an organization secret, so it is named through the session's config-directory variable rather than FLEET_SECRETS_DIR; a Claude Code session keeps it as .credentials.json in its config directory. Keep the variable and give it no default: a default resolves an unset session to some other login's file, while an unexpanded path names no file and fails loudly. The token itself never appears in this skill, and a worker never prints the file: it checks that keys exist. The account matters: it is also the account whose 'Your uploaded fonts' the text-edit gate depends on, and the account whose team seat decides whether a write can succeed at all - so every agent signs in as the same design account."
+  },
+
+  "repo": {
+    "_comment": "Where the consuming codebase is, in the terms SKILL.md refers to. A path is relative to the install root.",
+
+    "screens_dir": "examples/screens",
+    "_comment_screens_dir": "The routes directory whose files are prefixed with their screen number. It is rank 1 of the numbering source-of-truth order (/ui-design section 3): where it disagrees with any other source, it wins."
+  },
+
+  "artifacts": {
+    "_comment": "Where an extraction's output goes and which toolchain consumes it. The fleet skill ships no script; these name the install's own artifact toolchain, so SKILL.md need not. A path is relative to the install root. The agent reads every key; the install's tools read the ones their comments name.",
+
+    "dir": "examples/screen-artifacts",
+    "_comment_dir": "Root of the per-screen artifact set: <dir>/<screen>/ holds the tree, the assets, the reference PNGs and the wireframe. Normally gitignored, which is why the truth baseline exists.",
+
+    "tools_dir": "examples/screen-tools",
+    "_comment_tools_dir": "Where the install's artifact toolchain lives: the tree validator, the truth-baseline witness and the wireframe renderer (CONTEXT.md names each file). It may be the same directory as artifacts.dir; separate keys because they need not be.",
+
+    "tree_schema": "examples/screen-tools/reference-tree.schema.json",
+    "_comment_tree_schema": "The reference tree's contract, a JSON Schema file. It documents every field, so SKILL.md deliberately never restates the field list. Unknown fields are hard errors by design.",
+
+    "baseline_suffix": ".example-truth-baseline.json",
+    "_comment_baseline_suffix": "Suffix of the TRACKED truth baseline, written as <artifacts.dir>/<screen><suffix> - a FILE directly in artifacts.dir, deliberately outside a directory-only ignore rule. Tidying baselines into a subdirectory silently un-tracks every one of them and the witness keeps passing while witnessing nothing.",
+
+    "tamper_test": "npm run example-artifacts:tamper-test",
+    "_comment_tamper_test": "The command that runs the hermetic test proving the baseline witness fires in BOTH polarities. Run from artifacts.tools_dir's package root.",
+
+    "cache_root": "/path/to/a/machine-local/figma-trees-cache",
+    "_comment_cache_root": "Machine-local CACHE of the gitignored per-set artifacts, shared by every worktree on the machine. Figma is the source of truth and git holds the WITNESS; this directory holds bytes that may be deleted at any time, at the cost of a re-extraction. The install's artifact cache tool (CONTEXT.md names it, and any per-process override it takes) reads it, keys each entry by set AND by the sha256 identity of that set's tracked witness (so a branch that re-froze a screen finds ITS OWN copy rather than the last writer's), restores by COPY into a worktree that lacks the set, and verifies the restored copy against that witness before any gate may use it. It has NO default: a guessed path would silently populate a directory nobody reads, and a cache that quietly does nothing is indistinguishable from a cold one. An absolute path or one starting with ~ (expanded by its reader). Put it OUTSIDE every checkout - inside one it would be swept by a worktree reap, which is the failure it exists to prevent."
+  },
+
+  "numbering": {
+    "_comment": "The screen-number register. `/ui-design` section 3 owns the numbering rules; this key says WHICH system holds the register, and the design map's Screen-number registry row (ui-design's install CONTEXT.md) says where in it.",
+
+    "registry": "Example Registry",
+    "_comment_registry": "The name of the system of record in which a screen number is ISSUED, held and retired (a document tool, a spreadsheet, a page of the design file). Rank 2 of the source-of-truth order (`/ui-design` section 3), below the codebase and above both Figma pages. A registry that deletes its retired rows is a registry that will hand a number out again, so whatever this points at must be append-only in practice."
+  }
+}
