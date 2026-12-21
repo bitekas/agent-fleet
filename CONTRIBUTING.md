@@ -100,6 +100,8 @@ Annotated tags `vMAJOR.MINOR.PATCH`, cut only on a `main` commit whose four chec
 - **MINOR**: a backward-compatible capability.
 - **PATCH**: a fix.
 
+The tagged commit's `CHANGELOG.md` carries the release's entry: a `## vX.Y.Z` heading, newest first, and under it what an install gains from the release and what it must do. `fleet check-update` prints the entries between a host's release and the newest one, read from this file at the newer release, so an entry added after its tag never reaches anyone.
+
 ```bash
 git tag -a vX.Y.Z -m "vX.Y.Z" <sha>
 git push origin vX.Y.Z
