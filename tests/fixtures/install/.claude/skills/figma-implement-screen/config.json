@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "FIXTURE install config for figma-implement-screen. Synthetic values only; it",
+    "is what the skill's install context resolves to when FLEET_CONTEXT_ROOT points",
+    "at tests/fixtures/install. Every value differs from config.example.json, so",
+    "this copy reads as configured. The paths name files no test creates."
+  ],
+  "design": {
+    "_comment": "The fixture's design frame, and its cap past the widest phone.",
+    "frame_width": 360,
+    "frame_height": 780,
+    "content_column_cap_pt": 540
+  },
+  "naming": {
+    "_comment": "The fixture's screen slugs and its scale function.",
+    "screen_slug_template": "<number>_<screen-name>",
+    "scale_fn": "sz"
+  },
+  "paths": {
+    "_comment": "Repository paths relative to the fixture install root.",
+    "screen_assets_dir_template": "app/assets/screens/{screen}",
+    "component_assets_dir_template": "app/assets/components/{component}",
+    "app_assets_dir": "app/assets",
+    "theme_module": "app/style/theme.ts",
+    "routes_module": "app/nav/routes.ts",
+    "ui_practices_doc": "docs/screen-traps.md",
+    "content_column": "app/layout/Column.tsx",
+    "du_oracle": "checks/crossres.js",
+    "truth_baseline_template": "checks/baselines/{screen}.truth.json"
+  },
+  "stack": {
+    "_comment": "The fixture app's flat-feed switch.",
+    "flat_feed_env": "FIXTURE_FLAT_FEED"
+  },
+  "exemplars": {
+    "_comment": "The fixture's divergence-marker pair, named by marker and entry.",
+    "divergence_code_site": "app/screens/7_settings.tsx, at its divergence marker",
+    "divergence_config_site": "checks/configs/7_settings.js, its expected-delta entry for the toggle row",
+    "anchor": "FIXTURE DIVERGENCE"
+  }
+}
