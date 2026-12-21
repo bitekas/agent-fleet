@@ -28,8 +28,8 @@ check's header):
             `bash check` gives the same verdict (the hand-off line). The design
             and link registry forms are OK and say "not opened"; the optional
             row may be absent, may say none, and is printed as written (the
-            fixture's names the figma-screens group's skills); a row of the
-            install's own is ignored; an
+            fixture's names the figma-screens group, never a copy of its
+            list); a row of the install's own is ignored; an
             escaped pipe is part of a value; an autolink is a value; an old map
             inside an HTML comment or a fenced example beside the real one is
             not a second map.
@@ -251,7 +251,7 @@ def hide_map(wrap):
 good = install("good")
 green("the fixture install copy is OK, naming its own CONTEXT.md and the registry it opened",
       good, [os.path.join(good, REL_CTX), f"registry doc {REGISTRY} opened and read",
-             "design-tool skills: figma-screen-reference, figma-implement-screen, verify-screen-vs-figma",
+             "design-tool skills: the figma-screens group",
              "agrees with definition-of-done's config.json on 5 values"])
 green("the committed fixture install, in place, is OK", FIXTURE_INSTALL, [f"registry doc {REGISTRY}"])
 green("bash check gives the same verdict as python3 check", good, [f"registry doc {REGISTRY}"], shell=True)

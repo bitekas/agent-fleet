@@ -691,7 +691,7 @@ class SkillGroupsTest(unittest.TestCase):
     """templates/skill-groups.json, the one list of each skill group, held to the
     tree: each group's skills are fleet skills, its conventions are schema keys
     whose values name its own skills, its optional `requires` names fleet skills
-    outside it, a manifest that takes it (with what it requires) passes `fleet
+    in no group, a manifest that takes it (with what it requires) passes `fleet
     settings`' path check against this fleet tree, README.md's bullet for it links
     exactly its skills, and the fixture install takes it whole, with what it
     requires."""
@@ -704,13 +704,13 @@ class SkillGroupsTest(unittest.TestCase):
         self.assertEqual(self.GROUPS["software-development"]["skills"][0], "software-development")
 
     def test_the_figma_screens_group_is_defined_with_what_it_requires(self):
+        # Its members and requires are held by the cases below (fleet skills, the
+        # README bullet, the fixture), never restated here.
         self.assertIn("figma-screens", self.GROUPS)
-        self.assertEqual(self.GROUPS["figma-screens"]["skills"],
-                         ["figma-screen-reference", "figma-implement-screen", "verify-screen-vs-figma"])
-        self.assertEqual(self.GROUPS["figma-screens"]["requires"], ["figma-workspace", "ui-design"])
+        self.assertTrue(self.GROUPS["figma-screens"].get("requires"), "figma-screens requires nothing")
         self.assertEqual(self.GROUPS["figma-screens"]["conventions"], {})
 
-    def test_requires_names_fleet_skills_outside_the_group(self):
+    def test_requires_names_fleet_skills_in_no_group(self):
         for g, d in self.GROUPS.items():
             if "requires" not in d:
                 continue
@@ -719,7 +719,8 @@ class SkillGroupsTest(unittest.TestCase):
                 self.assertIsInstance(req, list, "`requires` is not a list")
                 self.assertTrue(all(isinstance(n, str) for n in req), f"a name that is not a string: {req}")
                 self.assertEqual(len(set(req)), len(req), "a skill required twice")
-                self.assertEqual([n for n in req if n in d["skills"]], [], "requires a member of its own group")
+                grouped = [n for n in req if any(n in o["skills"] for o in self.GROUPS.values())]
+                self.assertEqual(grouped, [], "requires a member of a group; it names skills in no group")
                 missing = [n for n in req if not (REPO / ".claude/skills" / n / "SKILL.md").is_file()]
                 self.assertEqual(missing, [], f"group {g}: requires names with no .claude/skills/<name>/SKILL.md")
 

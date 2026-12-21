@@ -6,7 +6,7 @@ design file, its ids and the people do not exist. The design file's key, the
 approved and implemented pages and the two marks are the values the fixture's
 definition-of-done `config.json` holds (`figma.*`), because the check compares
 them. The fixture install takes the figma-screens skill group, so the
-Design-tool skills row names that group's skills.
+Design-tool skills row names that group.
 
 ## Design map
 
@@ -28,4 +28,4 @@ VERDICT.
 | Design approver | Ada Example |
 | Design-file owner | Grace Example |
 | Code-change authorizer | Alan Example |
-| Design-tool skills | figma-screen-reference, figma-implement-screen, verify-screen-vs-figma |
+| Design-tool skills | the figma-screens group |
