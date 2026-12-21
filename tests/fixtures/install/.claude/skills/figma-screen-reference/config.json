@@ -1,0 +1,47 @@
+{
+  "_comment": [
+    "FIXTURE install config for figma-screen-reference. Synthetic values only; it",
+    "is what the skill's install context resolves to when FLEET_CONTEXT_ROOT",
+    "points at tests/fixtures/install. The design file key and the page ids are",
+    "the ones the fixture's ui-design design map and definition-of-done config",
+    "carry, so the fixture install agrees with itself. Every value differs from",
+    "config.example.json, so this file reads as configured."
+  ],
+  "figma": {
+    "file_key": "ExAmPlEfIlEkEy0000000",
+    "file_url_slug": "Fixture-Design-File",
+    "pages": {
+      "incoming": "200:1",
+      "current": "100:1",
+      "drafts": "300:1",
+      "scratchpad": "400:1"
+    },
+    "sections": {
+      "canonical_name": "Screens",
+      "current_final": "100:2",
+      "incoming_final": "200:2"
+    },
+    "design_system_file_key": null,
+    "design_font": "Fixture Sans",
+    "screen_width_px": 360,
+    "retired_file_keys": []
+  },
+  "mcp": {
+    "endpoint": "https://mcp.design.example.com/mcp",
+    "credentials_path": "${CLAUDE_CONFIG_DIR}/.fixture-credentials.json"
+  },
+  "repo": {
+    "screens_dir": "app/screens"
+  },
+  "artifacts": {
+    "dir": "tests/screen-artifacts",
+    "tools_dir": "tests/screen-tools",
+    "tree_schema": "tests/screen-tools/reference-tree.schema.json",
+    "baseline_suffix": ".witness.json",
+    "tamper_test": "npm run artifacts:tamper-test",
+    "cache_root": "/tmp/fleet-fixture-figma-trees"
+  },
+  "numbering": {
+    "registry": "Fixture Registry"
+  }
+}
