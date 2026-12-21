@@ -1330,8 +1330,8 @@ shape that misleads: one account can carry a **Full** seat on one team and a
 agent**, and the write tools (`use_figma`, `upload_assets`, `create_new_file`)
 fail there on **permissions**, which reads at a glance like a connectivity or
 auth failure and sends you debugging the wrong layer. Check which team the file
-you are writing to belongs to. `CONTEXT.md` records this install's teams and
-seats.
+you are writing to belongs to. `CONTEXT.md` ("The two Figma teams") records this
+install's teams and seats.
 
 ### If the Figma MCP tools are missing entirely, that is a harness fault, not a dead end
 
@@ -1340,7 +1340,7 @@ i.e. the whole MCP layer absent rather than one server), the run still completes
 by talking to `mcp.endpoint` directly over JSON-RPC with the OAuth token at
 `mcp.credentials_path`, pulling the mandatory skill from the server's own
 `skill://figma/figma-use/SKILL.md` resource. One trap in that path: **the server
-returns no `Mcp-Session-Id` header** (as of 2026-08-12), so a client that
+returns no `Mcp-Session-Id` header** (recorded 2026-08-12), so a client that
 requires one dies on `initialize`.
 
 **`mcp.credentials_path` is a template, `${CLAUDE_CONFIG_DIR}/.credentials.json`,
@@ -1400,8 +1400,9 @@ prove a subagent does, and the subagent is where the work happens.
 wrong pick is SILENT.** The canonical section carries **suffixed** screen names,
 and one screen number can have **more than one** frame - commonly a full page, a
 viewport crop, and an empty state, named `<N> - full view`, `<N> - short` and
-`<N> - empty`, with **not one of them named plain `<N>`**. `CONTEXT.md` records
-this install's live instance, with the ids it was measured at.
+`<N> - empty`, with **not one of them named plain `<N>`**. `CONTEXT.md` ("The
+live instance of the screen-number disambiguation trap") records this install's
+live instance, with the ids it was measured at.
 
 **THE IDS ARE THE PERISHABLE PART; THE LESSON IS NOT.** Any id recorded for
 such a frame is corroboration, not a cache: **resolve at request time** with the
@@ -1460,7 +1461,8 @@ re-issues every node id:
    Claude Code saves a result that size to a `tool-results/*.txt` file.
 2. Grep that file for the name **as a prefix**, so suffixed frames are not missed:
    `grep -oE '<[a-z-]+ id=\"[0-9]+:[0-9]+\" name=\"(<in-build mark>)?<N>( [^\"]*)?\"'`,
-   with the in-build mark's literal text in place of `<in-build mark>` (names are
+   with the in-build mark's literal text, regex-escaped, in place of
+   `<in-build mark>` (names are
    JSON-escaped as `name=\"<N>\"`). An exact `name=\"<N>\"` match silently skips
    `<N> - full view`-style names: apply the disambiguation rule at the top of this
    section to whatever it returns. **Do NOT filter on `<frame`**: in every batch
@@ -1475,7 +1477,8 @@ re-issues every node id:
    id sits inside the canonical section's subtree before extracting, then proceed
    with `get_design_context` / `download_assets` on it.
 4. **WRITE THE RESULT INTO THE FRAME REGISTRY** (`paths.frame_registry`, owned by
-   `/verify-screen-vs-figma`; `CONTEXT.md` carries this install's path), under the
+   `/verify-screen-vs-figma`; `CONTEXT.md` ("The artifact toolchain in this repo")
+   carries this install's path), under the
    `<screen>/<state>` key, with the frame's name - without the in-build mark -
    as the `name` label. This step is
    what stops the recipe above from being run again: the next reader cites the
@@ -1491,13 +1494,15 @@ re-issues every node id:
    whole section is about. Overwriting the row makes both indistinguishable and
    retires the ability of the install's registry probe, where it has one, to red
    the citations of the id you just replaced. Neither applies when the id you
-   resolved already rides a provisional row (the form the frame registry's own
-   header describes): that is a freeze that landed before its build, and its
-   build commit owes the edit (freeze step 3a).
+   resolved already rides a provisional row - a row the freeze writes before
+   the build exists, which the build commit replaces (`CONTEXT.md` ("The
+   artifact toolchain in this repo") gives this install's literal form): that
+   is a freeze that landed before its build, and its build commit owes the edit
+   (freeze step 3a).
 
 ## TEXT-EDIT GATE: the design font must resolve in Figma's cloud sandbox (probe before every text write)
 
-Every text node in the consumer design uses one typeface (`figma.design_font`).
+Every text node in the design uses one typeface (`figma.design_font`).
 The MCP server executes Plugin API code in **Figma's hosted cloud sandbox**;
 there is **no desktop app and no local machine anywhere in the loop**. The
 sandbox's font catalog is the Google Fonts set **plus fonts uploaded to the
@@ -1508,7 +1513,7 @@ not exist"*, and makes **setting `node.characters` throw and mutate nothing**:
 the refusal is atomic, so attempting it is safe, but it can never succeed.
 
 The current state on this install, and the re-upload remedy, are in `CONTEXT.md`
-with the date they were measured. Whatever that says:
+("Font state") with the date they were measured. Whatever that says:
 
 - **Probe before every text-edit task anyway:** check `hasMissingFont` +
   `loadFontAsync` on the target node FIRST, and report a failed load as a blocker
@@ -1545,8 +1550,7 @@ call; treat its absence as a failed bind, not as a formatting quirk.
 STOP THE NEXT PERSON CONCLUDING IT WAS FIXED.** The miss rate is roughly one in
 seven, so a 2-for-2 or a 3-for-3 batch binding perfectly is the ORDINARY outcome
 of a surface that still drops calls: it is what the trap looks like most of the
-time. Three independent measurements of this behaviour exist and two of them were
-clean runs. **Read the receipt on every call, every time, including the call after
+time. **Read the receipt on every call, every time, including the call after
 a batch that just worked** - and never let "I ran it and it was fine" retire the
 check. **A repeat call over nodes already carrying the intended image is
 indistinguishable from a silent no-op**, so a re-run is not a way to confirm a
@@ -1569,23 +1573,25 @@ the paint. **They land on whatever Figma considers the current page - and a
 `setCurrentPageAsync` issued by an earlier `use_figma` call DOES NOT HOLD across
 subsequent uploads.**
 
-**`figma.currentPage` is not the page you are working on, and it can be the
-CURRENT page** (`figma.pages.current`): the page that mirrors the landing branch
-and that engineers transcribe pixel-perfect - so the default destination for a
-stray can be the worst possible one.
+**`figma.currentPage` is not the page you are working on: it can be the CURRENT
+page** (`figma.pages.current`, the page built from), **and was in the one file
+measured (2026-08-10)**: the page that mirrors the landing branch and that
+engineers transcribe pixel-perfect - so the destination for a stray can be the
+worst possible one.
 
 Measured 2026-08-10: a batch of uploads dropped **six stray frames onto the
 current page** while the agent was working on a scratch page entirely, and
 nothing in the tool result mentioned them.
 
 **So: after any batch of uploads, sweep for strays named after your own upload
-files, and check BOTH design pages specifically** - the current page and the
-incoming page - **not just the page you think you are on.** The current page is
-the default destination and therefore the likelier one, but the incoming page is
-the one an agent is otherwise forbidden to touch at all, so a stray there is a
-write it was never allowed to make. A stray frame on either design page is worse than a
-wasted node: it is indistinguishable, to the next person opening that page, from
-a deliberate addition.
+files, and check every design page specifically** - drafts
+(`figma.pages.drafts`), incoming and current - **not just the page you think
+you are on.** The current page was the destination in the one file measured, so
+it is the likelier one; the incoming page is the one an agent is otherwise
+forbidden to touch at all, so a stray there is a write it was never allowed to
+make. A stray frame on any design page is worse than a wasted node: it is
+indistinguishable, to the next person opening that page, from a deliberate
+addition.
 
 ### It is NOT only uploads. `node.clone()` strays the same way.
 
@@ -1600,9 +1606,9 @@ So the sweep is owed after **any** node-creating operation, not just after
 ### A stray-sweep baseline taken WITHOUT `loadAsync` is worse than no baseline
 
 `figma.root.children[i].children` is **partial** until you `await
-page.loadAsync()` on that page. An unloaded pre-write baseline has read pages at
-a small fraction of their true child counts, and a later, loaded read then made a
-page appear to grow thirtyfold - which reads exactly like *"my writes just
+page.loadAsync()` on that page. An unloaded pre-write baseline reads pages at a
+small fraction of their true child counts, and a later loaded read makes a page
+appear to grow many times over - which reads exactly like *"my writes just
 damaged this page"*.
 
 That is the trap: the unloaded baseline does not merely under-report, it
@@ -1733,7 +1739,7 @@ The truth-value rules below demand transcribing Figma's numbers **verbatim** - b
 - Inconsistent padding/margin/gap for the **same component** across its instances or against how that component is spaced on other screens.
 - An odd position, size, font size/weight, color, or radius that diverges from the same component in code or on sibling screens with no apparent reason.
 - Anything else that reads as a slip (a control nudged a few px off a grid everything else snaps to, one label a different size than its identical siblings, a stray opacity).
-- **Homoglyphs in text: check CODEPOINTS, not glyphs.** A label whose first letter is **CYRILLIC CAPITAL LETTER ES (U+0421)** where a Latin C belongs is **invisible in any screenshot** and survives every pixel gate, because it renders identically: only dumping `characters` codepoints catches it. Transcribed "verbatim", it ships a Cyrillic letter into product copy, breaking search, `getByText` selectors, and screen readers. `CONTEXT.md` records this install's worked instance and where it was written up. **Dump the codepoints of any text you transcribe** rather than reading the glyphs; treat a non-ASCII codepoint in English copy as a design bug and surface it.
+- **Homoglyphs in text: check CODEPOINTS, not glyphs.** A label whose first letter is **CYRILLIC CAPITAL LETTER ES (U+0421)** where a Latin C belongs is **invisible in any screenshot** and survives every pixel gate, because it renders identically: only dumping `characters` codepoints catches it. Transcribed "verbatim", it ships a Cyrillic letter into product copy, breaking search, `getByText` selectors, and screen readers. `CONTEXT.md` ("Shared component masters on this file") records this install's worked instance and where it was written up. **Dump the codepoints of any text you transcribe** rather than reading the glyphs; treat a non-ASCII codepoint in English copy as a design bug and surface it.
 
 **Gate: when you spot such a discrepancy, do NOT silently normalize it and do NOT silently transcribe it - surface it to the user, in plain message text, with both readings (the Figma value vs. the established code/other-screen value) and let them decide** whether it's intentional or a design bug to fix. **Name the element and the frame it sits on**, each as a name link. Record the decision in the tree node's `styleNotes`. Only genuine ambiguities go to the user. Obvious pixel-level rounding is not a discrepancy.
 
@@ -1756,7 +1762,8 @@ they read as a rendering bug rather than as artwork. **Cropping the asset fixes
 a symptom**: whatever sits near an edge the crop did not take survives it. And an
 asset repaired by hand **must never be re-exported** from its frame, because the
 re-export re-bakes what the repair removed; record that beside the asset.
-(`CONTEXT.md` names this install's incidents, the asset and the probe.)
+(`CONTEXT.md` ("Export-exclusion: the marker inventory") names this install's
+incidents, the asset and the probe.)
 
 **A probe for baked chrome must be two-sided.** **iOS draws status-bar
 chrome in the LIGHT style over a dark background**, and a full-bleed coloured
@@ -1807,7 +1814,8 @@ the master-rename route does not exist from the design file and every marker is 
 
 So **coverage is a claim with a date on it, not a standing property.** Re-sweep
 before trusting it, rather than assuming a recorded count still holds
-(`CONTEXT.md` carries the last one). The durable fix is renaming the chrome
+(`CONTEXT.md` ("Export-exclusion: the marker inventory") carries the last one).
+The durable fix is renaming the chrome
 masters in the **library** file, which propagates and cannot be reset away; until
 that happens, treat an unmarked status bar or home indicator as a decayed marker
 rather than as a design decision. Watch for **two different remote masters
@@ -1862,15 +1870,19 @@ flag the missing marker.
 
 This skill ships no scripts. The five artifacts below are its contract; what
 validates, witnesses, renders and caches them is **the artifact toolchain**, the
-install's own tools under `artifacts.tools_dir`, and `CONTEXT.md` names each
-tool and how it is invoked. This file refers to the toolchain by role:
+install's own tools under `artifacts.tools_dir`, and `CONTEXT.md` ("The artifact
+toolchain in this repo") names each tool and how it is invoked. The tree's
+schema (`artifacts.tree_schema`) is the install's own too: every tree field
+this file names is a floor that schema carries, never the whole of it. This
+file refers to the toolchain by role:
 
 - **the tree validator** - checks a tree against `artifacts.tree_schema`, and
   holds the one colour encoder; every tool that reads a tree runs it first;
 - **the truth-baseline witness** - modes `write` and `check` for a tree's
   tracked baseline, `images-write` and `images-check` for an image set with no
   tree, and `selftest`; a check exits 0 on a match, 1 on drift, 3 when it
-  cannot issue a verdict (INCONCLUSIVE), and 2 on bad usage. `write` takes one
+  cannot issue a verdict (INCONCLUSIVE), and 2 on bad usage or an IO error.
+  `write` takes one
   flag that accepts a moved truth value and one that accepts a re-exported
   reference image; `artifacts.tamper_test` is the hermetic test proving the
   witness fires in both polarities;
@@ -1879,9 +1891,9 @@ tool and how it is invoked. This file refers to the toolchain by role:
 - **the cache tool** - keeps and restores artifact sets under
   `artifacts.cache_root` (`populate`, `status`, `restore`; a refusal exits 3).
 
-An install that lacks one of these still produces the artifacts to the same
-contract, and reports each check that tool would have made as NOT RUN - never as
-passed, because "nothing checked it" is not "it checked clean".
+An install that lacks one of these follows the rule at the top of this file
+("Two tools this skill describes are the install's own, and optional"); the
+artifacts keep the same contract either way.
 
 ### 1. `reference-tree.json`: the component tree
 
@@ -1895,9 +1907,9 @@ The screen broken down recursively: components -> subelements -> final primitive
 
 - **Contract:** `artifacts.tree_schema` - the schema file documents every field; never restate the field list here. Validate after writing, with the tree validator (which also runs inside every consuming tool). Unknown fields are hard errors by design.
 - **A COLOUR IS WRITTEN BY ONE ENCODER, THE TREE VALIDATOR'S, NEVER BY A CONVERSION INLINED IN THE WALK.** The Plugin-API walk returns the raw floats - `paint.color` and `paint.opacity` - and the tree side encodes them. Figma stores a 30 % paint as 0.30000001 and 0.3 x 255 = 76.5, so a walk that truncates writes `4C` where the encoder writes `4D`; every odd-tenths opacity splits the same way. A PAINT opacity is the colour's alpha byte; the LAYER opacity (`node.opacity`) is the tree's own `opacity` field, and folding one into the other records a different drawing. A census over the tracked baselines that reds on one colour written as two different bytes is the check that keeps a second encoder from creeping back in.
-- **A GITIGNORED ARTIFACT SET THAT BELONGS TO NO SCREEN GETS THE SECOND WITNESS, the witness's `images-write` / `images-check`.** The truth-baseline freeze below hangs off a `reference-tree.json`; some oracles have none - a set of Figma renders a composer gate diffs against, say - and without this witness nothing can tell a CURRENT copy of such a set from one harvested off an older freeze. A gate that refuses loudly when a file is ABSENT makes a fresh worktree safe and a stale one silent.
+- **A GITIGNORED ARTIFACT SET THAT BELONGS TO NO SCREEN GETS THE SECOND WITNESS, the witness's `images-write` / `images-check`.** The truth-baseline freeze below hangs off a `reference-tree.json`; some oracles have none - a set of Figma renders a pixel gate diffs against, say - and without this witness nothing can tell a CURRENT copy of such a set from one harvested off an older freeze. A gate that refuses loudly when a file is ABSENT makes a fresh worktree safe and a stale one silent.
 
-  `images-write` records the set's manifest, a file beside the set directory that is TRACKED, unlike the set; it takes an include pattern and an optional exclude pattern. `images-check` compares the set against it (0 match, 1 drift, 3 INCONCLUSIVE). `CONTEXT.md` gives both invocations and the manifest's path.
+  `images-write` records the set's manifest, a file beside the set directory that is TRACKED, unlike the set; it takes an include pattern and an optional exclude pattern. `images-check` compares the set against it (0 match, 1 drift, 3 INCONCLUSIVE). `CONTEXT.md` ("The artifact toolchain in this repo") gives both invocations and the manifest's path.
 
   **`include` and `exclude` are BOTH membership rules and they pull in opposite directions.** A set directory usually holds the gate's own RUN OUTPUT beside its INPUTS; a witness over the output reds on every run of the gate it guards, which is how a witness gets switched off and takes its inputs with it - so the output is DECLARED out with `exclude`. Everything matching neither pattern is reported UNWITNESSED and reds, and `images-write` refuses outright rather than blessing it: the person regenerating a set is the only one who knows whether a new filename is an input or an output, and a manifest that leaves the question open hands it to someone with no way to answer.
 
@@ -1908,7 +1920,8 @@ The screen broken down recursively: components -> subelements -> final primitive
   With EVERY reference PNG, flat-blue variant and asset export already on disk,
   run the witness's `write` on `<artifacts.dir>/<screen>/reference-tree.json`
   and stage `<artifacts.dir>/<screen><artifacts.baseline_suffix>`, which is
-  TRACKED, unlike the tree (`CONTEXT.md` gives the invocation).
+  TRACKED, unlike the tree (`CONTEXT.md` ("The artifact toolchain in this repo")
+  gives the invocation).
 
   **ORDER MATTERS, AND THIS IS THE STEP WHERE GETTING IT WRONG IS SILENT.** The
   baseline witnesses TWO oracles - the tree, and the reference IMAGES (checksum +
@@ -1938,7 +1951,7 @@ The screen broken down recursively: components -> subelements -> final primitive
   - **`write` is a separate, deliberate command: never call it from the extraction script.** A baseline regenerated by whatever regenerates the tree agrees with itself and proves nothing. The integrity anchor is that the regeneration shows up in `git diff` and gets reviewed.
   - **Adding the selector to a node later does NOT require a re-freeze**: that is the whole separability property. Re-freeze only when a *truth value* legitimately changed (a real design update), and expect the baseline diff to be reviewed as part of that change.
   - Every toolchain tool that loads a tree checks it against its baseline first, so the geometry audit and the wireframe renderer refuse a drifted tree. A screen with **no** baseline warns loudly and is reported **INCONCLUSIVE**, never green - "nothing to compare against" is not "compared and identical".
-  - The witness projects the tree through a DENY-list of non-truth fields (the selector among them), not an allow-list: a field a later extraction adds to the schema is then protected the day it lands, and exempting it is a deliberate, reviewable act. An `audit` suppression counts as truth, because widening a tolerance until a red goes green changes what "correct" means. The full rationale is the header of the install's witness (`CONTEXT.md` names it). The hermetic tamper test proving both polarities is `artifacts.tamper_test`.
+  - The witness projects the tree through a DENY-list of non-truth fields (the selector among them), not an allow-list: a field a later extraction adds to the schema is then protected the day it lands, and exempting it is a deliberate, reviewable act. An `audit` suppression counts as truth, because widening a tolerance until a red goes green changes what "correct" means. The full rationale is the header of the install's witness (`CONTEXT.md` ("The artifact toolchain in this repo") names it). The hermetic tamper test proving both polarities is `artifacts.tamper_test`.
 - **LIVING SCHEMA rule:** when the screen has a Figma element specific the schema can't represent (blend mode, shadow stack, text property, ...), **extend the tree schema** with a structured field (additive-only, new fields optional) **and report the schema change to the user in the same turn** (what was added, which element forced it). `styleNotes` is for one-offs; a property recurring across screens gets promoted to a field.
 - **Truth-value rules (zero tolerance for transcription drift):**
   - **IS THE NODE TRANSFORMED? Ask this FIRST, for every node, before you copy a single number - the answer picks the source of truth, and getting it wrong fails SILENTLY.**
@@ -1952,16 +1965,17 @@ The screen broken down recursively: components -> subelements -> final primitive
   - **TRANSFORMED nodes - `get_metadata`'s x/y IS WRONG AND NOTHING FLAGS IT.**
     - **Mechanism (this is the whole rule: internalize it and the rest follows): `get_metadata` reports x/y PRE-transform, but w/h as the POST-transform AABB.** The two halves of the same rect are in **different coordinate conventions**, so the pair is internally inconsistent: x/y is *not* the corner of the w/h box. Design-context encodes the transform **explicitly** and is self-consistent. **This is the one place the "never hand-derive from design-context" instinct is exactly backwards**: for these nodes design-context is the *better* source, not the forbidden one.
     - **It is NOT rotation-only. Flips/mirrors hit it identically**: a horizontally-mirrored vector reported x off by **exactly the node width**. Treat *any* transform as the trigger.
-    - **The same trap exists on the WRITE side:** setting a rotated node's `.x`/`.y` via the Plugin API positions its **transform origin, not its rendered box** - and two mirror-rotated siblings (+/-90-degree ellipse cutters) given the SAME `.y` rendered **23px apart**, silently un-leveling geometry the edit was meant to align. Rule: when moving any transformed node, compute rotation-corrected target values per node, and **prove the result by re-reading `absoluteBoundingBox` after the write**, never by the symmetry of the values you wrote. Symmetric inputs to asymmetric transforms are the write-side "both wrong, both green."
+    - **The same trap exists on the WRITE side:** setting a rotated node's `.x`/`.y` via the Plugin API positions its **transform origin, not its rendered box** - and two mirror-rotated siblings (a pair of ellipses at +/-90 degrees) given the SAME `.y` rendered **at different heights**, silently un-leveling geometry the edit was meant to align. Rule: when moving any transformed node, compute rotation-corrected target values per node, and **prove the result by re-reading `absoluteBoundingBox` after the write**, never by the symmetry of the values you wrote. Symmetric inputs to asymmetric transforms are the write-side "both wrong, both green."
     - **A DIFFERENT write-side block, easy to mistake for the one above because both present as "the write did not take": you CANNOT resize an instance's internals proportionally.** Figma refuses `x`, `constraints` **and** `rescale` on instance sublayers (`"This property cannot be overridden in an instance"`) and permits only `resize`, which is useless for anything built as a composite: a glyph whose inner artwork is pinned `CENTER`/`MIN` stretches its frame under `resize` and leaves the artwork at its original size. There is no override path; the choices are (a) **detach** the instance, which is correct for a scratch mock and must be flagged as such on handover, or (b) **change the component master** and let every instance follow, which is the only correct route for anything that ships. Say which one a mock used: a detached copy that reads as an instance is how a design gets approved and then cannot be built the way it was shown. **Route (b) is a WRITE TO THE CURRENT PAGE, and needs an explicit instruction plus a report of the screens it moves**: every frame on that page that instances the master changes with it, silently, moving both a frozen build reference and the mirror of the landing branch. The rule and its honest residual: "Editing a shared component master IS a write to the current page", in the freeze section above.
       - **Do NOT generalise that refusal to every property. `name` IS settable on an instance sublayer, and the override persists** (measured 2026-08-13). The instinct built from the geometry refusals says "instance internals are read-only", and acting on it leaves every chrome node whose master is remote permanently unmarked, since a name override on the instance is the only way to mark it. Probe the specific property before concluding it is blocked; the blocked set is geometry and constraints, not the whole node.
-      - **`remote: false` does NOT mean "editable in this file", and a lookup that resolves does not mean "live".** A node can report `remote: false` and resolve through `getNodeByIdAsync`, children and all, while its parent chain reaches no page: a deleted master, which Figma keeps addressable for the instances still pointing at it. Walk the parent chain to a `PAGE` before treating the node as a live local master. (`CONTEXT.md` records this install's measured instance.)
+      - **`remote: false` does NOT mean "editable in this file", and a lookup that resolves does not mean "live".** A node can report `remote: false` and resolve through `getNodeByIdAsync`, children and all, while its parent chain reaches no page: a deleted master, which Figma keeps addressable for the instances still pointing at it. Walk the parent chain to a `PAGE` before treating the node as a live local master. (`CONTEXT.md` ("Shared component masters on this file") records this install's measured instance.)
     - **How to detect:** the node's design-context carries an explicit `rotate(...)`/`scale(-1,...)` transform, and its own box disagrees with metadata's w/h. Cross-check the maths: an unrotated square of side `S` at angle `t` has AABB `S x (cos t + sin t)` - if that reproduces metadata's w/h, metadata's x/y is not its left/top edge.
     - **The arbiter, in order - do NOT pick by reasoning:**
       1. **Best: ask Figma for the post-transform box.** A read-only `use_figma` Plugin-API script: `node.absoluteBoundingBox` minus the frame's box. This is authoritative geometry, not an inference. (Also the only way to get numbers for instance-internal `I...`-prefixed nodes, which `get_metadata` cannot address at all.) **Connector caveat: `use_figma` DOES return output - but only via an explicit `return` statement.** Wrap the value in `return ...` and it comes back fine; a bare trailing expression yields nothing. Verify writes by screenshot regardless.
-      2. **Fallback: scan the render's ink.** Take the 2x reference PNG, scan the rows/columns around the node for its **leftmost/topmost non-background pixel**, halve to CSS px, compare against both candidates. The one that matches the ink wins.
+      2. **Next: `get_design_context`.** It encodes the transform explicitly and is self-consistent (the Mechanism bullet above), so for a transformed node its position is the better reading, not the forbidden one.
+      3. **Fallback: scan the render's ink.** Take the 2x reference PNG, scan the rows/columns around the node for its **leftmost/topmost non-background pixel**, halve to CSS px, compare against both candidates. The one that matches the ink wins.
     - **Record it in the node's `transform` field** (schema-enforced, not prose): the rotation/flip, the pre-transform box, and a **required `source`** naming which arbiter produced x/y. The field's mere presence is the flag that metadata's x/y was untrustworthy for that node. `source` is an enum of the three arbiters - **`get_metadata` is not among them and cannot be written**, so a tree that took the wrong source fails validation instead of failing silently. Prose in `styleNotes` is where this hides from every check; don't put it there.
-    - **Why this rule is worth its length:** the error lands on either axis, in mirrored and rotated nodes alike - x off by exactly the node width for a mirror, tens of pixels on y for a rotation, enough to move a state's pixel diff by double-digit percentage points - and in every case the truth tree and the audit **agree with each other and are both wrong** - "both wrong, both green", the exact failure this file's Design-consistency gate and `/verify-screen-vs-figma` warn about. `CONTEXT.md` names the trees the worked examples live in.
+    - **Why this rule is worth its length:** the error lands on either axis, in mirrored and rotated nodes alike - x off by exactly the node width for a mirror, tens of pixels on y for a rotation, enough to move a state's pixel diff by double-digit percentage points - and in every case the truth tree and the audit **agree with each other and are both wrong** - "both wrong, both green", the exact failure this file's Design-consistency gate and `/verify-screen-vs-figma` warn about. `CONTEXT.md` ("The artifact toolchain in this repo") names the trees the worked examples live in.
   - **A `LINE` node's `y` is where its stroke band TERMINATES, not where the stroke CENTRES - and a LINE is not transformed, so nothing above catches it.**
     - **Mechanism:** a `LINE` has zero height and its stroke paints a band *around* the geometry. A **1px CENTER-aligned** stroke at `y=487` paints the pixel band **[486, 487]**, so its rendered centre is **486.5**: half a pixel off the number the node reports. Comparing that `y` against another element's *rendered* centre manufactures a phantom half-pixel offset.
     - **What it costs:** compared against other elements' rendered centres, a LINE's `y` produces a consistent half-pixel "misalignment" - consistent *because* it is systematic, which is exactly what makes it read as a design fact rather than a slip. Believed, an engineer shifts the element half a pixel to "correct" a design that was already right - **and a pixel gate regenerated against the shifted output then bakes the error into the reference image, making it permanently invisible.** A gate that validates a mistake is worse than no gate.
@@ -1969,7 +1983,7 @@ The screen broken down recursively: components -> subelements -> final primitive
       - **The operational rule: for a LINE, take `absoluteRenderBounds` verbatim; never compute the band from `strokeWeight` and `strokeAlign`.** A descending walk that records `absoluteBoundingBox` alone writes `h: 0` for every rule the design draws, and **a 0-tall row looks like a plausible number** - nothing downstream can tell it from truth.
       - **And REFUSE rather than guess when the probe is missing.** A visible LINE with no measured render bounds must stop the extraction, not fall back to the stored box. Both polarities are worth wiring: assert the probed values against a curated oracle node by node, and cross-check a state that has no oracle of its own against a sibling state's LINEs at the frame offset. A hidden LINE has `absoluteRenderBounds: null`, so scope the refusal to LINEs REACHABLE THROUGH VISIBLE ANCESTORS - the per-node `visible` flag is not that test, and using it refuses nodes no tree writes.
 
-    - **The general rule this belongs to: a node's stored coordinates are NOT its rendered geometry.** The transformed-node trap above is the same family by a different mechanism (`.y` = the transform origin, so the two +/-90-degree ellipse cutters above render their centres on opposite sides of their equal `.y` values: equal `.y` values render **not** level). So: derive geometry from **rendered bounds**: `absoluteBoundingBox` / `absoluteRenderBounds`, or a pixel probe of an actual render, never from raw `.x`/`.y`; and when two elements must share an axis, **prove it from rendered values on both**, not from their stored properties.
+    - **The general rule this belongs to: a node's stored coordinates are NOT its rendered geometry.** The transformed-node trap above is the same family by a different mechanism (`.y` = the transform origin, so the two mirror-rotated ellipses above render their centres on opposite sides of their equal `.y` values: equal `.y` values render **not** level). So: derive geometry from **rendered bounds**: `absoluteBoundingBox` / `absoluteRenderBounds`, or a pixel probe of an actual render, never from raw `.x`/`.y`; and when two elements must share an axis, **prove it from rendered values on both**, not from their stored properties.
   - **A NON-UNIFORM STROKE IS EMITTED AS `strokeSides` + `strokeSideColor`, NEVER AS `stroke`/`strokeWidth` - AND THE `styleNotes` THAT ACCOMPANIES IT MUST NOT EXPLAIN WHY IN TERMS OF THE AUDIT.**
     - **What to emit:** when `strokeWeight` is `figma.mixed`, record the four per-side weights as `strokeSides: [top, right, bottom, left]` in CSS px and the colour as `strokeSideColor`. The schema refuses `strokeSides` alongside `stroke`/`strokeWidth` (they would assert a top border and a zero top border on the same node), refuses a drawn side with no `strokeSideColor`, and refuses an orphan `strokeSideColor`. The geometry audit asserts all four widths and the colour of every drawn side, so a per-side stroke is MEASURED - the zeros included, which is what stops a component bordering all four edges from passing a bottom-only truth.
     - **What the note must say:** the SIDES and the alignment, e.g. *"side-specific stroke #DEDEDE [top,right,bottom,left] = [0,0,1,0], strokeAlign INSIDE"*. That is a fact about the DESIGN and it does not expire.
@@ -1982,7 +1996,7 @@ The screen broken down recursively: components -> subelements -> final primitive
 
 Every final graphic node (icons, illustrations, anything beyond a plain rect/outline) is exported as SVG - this skill's asset rule is vector-only.
 
-**Take the export from `get_design_context`'s per-node asset URLs - NOT from `download_assets`.** `download_assets` returns **contaminated** exports for any **clipped or nested** node: the export is clipped to the **clipping ancestor** and the **whole ancestor chain is composited in**. Measured: an enclosing section's `#F5F5F5` background landed **inside an icon**, and a **241x140** Vector exported at **111x140**. `get_design_context`'s asset URLs are the clean per-node renders.
+**Take the export from `get_design_context`'s per-node asset URLs - NOT from `download_assets`.** `download_assets` returns **contaminated** exports for any **clipped or nested** node: the export is clipped to the **clipping ancestor** and the **whole ancestor chain is composited in**. Recorded 2026-07-15: an enclosing section's `#F5F5F5` background landed **inside an icon**, and a **241x140** Vector exported at **111x140**. `get_design_context`'s asset URLs are the clean per-node renders.
 
 - **The symptom is subtle enough to survive review**: the asset *looks* like the node, just with a stray background, a bitten-off edge, or wrong dimensions. **Check every export's dimensions against the node's w/h**; a mismatch means contamination, not a rounding artifact.
 - **Sanity-check before trusting an export:** open it. Ancestor fill where the node should be transparent = contaminated.
@@ -1994,10 +2008,10 @@ Every final graphic node (icons, illustrations, anything beyond a plain rect/out
   - **Detect it BEFORE exporting - one comparison, every time: `absoluteBoundingBox` vs `absoluteRenderBounds`.** Equal: the plain recipe is safe. Different: the node is clipped and/or transformed, and the clip must be rebuilt. This is the same family as "a node's stored coordinates are NOT its rendered geometry" above, one level up: there the node's *position* lied, here its *extent* does.
     - **THE COMPARISON HAS A THIRD OUTCOME AND IT IS NOT "DIFFERENT": `absoluteRenderBounds` can be `null`, WHICH MEANS THE NODE RENDERS NOWHERE.** A node with `visible: true` on itself and on every ancestor still draws nothing when a clipping ancestor excludes it entirely. **Do not export it, and do not rebuild a clip from a `null`** - there is no rect to size the frame to, so the rebuild silently falls back to the unclipped box and exports ink the design never shows. **`download_assets` does not refuse either: it returns a successful-looking export that is a 149-byte 1x1 PNG**, which is a success that is not a success, in the same family as `upload_assets`'s missing receipt and the font gate above. **Assert the export is larger than one pixel** and treat `null` render bounds as a FINDING to report - either the node is genuinely dead in this frame, or the frame you resolved is not the one you meant.
   - **Rebuild the clip on the scratchpad page (`figma.pages.scratchpad` - the same one sanctioned target, not a page you create):** create a FRAME sized to `absoluteRenderBounds` with `fills = []` and `clipsContent = true`; append the clone; position it by the measured delta between the clone's `absoluteBoundingBox` and the frame's (**a flipped/rotated node ignores the `.x`/`.y` you write, so set, re-read `absoluteBoundingBox`, correct, and loop**), then `rescale(N)` the **FRAME**, which scales children *and* effects (a NOISE `noiseSize` 0.8 correctly became 2.4 at 3x, so grain fidelity survives). Screenshot the frame, then delete the frame you built, not the scratchpad page.
-  - **`get_screenshot(contentsOnly: true)` will NOT upscale a transparent render**: asking for `maxDimension: 318` on a 106x80 node returns 106x80, which is why the clone/rescale path exists at all. Note it applies the ancestor **rect** clip but NOT the ancestor **corner radius**, so a radius-16 card corner comes back square; usually right where the app re-clips the card itself (in React Native, with its own `borderRadius` + `overflow:hidden`), but check the code rather than assuming.
+  - **`get_screenshot(contentsOnly: true)` will NOT upscale a transparent render**: asking for `maxDimension: 3W` on a `W`x`H` node returns `W`x`H`, which is why the clone/rescale path exists at all. Note it applies the ancestor **rect** clip but NOT the ancestor **corner radius**, so a rounded card corner comes back square; usually right where the app re-clips the card itself (in React Native, with its own `borderRadius` + `overflow:hidden`), but check the code rather than assuming.
   - **Verify by bytes, at the EDGES, not by eye.** Assert the dimensions equal `absoluteRenderBounds`; walk the rows and print the count of fully-opaque columns per row (a wrong export shows a near-full-width opaque band where the design has none, while a right one tapers to nothing); and prove the **grain is alive, not flat**, with the luminance stddev over visible pixels (a flat fill reads near zero). Then composite over the app's own background at 1x and diff against `get_screenshot(contentsOnly: true)` of the node in place.
   - **Orientation is settled by the COMPOSITED PARENT FRAME, not the node render**: sample a strip no overlay covers and locate a known ink gap. That is independent of every node-level tool.
-  - **What it costs:** a texture that is clipped by its card frame (`clipsContent`) *and* carries a vertical flip (`relativeTransform` with a negative second row, so `.y` is its BOTTOM edge) exports, unclipped, MIRRORED: the strip that belongs ABOVE the card's top edge lands at the BOTTOM of the file, where the app paints it across the content below as a recurring bar. **Cropping cannot repair it: the surplus rows are at the opposite end of the file from where a crop takes them**, so every crop-based "fix" leaves the defect in place. (`CONTEXT.md` carries this install's worked case, with its node coordinates as re-measured.)
+  - **What it costs:** a texture that is clipped by its card frame (`clipsContent`) *and* carries a vertical flip (`relativeTransform` with a negative second row, so `.y` is its BOTTOM edge) exports, unclipped, MIRRORED: the strip that belongs ABOVE the card's top edge lands at the BOTTOM of the file, where the app paints it across the content below as a recurring bar. **Cropping cannot repair it: the surplus rows are at the opposite end of the file from where a crop takes them**, so every crop-based "fix" leaves the defect in place. (`CONTEXT.md` ("Retired files") carries this install's worked case, with its node coordinates as re-measured.)
 
 Raster fills/nodes found in the frame:
 - **User-generated content** (photos, camera feed, uploaded images): flag it to the user; the export is replaced with a **plain flat-blue (`#0000FF`) box PNG** at the node's size (this feeds `/verify-screen-vs-figma`'s flat-blue gates).
@@ -2014,7 +2028,7 @@ Per canonical state frame: `figma-reference[-<state>].png` at **2x** via **`down
 
 ### 4. Wireframe render
 
-The wireframe renderer's output for each state: the tree drawn as labeled boxes (`CONTEXT.md` gives the invocation). **Read it next to the reference PNG before handing the tree to consumers:** a box floating over empty background = wrong truth value (transcription error). Regenerate whenever the tree changes.
+The wireframe renderer's output for each state: the tree drawn as labeled boxes (`CONTEXT.md` ("The artifact toolchain in this repo") gives the invocation). **Read it next to the reference PNG before handing the tree to consumers:** a box floating over empty background = wrong truth value (transcription error). Regenerate whenever the tree changes.
 
 ### 5. `components-map.md`: generic-components map
 
@@ -2022,7 +2036,7 @@ Every generic component the screen uses (buttons, controls, sheets, nav, chart e
 
 ## Definition of done
 
-All five artifacts present under `<artifacts.dir>/<screen>/` **before the freeze runs** (the baseline witnesses the images too, so freezing early witnesses a shorter set - `write` refuses, and the remedy is to finish the extraction); tree validation passes; **the truth baseline is frozen and STAGED** (the witness's `write` on the tree, then commit `<artifacts.dir>/<screen><artifacts.baseline_suffix>`; its `check` on the tree then reports a match, not INCONCLUSIVE); wireframe visually cross-checked against the reference PNG; every raster flag and schema extension reported to the user.
+All five artifacts present under `<artifacts.dir>/<screen>/` **before the freeze runs** (the baseline witnesses the images too, so freezing early witnesses a shorter set - `write` refuses, and the remedy is to finish the extraction); tree validation passes; **the truth baseline is frozen and STAGED** (the witness's `write` on the tree, then commit `<artifacts.dir>/<screen><artifacts.baseline_suffix>`; its `check` on the tree then reports a match, not INCONCLUSIVE); wireframe visually cross-checked against the reference PNG; every raster flag and schema extension reported to the user. Where the install has no truth-baseline witness (or no validator or renderer), the line that tool would have checked follows the rule at the top of this file ("Two tools this skill describes are the install's own, and optional"), and the extraction is done with that gap named in its report.
 
 The baseline is the only part of the artifact set that is **tracked** - everything else under `<artifacts.dir>/<screen>/` is gitignored, so a merge carries the code and drops the evidence. An extraction that skips the freeze therefore leaves nothing behind that anything can check, and the next engagement re-derives the truth from scratch with no way to tell whether it drifted.
 
@@ -2035,44 +2049,45 @@ The baseline is the only part of the artifact set that is **tracked** - everythi
 - **A freeze populates it** (above), atomically, as its last step. **Any gate that reads a set restores it** when this worktree does not have it, by COPY (never a symlink - one worktree's run must not mutate another's oracle), and the restored copy is put through the same witness every gate goes through before anything may use it.
 - **A set that is neither here nor in the cache is a refusal, and the refusal fails - as NO VERDICT, not as a finding about the screen**: exit 3, naming the set, the identity expected, the cache path searched and the one command that puts it back. Do not route around it.
 - **Only what the tracked witness RECORDS travels.** An unwitnessed file in a set directory - a per-screen capture script, an unfrozen flat-blue variant, a photo fixture - has no tracked identity, so a cached copy of it could not be told from a stale one at the far end. The cure is to witness it (`write` / `images-write`), not to widen the cache.
-- Back-fill an existing set into the cache by hand with the cache tool's `populate` on `<artifacts.dir>/<screen>`; its `status` prints the identity, the root and whether the entry is there. An environment variable overrides the configured root for one process, which is also how a test points the mechanism at an empty directory and proves the refusal still fires; `CONTEXT.md` names the variable and both invocations.
+- Back-fill an existing set into the cache by hand with the cache tool's `populate` on `<artifacts.dir>/<screen>`; its `status` prints the identity, the root and whether the entry is there. An environment variable overrides the configured root for one process, which is also how a test points the mechanism at an empty directory and proves the refusal still fires; `CONTEXT.md` ("The artifact toolchain in this repo") names the variable and both invocations.
 
 ## Screen numbering
 
-**Screen numbering:** designers name each screen node with a plain integer, and the canonical section on the current page is numbered with small integers that line up with the route-file numbers under `repo.screens_dir`. Some embedded frame copies carry vestigial old-range internal names: **go by the screen node's own name, not its children's.** How a screen's states are numbered is `/ui-design` section 3. "Do screen `<N>`" means the screen node numbered `<N>` in the canonical section - found by the disambiguation rule above.
+**Screen numbering:** designers name each screen node with its number, optionally followed by a qualifier, and the numbers in the canonical section on the current page line up with the code's screen numbers under `repo.screens_dir`. A frame copy embedded in another frame can carry some other number as an internal name: **go by the screen node's own name, not its children's.** How a screen's states are numbered is `/ui-design` section 3. "Do screen `<N>`" means the screen node numbered `<N>` in the canonical section - found by the disambiguation rule above.
 
 The canonical section (`figma.sections.canonical_name`) is **not the file's only section**, and not even the only one carrying that name: see the canonical-section trap above. Re-derive it live; ids re-alias on renames.
 
-Route files under `repo.screens_dir` are prefixed with their lowest Figma number. **The derived route path carries the number, so never hardcode a route string**: import the route constants instead. `CONTEXT.md` records this install's route structure, including the URL shims that do not follow the numbering.
+How route files are named after the screen number, and the route registry code imports instead of a hardcoded route string, are `/figma-implement-screen`'s (`naming.screen_slug_template`, `paths.routes_module`). `CONTEXT.md` ("This repo's screen numbering and route structure") records this install's route structure, including the URL shims that do not follow the numbering.
 
 ## Numbering governance
 
 The numbering rules - one registry issues every number, a number is used once,
 the order code > registry > current page > incoming page, realignment by the
-design-file owner - are `/ui-design` section 3. The registry is
-`numbering.registry` (`CONTEXT.md` says which system, and who is told). This
-section holds what the design file adds to them: the DORMANT term and how the
+design-file owner - are `/ui-design` section 3. `numbering.registry` names the
+system that holds the register, the design map's Screen-number registry row says
+where in it, and `CONTEXT.md` ("Numbering: the registry, and the numbers already
+burned") says who is told. This section holds what the design file adds to them: the DORMANT term and how the
 register tells a burned number from a dormant one, the literal retired-row
 text, the code-number-wins worked example, the back-fill report, the rule that
 only a screen gets a number, the NOTE-card reference rule and the non-screen
 carve-out.
 
-A **DORMANT** screen is reserved, not retired - unbuilt, not dead - and keeps its
-number; neither a burned nor a dormant number is ever handed to a new screen. The
-register is how you tell a burned number from a dormant one: a burn carries the
-registry's `CLAIMED AND DEPRECATED (<old purpose>)` row, while a reservation
-still has a live owner on the code side. `CONTEXT.md` lists this install's burned
-numbers and its reservations.
+A reserved, unbuilt screen (`/ui-design` section 3) is called **DORMANT** here:
+not retired, not dead, and not free. The register is how you tell a burned
+number from a dormant one: a burn carries the registry's `CLAIMED AND DEPRECATED
+(<old purpose>)` row, while a reservation still has a live owner on the code
+side. `CONTEXT.md` ("Numbering: the registry, and the numbers already burned")
+lists this install's burned numbers and its reservations.
 
 A frame carrying a number the registry never issued is a process violation:
 back-fill the registry (`/ui-design` section 3), then report it to the
 design-file owner like any other numbering discrepancy.
 
-**A claimed number is marked in the registry as `CLAIMED AND DEPRECATED (<old
-screen purpose>)`** - those literal words, with the purpose the number used to
-serve in brackets. It is never deleted from the register and never blanked: a
-retired number keeps its row forever, because a deleted row and a never-issued
-number look identical to the next reader, and one of those two means "free".
+**A retired number's row (`/ui-design` section 3) reads `CLAIMED AND DEPRECATED
+(<old screen purpose>)`** - those literal words, with the purpose the number used
+to serve in brackets. Blanking the row is deleting it: a deleted row and a
+never-issued number look identical to the next reader, and one of those two
+means "free".
 
   **Worked example.** Take a number that was the Settings screen and was vacated
   when that screen was renumbered to match its route file - the code-first
@@ -2083,17 +2098,14 @@ number look identical to the next reader, and one of those two means "free".
 
   while the new number carries the live Settings screen. `<N>` is now permanently
   spent; no future screen takes it. Note which way the correction ran: the code's
-  number was propagated INTO the registry and Figma, never the reverse. **On
-  incoming work, if a screen already exists in code, the CODE's number is the one
-  to use in both Figma and the registry** - and the number it displaces is
-  claimed-and-deprecated in the registry in the same pass, not left behind as an
-  apparently free number.
+  number was propagated INTO the registry and Figma, never the reverse (the
+  order, `/ui-design` section 3). **The number it displaces is
+  claimed-and-deprecated in the registry in the same pass**, not left behind as
+  an apparently free number.
 
 **Why the brackets carry the old PURPOSE and not just the word DEPRECATED.** The
-failure the numbering rules (`/ui-design` section 3) exist to prevent is SILENT
-REUSE: a number vacated in one place and re-issued in another, producing two
-screens that share a number,
-with nothing anywhere that detects the collision until somebody is much later
+failure the numbering rules exist to prevent is SILENT REUSE, two screens under
+one number (`/ui-design` section 3), found only when somebody is much later
 holding two designs that both claim to be the same screen. A bare "that number is
 dead" cannot resolve that for the next reader - it does not tell them whether the
 screen they are about to draw collides with something colleagues still call by
@@ -2158,7 +2170,8 @@ withdrawn, and there is no collision risk to carry: no design, work order or cha
 thread ever attached to the non-screen under that number, because the non-screen
 was never a legitimate holder of it.
 
-`CONTEXT.md` carries this install's worked case of exactly that - a NOTE card
+`CONTEXT.md` ("Numbering: the registry, and the numbers already burned") carries
+this install's worked case of exactly that - a NOTE card
 that briefly carried a screen-number prefix, was renamed back, and returned
 nothing to the pool - set against a rename that DID burn a number because the
 number had genuinely been a screen's.
