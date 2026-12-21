@@ -2827,7 +2827,6 @@ install has none.
 **Writes:** `config.json` and `CONTEXT.md`. `CONTEXT.md` carries the human
 layer, each part under a section headed exactly as named here, because this
 file cites it by that heading:
-
 - which screens the method applies to ("The project");
 - who approves a deliberate divergence from the design ("Who approves what");
 - the page names a person finds in the Figma UI and any retired scratchpad
@@ -2853,10 +2852,9 @@ file cites it by that heading:
   "Known web-vs-Figma artifacts (reuse, don't rediscover)" and "Figma rounds
   TEXT-FRAME heights to whole pixels; Chrome quantizes to 1/64". A section the
   install has no measured instance for yet is left out, and its absence means
-  "none yet".
-
-The artifact toolchain this file reads (the truth-baseline witness, the cache
-tool, the geometry audit) is located in `/figma-screen-reference`'s install
-`CONTEXT.md`, not here.
+  "none yet";
+- and NOT the artifact toolchain this file reads (the truth-baseline witness,
+  the cache tool, the geometry audit): figma-screen-reference's install context
+  locates it.
 
 **Steps:** none beyond writing the files above.
