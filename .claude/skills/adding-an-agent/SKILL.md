@@ -329,8 +329,27 @@ does, as above, and choose neither for them.
    case-blind on purpose - `<Agent-Name>` is a placeholder too - and an HTML tag
    it also matches costs a look, never a missed placeholder. `command grep`
    bypasses a shell function of the same name that some agent shells define.
-5. Land the charter through the install's `workspace` and `branch_naming`
-   conventions, and push it, before the agent's first start. This commit, and
+5. **Record who checks for fleet updates** (`/agent` section 9), in the same
+   checkout. `fleet settings fleet_updates` prints `owner` and `notify`:
+
+   - **`owner` is `null`**: this is the install's first agent. Set `owner` to
+     `<agent-name>`, and `notify` to the chat address of the person who runs
+     `fleet upgrade` on the host, in the chat-transport grammar
+     (`/chat-transport`, "Address grammar"): one more question, asked as
+     section 1 asks, unless the person says it is the address answer 4 gave.
+   - **`owner` names an agent, and this one is made from the health-doctor
+     template**: set `owner` to `<agent-name>` and keep `notify`, unless the
+     agent `owner` names is itself made from that template. The old owner's
+     next weekly fire sees the change and ends its task.
+   - **Otherwise** leave both as they are.
+
+   Edit only the `fleet_updates` object of `.claude/fleet.json`, adding it when
+   the manifest has none, and raise `fleet.min_tag` to v5.1.0 when it is lower:
+   an older fleet refuses the key. Then `fleet settings fleet_updates` again;
+   it refuses an address that is not one, naming the key.
+6. Land the charter, with step 5's manifest change when it made one, through
+   the install's `workspace` and `branch_naming` conventions, and push it,
+   before the agent's first start. This commit, and
    every later one this skill makes in the project, credits no tool: make it
    and check it before the push as `/install-agent-fleet` step 6.7 makes the
    adoption commit (the message from a file, `ai-attribution.sh strip`,
@@ -353,7 +372,7 @@ does, as above, and choose neither for them.
    `<home>/<project-dir>`, using the SAME directory name every other agent home
    uses: the daemon unit templates are rendered with one project directory for
    every home, so a different name leaves this agent's daemons with no working
-   directory. Clone after the charter has landed (section 2 step 5), so the
+   directory. Clone after the charter has landed (section 2 step 6), so the
    checkout holds `.claude/agents/<agent-name>.md`.
 3. **An empty config directory.** `install -d -m 700 <home>/.claude` - that path,
    because `fleet link` and the units both derive it from the home. **Never copy
@@ -1388,7 +1407,9 @@ One message to the person (`/talking-to-humans`), covering:
   that shows the agent received it;
 - the stall watchdog: installed and capturing, or declined;
 - every `fleet check-all` and `fleet status` row that is not clean, each with
-  its reason.
+  its reason;
+- who `fleet settings fleet_updates` names as the owner, and the address it
+  asks, saying when this agent became the owner (`/agent` section 9).
 
 ## 8. Done means
 
@@ -1414,7 +1435,8 @@ One message to the person (`/talking-to-humans`), covering:
 - `fleet check-all <agent-name>` and `fleet status <agent-name>` are clean,
   except the rows section 5 step 9 names when the watchdog was declined, which
   the report explains;
-- with the watchdog, its `installation/check` exits 0.
+- with the watchdog, its `installation/check` exits 0;
+- `fleet settings fleet_updates` names an owner and a `notify` address.
 
 ## Install
 
