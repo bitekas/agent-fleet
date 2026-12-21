@@ -932,13 +932,15 @@ the shape of defect this kit exists to remove.
 
 ## The kit
 
-The kit is the install's own tooling, not part of this skill: two instruments,
-each described below by its contract (what it reads, its modes, its exits and
-its controls). The install's `CONTEXT.md`, section "The kit: this install's
-tools by role", names where each part lives and how it is invoked. An install
-without them applies the same method with whatever instruments it has, and holds
-each instrument to the contract stated for its role: an instrument that cannot
-meet it is not a gate (*What a gate needs in order to remain auditable*, below).
+The kit is the install's own tooling, not part of this skill, and optional: two
+instruments, each described below by its contract (what it reads, its modes, its
+exits and its controls). An instrument the install has meets the contract for
+its role, or it is not a gate (*What a gate needs in order to remain auditable*,
+below). An install that lacks one follows `/figma-screen-reference` section
+"The install's own tools, and an install without one". The install's
+`CONTEXT.md`, section "The kit: this install's tools by role", names where each
+part lives and how it is invoked; every other pointer below into the install's
+`CONTEXT.md` names the section it means.
 
 ### The correspondence kit
 
@@ -982,8 +984,8 @@ correct everywhere except the form everyone actually uses, and harness code can
 then be written, committed, pushed and land as *nothing*, with a clean-looking
 commit. Verify with `git check-ignore -v <path>` returning nothing, and run it
 against a known-ignored path first, so you know the check itself works. The
-install's `CONTEXT.md` names the ignore rules that make its configs directory
-the right one, and a worked example.
+install's `CONTEXT.md`, section "Repository paths", names the ignore rules that
+make its configs directory the right one, and a worked example.
 
 **A per-screen harness directory kept alive by its own negation in an ignore
 file is the shape NOT to repeat**: a screen-agnostic driver plus a config under
@@ -1031,8 +1033,9 @@ does not satisfy rule 1, and the witness is the MITIGATION, not compliance.**
 The baseline witnesses that the tree has not been edited, which is a real
 guarantee and a *weaker* one than the oracle being committed: it can tell you
 the tree changed, and it cannot give you the tree back. Say which of the two you
-have when you quote a result from such a kit; the install's `CONTEXT.md` says
-which its pixel kit has.
+have when you quote a result from such a kit; the install's `CONTEXT.md`,
+section "What a gate needs in order to remain auditable", says which its pixel
+kit has.
 
 **The same sentence applies to the IMAGE oracle, with the identical asymmetry.**
 Ignored 2x reference PNGs and asset exports, witnessed by sha256 and intrinsic
@@ -1062,9 +1065,9 @@ register: a patch's owner is its centre, its match is its texture* and *Known
 blindness register: a co-banded group outvotes a smaller one*, before believing
 a clean result from it.
 
-Its parts, by role, each with the contract the method relies on. Every part
-shares the correspondence kit's exit vocabulary, and `3` is NO VERDICT, never a
-pass.
+Its parts, by role, each with the contract the method relies on. In every part
+`3` is NO VERDICT, never a pass; what `1` and `2` mean is each tool's own (the
+cross-resolution gates use `2` for FAIL).
 
 - **The screenshot shooter.** Screenshots at the named resolutions of the
   install's UI evidence gate. It waits for `document.fonts.ready`, then on every
@@ -1156,8 +1159,9 @@ pass.
      `--force-device-scale-factor=<dsf>` with a context at the same dsf, because
      the EMULATED factor lays out and snaps at 1x: it rasterizes at the
      context's dsf but holds paint rects, scroll offsets and border widths to
-     whole CSS px. The correspondence kit, the fractional-dsf tools and the
-     functional e2e specs keep the emulated factor. A census of the gate paths,
+     whole CSS px (section 10 carries the measurement). The correspondence kit,
+     the fractional-dsf tools and the functional e2e specs keep the emulated
+     factor. A census of the gate paths,
      with its predicate tested, holds them to it.
 
   The module names every capture path that shoots through it and every file
@@ -1165,7 +1169,8 @@ pass.
   itself or photographs no app), and its selftest holds that list equal to the
   files on disk, with a control that its delayed fixtures mount after `load`.
 - **The overflow guard.** The runner refuses (exit 3) rather than scoring a
-  capture whose scroll container runs past the reference frame. A page-wide
+  capture whose scroll container runs past the reference frame, and this guard is
+  the ONE place that decides which element it asks about. A page-wide
   `max(scrollHeight - clientHeight)` is the subject on a full-screen route and
   NOT on a SHEET: the screen underneath stays mounted and keeps overflowing, so
   the max reports the BACKDROP and the frame's own subject is never asked about.
@@ -1191,7 +1196,9 @@ pass.
   FRAME'S OWN, read from the reference tree's state root, never a constant; a
   square root yields an INERT mask whose numbers are byte-identical to having no
   corner mask, and an inert mask still prints `corner mask "(none)"`, so that
-  "the radius is 0" and "nobody wired it" cannot look alike. Its selftest drives
+  "the radius is 0" and "nobody wired it" cannot look alike. A feather on the
+  mask's edge that was derived rather than measured is stated as derived, and
+  owes a measurement on the first rounded reference export. Its selftest drives
   the instruments AS PROCESSES and compares what each prints.
 - **The spec overlay.** Truth rects drawn as labelled outlines over an image.
 - **The per-control isolation verdict, defined ONCE** for every per-control
@@ -1231,18 +1238,19 @@ pass.
   the other side's snap is NOT predicted and FAILS as the size the user sees. A
   graphic's vertical POSITION is not covered (a graphic drawn several px too low
   passes), nor its colour or fill, nor its shape inside an ink run. iOS text
-  keeps a measured blind region: each line's residual leans a few tenths of a px
-  one way, so one word drawn a whole device pixel against that lean passes.
+  can keep a blind region: where each line's residual leans one way, one word
+  drawn a whole device pixel against that lean passes (the install's
+  `CONTEXT.md`, section "The pixel kit", carries the measured lean).
   Vertical position is located, not measured. Every row names device, scale and
   frame id, and a reference whose manifest frame id disagrees with the tree
   state is NO VERDICT. It shares no measured quantity with the web arms for
   these classes, so a web and a native result on them are not one property
   measured twice; and it measures nothing else (no colour, weight, glyph shape,
   vertical position or radius). Its committed control is its selftest.
-- **The cross-resolution ink gates**, and the shared cross-resolution module
-  they require (section 5). **Require the module, never copy it.** One of its
-  functions can serve two callers at two bars for two jobs (a per-crop "nothing
-  rendered" check and a per-row "this feed is photographic" check): one
+- **The cross-resolution ink gates**, and the cross-resolution core they require
+  (section 5). One of the core's functions can serve two callers at two bars for
+  two jobs (a per-crop "nothing rendered" check, and a per-row check that a live
+  feed is photographic rather than flat, the precondition refusal below): one
   definition, two bars, which is the point of requiring it.
 - **The per-screen runner.** Modes `states`, `pack`, `geometry` and **`diff`**,
   over a per-screen config. Its selftest is the `diff` path's wiring control: it
@@ -1252,7 +1260,8 @@ pass.
   reference frame's own canvas, derives the rects, the OS-chrome ROW mask AND
   the CORNER mask from that state's reference tree, prints both percentages with
   both of the differ's controls beside them, and rules the ratio arm on the
-  UI-only one (the full-frame figure is printed, never ruled). A state whose
+  UI-only one (the full-frame figure is printed, never ruled, and the runner's
+  selftest reds if the ruling moves). A state whose
   hotspot scan is not `none` is NOT SCOREABLE rather than scored. It evaluates
   **both arms**: the displacement arm runs on the same capture behind the same
   derived mask, with two controls of its own **on that image**, the capture
@@ -1365,7 +1374,9 @@ pass.
   `opacity`), its OS-chrome row mask and that mask's coverage challenge, the
   corner mask (and the ONE radius a single-mask runner is handed, refused when
   the states disagree), and the cross-state comparisons of chrome and corners;
-  retiring it would take the pixel arm's rect producer with it. Its rules:
+  retiring it would take the pixel arm's rect producer with it. An offline census
+  of which screens are rounded reads the TRACKED baselines, never the ignored
+  trees. Its rules:
   - **A STATE ROOT's `radius` is not asserted as an app-drawn corner radius.** A
     phone frame has a corner radius because the DEVICE clips its display
     corners; the app draws none, so asserting it would red every screen at once
@@ -1442,8 +1453,8 @@ every freeze on every branch, and two agents adjusting a printed number by the
 delta they think they made merge cleanly and are both wrong.
 
 **An unwitnessed image set has two shapes with different causes**: a baseline
-with no `images` key at all (written before the image witness existed), or one
-with an EMPTY `images` block (written when no reference PNGs were on disk to
+with no `images` key at all (written by a witness that did not record images), or
+one with an EMPTY `images` block (written when no reference PNGs were on disk to
 witness, because `write` records only what it can see). Nothing stops the second
 recurring on the next screen whose first freeze predates its references. And an
 empty object is truthy: only a length check on `images` stands between that
@@ -1491,10 +1502,10 @@ writing a baseline.**
 
 **A capture landing mid-reveal-cascade is blank, and a blank-vs-blank diff
 scores 0.00 %**, a vacuous false pass. A cross-resolution gate therefore runs
-the shared module's vacuous check and emits a third verdict, `VACUOUS` / exit
-3, kept distinct from FAIL's exit 2 so "nothing rendered" cannot read as "the
-screens differ". A second gate that keeps its own, *weaker* inline guard is not
-repointed at the shared one in passing: the two are not equivalent, so
+the cross-resolution core's vacuous check and emits a third verdict, `VACUOUS` /
+exit 3, kept distinct from FAIL's exit 2 so "nothing rendered" cannot read as
+"the screens differ". A second gate that keeps its own, *weaker* inline guard is
+not repointed at the core's in passing: the two are not equivalent, so
 repointing it is a behaviour change, not a refactor.
 
 **Exit 3 has several producers, at different phases, and a reader who knows only
@@ -1573,7 +1584,8 @@ where the defects are. The mechanisms such an audit offers:
 | a per-property skip (`audit.skipProps`) | drops the named properties of one node |
 | the acceptance bar | slack, per row (*The geometry audit's acceptance bar*, below) |
 
-The install's `CONTEXT.md` carries the worked instance: the run, its count, and
+The install's `CONTEXT.md`, section "Why the previous gate was blind: the
+pattern not to repeat", carries the worked instance: the run, its count, and
 where each mechanism sits in the audit's code.
 
 **Address a code site by SYMBOL, not by line number.** A line anchor rots the
@@ -1646,12 +1658,15 @@ the row moving from delta 0 to delta exactly 1.00, not by the exit code. Before
 the change, measure the full |delta| distribution of the rows on the bar over a
 named, re-derivable corpus (the screens, the commit, which trees were present and
 witnessed, and which were not), so the change can say how many rows moved and
-that none went green to red. The install's `CONTEXT.md` keeps that measurement.
+that none went green to red. The install's `CONTEXT.md`, section "The geometry
+audit's acceptance bar: TWO CLASSES, and why it is not one number", keeps that
+measurement.
 
 ### The named residue classes, and the largest one is an INSTRUMENT artifact
 
-Count the residue classes over the same corpus; the install's `CONTEXT.md`
-carries its counts. The classes:
+Count the residue classes over the same corpus; the install's `CONTEXT.md`,
+section "The named residue classes, and the largest one is an INSTRUMENT
+artifact", carries its counts. The classes:
 
 - **`WEB-GLYPH-NUDGE`: it can be the largest single class, and it is the
   instrument's own.** A web-only paint nudge (`transform: translateY(...)` on web
@@ -1661,8 +1676,9 @@ carries its counts. The classes:
   exactly**. Confirm the attribution by reading the computed transform back off
   each element, not by matching the number. Subtract it in the audit table per
   row, where it is declared, and deliberately NOT mechanically: subtracted from
-  every nudged row, it can turn a real 1 CSS px question about another node into
-  a larger one, which this kit cannot answer and must not absorb silently.
+  every nudged row, it enlarges the residue on a nudged row whose residue has
+  another cause, a real question this kit cannot answer and must not absorb
+  silently.
 - **`GLYPH-ADVANCE`**: the class that makes `TEXT-ADVANCE` 1 rather than 0.5.
 - **`FIGMA-TEXT-BOX` rounding**: strictly sub-pixel, and it propagates below the
   node (*Figma rounds TEXT-FRAME heights to whole pixels*, below).
@@ -1757,7 +1773,7 @@ function against a fake element: it fires, a wrong placeholder still FAILS, and
 each fence arm (value, string, element) keeps its row failing unattributed, so
 deleting an arm reds its case.
 
-**A SIDE-SPECIFIC STROKE IS NO LONGER A CANDIDATE FOR EITHER KIND OF SKIP.** The
+**A SIDE-SPECIFIC STROKE IS NOT A CANDIDATE FOR EITHER KIND OF SKIP.** The
 tree records it per side and the audit reads it (above), so the engine CAN read
 the property, and a skip over it is the banned kind.
 
@@ -1781,16 +1797,18 @@ hotspot gate needs a 20 x 20 window **more than 50 % red**. A squared corner is
 edges; a scaled chevron is a hairline. **None can reach half of 400 pixels at
 any position.**
 
-**Measured: six ink-only defects injected, each verified applied by reading the
-property back from computed style. SIX OF SIX WERE INVISIBLE.**
+**Measured on the install's cluster gate (its `CONTEXT.md`, section "Known
+blindness register: the ink/cluster route", carries the run): every ink-only
+defect injected, each verified applied by reading the property back from
+computed style, was INVISIBLE.**
 
-The honest result is a **floor, not a threshold**: no stroke up to 4 px, no
-corner removed from 24 px, and no font-weight step up to 900 produces a
-structural cluster at any ladder position. A single detection that a bisect does
-not reproduce is not a capability: a crop passed through a height-fitting
-resampler (one row fewer, say) can shift a stroke onto a new row, so the
-**resampler manufactures the cluster, not the defect**. **"Catches a 4 px
-stroke" is NOT a capability of this gate.**
+The honest result is a **floor, not a threshold**: the largest stroke, corner
+removal and font-weight step that produce no structural cluster at any width the
+gate sweeps. A single detection that a bisect does not reproduce is not a
+capability: a crop passed through a height-fitting resampler (one row fewer,
+say) can shift a stroke onto a new row, so the **resampler manufactures the
+cluster, not the defect**. **An unreproduced detection is NOT a capability of
+this gate.**
 
 **A floor is a more decision-grade answer than a threshold anyway**: a threshold
 says what the gate rejects, while a floor says what it *cannot* see, which is the
@@ -1823,16 +1841,18 @@ The register above is scoped to the ink/cluster route. This one is its sibling
 for the **box** routes: section 3's extent comparison and the pixel kit's
 geometry audit. Both measure **a box, at rest**, and two whole classes sit
 outside that. Both entries below were **measured**, not reasoned about; the
-install's `CONTEXT.md` carries the measured instances.
+install's `CONTEXT.md` carries the measured instances, in the section each
+entry below names.
 
 ### 1. A right box over wrong internals
 
 **Two different hugs can land on the same integer.** A synthetic example of the
 shape: a design button hugs `12 + 80 + 12` around a 16 px label with radius 10,
 and a shared component substituted for it hugs `14 + ~76 + 14` around a 15 px
-label with radius 8. Built and measured in the real web build at the design
-width, the substitute renders **exactly** the frame's box, to the pixel, and it
-is wrong in **four** ways underneath:
+label with radius 8. Such a substitute can render **exactly** the frame's box at
+the design width, to the pixel, while it is wrong in **four** ways underneath
+(the install's `CONTEXT.md`, section "1. A right box over wrong internals",
+carries the measured instance):
 
 | Property | Figma frame | substitute component |
 |---|---|---|
@@ -1919,7 +1939,8 @@ too low, and re-anchors on the next frame.** That is a real, visible, on-device
 defect, of the kind a user notices immediately, and the geometry audit of that
 build passes in full. The audit is not broken and its numbers are not wrong: it
 measures the sheet **at rest**, and at rest the sheet is correct. The install's
-`CONTEXT.md` carries the measured instance.
+`CONTEXT.md`, section "2. Transients: a gate that samples at rest cannot see
+one", carries the measured instance.
 
 **What to do instead: sample per PAINTED FRAME, not once at rest.** A
 `requestAnimationFrame` loop installed via `addInitScript` **before any app code
@@ -1942,11 +1963,12 @@ re-run past.**
 
 **Two grades of instrument.** Regression-grade, in the install's e2e harness: a
 cold-load first-paint test, one throttled load, reporting `INCONCLUSIVE` **as a
-failure** when it cannot establish that it saw the subject. Research-grade, kept
-as evidence rather than committed as a tool, because a run takes about a minute:
-N cold loads, screencast frames retained on a finding, a multi-way verdict. The
-install's `CONTEXT.md` names both. Reach for the probe when a one-load assertion
-is not enough; do not rebuild it.
+failure** when it cannot establish that it saw the subject. Research-grade, where
+the install keeps one: N cold loads, screencast frames retained on a finding, a
+multi-way verdict, too slow to run as a gate and so kept as evidence rather than
+committed as a tool. The install's `CONTEXT.md`, section "2. Transients: a gate
+that samples at rest cannot see one", names what it has; reach for a kept probe
+when a one-load assertion is not enough, rather than rebuilding it.
 
 **Do not overstate this entry.** It is a limitation of **rest-sampling** geometry
 gates, not a reason to distrust the geometry audit for what it does measure: its
@@ -1961,8 +1983,8 @@ and that surface is UNMEASURED unless a per-frame sampler measured it.**
 **Every pixelmatch-based check in the kit can pass a text label drawn in the
 wrong colour, for two independent reasons.** The full-frame ratio, the hotspot
 scan, the per-control isolation diff and the flat-blue gate all read one call,
-the differ's `pixelmatch` at `includeAA: false` and threshold `0.1`
-(pixelmatch's own default); the differ also computes the band the coverage
+the differ's `pixelmatch` at `includeAA: false` and threshold `0.1`; the
+differ also computes the band the coverage
 censuses print. Any other pixelmatch call in the install's tools carries the same
 band at its own `0.1`, and a call at `threshold: 0` (one that compares the app
 with itself, never with a frame) has none. Re-derive the list of calls by
@@ -1981,8 +2003,9 @@ UI-only denominator whatever colour it is drawn in. The blindness is to colour,
 not to the area: the same label shifted a couple of CSS px exceeds the
 displacement arm. A recolour experiment carries its control: the same recolour
 to the app's own ink must reproduce the original count exactly, so the
-recolouring adds nothing of its own. The install's `CONTEXT.md` carries the
-measured instance.
+recolouring adds nothing of its own. The install's `CONTEXT.md`, section "Known
+blindness register: the pixelmatch routes (text colour)", carries the measured
+instance.
 
 **2. The band: two colours pixelmatch scores as one.** A pixel is counted only
 when `0.5053*dY^2 + 0.299*dI^2 + 0.1957*dQ^2 > 35215*threshold^2`, with dY, dI,
@@ -2077,8 +2100,9 @@ two rasterisations of it differ by their sub-pixel phase, and a capture patch on
 the second copy can SAD lower against the FIRST copy in the frame than against
 its own place. The arm then reads the distance between the lines as the word's
 move: a confident EXCEEDS of tens of CSS px from a few vectors on one repeated
-word, with in place the local best a few px away. The install's `CONTEXT.md`
-carries the worked instance.
+word, with in place the local best a few px away. The install's `CONTEXT.md`,
+section "Known blindness register: the frame repeats itself", carries the worked
+instance.
 
 **Such a vector is labelled `FRAME-REPEAT`**, printed with its SADs, counted in
 the features line, drawn in the field, and kept out of the bands, pins and
@@ -2108,14 +2132,15 @@ were labelled.
 
 **The displacement arm names a vector's owner from ONE pixel and measures it with
 the whole patch.** The paint-order rule above runs at the patch CENTRE, while the
-SAD compares the whole 20 x 20 physical-px patch. A patch centred on flat SCORED
+SAD compares the whole patch. A patch centred on flat SCORED
 ground that also holds a few columns of an EXCLUDED rect has no scored texture
 for the match to lock onto, so it locks onto the excluded rect's, and a verdict
 that scored it read the excluded content's difference as the ground's move. The
 shape: patches in one column, centred in a flat gap a few CSS px wide between two
 excluded cards and each holding a sliver of a card's excluded scrim, put a state
-at a displacement of several CSS px. The install's `CONTEXT.md` carries the
-worked instance.
+at a displacement of several CSS px. The install's `CONTEXT.md`, section "Known
+blindness register: a patch's owner is its centre, its match is its texture",
+carries the worked instance.
 
 **Such a vector is labelled `UNTEXTURED-SCORED:<owner>`**, printed with the
 scored texture on both sides of its match and the excluded rects in its patch,
@@ -2143,7 +2168,9 @@ Only a patch an excluded rect reaches into is tested, so a run without rects is
 unchanged.
 
 **What it still cannot see**, both halves to be measured over every runner
-`diff` state the install has (its `CONTEXT.md` carries the counts):
+`diff` state the install has (its `CONTEXT.md`, section "Known blindness
+register: a patch's owner is its centre, its match is its texture", carries the
+counts):
 
 - **Texture touching the excluded edge VOTES.** A scored stroke drawn along an
   excluded rect's edge, and that rect's own anti-aliased edge bleeding one pixel
@@ -2177,7 +2204,8 @@ vectors is exact. The printed lines carry each band's median and `n` only, so th
 outvoted group is in no line of the output; only the field image (which draws
 every kept vector) shows it.
 
-**Measured** (the install's `CONTEXT.md` carries the run): a small button moved by
+**Measured** (the install's `CONTEXT.md`, section "Known blindness register: a
+co-banded group outvotes a smaller one", carries the run): a small button moved by
 whole CSS px, in a band dominated by a larger group that did not move, reads
 WITHIN at every move, while its own vectors read the true move on most of its
 patches. The matcher is not the cause: the whole band moved by the same amounts
@@ -2254,7 +2282,8 @@ routes, applied to this pair.
 
 **Compare ALL states of the screen, not just the default frame.** Every canonical
 state frame gets its own 2x reference export and its own diff: drive the app into
-that state via accessibility-label clicks, screenshot at the default resolution,
+that state via accessibility-label clicks, screenshot at the UI evidence gate's
+default resolution,
 diff against that state's reference. **The criterion above applies per state.**
 Where a design state is not exactly reachable, document the state delta and
 exclude only those pixels from the verdict, never silently.
@@ -2283,7 +2312,8 @@ land well above this arm with **zero hotspot clusters**, which asks whether the
 verdict should be threshold **plus** hotspot count rather than threshold alone.
 **The threshold has not been changed, and this skill does not rule on it here.**
 Do not close the question by quietly moving the number. The install's
-`CONTEXT.md` says where the question is filed and carries its measurements.
+`CONTEXT.md`, section "The acceptance criterion: it belongs to THIS gate, and to
+no other", says where the question is filed and carries its measurements.
 
 **Reading pixel-arm figures, over time and across screens:**
 
@@ -2301,11 +2331,13 @@ Do not close the question by quietly moving the number. The install's
   null result: two instruments, two property spaces, a worked instance of section
   0. **Do not compose "the pixel arm barely moved" with anything into "the change
   was cosmetic".**
-- **Run a same-code control**: several runs of identical code, paired against each
-  other, read 0 mismatched pixels on every pair, nothing excluded, with the identity
-  control's own population, amplitude and detection controls passing on every
-  pair. Then the figures carry no run-to-run variance and every difference in them
-  is real. **A same-code control run entirely inside one environment is green on a
+- **Run a same-code control**: several runs of identical code, paired against
+  each other with a same-code identity comparison (pixelmatch at `threshold: 0`),
+  read 0 mismatched pixels on every pair, nothing excluded, with that
+  comparison's own population, amplitude and detection controls passing on every
+  pair, and with runs from each environment paired across environments too. Then
+  the figures carry no run-to-run variance and every difference in them is real.
+  **A same-code control run entirely inside one environment is green on a
   fixture that moves with that environment**: a fixture that draws a run-derived
   string (a run account's generated name) makes two runs in one environment agree
   while the VALUE depends on the environment. Pin the drawn string to the frame's
@@ -2322,6 +2354,8 @@ Do not close the question by quietly moving the number. The install's
   construction (a figure with extra hand-typed masks) against a maximum of another
   (a headline figure) is not a range. A figure whose construction no longer exists
   is retired, not adjusted.
+- **Quote the considered count beside every percentage**: a chain of figures over
+  the SAME considered counts is what shows each move was a numerator move.
 
 **The UI-only number is machine-computed**: the runner derives the rects from the
 screen's own reference tree and passes them to the differ, so it is a gate output
@@ -2349,7 +2383,8 @@ row-only hotspot scan, by design, cannot), and not measurable when the staged
 references are a version the app does not ship yet or the screen has no
 full-colour reference at all. **Count the scoreable states from the list, never
 from a sentence**, and say how few they are: the population behind any threshold
-argument is the scoreable states, nothing more. The install's `CONTEXT.md`
+argument is the scoreable states, nothing more. The install's `CONTEXT.md`,
+section "The acceptance criterion: it belongs to THIS gate, and to no other",
 carries the list and the per-cluster attribution.
 
 ### Per-control isolation diff (0 pixels off)
@@ -2362,10 +2397,10 @@ or dynamic-image area) is verified in isolation:
    the export traps). If the node is instance-internal, export the smallest
    **placed** ancestor and crop.
 2. Capture the same control from the app at dsf 2. Controls drawn over a live
-   feed are captured over the **flat-blue feed**. **Crop TIGHT**: a clip bleeding into an
-   adjacent control imports that neighbour's diff as huge false residue. If a
-   stubborn residue's red bbox extends past the control, suspect crop
-   contamination first.
+   feed are captured over the **flat-blue feed**. **Crop TIGHT**: a clip bleeding
+   into an adjacent control imports that neighbour's diff as huge false
+   residue. If a stubborn residue's red bbox extends past the control, suspect
+   crop contamination first.
 3. The differ at the control's exact pixel size, no mask. An isolated control
    contains no photo -> **0 non-AA mismatched pixels**.
 4. Any non-AA red pixel is a real error: **fix it; never attribute an
@@ -2429,7 +2464,8 @@ non-AA mismatched pixels**. Any red is a genuine bug.
 - **App side:** a test switch makes the app's live-media sources (a camera feed,
   a photo stand-in) return a solid-blue stand-in. A switch inlined into the
   bundle at build time must be set when the bundle is built, not on the gate's
-  invocation. The install's `CONTEXT.md` names the switch.
+  invocation. `/figma-implement-screen`'s `stack.flat_feed_env` names the
+  switch.
 - **Figma side:** the flat-blue reference exports from `/figma-screen-reference`.
 - **THE CORNER MASK IS WIRED HERE, AND THE WIRING IS A MANDATORY CONFIG KEY
   (`cornerRadius`) RATHER THAN A DEFAULT.** Every phone frame's root carries a
@@ -2536,8 +2572,8 @@ misses a non-default colour that lives in a later state. Running it once per
 DISTINCT colour is worse than it looks: a state declaring the WRONG colour is then
 grouped with one declaring the right colour and only the right one is measured,
 so the grouping key is the thing under test. And asserting the AGGREGATE flat
-fraction across a state's regions is the `some()`-shaped matcher this skill warns
-about: with three equal-area rects, one declared at a colour the reference never
+fraction across a state's regions is an aggregate that passes when any member
+does: with three equal-area rects, one declared at a colour the reference never
 draws still reads 66.7 %. The form that holds is **per state, per region, at the
 gate's own minimum flat fraction**, never a second literal threshold, which can be
 LOOSER than the bar it was meant to pre-empt.
@@ -2579,11 +2615,13 @@ assertion:
 - the gates all went green on a faithful **replica** of the error first (that run
   is the proof the deviation is the ONLY difference), and
 - the deviation is reported, approved by whoever holds product authority for the
-  screen (the install's `CONTEXT.md` names them; a skill states HOW, never WHO),
-  and carries the install's **divergence marker** at the code site: a fixed
-  literal that code and configs are grepped for, which the install's
-  `CONTEXT.md` gives byte-exact (section "The kit: this install's tools by
-  role"), with an exemplar. The code half states what the frame draws, what the
+  screen (the install's `CONTEXT.md`, section "Who approves what", names them; a
+  skill states HOW, never WHO), and carries the install's **divergence marker**
+  at the code site: a fixed literal that code and configs are grepped for, whose
+  greppable text is `/figma-implement-screen`'s `exemplars.anchor` (that skill's
+  install `CONTEXT.md` gives the full literal), and whose live exemplar is its
+  `exemplars.divergence_code_site` and `exemplars.divergence_config_site`. The
+  code half states what the frame draws, what the
   app ships and why. Its paired note sits beside the check, in the screen's
   config (a per-property skip under a block of ratified deviations, say),
   carrying the expected delta (its area, the kind of colour delta, the
@@ -2598,8 +2636,10 @@ assertion:
   so the divergence ceases to exist, the marker is correctly deleted, and every
   citation of it is left asserting a false premise, arriving as good news, which
   is why nobody is watching. Nothing detects any of this: no typecheck, no spec,
-  no e2e. If you re-point an exemplar, grep the marker AND the exemplar key's
-  values across the skills first, never the file path alone.
+  no e2e. If you re-point an exemplar, grep the marker AND the values of
+  `/figma-implement-screen`'s `exemplars.divergence_code_site` and
+  `exemplars.divergence_config_site` across the skills first, never the file
+  path alone.
 
 **An unexplained red element is NEVER this exception.** No marker, no replica run,
 no approval -> it's your bug; fix it. Never grant yourself the exception to close
@@ -2621,32 +2661,39 @@ anywhere else and the state is unscoreable.
   export has -> every browser the kit launches draws greyscale text (the capture
   module's rule 5, `--disable-lcd-text`). Some composited text (a
   `will-change: transform` box; a `translateZ(0)` box with nothing opaque under
-  its text) is greyscale with or without the flag. The install's `CONTEXT.md`
-  records what the capture machine's fontconfig asks for.
+  its text) is greyscale with or without the flag. The install's `CONTEXT.md`,
+  section "Known web-vs-Figma artifacts (reuse, don't rediscover)", records what
+  the capture machine's fontconfig asks for.
 - Chrome can draw a face's glyphs higher in the line box than Figma does. The
   correction is a web-only paint nudge, and a nudge moves the box the geometry
-  audit reads by the same amount (*The named residue classes*, above), so where a
-  larger nudge would be needed the typography opts out of the global text
-  rendering rule (next bullet) instead, with the numbers recorded at the site.
-  The install's `CONTEXT.md` names its nudge and the styles that opt out.
+  audit reads by the same amount (*The named residue classes*, above), so where
+  the install's web build applies a global text-rendering rule (next bullet) and
+  a larger nudge would be needed, the typography opts out of that rule instead,
+  with the numbers recorded at the site. The install's `CONTEXT.md`, section
+  "Known web-vs-Figma artifacts (reuse, don't rediscover)", names its nudge and
+  the styles that opt out.
 - Chrome's advance for a face differs from Figma's, and **the sign is ramp-,
-  screen- and string-dependent**: there is no one-directional narrowing and no
-  percentage rule. Drawing every text run and input of the e2e web build with
-  `text-rendering: geometricPrecision` changes the QUANTISATION against Blink's
-  default rather than removing a bias: per glyph it moves the advance in both
-  directions, by different amounts along the ramp, and the sign can flip
-  between two strings at the SAME size and weight, so one specimen string does
-  not speak for every string at its step. A word-spacing nudge of a fixed amount
-  per space is a constant, not a correction. **So reach for an opt-out or a nudge
-  only with a measurement on THAT node at THAT size, and record the measurement
-  at the call site.** What a DEVICE draws is not this bullet's question, and a
-  web capture cannot answer it: the device's advance is measured by the device
-  pixel arm against the frame at the device's scale, so a web-only advance
-  residue is read beside that measurement, never argued from. The install's
-  `CONTEXT.md` names the document that owns its per-ramp and per-screen advance
-  tables and the call-site precedent.
-- Web safe-area insets are 0, so the e2e web build supplies them through the
-  safe-area context, with defaults for the harness's device. **A frame drawn on
+  screen- and string-dependent** (measured 2026-09-09 and 2026-11-29, on one
+  typeface): there is no one-directional narrowing and no percentage rule. Where
+  the install's web build draws its text runs and inputs with `text-rendering:
+  geometricPrecision` (its `CONTEXT.md`, section "Known web-vs-Figma artifacts
+  (reuse, don't rediscover)", says whether it does), that changes the
+  QUANTISATION against Blink's default rather than removing a bias: per glyph it
+  moves the advance in both directions, by different amounts along the ramp, and
+  the sign can flip between two strings at the SAME size and weight, so one
+  specimen string does not speak for every string at its step. A word-spacing
+  nudge of a fixed amount per space is a constant, not a correction. **So reach
+  for an opt-out or a nudge only with a measurement on THAT node at THAT size,
+  and record the measurement at the call site.** What a DEVICE draws is not this
+  bullet's question, and a web capture cannot answer it: the device's advance is
+  measured by the device pixel arm against the frame at the device's scale, so a
+  web-only advance residue is read beside that measurement, never argued from.
+  The install's `CONTEXT.md`, section "Known web-vs-Figma artifacts (reuse,
+  don't rediscover)", names the document that owns its per-ramp and per-screen
+  advance tables and the call-site precedent.
+- Web safe-area insets are 0, so a web build used for verification must supply
+  them (through the app's safe-area context, with defaults for the harness's
+  device). **A frame drawn on
   ANOTHER device is measured on that device**: its config declares the device (a
   frozen tree state of a frame drawn on it), the kit reads the two insets off that
   state (the status bar's height, and the device's home-indicator band: identified
@@ -2660,12 +2707,13 @@ anywhere else and the state is unscoreable.
 - A live-media stand-in (an e2e camera feed showing the frame's own fixture
   photo) scales by `cover`: the small position delta against the design's own
   crop is accepted, **reported** photo-region noise.
-- `du(1)` is **not** a reliable probe: a never-zero clamp and device-pixel
-  snapping dominate a sub-pixel separation at a narrow width.
-- The comparator's real sensitivity is **+-1 physical px**, for two bounded and
-  real reasons: a **vertically centred** text node grows both ways (a +1 CSS px
-  height change reports `0,-1,0,2`), and adding a pure **x-transform** changes
-  subpixel snapping (`2,-1,0,0` rather than `2,0,0,0`).
+- `du(1)` is **not** a reliable probe: where the scale function clamps small
+  values away from zero, that clamp and device-pixel snapping dominate a
+  sub-pixel separation at a narrow width.
+- The comparator's real sensitivity is **+-1 physical px** at dsf 2, for two
+  bounded and real reasons: a **vertically centred** text node grows both ways (a
+  +1 CSS px height change reports `0,-1,0,2`), and adding a pure **x-transform**
+  changes subpixel snapping (`2,-1,0,0` rather than `2,0,0,0`).
 
 ### `strokeAlign: INSIDE` vs CSS `borderWidth`: a NAMED CLASS, not a one-off
 
@@ -2720,13 +2768,15 @@ own rounding.
 and do not hardcode a line height either.** Author `lineHeight` through one helper
 that takes the font size and the design system's ratio and returns
 `du(round(fontSize x ratio))`: the percentage ramp stays at the call site and the
-rounding happens once, in the helper. That answers the old objection to pinning a
+rounding happens once, in the helper. That answers the objection to pinning a
 line height (it "forces you to hand-round every other line box to stay
 consistent"): nothing is hand-rounded, so the consistency is structural. The
 rounding is done at the design width and THEN scaled, because Figma lays out at
 the design width. A design that specifies a PIXEL line box rather than a
-percentage is still written as that pixel value. The install's `CONTEXT.md` names
-its helper and the document that owns the authoring rule and its exceptions.
+percentage is still written as that pixel value. The install's `CONTEXT.md`,
+section "Figma rounds TEXT-FRAME heights to whole pixels; Chrome quantizes to
+1/64", names its helper and the document that owns the authoring rule and its
+exceptions.
 
 **What that does NOT close, and is still labelled and carried:** a text frame
 whose height comes from something other than its line boxes, and glyph ADVANCE,
