@@ -4,8 +4,12 @@
     "is what the skill's install context resolves to when FLEET_CONTEXT_ROOT",
     "points at tests/fixtures/install. The design file key and the page ids are",
     "the ones the fixture's ui-design design map and definition-of-done config",
-    "carry, so the fixture install agrees with itself. Every value differs from",
-    "config.example.json, so this file reads as configured."
+    "carry, numbering.registry is the document the design map's Screen-number",
+    "registry row names, and artifacts.dir with artifacts.baseline_suffix",
+    "produce figma-implement-screen's fixture paths.truth_baseline_template, so",
+    "the fixture install agrees with itself (its CONTEXT.md states that install",
+    "in its first sentence). Every value differs from config.example.json, so",
+    "this file reads as configured."
   ],
   "figma": {
     "file_key": "ExAmPlEfIlEkEy0000000",
@@ -42,6 +46,6 @@
     "cache_root": "/tmp/fleet-fixture-figma-trees"
   },
   "numbering": {
-    "registry": "Fixture Registry"
+    "registry": "docs/screen-numbers.md"
   }
 }

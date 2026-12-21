@@ -46,7 +46,7 @@
     "ui_practices_doc": "path/to/ui-practices.md",
     "content_column": "path/to/content-column.tsx",
     "du_oracle": "path/to/crossres-gate.js",
-    "truth_baseline_template": "path/to/{screen}.truth-baseline.json"
+    "truth_baseline_template": "examples/screen-artifacts/{screen}.example-truth-baseline.json"
   },
   "stack": {
     "_comment": "Read by the agent. flat_feed_env is the name of the environment variable the app reads to swap dynamic image areas for a flat fill, so a full-screen pixel gate can reach 100%. The cross-resolution oracle is run under it, set to 1. Take the name from the app's own configuration; where the app has no such switch yet, write `none yet` and say so in CONTEXT.md.",
