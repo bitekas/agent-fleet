@@ -657,19 +657,27 @@ def skill_groups():
 README_LINK = re.compile(r"\[([a-z0-9][a-z0-9-]*)\]\(\.claude/skills/([a-z0-9][a-z0-9-]*)/SKILL\.md\)")
 
 
-def readme_bullet(text, group):
-    """The names README.md's bullet for `group` links, in order, or None when it has
+def readme_bullet_text(text, group):
+    """README.md's bullet for `group`, joined into one line, or None when it has
     no bullet: the bullet whose bold heading, lower-cased with spaces as hyphens, is
     the group's name, through its indented continuation lines."""
     lines = text.split("\n")
     for i, line in enumerate(lines):
         m = re.match(r"- \*\*([^*]+)\*\*", line)
         if m and m.group(1).strip().lower().replace(" ", "-") == group:
-            body = [line] + [x for x in _continuation(lines[i + 1:])]
-            links = README_LINK.findall(" ".join(body))
-            assert all(a == b for a, b in links), f"a link's text is not its skill directory: {links}"
-            return [a for a, _ in links]
+            return " ".join([line] + [x for x in _continuation(lines[i + 1:])])
     return None
+
+
+def readme_bullet(text, group):
+    """The names README.md's bullet for `group` links, in order, or None when it has
+    no bullet."""
+    body = readme_bullet_text(text, group)
+    if body is None:
+        return None
+    links = README_LINK.findall(body)
+    assert all(a == b for a, b in links), f"a link's text is not its skill directory: {links}"
+    return [a for a, _ in links]
 
 
 def _continuation(lines):
@@ -682,9 +690,11 @@ def _continuation(lines):
 class SkillGroupsTest(unittest.TestCase):
     """templates/skill-groups.json, the one list of each skill group, held to the
     tree: each group's skills are fleet skills, its conventions are schema keys
-    whose values name its own skills, a manifest that takes it passes `fleet
+    whose values name its own skills, its optional `requires` names fleet skills
+    outside it, a manifest that takes it (with what it requires) passes `fleet
     settings`' path check against this fleet tree, README.md's bullet for it links
-    exactly its skills, and the fixture install takes it whole."""
+    exactly its skills, and the fixture install takes it whole, with what it
+    requires."""
 
     def setUp(self):
         self.GROUPS = skill_groups()  # per test: an unreadable file reds these tests, not the module
@@ -692,6 +702,26 @@ class SkillGroupsTest(unittest.TestCase):
     def test_the_software_development_group_is_defined(self):
         self.assertIn("software-development", self.GROUPS)
         self.assertEqual(self.GROUPS["software-development"]["skills"][0], "software-development")
+
+    def test_the_figma_screens_group_is_defined_with_what_it_requires(self):
+        self.assertIn("figma-screens", self.GROUPS)
+        self.assertEqual(self.GROUPS["figma-screens"]["skills"],
+                         ["figma-screen-reference", "figma-implement-screen", "verify-screen-vs-figma"])
+        self.assertEqual(self.GROUPS["figma-screens"]["requires"], ["figma-workspace", "ui-design"])
+        self.assertEqual(self.GROUPS["figma-screens"]["conventions"], {})
+
+    def test_requires_names_fleet_skills_outside_the_group(self):
+        for g, d in self.GROUPS.items():
+            if "requires" not in d:
+                continue
+            with self.subTest(g):
+                req = d["requires"]
+                self.assertIsInstance(req, list, "`requires` is not a list")
+                self.assertTrue(all(isinstance(n, str) for n in req), f"a name that is not a string: {req}")
+                self.assertEqual(len(set(req)), len(req), "a skill required twice")
+                self.assertEqual([n for n in req if n in d["skills"]], [], "requires a member of its own group")
+                missing = [n for n in req if not (REPO / ".claude/skills" / n / "SKILL.md").is_file()]
+                self.assertEqual(missing, [], f"group {g}: requires names with no .claude/skills/<name>/SKILL.md")
 
     def test_every_group_skill_has_a_skill_md(self):
         for g, d in self.GROUPS.items():
@@ -712,13 +742,14 @@ class SkillGroupsTest(unittest.TestCase):
                     self.assertIn(v["skill"], d["skills"], "names a skill outside the group")
 
     def test_a_manifest_taking_the_group_passes_the_path_check(self):
-        # What the installer writes when the person takes a group: its skills added,
-        # its conventions as they stand. No install-own skill exists, so every value
-        # resolves through the fleet tree (this repository) or not at all.
+        # What the installer writes when the person takes a group: its skills and the
+        # skills it requires added, its conventions as they stand. No install-own
+        # skill exists, so every value resolves through the fleet tree (this
+        # repository) or not at all.
         for g, d in self.GROUPS.items():
             with self.subTest(g), tempfile.TemporaryDirectory(prefix="fleet-groups-") as tmp:
                 m = copy.deepcopy(MINIMAL)
-                m["skills"] += d["skills"]
+                m["skills"] += [n for n in d.get("requires", []) if n not in m["skills"]] + d["skills"]
                 m["conventions"] = copy.deepcopy(d["conventions"])
                 root = make_install(Path(tmp) / "inst", m)
                 loaded = manifest.load(root, skills_dir=FIXTURE_TRANSPORTS)
@@ -735,12 +766,17 @@ class SkillGroupsTest(unittest.TestCase):
                 self.assertIsNotNone(got, f"README.md has no bullet headed **{g.replace('-', ' ').capitalize()}**")
                 self.assertEqual(sorted(got), sorted(d["skills"]))
                 self.assertEqual(len(set(got)), len(got), "a skill linked twice")
+                # What it requires is named in the bullet, backticked, so the copy a person
+                # reads first cannot drift from this file.
+                body = readme_bullet_text(text, g)
+                self.assertEqual([n for n in d.get("requires", []) if f"`{n}`" not in body], [],
+                                 "README.md's bullet does not name a skill the group requires")
 
     def test_the_fixture_install_takes_every_group_whole(self):
         have = set(fixture()["skills"])
         for g, d in self.GROUPS.items():
             with self.subTest(g):
-                self.assertEqual([n for n in d["skills"] if n not in have], [])
+                self.assertEqual([n for n in d["skills"] + d.get("requires", []) if n not in have], [])
 
 if __name__ == "__main__":
     unittest.main()

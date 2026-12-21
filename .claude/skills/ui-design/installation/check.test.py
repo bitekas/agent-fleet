@@ -27,7 +27,9 @@ check's header):
             read the install FLEET_CONTEXT_ROOT selects, not some other one.
             `bash check` gives the same verdict (the hand-off line). The design
             and link registry forms are OK and say "not opened"; the optional
-            row may be absent; a row of the install's own is ignored; an
+            row may be absent, may say none, and is printed as written (the
+            fixture's names the figma-screens group's skills); a row of the
+            install's own is ignored; an
             escaped pipe is part of a value; an autolink is a value; an old map
             inside an HTML comment or a fenced example beside the real one is
             not a second map.
@@ -249,7 +251,8 @@ def hide_map(wrap):
 good = install("good")
 green("the fixture install copy is OK, naming its own CONTEXT.md and the registry it opened",
       good, [os.path.join(good, REL_CTX), f"registry doc {REGISTRY} opened and read",
-             "design-tool skills: none", "agrees with definition-of-done's config.json on 5 values"])
+             "design-tool skills: figma-screen-reference, figma-implement-screen, verify-screen-vs-figma",
+             "agrees with definition-of-done's config.json on 5 values"])
 green("the committed fixture install, in place, is OK", FIXTURE_INSTALL, [f"registry doc {REGISTRY}"])
 green("bash check gives the same verdict as python3 check", good, [f"registry doc {REGISTRY}"], shell=True)
 green("a design registry is OK, recorded and not opened",
@@ -281,6 +284,8 @@ green("a map page id with a space inside its backticks is not a difference",
       install("mappage-space", row("Approved page", f"` {DOD_FIGMA['pages']['incoming']}`")), AGREES)
 green("the optional row may be absent", install("notools", row("Design-tool skills")),
       ["design-tool skills: not recorded"])
+green("an install with no design-tool skill writes none", install("nonetools", row("Design-tool skills", "none")),
+      ["design-tool skills: none"])
 green("a row of the install's own is ignored",
       install("ownrow", lambda t: t.replace("| Design-tool skills |", "| Call cap | 20 a month |\n| Design-tool skills |")),
       ["11 required values"])

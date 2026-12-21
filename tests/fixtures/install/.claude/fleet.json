@@ -11,6 +11,9 @@
     "only worktree-workflow's section 1, the rule that every write happens in a worktree.",
     "It also takes ui-design, a skill of no group that cites software-development; its design",
     "map is .claude/skills/ui-design/CONTEXT.md, and its doc registry docs/screen-numbers.md.",
+    "And it takes the figma-screens skill group, whose `requires` (figma-workspace and ui-design)",
+    "it already lists: skills lists every skill of the group, and each has a synthetic config.json",
+    "and CONTEXT.md under .claude/skills/<skill>/. The group fills no conventions key.",
     "transports.enabled names slack: load it with the registry at tests/fixtures/transports",
     "(FLEET_TRANSPORTS_DIR, or the skills_dir argument) until the fleet tree carries the real",
     "slack-communication/transport.json; the fixture descriptor holds the same values."
@@ -25,7 +28,8 @@
     "install-agent-fleet", "safe-box", "figma-workspace", "machine-setup",
     "software-development", "definition-of-done", "worktree-workflow", "tooling-index",
     "architecture-map", "e2e-suite", "repo-and-environments", "release", "device-emulators",
-    "ui-design", "availability", "canning"
+    "ui-design", "availability", "canning", "figma-screen-reference", "figma-implement-screen",
+    "verify-screen-vs-figma"
   ],
   "transports": { "enabled": ["slack"], "default": "slack" },
   "conventions": {

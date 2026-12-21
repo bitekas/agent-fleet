@@ -90,9 +90,10 @@ default, and `<tag>` the newest release. `SETUP.md` is the rest of the way.
 
 - **Skills** every agent loads by name: the standing agent rules, scheduling,
   chat, the stall watchdog, revival and usage health, the knowledge-store
-  conventions, and the conventions for writing a skill; and an optional group
-  an install takes as one unit, on how agents develop, land and release
-  software (the list is below).
+  conventions, and the conventions for writing a skill; and optional groups an
+  install takes as one unit each: how agents develop, land and release
+  software, and how screens are built from a Figma design (the lists are
+  below).
 - **Daemons** per agent - a scheduler and one watcher per working chat
   transport - as systemd user units rendered from `systemd/` (launchd
   LaunchAgents on macOS), plus a refresh timer that restarts a daemon whose
@@ -209,7 +210,17 @@ it is.
   [device-emulators](.claude/skills/device-emulators/SKILL.md).
 - **Design:** [ui-design](.claude/skills/ui-design/SKILL.md) (how UI design
   work is run between people, a design file and a codebase; it pairs with
-  software-development, and its install records the design map).
+  software-development, and its install records the design map). The
+  figma-screens group below builds on it.
+- **Figma screens** (optional, taken as one unit with the two skills it
+  requires, `figma-workspace` and `ui-design`; the group and its `requires` are
+  defined in `templates/skill-groups.json`, and `fleet skills` enforces them):
+  [figma-screen-reference](.claude/skills/figma-screen-reference/SKILL.md)
+  (extract a screen's design truth from Figma and freeze it before building),
+  [figma-implement-screen](.claude/skills/figma-implement-screen/SKILL.md)
+  (write the screen from that reference),
+  [verify-screen-vs-figma](.claude/skills/verify-screen-vs-figma/SKILL.md)
+  (prove the screen matches its design, and what each instrument is blind to).
 
 ## Requirements
 

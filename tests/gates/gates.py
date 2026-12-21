@@ -14,7 +14,12 @@ Gates (design 4.12):
                     `conventions` values in templates/skill-groups.json); the
                     group's own skill directories cite their siblings freely,
                     and a bare name (an index row, a checklist row) is a fleet
-                    skill's name, never refused
+                    skill's name, never refused. A group's optional `requires`
+                    (the fleet skills outside it that its members need, which
+                    `fleet skills` enforces) is read with the rest of the file:
+                    one that is not a list of names of fleet skills outside the
+                    group is NO VERDICT, as any other malformed group is, and
+                    the control plants each fault class to prove it
   bash-safe         every extensionless Python script carries, as line 2, the
                     shell hand-off line claude-skill section 3 prints, byte for byte
   layout            no SPECIFIC file under .claude/skills/ (CONTEXT.md,
@@ -199,6 +204,7 @@ NOT_SKILLS = {
     "schedule": "Claude Code built-in command (a cloud routine)",
     "loop": "Claude Code built-in command",
     "exit": "Claude Code built-in command",
+    "mcp": "Claude Code built-in command",
     "proc": "absolute filesystem path",
     "run": "absolute filesystem path",
     "tmp": "absolute filesystem path",
@@ -207,14 +213,18 @@ GROUPS = "templates/skill-groups.json"
 
 
 def skill_groups(root):
-    """{group: {"skills": [...], "conventions": {key: {"skill": name}}}} from
-    templates/skill-groups.json, every _-prefixed key skipped: the one list of
-    each group's skills. A file this gate cannot read as groups is NO VERDICT."""
+    """{group: {"skills": [...], "conventions": {key: {"skill": name}}}, with an
+    optional "requires": [...]} from templates/skill-groups.json, every
+    _-prefixed key skipped: the one list of each group's skills. `requires`, when
+    present, is a list of fleet skills outside the group (the ones its members
+    need, which `fleet skills` enforces). A file this gate cannot read as groups,
+    a malformed `requires` among it, is NO VERDICT."""
     try:
         data = json.loads((root / GROUPS).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise NoVerdict(f"{GROUPS} cannot be read as JSON: {e}")
     groups = {k: v for k, v in data.items() if not k.startswith("_")} if isinstance(data, dict) else {}
+    known = None   # the fleet skills, read once and only when a group carries `requires`
     for name, g in groups.items():
         if not (isinstance(g, dict) and isinstance(g.get("skills"), list) and g["skills"]
                 and all(isinstance(s, str) for s in g["skills"]) and isinstance(g.get("conventions"), dict)
@@ -222,6 +232,19 @@ def skill_groups(root):
                         for k, v in g["conventions"].items() if not k.startswith("_"))):
             raise NoVerdict(f"{GROUPS}: group {name!r} is not {{\"skills\": [<name>, ...], \"conventions\": "
                             f"{{<key>: {{\"skill\": <name>}}}}}}")
+        req = g.get("requires", [])
+        if not (isinstance(req, list) and all(isinstance(s, str) for s in req)):
+            raise NoVerdict(f"{GROUPS}: group {name!r}: `requires` is not a list of skill names")
+        if req and known is None:
+            known = set(skills(root))
+        unknown = [s for s in req if s not in known]
+        if unknown:
+            raise NoVerdict(f"{GROUPS}: group {name!r}: `requires` names {', '.join(unknown)}, which is no "
+                            f"fleet skill (.claude/skills/<name>/SKILL.md)")
+        inside = [s for s in req if s in g["skills"]]
+        if inside:
+            raise NoVerdict(f"{GROUPS}: group {name!r}: `requires` names {', '.join(inside)}, a member of the "
+                            f"group itself; it lists the skills OUTSIDE the group its members need")
     if not groups:
         raise NoVerdict(f"{GROUPS} defines no group")
     return groups
@@ -276,7 +299,54 @@ def check_skill_references(root):
     return findings
 
 
+def control_requires(copy):
+    """A malformed `requires` must be NO VERDICT, like every other malformed part
+    of the groups file: plant each fault class in the copy's groups file, one at a
+    time, and require skill_groups to refuse it naming `requires`; then a
+    well-formed one (a fleet skill outside the group) and an empty list, which it
+    must accept. The real file is restored before the rest of the control runs."""
+    path = copy / GROUPS
+    original = path.read_text(encoding="utf-8")
+    data = json.loads(original)
+    group = next(k for k in data if not k.startswith("_"))
+    members = data[group]["skills"]
+    outside = next((n for n in skills(copy) if not any(n in v["skills"] for k, v in data.items()
+                                                       if not k.startswith("_"))), None)
+    if outside is None:
+        raise NoVerdict("every fleet skill is in a group, so the control has no skill to require")
+    # Each fault is one only its own check sees: an object whose keys are valid
+    # names iterates like a list of them, and a nested list is unhashable, so a
+    # missing check is an acceptance or a crash, never another check's refusal.
+    faults = {"not a list": {outside: True}, "a non-string": [outside, ["zz-nested"]],
+              "an unknown skill": ["zz-no-such-skill"], "a member of the group": [members[0]]}
+    try:
+        for what, value in faults.items():
+            write(copy, GROUPS, json.dumps({**data, group: {**data[group], "requires": value}}))
+            try:
+                skill_groups(copy)
+            except NoVerdict as e:
+                if "requires" not in str(e):
+                    raise NoVerdict(f"the control planted a `requires` that is {what} in group {group!r}, "
+                                    f"and skill_groups refused it without naming `requires`: {e}")
+                continue
+            except Exception as e:   # a crash is not the NO VERDICT the file owes
+                raise NoVerdict(f"the control planted a `requires` that is {what} in group {group!r}, "
+                                f"and skill_groups crashed: {type(e).__name__}: {e}") from None
+            raise NoVerdict(f"the control planted a `requires` that is {what} in group {group!r}, "
+                            f"and skill_groups accepted it")
+        for value in ([outside], []):
+            write(copy, GROUPS, json.dumps({**data, group: {**data[group], "requires": value}}))
+            try:
+                skill_groups(copy)
+            except NoVerdict as e:
+                raise NoVerdict(f"the control planted a well-formed `requires` {value} in group {group!r}, "
+                                f"and skill_groups refused it: {e}") from None
+    finally:
+        write(copy, GROUPS, original)
+
+
 def control_skill_references(copy):
+    control_requires(copy)
     groups = skill_groups(copy)
     fills = key_skills(groups)
     # The control needs a group that fills two keys (one cited, one removed); any group
