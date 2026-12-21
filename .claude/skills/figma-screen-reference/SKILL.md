@@ -1946,8 +1946,8 @@ install without one" above; the artifacts keep the same contract either way.
 **Before writing the walk that produces it, read "Chrome can be NESTED inside
 another instance" above.** It is the one rule about how far the walk DESCENDS,
 and the failure it prevents is a tree that is not wrong about anything it
-contains - only incomplete, which no schema, no validator and no truth witness
-can see.
+contains - only incomplete, which no schema, no validator and no truth-baseline
+witness can see.
 
 The screen broken down recursively: components -> subelements -> final primitives. Each node: position, size, opacity, render specifics (fill/stroke, radius, font, `styleNotes` escape hatch), selector for the DOM audit, and `assetRef` links into artifact 2. One `states[]` entry per canonical state frame.
 
