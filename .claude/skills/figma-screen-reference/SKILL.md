@@ -109,7 +109,10 @@ this repo" for the rest).
 checks. A check only a tool can perform - the truth-baseline witness's verdict,
 a check against the tree schema - is reported NOT RUN, never passed:** "nothing
 checked it" is not "it checked clean", and a report that reads it as a pass
-hides exactly the drift the tool exists to catch.
+hides exactly the drift the tool exists to catch. NOT RUN means there was no
+tool to run; it is a different state from a tool that ran and could not issue
+a verdict (exit 3, which a tool may print as INCONCLUSIVE or NO VERDICT: one
+state under two names). Neither is a pass.
 
 ## Figma coordinates (single source of truth)
 
@@ -129,7 +132,7 @@ is only a label:
   (`/ui-design`'s approved page).
 - **The CURRENT page (`figma.pages.current`) - the current version on the
   landing branch (the branch work lands on, which the install's `workspace`
-    convention names: `fleet settings conventions.workspace`; this skill holds no
+  convention names: `fleet settings conventions.workspace`; this skill holds no
   copy, and `/verify-screen-vs-figma` carries the same value as its own
   `repo.landing_branch`)** (`/ui-design`'s implemented page). Changing that branch changes what
   "drift" means for this page.
@@ -870,8 +873,11 @@ first. Then, for each in-scope screen:
      screenshot rather than a node export (see the EXPORT-EXCLUSION GATE below).
      Anyone "tidying" the name to just `MARKED FOR DELETION` re-arms that bug
      silently.
-2. **Copy the new frame from the incoming page into the current page's canonical
-   section, at the FOOT of its screen's column** (the layout above) - the same x
+2. **Copy the new frame from the incoming page's canonical section
+   (`figma.sections.incoming_final`) into the current page's canonical section
+   (`figma.sections.current_final`), both re-derived live (section ids
+   re-alias on renames, as the canonical-section trap says), at the FOOT of
+   its screen's column** (the layout above) - the same x
    as the column, below its lowest frame, the gap following the section's
    prevailing vertical gutter. **If the space there is occupied, keep moving
    further down until the target rect is clear of every existing node's bounding
@@ -920,9 +926,11 @@ first. Then, for each in-scope screen:
 
    **A frame whose id did NOT change needs no row change**, and a frame with
    no `<screen>/<state>` key (a child node, a screen with no truth baseline) gets
-   no state row. What earns a row, and where an ASSET's provenance is recorded
-   instead, is the install's registry convention (`CONTEXT.md`, "The artifact
-   toolchain in this repo").
+   no state row. An ASSET's provenance is recorded instead as a node row in the
+   same registry (`/verify-screen-vs-figma` defines both row kinds;
+   `/figma-implement-screen` "Assets" says how it is keyed); the literal form
+   of each row is the install's registry convention (`CONTEXT.md`, "The
+   artifact toolchain in this repo").
 
 3b. **REBIND EVERY COPIED INSTANCE TO A BUILD-PAGE-LOCAL MASTER, IN THE SAME
    PASS AS THE FREEZE. THE COPY IN STEP 2 LEFT EVERY INSTANCE INSIDE THE FROZEN
@@ -1160,7 +1168,7 @@ name treats it that way:**
 
 - **Screen-number parsing strips a leading in-build mark first.** Adding or
   removing the mark is not a rename (the mark is a status, `/ui-design` section
-  2) and burns no number (`/ui-design` section 3).
+  2), so it burns no number.
 - **The resolution recipe below matches the prefix as optional**, because for
   the length of a build the frame the engineer builds from IS the marked one.
   It is a candidate only for the task that froze it; for every other purpose -
@@ -1387,7 +1395,15 @@ process, never interpolating it into a command line or an output. The check
 prints booleans, a timestamp and the name each matching server is registered
 under, and nothing else. It reads this skill's `config.json` from the install
 context (`fleet where`), and matches every registered server whose name
-contains `figma`, so a connector registered under another name is found too:
+contains `figma`, so a connector registered under another name is found too.
+The match is deliberately NOT `/figma-workspace`'s `mcp.connector_name`: that
+key names a connector in the MCP client's own connection record, while this
+file keys each sign-in by the name of a server configured in the session, a
+different namespace. Measured 2026-12-21: a connector the connection record
+listed under its connector name had no entry under that name in this file,
+and a server configured by hand had one under its own server name. Matching on
+the connector name would report a sign-in that works as absent, and this
+fallback can only use a sign-in this file holds:
 
 ```bash
 CFG="$(fleet where figma-screen-reference config.json)" python3 -I - <<'EOF'
@@ -1454,9 +1470,14 @@ caught.**
    design map's `In-build mark` row; the freeze section owns what that mark
    means, and whom a marked candidate is for). Enumerate every candidate before
    choosing.
-2. **A name containing `OLD`, `REMOVED` or `DEPRECATED` marks a superseded frame:
-   never extract it**, whatever its position or id. Extracting one implements a
-   superseded design **backwards**: with no error and no downstream symptom.
+2. **A frame wearing the superseded mark (the design map's `Superseded mark`
+   row) is superseded: never extract it**, whatever its position or id.
+   Extracting one implements a superseded design **backwards**: with no error
+   and no downstream symptom. Step 1's prefix match already leaves a marked
+   frame out, because the mark sits in front of the number; this step says
+   why it must stay out. **A separate heuristic covers an UNMARKED frame:** a name
+   containing `OLD`, `REMOVED` or `DEPRECATED` reads as a retired design that
+   nobody marked: never extract it either.
 3. Otherwise prefer the candidate whose name marks it current (an unqualified
    number, or a qualifier naming the current design or revision such as
    `full view` or `updated`).
@@ -1612,11 +1633,12 @@ nothing in the tool result mentioned them.
 files, and check every design page specifically** - drafts
 (`figma.pages.drafts`), incoming and current - **not just the page you think
 you are on.** The current page was the destination in the one file measured, so
-it is the likelier one; the incoming page is the one an agent is otherwise
-forbidden to touch at all, so a stray there is a write it was never allowed to
-make. A stray frame on any design page is worse than a wasted node: it is
-indistinguishable, to the next person opening that page, from a deliberate
-addition.
+it is the likelier one; the incoming page is never built from, and an agent
+writes to it only by moving an approved draft onto it (the drafts rule under
+"Figma coordinates (single source of truth)"), so a stray there is a write it
+was never allowed to make. A stray frame on any design page is worse than a
+wasted node: it is indistinguishable, to the next person opening that page,
+from a deliberate addition.
 
 ### It is NOT only uploads. `node.clone()` strays the same way.
 
@@ -2140,9 +2162,9 @@ are meeting.
 
 ### Only SCREENS get numbers - and un-numbering a non-screen does NOT burn the number
 
-`/ui-design` section 3 issues SCREEN numbers, and only a screen gets one: NOTE
-cards, annotation frames, component masters, asset holders, scratch frames,
-legends and spacers never receive one. This section applies that to the board
+`/ui-design` section 3 issues screen numbers; this skill adds that only a
+screen gets one: NOTE cards, annotation frames, component masters, asset
+holders, scratch frames, legends and spacers never receive one. This section applies that to the board
 and carves the single exception out of the one-time-use rule. The concrete case, because it is the
 one that actually happens: **a NOTE card documenting a flow is named `NOTE -
 <what it documents>` and nothing more, even when it sits in the canonical section
