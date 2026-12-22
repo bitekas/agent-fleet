@@ -204,6 +204,13 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 TZ_SUFFIX_RE = re.compile(r"\(([^)]+)\)\s*$")
+# Text the client appends to these two lines, measured on Claude Code 2.1.355:
+# a weekly reset reads `Dec 26, 5am (UTC) · day 4 of 7`, and a promotion renames
+# the limit `Current week (all models) · Up to 2x`. Left on the reset, it never
+# resolves, so a passed reset never predicts 0% and `hold-reset-first` never
+# fires; left on the name, the window misses its previous row.
+RESET_DAY_RE = re.compile(r"\s*\u00b7\s*day\s+\d+\s+of\s+\d+\s*$", re.IGNORECASE)
+PROMO_RE = re.compile(r"\s*\u00b7\s*up to \d+x\s*$", re.IGNORECASE)
 TIME_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.IGNORECASE)
 DATE_TIME_RE = re.compile(
     r"^(%s)\s+(\d{1,2})\s*,\s*(.+)$" % "|".join(MONTHS), re.IGNORECASE)
@@ -291,7 +298,7 @@ def resolve_reset(resets, now_epoch):
     """
     if not resets:
         return None
-    text = resets.strip()
+    text = RESET_DAY_RE.sub("", resets.strip())
     m = TZ_SUFFIX_RE.search(text)
     # ⚠️ AN EXPLICIT UTC MARKER IS REQUIRED, AND ITS ABSENCE IS NOT UTC.
     # Rejecting a NAMED non-UTC zone while silently assuming UTC when no zone is
@@ -456,7 +463,7 @@ def parse_limits(text):
                 continue
             if PERCENT_RE.search(candidate) or RESETS_RE.match(candidate):
                 continue
-            name = candidate
+            name = PROMO_RE.sub("", candidate)
             break
 
         # The window is read off the nearest Resets line below, before the next
