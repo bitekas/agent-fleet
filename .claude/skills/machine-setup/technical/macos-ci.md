@@ -977,7 +977,7 @@ everything back about a minute and a half:
 
 Any failure stops here. A file lost between items 1 and 3 is the disk: section 17.
 
-## 10. The rebuild point (UNPROVEN)
+## 10. The rebuild point (UNPROVEN on AWS)
 
 Now, and not later: a copy made after registration holds the runners'
 credentials, and starting it beside the original puts one runner on two machines.
@@ -993,7 +993,7 @@ By the answer to question 1:
 The copy holds `<ci>`'s login password, so it is not shared. After the original is
 back: item 3 of section 9 again.
 
-## 11. Register, on hold (UNPROVEN)
+## 11. Register, on hold
 
 ### 11.1 Look at what GitHub has [operator]
 
@@ -1044,7 +1044,7 @@ chmod 600 .env; cat .path .env
 
 Add what the builds need, such as `JAVA_HOME` and `ANDROID_HOME`.
 
-## 12. Start them, still on hold (UNPROVEN)
+## 12. Start them, still on hold
 
 **A property list goes into its launchd directory at this step and not
 before**: with `RunAtLoad`, it starts the runner at the next login or restart.
@@ -1115,11 +1115,13 @@ sudo launchctl print system/<service> | grep -E '^[[:space:]]*(state|username) =
 ### 12.3 They come back by themselves
 
 `Listening for Jobs` in each `service.log` is the proof that a runner is ready; the
-status on GitHub can lag a minute or two. Restart with nobody at the screen, then
-look again: every log has a new `Listening for Jobs`, and step 11.1's command lists
-every runner `online`, with `<hold-label>`.
+status on GitHub lags. Restart with nobody at the screen, then look again: every log has a
+new `Listening for Jobs`, and step 11.1's command lists every runner `online`, with
+`<hold-label>`. After a restart GitHub can go on showing the status from before it, then
+`offline` for up to about three minutes: ask again until every runner reads `online`, and
+only then go to section 13.
 
-## 13. Open the runners [operator] (UNPROVEN)
+## 13. Open the runners [operator]
 
 **First, what is waiting.** Everything on this list that names `<label>` starts within
 seconds of the next command:
@@ -1131,8 +1133,11 @@ done
 ```
 
 Show the list to the person who owns the releases. A run that must not start now is
-cancelled first (`gh run cancel <run-id> -R <owner>/<repo>`). Then, one runner at a
-time:
+cancelled first (`gh run cancel <run-id> -R <owner>/<repo>`).
+
+**Then wait until the status check of step 12.3 passes**, read fresh and not from before
+the restart. `offline` for longer than five minutes is a fault: read that runner's
+`service.log`. Then, one runner at a time:
 
 ```bash
 gh api -X POST repos/<owner>/<repo>/actions/runners/<id>/labels -f 'labels[]=<label>' --jq '[.labels[].name]'
