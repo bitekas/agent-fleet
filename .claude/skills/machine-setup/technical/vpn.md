@@ -2,7 +2,8 @@
 
 How an agent and the people reach a CI machine or a fleet host that is not on their own
 network. For the agent: it is written as a conversation. Ask one question at a time, skip
-what is known already, and give the person only the steps that fit their answer.
+what is known already, and give the person only the steps that fit their answer. Every
+message is short: what to do, then what to send back.
 
 `UNPROVEN` in a heading means that nobody has yet run that step, as written, on a real
 machine. Vendor prices and limits were read on 2026-12-22: read them again before quoting
@@ -39,13 +40,13 @@ its own network.
 
 **Ask only what is still open, in this order:**
 
-1. "Will anyone, me included, need to reach this machine from outside its own network?"
+1. "Will anyone, me included, reach this machine from outside its own network?"
    No: stop here, no VPN.
-2. "Do you already use a VPN for your own machines: A) Tailscale, B) another one, C) no?"
+2. "Do you already use a VPN: A) Tailscale, B) another one, C) no?"
    A: section 4, joining an existing network. B: use that one, installed as a system
    service by its own documentation, then the checks of steps 4.4 and 4.5, which hold for
    any VPN. C: question 3.
-3. "Is this for a business or for yourself, and how many people need access?" It decides
+3. "Is this for a business, and how many people need access?" It decides
    the price and nothing else. Then give the recommendation of section 3.
 
 ## 2. The options
@@ -88,11 +89,11 @@ does not update itself, and Tailscale calls it a choice for administrators.
 
 Give only the line that fits question 2.
 
-- **No network yet**: "Open tailscale.com, choose Get Started, and sign in with the account
-  you use for work. It asks whether this is for business or personal use." An address at a
+- **No network yet**: "Open tailscale.com, Get Started, and sign in with your work account.
+  Tell me when you are in." An address at a
   company's own domain starts a 14-day trial, after which a plan is chosen; a public one,
   such as Gmail, gets the free plan.
-- **Somebody else's network**: "Ask its owner to invite you, and open the invitation."
+- **Somebody else's network**: "Ask its owner for an invitation and open it. Tell me when you are in."
   People with an address at the network's own domain can sign in without one.
 - **Your own network**: nothing to do.
 
@@ -122,8 +123,8 @@ sudo systemctl enable --now tailscaled
 sudo tailscale up
 ```
 
-`tailscale up` prints a link and waits. **[person]** "Open this link, sign in, and confirm
-that this machine may join." Where the network approves devices one by one, it then shows
+`tailscale up` prints a link and waits. **[person]** "Open this link and sign in. Tell me when it
+says connected." Where the network approves devices one by one, it then shows
 **Needs approval** on the Machines page of the admin console, and an administrator selects
 **Approve** in its menu.
 
@@ -137,8 +138,8 @@ address, which starts with `100.`, and its name. On the Mac, over SSH, `tailscal
    larger step, `macos-ci.md` section 0.7, which sets every other name too.
 2. **Key expiry off.** A sign-in lasts 180 days by default. When it runs out, the machine
    drops off the network, and only someone who reaches it another way can sign it in
-   again. **[person]** "In Tailscale's admin console, open Machines, find `<name>`, open
-   the menu at the right of its row, and choose Disable Key Expiry." When an old machine
+   again. **[person]** "In Tailscale's admin console, open Machines, the menu of
+   `<name>`, Disable Key Expiry. Tell me when it is done." When an old machine
    of the same name has to go (step 4.6), ask for both in one message.
 
 Check, `[operator]`: `tailscale status` lists `<name>`, not `<name>-1`, and
@@ -205,9 +206,9 @@ Item 3 is what tells the two apart.
 Before a rebuilt machine joins, or its name is taken. `tailscale status` shows the old one
 as `offline`. A machine that is online is running somewhere: find it first.
 
-**[person]** "In the admin console, open Machines, find the old one, open the menu at the
-right of its row, choose Remove, and confirm." This cannot be mixed up with uninstalling:
-uninstalling on the machine leaves its entry in the list.
+**[person]** "In Tailscale's admin console, open Machines, the menu of the old
+`<name>`, Remove. Tell me when it is done." Uninstalling on the machine is not enough: its
+entry stays in the list.
 
 If the new one joined first, it is `<name>-1`: remove the old one, then run
 `sudo tailscale set --hostname=<name>` on the new one. If the console still shows `-1`,

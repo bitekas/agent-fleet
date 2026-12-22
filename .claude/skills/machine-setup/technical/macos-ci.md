@@ -11,7 +11,9 @@ back by itself after a restart. It is written as a conversation: the agent asks
 the questions of section 0.1, gives the person the one step 0 that fits, and does
 the rest itself over SSH. **`UNPROVEN` in a heading means that nobody has yet run that
 step, as written, on a real machine**: read what it prints before going on, and correct
-the step from what happened. `SKILL.md` section 7 says when to choose this form.
+the step from what happened. A step without the mark has worked on a real machine, a
+macOS 27.3.1 virtual machine, sometimes through a script that does the same with more
+checks. `SKILL.md` section 7 says when to choose this form.
 
 The machine is persistent: unlike the CI container (`ci-container.md`), one job
 can leave files for the next, so accounts, job hooks and checks do the
@@ -97,11 +99,15 @@ macOS, their labels, and the versions they pin.
 What the person does, for a physical Mac and for a VM:
 
 1. The first-start screens (section 0.3).
-2. Step 0: a check of the drive under a VM, then three steps - create `<admin>`, one
-   paste, add the Mac to the VPN and send back its last line (section 0.4 or 0.5). Then
-   the agent asks what to call the machine (section 0.7).
-3. Later, only when something asks for an Apple ID, such as the Xcode download (step
+2. Step 0 (section 0.4 or 0.5): for a VM, a check of the drive under it; then create
+   `<admin>`, one paste, sign in to the VPN, and send back the last line.
+3. The machine's name (section 0.7).
+4. Later, only when something asks for an Apple ID, such as the Xcode download (step
    6.1), and for the copy of a VM (section 10).
+
+**Every message to the person is short: what to do, then what to send back.** A reason gets
+one line, and only when it changes what they do. Steps have short names: "file check", not a
+description of it.
 
 Everything else is the agent's. **The person gets only their own step 0**, with the
 real names filled in and nothing about the other kinds; the lines under "For the agent"
@@ -196,34 +202,27 @@ A message of its own, sent as soon as the installer is on the person's screen or
 about to be, before step 0: they need it while macOS asks. Physical Mac
 and VM; a cloud Mac has no first-start questions.
 
-> Here is every screen macOS shows before the desktop, and what to choose. The order
-> can differ a little. **You do not need to sign in with an Apple Account on this
-> machine, now or later.**
+> These are the screens macOS shows first. The order can differ.
 >
-> 1. **Language**, and country if asked: yours.
-> 2. **Wi-Fi or network**: your network. On a virtual machine it is usually connected
->    already.
-> 3. **Transfer your data**: none, set up as new.
+> 1. **Language, country**: yours.
+> 2. **Network**: yours.
+> 3. **Transfer your data**: no, set up as new.
 > 4. **Accessibility**: Not Now.
-> 5. **Computer account**: your OWN name and a password you keep. Not one for me; I get
->    mine afterwards.
-> 6. **Apple Account**: Set Up Later, and confirm that you want to skip.
+> 5. **Computer account**: your own name and a password. I get my own account later.
+> 6. **Apple Account**: Set Up Later, then confirm. You never need one on this Mac.
 > 7. **Terms and Conditions**: agree.
-> 8. **Location Services**: leave off, and confirm.
-> 9. **Time zone**: pick your city by hand, because location is off.
-> 10. **Analytics**: turn off everything it offers to share.
+> 8. **Location Services**: off, then confirm.
+> 9. **Time zone**: pick your city.
+> 10. **Analytics**: all off.
 > 11. **Screen Time**: Set Up Later.
-> 12. **Apple Intelligence**: off, or Set Up Later.
+> 12. **Apple Intelligence**: off.
 > 13. **Siri**: off.
-> 14. **FileVault** disk encryption: **off**, or Not Now. This one matters: with it on,
->     the Mac cannot start again without you. The price: whoever holds the Mac can read
->     its disk.
+> 14. **FileVault**: **off**. With it on, the Mac cannot restart without you, but with it
+>     off, whoever holds the Mac can read its disk.
 > 15. **Appearance**: either.
-> 16. **Software updates**: only download automatically. Updates then wait on the Mac
->     and never install by themselves.
+> 16. **Software updates**: only download automatically.
 >
-> Anything not on this list: skip it, Not Now or Set Up Later. Tell me when you see the
-> desktop.
+> Anything else: skip it. Tell me when you see the desktop.
 
 For the agent, what Apple's documentation confirms (read 2026-12-22):
 
@@ -249,21 +248,20 @@ Store, which does want this Mac signed in.
 
 ### 0.4 A: a physical Mac [person] (UNPROVEN)
 
-> 1. **Create an account for me** named `<admin>`: System Settings, Users & Groups, Add
->    User, and choose **Administrator** in the first field, which starts as Standard. Give
->    it a password you keep. Then turn on Remote Login for it (General, Sharing), with
->    "Allow full disk access for remote users" on. It gives me full control of this Mac.
-> 2. **Log in as `<admin>`** and paste this into Terminal: *(the paste)*. If macOS asks
->    first questions again, the answers are the same. Or, from another computer, run
->    `ssh <admin>@<address>`, as the Remote Login page shows it, and paste there.
-> 3. **Open the link it prints** and sign the Mac in to the VPN. Then send me the last
->    line in the terminal, which starts with DONE or STOPPED.
+> 1. **Create my account**: System Settings, Users & Groups, Add User. Choose
+>    **Administrator**, not Standard, and the name `<admin>`. It gives me full control of
+>    this Mac.
+> 2. **Turn on Remote Login** for `<admin>`: General, Sharing. Also turn on "Allow full
+>    disk access for remote users".
+> 3. **Log in as `<admin>`**, open Terminal and paste this: *(the paste)*.
+> 4. **Open the link it prints** and sign in.
 >
-> I take over from there. I will need you again only when something asks for your Apple
-> ID, such as the Xcode download.
+> Send me the last line it prints. It starts with DONE or STOPPED.
 
 For the agent:
 
+- **The paste also works from another computer**: `ssh <admin>@<address>`, as the Remote
+  Login page shows it.
 - **Before step 1**: a Mac that was in use and may be erased starts with System
   Settings, General, Transfer or Reset, Erase All Content and Settings, then the
   first-start message.
@@ -279,27 +277,29 @@ For the agent:
 
 ### 0.5 B: a virtual machine on a Mac you own [person] (UNPROVEN)
 
-> **First, on the Mac that runs the VM:** open Disk Utility, View, Show All Devices, and
-> run First Aid on the internal disk's container and volumes. The VM's disk is a file on
-> this one. If anything fails, stop and tell me. While you are there, turn on "Prevent
-> automatic sleeping" and "Start up automatically after a power failure" in System
-> Settings, Energy, and "Prevent system from sleeping" in UTM's settings.
+> **On the Mac that runs the VM:**
 >
-> Then, in the VM:
+> - Disk Utility, View, Show All Devices: run First Aid on the internal disk's container
+>   and volumes. If anything fails, stop and tell me.
+> - System Settings, Energy: turn on "Prevent automatic sleeping" and "Start up
+>   automatically after a power failure".
+> - UTM's settings: turn on "Prevent system from sleeping".
 >
-> 1. **Create an account for me** named `<admin>`: System Settings, Users & Groups, Add
->    User, and choose **Administrator** in the first field, which starts as Standard. Give
->    it a password you keep. Then turn on Remote Login for it (General, Sharing), with
->    "Allow full disk access for remote users" on. It gives me full control of this Mac.
-> 2. **On the Mac that runs the VM**, open Terminal and run the line that the VM's Remote
->    Login page shows, with my account's name in it: `ssh <admin>@<address>`. Answer `yes`
->    if it asks about the host, give that account's password, then paste this: *(the
->    paste)*. You do not need to log in as `<admin>` on the VM's screen.
-> 3. **Open the link it prints** and sign the Mac in to the VPN. Then send me the last
->    line in the terminal, which starts with DONE or STOPPED.
+> **In the VM:**
 >
-> I take over from there. I will need you again only when something asks for your Apple
-> ID, such as the Xcode download, and to copy the VM once everything passes.
+> 1. **Create my account**: System Settings, Users & Groups, Add User. Choose
+>    **Administrator**, not Standard, and the name `<admin>`. It gives me full control of
+>    this Mac.
+> 2. **Turn on Remote Login** for `<admin>`: General, Sharing. Also turn on "Allow full
+>    disk access for remote users".
+>
+> **Back on the Mac that runs the VM:**
+>
+> 3. In Terminal, run `ssh <admin>@<address>`, with the address the Remote Login page
+>    shows. Answer `yes`, type the password of `<admin>`, then paste this: *(the paste)*.
+> 4. **Open the link it prints** and sign in.
+>
+> Send me the last line it prints. It starts with DONE or STOPPED.
 
 For the agent (UTM's documentation, read 2026-12-22; another program's own
 documentation answers the same points):
@@ -313,7 +313,8 @@ documentation answers the same points):
   address. `ssh-keygen -R <address>` there, then the line again.
 - **`<admin>` never needs to log in at the screen**, as far as the steps show: they use
   its home folder, which the paste makes, and SSH with sudo. It then has no login
-  keychain, which only the Xcode download asks for (step 6.1). Approving macOS updates needs a secure
+  keychain; the one step that needs one, the Xcode download, runs in the person's own
+  account (step 6.1). Approving macOS updates needs a secure
   token, a separate thing: `sudo sysadminctl -secureTokenStatus <admin>` shows it.
 - **When the VM does not exist yet**, before the first-start message: UTM, a new VM,
   Virtualize, macOS. UTM downloads macOS when no file is chosen. Name the memory,
@@ -386,10 +387,12 @@ record that. Until this step is done, the agent uses the Mac's VPN address.
    ask for another name. **A dead one is removed BEFORE the name is set here**, or the new
    one is listed as `<name>-1`. It is one visit for the person, both things at once:
 
-   > Please open Tailscale's admin console, page Machines. 1) Find the old `<name>`, open
-   > the menu at the right of its row, Remove. 2) Find `<present name>`, the new one, open
-   > the same menu, Disable Key Expiry; otherwise it drops off the network in about six
-   > months.
+   > In Tailscale's admin console, open Machines:
+   >
+   > 1. The old `<name>`: open its menu, Remove.
+   > 2. `<present name>`: open its menu, Disable Key Expiry.
+   >
+   > Tell me when both are done.
 
    When no old one exists, only the second. `vpn.md` step 4.3 has the agent's check of it.
 3. **Set it everywhere:**
@@ -517,7 +520,7 @@ nothing, so "no errors" proves nothing: no verdict.
 **Any damage, such as `Object map is invalid`, ends the setup.** Do not install
 on that disk; go to section 17.
 
-### 3.2 A canary for silent loss (UNPROVEN)
+### 3.2 A canary for silent loss
 
 `diskutil` reads the file system's structure, not whether the files' contents
 survive. Random files with recorded checksums, read again after every later
@@ -679,8 +682,8 @@ stat -f '%Su %Lp' /etc/kcpassword      # root 600
 ```
 
 **Tell the person before the restart**: "I am restarting the Mac. Its screen will then show
-`<ci>`'s desktop and not yours. That is intended; please leave it logged in." A virtual
-machine answered again after about 10 seconds.
+`<ci>`'s desktop. Leave it logged in." A virtual machine answered again after about 10
+seconds.
 
 Restart, touch nothing, and check:
 
@@ -697,7 +700,12 @@ session or its runners.
 **Nobody logs `<ci>` out**: the session ends, and its runners with it. A person
 who needs the screen uses fast user switching.
 
-## 6. Xcode (UNPROVEN)
+## 6. Xcode
+
+**Order with section 7**: Xcode first when the person's download is ready. When it is not,
+the build tools go first and lose no time. Installing Homebrew points `xcode-select` at the
+command line tools, so after both, whichever came last, `xcode-select -p` must print
+`<xcode-app>/Contents/Developer`.
 
 ### 6.1 Get the archive, with xcodes
 
@@ -712,35 +720,35 @@ on the machine.
    ```bash
    cd / && sudo -H -u <brew-owner> /opt/homebrew/bin/brew install xcodes
    /opt/homebrew/bin/xcodes list | grep '<version>'      # the version, with its build number
-   ls ~/Library/Keychains/login.keychain-db              # xcodes keeps the password there until the sign-out
    ```
 
-   An account that has never logged in at the screen can lack that keychain, and the
-   person then logs in there once as `<admin>` before going on.
+2. `[person]` In their own terminal, not through the agent. They use **their own account**
+   on the Mac, the first one: xcodes keeps the password in that account's login keychain
+   until the sign-out, and an account that has never logged in at the screen, as `<admin>`
+   may not have, can lack one.
 
-2. `[person]` In their own terminal, not through the agent:
-
-   > Xcode needs your Apple ID for one download. Please type it yourself; do not send it to
-   > me. Open Terminal and run these one at a time:
+   > Please download Xcode with your Apple ID. Type it yourself; never send it to me. In
+   > Terminal, one line at a time:
    >
-   > 1. `ssh <admin>@<mac>`
-   > 2. `security unlock-keychain ~/Library/Keychains/login.keychain-db` asks for the
-   >    password of `<admin>`.
-   > 3. `/opt/homebrew/bin/xcodes download <version> --directory /Users/Shared` asks for
-   >    your Apple ID, its password and the code on your phone. Then it downloads several
-   >    gigabytes.
-   > 4. `/opt/homebrew/bin/xcodes signout`, also when the download failed.
+   > 1. `ssh <your account>@<mac>`
+   > 2. `security unlock-keychain ~/Library/Keychains/login.keychain-db`, with the password
+   >    of that account.
+   > 3. `/opt/homebrew/bin/xcodes download <version> --directory /Users/Shared`, with your
+   >    Apple ID, its password and the code on your phone.
+   > 4. `/opt/homebrew/bin/xcodes signout`, even if the download failed.
    >
-   > Then tell me it is done. Nothing of your account stays on this Mac.
+   > Tell me when it is done.
 
-   After step 4.2 a password no longer opens SSH: the person's own key is on `<admin>` by
-   then, or they type the lines at the screen.
+   The first line is not needed in Terminal on that Mac itself. After step 4.2 a password
+   no longer opens SSH: they type the lines at the screen, or
+   their own key is on their account by then.
 
-3. `[admin]` Check that the sign-out worked. The first line finds nothing:
+3. `[admin]` `ls -l /Users/Shared/*.xip` shows one archive. It belongs to the person, which
+   does not matter: root reads it. That the sign-out worked, UNPROVEN, `<person>` being
+   their account name:
 
    ```bash
-   security find-generic-password -s com.robotsandpencils.xcodes 2>&1 | tail -1      # could not be found
-   ls -l /Users/Shared/*.xip                                                         # one archive
+   sudo -H -u <person> security find-generic-password -s com.robotsandpencils.xcodes 2>&1 | tail -1   # could not be found
    ```
 
    Whether xcodes also leaves a web session behind is not confirmed: its documentation
@@ -754,6 +762,8 @@ site in a browser on another computer, such as the Mac that runs the VM, and cop
 local network, where several gigabytes go faster than through the VPN.
 
 ### 6.2 Install [admin]
+
+About 4 minutes on a virtual machine with 6 processors, the simulator runtime included.
 
 Nothing is put in place before the archive is Apple's and holds the pinned build. The
 checksum comes from a published list, such as <https://xcodereleases.com>; when only that
@@ -801,14 +811,14 @@ git --version                                                               # Ap
 xcrun simctl list runtimes                                                  # the runtime, not "unavailable"
 ```
 
-## 7. Build tools (UNPROVEN)
+## 7. Build tools
 
 **Homebrew belongs to `<brew-owner>`** `[admin]`: every `brew` command runs as that
 account, `cd / && sudo -H -u <brew-owner> /opt/homebrew/bin/brew <command>`, and `<ci>`
 only runs its tools. A job can then use a tool but not replace it. It is never owned by
 `<ci>`. What only `<ci>`'s builds need and what writes to itself, such as the
 Android SDK, goes in `<ci>`'s home, after the Homebrew tools: its installer needs Java, which
-comes from there. Over SSH, `brew` is called by its full path,
+comes from there. Setting up `<ci>`'s own shell comes after both. Over SSH, `brew` is called by its full path,
 `/opt/homebrew/bin/brew`.
 
 - A tool whose exact version the release lane requires is pinned (`brew pin`),
@@ -829,7 +839,7 @@ env -i HOME="$HOME" USER="$USER" LANG=en_US.UTF-8 PATH="<job-path>" /bin/bash -c
 Then run each one's version command the same way and compare it with the pin.
 CocoaPods, for one, fails without a UTF-8 `LANG`.
 
-## 8. The runner's files and its job hook [ci] (UNPROVEN)
+## 8. The runner's files and its job hook [ci]
 
 ### 8.1 Files
 
@@ -844,7 +854,10 @@ mkdir ~/<runner-dir> && cd ~/<runner-dir> &&
 
 Prints `runner.tar.gz: OK`.
 
-### 8.2 The hook
+### 8.2 The hook (UNPROVEN in this form)
+
+A longer hook with the same rules passed this section's check on a macOS virtual machine;
+this shorter one has passed it only on Linux, with stand-ins for `security` and `pgrep`.
 
 It runs before and after every job, as the runner's user. It removes signing
 material and the job's workspace and keeps the caches that make builds fast
@@ -931,12 +944,14 @@ kill "$other"; wait "$other" 2>/dev/null
 cd ~ && rm -rf ~/hooktest
 ```
 
-## 9. Prove the machine before GitHub knows it (UNPROVEN)
+## 9. Prove the machine before GitHub knows it (items 4 and 5 UNPROVEN)
 
-Nothing is registered yet, so no job can arrive while this runs:
+Nothing is registered yet, so no job can arrive while this runs. On a virtual machine
+with 6 processors, item 1 took about a minute, the restart less than one, and reading
+everything back about a minute and a half:
 
-1. `[admin]` **Record every installed file**, so one lost later is found by a check
-   and not by a release build. Xcode is not in the list: `codesign` covers it. A
+1. `[admin]` **File record**: a checksum of every installed file, which the file check
+   compares later. Xcode is not in the list: `codesign` covers it. A
    directory that does not exist here is left out, and one that matters, such as the
    Android SDK, is added:
 
@@ -948,7 +963,7 @@ Nothing is registered yet, so no job can arrive while this runs:
 
 2. `[admin]` **Restart** with nobody at the screen, then step 5.4's check.
 3. `[admin]` **Read everything back**: the disk (step 3.1), the canary (step 3.2),
-   Xcode (step 6.3), and the recorded files:
+   Xcode (step 6.3), and the **file check**:
    `sudo purge; sudo shasum -a 256 -c --quiet /var/db/ci-tools.sha256 && echo unchanged`.
 4. `[ci]`, as `<ci>`: **a real build.** Clone the project, install its dependencies
    and build it for the simulator, unsigned. An install can lose a file and still
@@ -956,7 +971,9 @@ Nothing is registered yet, so no job can arrive while this runs:
    stays clean, because it judges the cache and not the installed copy. Only a
    compile meets the missing file.
 5. `[ci]`, as `<test>`: the test suite its runner will run, with `<job-path>`.
-6. `[ci]`: the hook's check (step 8.2).
+6. `[ci]`: the hook's check (step 8.2), and one simulator started as `<ci>`:
+   `xcrun simctl boot <device> && xcrun simctl bootstatus <device>`, then `shutdown`. Its
+   first start took about half a minute.
 
 Any failure stops here. A file lost between items 1 and 3 is the disk: section 17.
 
@@ -966,9 +983,9 @@ Now, and not later: a copy made after registration holds the runners'
 credentials, and starting it beside the original puts one runner on two machines.
 By the answer to question 1:
 
-- **VM**: `[admin]` `sudo shutdown -h now`; `[person]` clones the VM in the
-  hypervisor, leaves the copy switched off and starts the original. The two never
-  run together: to the VPN and to GitHub they are one machine.
+- **VM**: `[admin]` `sudo shutdown -h now`, then to the person: "The VM is off. Please
+  clone it in UTM, leave the copy off, and start the original. Tell me when it is on." The
+  two never run together: to the VPN and to GitHub they are one machine.
 - **AWS**: create an AMI of the instance, private to the account.
 - **Physical, MacStadium, Scaleway**: no such copy (sections 0.4 and 0.6). Keep the
   Xcode archive and this machine's scripts somewhere else.
@@ -1166,7 +1183,7 @@ by itself.
   update, then section 9 again, then start. A copy made now holds the runners'
   credentials: keep it switched off, and never run it beside the original.
 - **Weekly, while idle**: the disk (step 3.1), the canary, Xcode (step 6.3) and
-  the recorded files (section 9), and the free space. The runner updates its own
+  the file check (section 9), and the free space. The runner updates its own
   folder: a difference there, and only there, is that update.
 - **Shut down through macOS.** Stopping a VM from the hypervisor's window, or
   quitting the hypervisor, can be the abrupt stop of section 17.
@@ -1186,7 +1203,7 @@ after an install that reported no error, or Xcode's `git` stops working.
    wrong without failing: treat what was built since the stop as suspect.
 2. **Verify, in this order**: what lies under the disk (sections 0.4 to 0.6: a VM's
    host, a provider's volume), then on the Mac the disk (step 3.1), the canary (step
-   3.2), Xcode (step 6.3) and the recorded files (section 9).
+   3.2), Xcode (step 6.3) and the file check (section 9).
 3. **Everything passes**: start the runners.
 4. **Anything fails: rebuild, do not repair.**
 
