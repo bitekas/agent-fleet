@@ -33,3 +33,11 @@
 .claude/skills/availability/working-hours.example.md:b1cab40d7d45762ec15cbdd6a5a6133169f5aec852be85299d8fc8cc119d5f89
 .claude/skills/availability/working-hours.example.md:bd85fad1dda7bb6d31b77f9fc1d7a2fdcc6391cef216f9a07ce93956defac86b
 .claude/skills/availability/working-hours.example.md:f1df96cdea25556a0d304a7581e898f4b73faae1e8c09a5593abf691f7d077ec
+# machine-setup: /Users/Shared, the folder every macOS has for sharing files between accounts; no person's home.
+.claude/skills/machine-setup/technical/macos-ci.md:b041492bdcfefcea869541c32a50e179a87dd4d3ca7c47263a4038de2ef72719
+.claude/skills/machine-setup/technical/macos-ci.md:31c32c9c04bb73409a6d910103ab9b750c7cecd5766aee484327ae3f176711c1
+.claude/skills/machine-setup/technical/macos-ci.md:f69b2a3ac89ce08ad8858b8e3086ca60a46b353ec19967b37c09e8ff3323939e
+.claude/skills/machine-setup/technical/macos-ci.md:12bc402518c490a5504b01ecf620e5184fe433c19577d5294411a274b305ef08
+.claude/skills/machine-setup/technical/macos-ci.md:7b5eaa97e0d5048541fd8b9105f8f388c757296217587603724c3d7597a13f04
+.claude/skills/machine-setup/technical/macos-ci.md:6dd80d761be88e12ccedffcc45e4599296ccfeab630cd4f513036c3c08e71d35
+.claude/skills/machine-setup/technical/macos-ci.md:1b2bb9188ef60dd334a31739be4ee344a89dbf81a594ddff8363f29709430c16

@@ -5,7 +5,8 @@ from the agents: one unprivileged Incus system container that is the wall and
 holds the ceilings, Docker inside it, and per slot a supervisor that starts one
 throwaway runner container for exactly one job, then removes the container and
 its registration. `SKILL.md` section 7 says when to choose this form over a
-runner unit on the host. Read sections 1 and 2 before the first step, and
+runner unit on the host. When the host is not on the agent's own network,
+`vpn.md` comes first. Read sections 1 and 2 before the first step, and
 section 5 before writing the files it describes; sections 3, 4, 6 and 7 are
 the steps, in order, each with its command, what it prints when it worked, and
 its check. Section 8 is what to re-check after a host reboot or a change to

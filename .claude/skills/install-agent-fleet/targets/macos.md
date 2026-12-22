@@ -85,7 +85,8 @@ never in a command line.
   Security, FileVault), and the disk is then readable by whoever holds the
   Mac.
 - **A fixed address.** A Mac whose address changes stops answering `<host>`: a
-  DHCP reservation in the router, or the `.local` name, keeps it stable.
+  DHCP reservation in the router, or the `.local` name, keeps it stable. From
+  outside that network it needs a VPN: `../../machine-setup/technical/vpn.md`.
 
 ## 5. The agents user
 
