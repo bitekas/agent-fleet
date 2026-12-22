@@ -1235,6 +1235,9 @@ restart. After a runner died without signing off, GitHub refuses its new session
 for about two minutes (`A session for this runner already exists`); it connects
 by itself.
 
+To update the whole Mac and restart it, use `/update-stack`: it drains the runners
+first, and gives them their labels back once the Mac is proven.
+
 ## 16. Upkeep
 
 - **The runner updates itself.** GitHub stops sending jobs to a version that is
@@ -1242,6 +1245,10 @@ by itself.
 - **macOS, Xcode and pinned tools change on purpose**, with the runners stopped:
   update, then section 9 again, then start. A copy made now holds the runners'
   credentials: keep it switched off, and never run it beside the original.
+- **`/update-stack` differs**: it updates macOS and the Homebrew tools it does not hold
+  with the runners drained, not stopped, and its own `proof` commands stand for
+  section 9. Afterwards take the file record again (section 9, item 1), or the next
+  file check reads every upgraded tool as a damaged file.
 - **Weekly, while idle**: the disk (step 3.1), the canary, Xcode (step 6.3) and
   the file check (section 9), and the free space. The runner updates its own
   folder: a difference there, and only there, is that update.
