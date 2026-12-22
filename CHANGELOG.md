@@ -2,6 +2,13 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v5.3.0
+
+- `fleet-shutdown` can end in a restart: `start --machine restart` empties the machine as `off` does, and the last agent then runs `service.reboot_command` of the `restart` skill's `config.json`. Without that command the last agent names the one a person runs.
+  - To act, only where a restart is wanted: check that `service.reboot_command` works without a shell (a program on PATH or by absolute path, then its arguments), because `shutdown.py` runs it as written.
+- `fleet-shutdown` can hand its last step to another skill, for work that needs every session down: with `start --first <skill>` the last agent's `next:` line names that skill, and the shutdown does not end until that skill passes `--after <skill>`. When its work fails, a fleet admin's cancel brings every agent back in the same boot, and `closed.jsonl` says it was cancelled.
+- `lib/fleetlib/hostrecord.py` holds what a skill needs to keep one record per host: the record itself, its lock and its log, the fleet-admin check, and the line that names the command a person runs.
+
 ## v5.2.0
 
 - `fleet-shutdown`: shut every agent of a host down with its work canned, and then power the machine off (`start --machine off`) or leave it on, to apply a critical patch for example (`start --machine on`). Each agent cans its work, posts how many agents are left and stops its own session. The last one says so and powers the machine off, or posts the command that starts every agent again and stops too. Once they are started again, by a boot or in the same boot, every agent restores its can without asking. `shutdown.py` keeps one record per host, so exactly one agent is last. At the deadline (15 minutes) with an agent not saved, the shutdown waits and the agent that finished last asks the person, who says "power off anyway" or "stop anyway", or "cancel".

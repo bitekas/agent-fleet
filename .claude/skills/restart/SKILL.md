@@ -19,7 +19,9 @@ invoking agent's charter, not this document.
 
 A Claude binary update already installed under a running session needs no
 reboot: `/soft-restart` restarts that one session and leaves every other alone.
-To shut every agent down, with the machine or without it, use `/fleet-shutdown`.
+To restart it with every agent's work saved first, or to shut every agent down, with
+the machine or without it, use `/fleet-shutdown`, which runs this skill's
+`service.reboot_command` for a restart.
 
 Every concrete name below - the service unit, the two commands, the teardown - is
 a key in this skill's `config.json` in the install context
