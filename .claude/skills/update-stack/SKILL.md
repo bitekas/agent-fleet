@@ -149,7 +149,9 @@ in the background where your harness allows it.
 A machine is proven when it answers with a new boot id, runs its newest kernel with no
 package half-installed (Linux), its `proof` commands exit 0 in time, its runners are
 online, and, for the agent host, every agent's session is up. **Its workers get jobs
-only then.** A `proof` command that does not answer within two minutes is
+only then.** GitHub can go on showing a runner `online` from before the restart, so for
+runners that stay registered one `proof` command counts their processes on the machine
+(`config.example.json` has one). A `proof` command that does not answer within two minutes is
 `NOT-PROVEN`: on macOS a question on the screen can hold one up for ever.
 
 ## 8. `update.py`
@@ -193,6 +195,8 @@ seen on real ones. Until then, watch the first run, with every console within re
   the slot works again after it (`Slot`).
 - That `softwareupdate` accepts the `owner` and the password on its standard input.
 - That a Mac restarted over ssh comes back with its runners' login session.
+- That the `proof` command which counts the runners' processes fails until every one is
+  back, also while GitHub still shows them `online`.
 
 Each way to drain is one class, so a wrong assumption is repaired in one place. Before a
 machine is touched, the job looks once more that its drained runners are idle. **A

@@ -42,7 +42,7 @@ SCRIPT = HERE / "update.py"
 SHUTDOWN = REPO / ".claude/skills/fleet-shutdown/shutdown.py"
 STUBS = ("sudo", "ssh", "incus", "gh", "systemctl", "systemd-run", "launchctl", "loginctl", "dpkg", "apt-get", "brew",
          "softwareupdate", "sw_vers", "sysctl", "uname", "shutdown", "reboot", "poweroff", "halt", "init",
-         "toolcheck", "power-off", "restart-machine")
+         "toolcheck", "pgrep", "power-off", "restart-machine")
 ADDRESS = "slack:channel:CEXAMPLE1:1767000000.000100"
 PERSON, OTHER = "slack:UEXAMPLE99", "slack:UEXAMPLE98"
 REPOSITORY, UNIT = "example/app", "ci-runner@1"
@@ -201,6 +201,8 @@ elif name == "shutdown" and on != "box":
     if args == ["-h", "now"]:
         (M / "down").touch()
         sys.exit(0)
+elif name == "pgrep" and args == ["-a", "-u", "your-ci-user", "-x", "Runner.Listener"]:
+    say(read("listeners"))
 elif name == "toolcheck":
     time.sleep(float(read("tool-hangs", "0")))
     told_to_fail("tool")
@@ -725,6 +727,22 @@ def no_work_before_the_proof(w):
     w.drop("ci", "fail/tool")
     r = w.run("verify", agent="grace")
     expect(r.returncode == 0 and w.slot() == "active", "repaired, any agent proves it", r)
+
+
+def every_runner_is_back(w):
+    """The example's own command, quoting included, with GitHub saying `online` all along."""
+    example = json.loads((HERE / "config.example.json").read_text())
+    line = next(p for m in example["machines"] for p in m["proof"] if "Runner.Listener" in p)
+    w.config(machines={"mac": {"proof": [line.replace("your-ci-user@your-ci-mac", "runner@mac")]}})
+    w.put("mac", "listeners", "101")
+    w.drained()
+    w.shut()
+    r = w.through()
+    expect(r.stdout.startswith("FAILED mac") and "Runner.Listener" in r.stdout and w.labels() == ["update-stack-drained"],
+           "one of two runners back is no proof", r)
+    w.put("mac", "listeners", "101\n102")
+    r = w.through()
+    expect(r.stdout.startswith("UPDATED ") and w.labels() == ["mac-builds", "ios"], "both are", r)
 
 
 def slow_proof_is_no_proof(w):
@@ -1256,6 +1274,7 @@ MUTANTS = [
     (works_again_though_drained, {}, "            self.still_idle()\n", "", "works again is not touched"),
     (no_work_before_the_proof, {}, "        why = self.unproven()\n        if why:\n            return why\n",
      "        give_back(self.d, self.rec, self.name, self.m)\n        why = self.unproven()\n        if why:\n            return why\n", "no work before its machine is proven"),
+    (every_runner_is_back, {}, "        for line in self.m[\"proof\"]:\n", "        for line in []:\n", "one of two runners back"),
     (no_work_before_the_proof, {}, "            code, said = execute(shlex.split(line), QUICK_SECS, self.log)\n            if code != 0:\n",
      "            code, said = execute(shlex.split(line), QUICK_SECS, self.log)\n            if code == 127:\n",
      "a proof command that failed is no proof"),

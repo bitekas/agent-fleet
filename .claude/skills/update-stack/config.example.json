@@ -32,6 +32,9 @@
     "back_minutes: how long a restart may take before it counts as not coming back (default 15).",
     "proof: commands run on the agent host that exit 0 only when the machine can do its work. Reach",
     "it as the user the CI jobs run as, and call a tool those jobs need.",
+    "For runners that stay registered, one more command counts their processes there, as the example",
+    "Mac's second one does for two runners: GitHub can go on showing `online` from before the restart,",
+    "and one of two being back is not enough. `-a`, or pgrep on macOS leaves out its own ancestors.",
     "console: where a person opens its screen when it does not come back."
   ],
   "machines": [
@@ -41,7 +44,8 @@
     { "name": "your-ci-mac", "reach": "ssh -o BatchMode=yes -o ConnectTimeout=15 your-admin@your-ci-mac", "os": "macos",
       "root": "sudo -n", "update": ["brew"], "brew": "/opt/homebrew/bin/brew", "hold": ["your-pinned-formula"],
       "owner": "", "owner_password_file": "", "back_minutes": 30,
-      "proof": ["ssh -o BatchMode=yes -o ConnectTimeout=15 your-ci-user@your-ci-mac 'xcodebuild -version && git --version'"],
+      "proof": ["ssh -o BatchMode=yes -o ConnectTimeout=15 your-ci-user@your-ci-mac 'xcodebuild -version && git --version'",
+                "ssh -o BatchMode=yes -o ConnectTimeout=15 your-ci-user@your-ci-mac 'test $(pgrep -a -u your-ci-user -x Runner.Listener | wc -l) -ge 2'"],
       "console": "where your Mac's screen can be opened" },
     { "name": "your-agent-host", "reach": "", "os": "linux", "root": "sudo -n", "update": ["apt"], "back_minutes": 15,
       "proof": [], "console": "where your agent host's console can be opened" }
