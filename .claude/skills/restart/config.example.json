@@ -7,17 +7,17 @@
     "none of them: it refers to the keys below, so the same wind-down order",
     "serves a differently-wired machine by editing config.json alone.",
     "",
-    "Nothing here is read by a script - this skill owns none. Every value is",
-    "read by the AGENT and typed into a shell, which is why a wrong one is",
-    "expensive: a wrong teardown command leaves servers running through a",
-    "reboot, and a wrong reattach command is handed to a user who then cannot",
-    "get back in.",
+    "This skill owns no script. Every value is read by the AGENT and typed into a",
+    "shell, which is why a wrong one is expensive: a wrong teardown command leaves",
+    "servers running through a reboot, and a wrong reattach command is handed to a",
+    "user who then cannot get back in. One is read by a script too: fleet-shutdown's",
+    "shutdown.py runs 'reboot_command' when a fleet shutdown ends in a restart.",
     "",
     "No credential appears here. JSON has no comments, so every _comment key",
     "is documentation; keep or delete them in your config.json."
   ],
   "service": {
-    "_comment": "The agent's own service unit and the two commands around it. 'unit' is what a reboot restarts, and it is the reason a reboot picks up new MCP servers, PATH changes and config edits at all - naming the wrong unit makes the whole point of the skill false without anything failing. 'reattach_command' is what the USER runs after boot to get back to the session; it is spoken to a person, so a wrong value is discovered by them and not by you. 'reboot_command' is the wrapper that actually reboots; point it at a wrapper rather than a bare `reboot` so the authorization for it lives in one auditable place. This file is install-wide while 'unit' and 'reattach_command' are per agent, so write both with the token <agent> where the agent's name goes: it is not a placeholder to fill in here, and the agent reading the value puts its own name in its place. The values below are the fleet's unit and attach command; on macOS 'unit' is the session job's launchd label, com.agent-fleet.session.<agent> (host.json launchd_prefix); 'reboot_command' reboots the whole machine and names no agent.",
+    "_comment": "The agent's own service unit and the two commands around it. 'unit' is what a reboot restarts, and it is the reason a reboot picks up new MCP servers, PATH changes and config edits at all - naming the wrong unit makes the whole point of the skill false without anything failing. 'reattach_command' is what the USER runs after boot to get back to the session; it is spoken to a person, so a wrong value is discovered by them and not by you. 'reboot_command' is the wrapper that actually reboots; point it at a wrapper rather than a bare `reboot` so the authorization for it lives in one auditable place. fleet-shutdown runs it as written, without a shell: a program on PATH or by absolute path, then its arguments; empty, and a person restarts the machine there. This file is install-wide while 'unit' and 'reattach_command' are per agent, so write both with the token <agent> where the agent's name goes: it is not a placeholder to fill in here, and the agent reading the value puts its own name in its place. The values below are the fleet's unit and attach command; on macOS 'unit' is the session job's launchd label, com.agent-fleet.session.<agent> (host.json launchd_prefix); 'reboot_command' reboots the whole machine and names no agent.",
     "unit": "claude-agent-<agent>.service",
     "reattach_command": "fleet attach <agent>",
     "reboot_command": "your-restart-command"

@@ -4,15 +4,16 @@ real and everything that could stop or power off anything replaced.
 
 NOTHING HERE CAN TOUCH THE HOST. Each World is a temporary directory with its own
 host settings, agent homes, claims directory, install, boot id (FLEET_PROC) and
-service manager. The manager and the two commands of config.json are stubs named
-by ABSOLUTE path, so no PATH lookup can find a real one, and stubs of every
+service manager. The manager and the commands of both config.json files (fleet-shutdown's
+and restart's) are stubs named by ABSOLUTE path, so no PATH lookup can find a real one, and stubs of every
 command that could stop a unit or the machine also come first on PATH.
 World.__init__ refuses to run when one of those names resolves to anything else.
 Do not relax that: a miss here powers off the machine running the tests.
 
 EVERY CASE HAS ITS CONTROL. A case is a function of a World. test_<case> runs it
-on shutdown.py; test_control_<n>_<case> runs it on a copy with one property
-removed (MUTANTS), and that run must fail with the marker that names the property.
+on shutdown.py; test_control_<n>_<case> runs it on a copy of the fleet tree with
+one property removed from shutdown.py or lib/fleetlib/hostrecord.py (MUTANTS), and
+that run must fail with the marker that names the property.
 A mutant that passes, or fails for another reason, is NO VERDICT: the case could
 not have seen the property go. A case without a row in MUTANTS does not run.
 
@@ -31,6 +32,7 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 REPO = HERE.parents[2]
 SCRIPT = HERE / "shutdown.py"
+SOURCES = (SCRIPT, REPO / "lib/fleetlib/hostrecord.py")
 PLIST_PREFIX = "com.agent-fleet-test"
 DANGEROUS = ("sudo", "systemctl", "launchctl", "loginctl", "poweroff", "reboot", "halt", "shutdown", "init")
 ADDRESS = "slack:channel:CEXAMPLE1:1767000000.000100"
@@ -60,6 +62,10 @@ exec "$@"
 POWER = """#!/bin/sh
 echo "power-off" >> "%W%/calls"
 echo off > "%W%/power"
+"""
+RESTART = """#!/bin/sh
+echo "restart" >> "%W%/calls"
+echo restarted > "%W%/restarted"
 """
 NEVER = """#!/bin/sh
 echo "NEVER $0 $*" >> "%W%/calls"
@@ -92,7 +98,7 @@ class World:
             self.unit(name, "active")
         (self.agents / "knowledge").mkdir()  # not an agent
         for name, text in {**dict.fromkeys(DANGEROUS, NEVER), "systemctl": SYSTEMCTL, "sudo": SUDO,
-                           "power-off": POWER}.items():
+                           "power-off": POWER, "restart-machine": RESTART}.items():
             (self.tmp / "bin" / name).write_text(text.replace("%W%", str(self.tmp)))
             (self.tmp / "bin" / name).chmod(0o755)
         self.json("host.json", {"schema": 1, "agents_root": str(self.agents), "launchd_prefix": PLIST_PREFIX,
@@ -100,6 +106,9 @@ class World:
         self.admins({"name": "Ada Example", "id": PERSON})
         b = self.tmp / "bin"
         self.config(f"{b}/sudo -n {b}/systemctl stop --no-block <unit>", f"{b}/sudo -n {b}/power-off")
+        self.json("install/.claude/skills/restart/config.json",
+                  {"service": {"reboot_command": f"{b}/sudo -n {b}/restart-machine"}})
+        self.json("install/.claude/skills/next-step/SKILL.md", "a skill of the install's own")
         self.boot("boot-one")
         self.env = {"PATH": f"{b}:{os.environ['PATH']}", "HOME": str(self.tmp / "home"), "PYTHONDONTWRITEBYTECODE": "1",
                     "FLEET_HOST_CONFIG": str(self.tmp / "host.json"), "FLEET_CONTEXT_ROOT": str(self.tmp / "install"),
@@ -153,11 +162,11 @@ class World:
         r.said = f"{args[0]} by {agent}: exit {r.returncode}\n{r.stdout}{r.stderr}"
         return r
 
-    def open(self, agent="ada", requester=PERSON):
-        return self.run(agent, "start", "--machine", self.machine, "--requester", requester, "--post-to", ADDRESS)
+    def open(self, agent="ada", requester=PERSON, *more):
+        return self.run(agent, "start", "--machine", self.machine, "--requester", requester, "--post-to", ADDRESS, *more)
 
-    def start(self, agent="ada"):
-        r = self.open(agent)
+    def start(self, agent="ada", *more):
+        r = self.open(agent, PERSON, *more)
         expect(r.returncode == 0 and r.stdout.startswith("OPENED "), "start opens a shutdown", r)
         return r
 
@@ -196,6 +205,12 @@ class World:
 
     def powered_off(self):
         return (self.tmp / "power").exists()
+
+    def restarted(self):
+        return (self.tmp / "restarted").exists()
+
+    def closed(self):
+        return json.loads((self.record.parent / "closed.jsonl").read_text().splitlines()[-1])
 
 
 def expect(ok, what, r=None):
@@ -766,15 +781,122 @@ def user_form(w):
            and w.unit("grace") == "inactive", "a user unit is stopped by its own user")
 
 
+def restart_machine(w):
+    r = w.start()
+    expect(r.stdout.count("the machine restarts at the end") == 2, "start and its announcement say it restarts", r)
+    w.leaves("grace", "linus", "ada")
+    expect(w.run("ada", "stop", "--wait", 0).returncode == 2 and w.unit("ada") == "active", "the last does not stop")
+    before = w.record.read_text(), w.calls()
+    r = w.run("ada", "power-off", "--dry-run", "--wait", 0)
+    expect(r.returncode == 0 and r.stdout.startswith("WOULD-RUN ") and "message: I'm the last agent. Everyone is saved. "
+           "I'm restarting the machine now." in r.stdout, "the last says that it restarts the machine", r)
+    expect((w.record.read_text(), w.calls()) == before, "a dry run changes nothing")
+    r = w.run("ada", "power-off", "--wait", 0)
+    expect(w.restarted() and not w.powered_off(), "the machine is restarted, not powered off", r)
+    expect(r.returncode == 0 and r.stdout.startswith("RESTARTING"), "and it says so", r)
+    expect("the restart command ran at" in w.run("ada", "status").stdout, "as does status")
+    w.boot("boot-two")
+    r = w.run("grace", "back")
+    expect(r.returncode == 0 and "\nRESTORE " in r.stdout and not w.record.exists(), "each restores after the boot", r)
+    expect(w.closed()["outcome"] == "ended by a reboot", "and the log says how it ended")
+
+
+def restart_by_a_person(w):
+    """No reboot command, and a session its own user can stop: before another skill's
+    step even a PERSON answer waits until the others are down."""
+    (w.tmp / "install/.claude/skills/restart/config.json").unlink()
+    r = w.start("ada", "--first", "next-step")
+    expect("note: agents cannot restart this machine; " in r.stdout, "start says a person restarts it", r)
+    for a in ("grace", "linus", "ada"):
+        w.leave(a)
+    last = "power-off", "--after", "next-step", "--dry-run", "--wait", 0
+    r = w.run("ada", *last)
+    expect(r.returncode == 4 and "still running: grace, linus\n" in r.stdout,
+           "a person is not told to restart while others still run", r)
+    for a in ("grace", "linus"):
+        expect(w.run(a, "stop").returncode == 0, f"{a} stops")
+    r = w.run("ada", *last)
+    expect(r.returncode == 5 and "A person runs: sudo systemctl reboot\n" in r.stdout and not w.restarted(),
+           "then it names the command a person runs", r)
+
+
+def restart_anyway(w):
+    w.start()
+    w.leaves("grace", "ada")
+    w.past_deadline()
+    r = w.run("ada", "ask")
+    expect(r.returncode == 0 and 'Say "restart anyway"' in r.stdout and "power off" not in r.stdout,
+           "the question is about a restart, not the power", r)
+    r = w.run("ada", "power-off", "--anyway-by", PERSON, "--wait", 0)
+    expect(r.returncode == 0 and w.restarted() and w.unit("linus") == "active", "restart anyway does it", r)
+
+
+def another_skill_first(w):
+    """The last step is another skill's: the last agent is sent there, and cannot end the shutdown before it."""
+    last = "stop" if w.machine == "on" else "power-off"
+
+    def ended():
+        return w.powered_off() or w.restarted() or w.unit("ada") == "inactive"
+    r = w.open("ada", PERSON, "--first", "no-such-skill")
+    expect(r.returncode == 2 and not w.record.exists(), "a skill this install does not have is refused", r)
+    w.start("ada", "--first", "next-step")
+    for a in ("grace", "linus", "ada"):
+        r = w.leave(a)
+    says = f"next: load /next-step and do its step for the last agent; it ends this shutdown with shutdown.py {last} " \
+           "--after next-step\n"
+    expect(r.stdout.startswith("LAST") and says in r.stdout, "next: sends the last agent to that skill", r)
+    expect("next: shutdown.py stop\n" in w.run("grace", "status").stdout, "and only the last")
+    for a in ("grace", "linus"):
+        expect(w.run(a, "stop").returncode == 0, f"{a} stops")
+    for wrong in ((), ("--after", "canning"), ("--dry-run",)):
+        r = w.run("ada", last, *wrong, "--wait", 0)
+        expect(r.returncode == 2 and "/next-step" in r.stderr and not ended(), "the last step waits for that skill", r)
+    r = w.run("ada", last, "--after", "next-step", "--dry-run", "--wait", 0)
+    expect(r.returncode == 0 and r.stdout.startswith("WOULD-RUN ") and not ended(), "that skill can ask who is out", r)
+    r = w.run("ada", last, "--after", "next-step", "--wait", 0)
+    expect(r.returncode == 0 and ended(), "and ends the shutdown when it is done", r)
+
+
+def nobody_first(w):
+    w.start()
+    w.leaves("grace", "linus", "ada")
+    r = w.run("ada", "power-off", "--after", "next-step", "--wait", 0)
+    expect(r.returncode == 2 and not w.powered_off(), "a skill the shutdown does not name cannot end it", r)
+    rec = w.rec()
+    del rec["first"]
+    w.record.write_text(json.dumps(rec))
+    r = w.run("ada", "power-off", "--wait", 0)
+    expect(r.returncode == 0 and w.powered_off(), "a record of a release without --first is read", r)
+
+
+def called_off_before_the_restart(w):
+    """The other skill's step failed: a fleet admin's cancel brings the fleet back in the same boot."""
+    w.start("ada", "--first", "next-step")
+    w.leaves("grace", "linus", "ada")
+    r = w.run("ada", "cancel", "--by", PERSON)
+    expect(r.returncode == 0 and all(f"start it: sudo systemctl start claude-agent-{a}.service" in r.stdout
+                                     for a in ("grace", "linus")), "cancel says how to start each agent", r)
+    r = w.run("ada", "power-off", "--after", "next-step", "--wait", 0)
+    expect(r.returncode == 2 and not w.restarted(), "nothing restarts after it", r)
+    for a in ("grace", "linus", "ada"):
+        w.unit(a, "active")
+        r = w.run(a, "back")
+        expect(r.returncode == 0 and "\nRESTORE " in r.stdout, "every agent restores without a restart", r)
+    c = w.closed()
+    expect((c["outcome"], c["machine"], c["first"], c["powering_off_at"])
+           == (f"cancelled by {PERSON}", "restart", "next-step", None), f"the log claims no restart: {c}")
+
+
 # --------------------------------------------------------- what each case must see
 
 LOCK = "    return claim_module()._DirLock(str(d))\n"
 UP = "            if not unsaved and not (up and wait_for_others):\n"
 ON = {"machine": "on"}
+AGAIN = {"machine": "restart"}
 MUTANTS = [
     # case, World arguments, the text removed, what replaces it, the marker
     (one_last, {"agents": ("ada", "grace", "linus", "margaret", "edsger", "barbara")},
-     LOCK, "    return contextlib.nullcontext()\n", "exactly one LAST"),
+     LOCK, "    import contextlib\n    return contextlib.nullcontext()\n", "exactly one LAST"),
     (unverified_refused, {}, "    if code:\n        return 1, [f\"NOT-VERIFIED", "    if False:\n        return 1, [f\"NOT-VERIFIED",
      "an unverified can is refused"),
     (wrong_can_refused, {}, "    if can not in map(os.path.realpath, shutdown_cans()):\n", "    if False:\n", "is refused"),
@@ -869,6 +991,25 @@ MUTANTS = [
     (roster, {}, "            if active not in (\"inactive\", \"failed\"):\n                out[", "            if True:\n                out[",
      "the roster is the running sessions"),
     (silent_manager, {}, "        if st[\"active\"] in (\"\", \"unknown\"):\n", "        if False:\n", "is no verdict"),
+    (restart_machine, AGAIN, "\"skill\": \"restart\", \"key\": \"reboot_command\"",
+     "\"skill\": SKILL, \"key\": \"power_off_command\"", "restarted, not powered off"),
+    (restart_by_a_person, {**AGAIN, "scope": "user"}, "    wait = argv is not None or (", "    wait = argv is not None and (",
+     "while others still run"),
+    (restart_anyway, AGAIN, "    elif rec[\"machine\"] == \"restart\":\n        question",
+     "    elif False:\n        question", "about a restart"),
+    (another_skill_first, AGAIN, "        if rec[\"first\"]:\n            return", "        if False:\n            return",
+     "next: sends the last agent"),
+    (another_skill_first, {}, "            if a.after != rec[\"first\"]:\n", "            if False:\n",
+     "the last step waits for that skill"),
+    (another_skill_first, ON, "            if a.after != rec[\"first\"]:\n", "            if False:\n",
+     "the last step waits for that skill"),
+    (another_skill_first, {}, "    if a.first is not None and not has_skill(a.first):\n", "    if False:\n",
+     "does not have is refused"),
+    (nobody_first, {}, "            if a.after != rec[\"first\"]:\n",
+     "            if rec[\"first\"] and a.after != rec[\"first\"]:\n", "does not name cannot end it"),
+    (nobody_first, {}, "    rec.setdefault(\"first\", None)", "    rec[\"first\"]", "a release without --first"),
+    (called_off_before_the_restart, AGAIN, "        close(d, rec, f\"cancelled by {a.by}\")\n",
+     "        close(d, rec, \"finished\")\n", "the log claims no restart"),
     (user_form, {"scope": "user"}, "    if scope == \"system\":\n        argv", "    if True:\n        argv", "grace stops"),
 ]
 
@@ -880,23 +1021,27 @@ class ShutdownTest(unittest.TestCase):
         return w
 
     def mutant(self, old, new):
-        """A fleet tree whose shutdown.py lacks one property, the rest linked."""
+        """A fleet tree whose shutdown.py or hostrecord.py lacks one property, lib
+        copied and the rest linked."""
         root = Path(os.path.realpath(tempfile.mkdtemp(prefix="fleet-shutdown-mutant-")))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        (root / ".claude/skills/fleet-shutdown").mkdir(parents=True)
-        (root / "lib").symlink_to(REPO / "lib")
-        for skill in ("canning", "chat-transport"):
-            (root / ".claude/skills" / skill).symlink_to(REPO / ".claude/skills" / skill)
-        text = SCRIPT.read_text()
-        self.assertEqual(text.count(old), 1, f"NO VERDICT: the text a control removes occurs once: {old!r}")
-        path = root / ".claude/skills/fleet-shutdown/shutdown.py"
-        path.write_text(text.replace(old, new))
-        return path
+        skills = root / ".claude/skills"
+        (skills / "fleet-shutdown").mkdir(parents=True)
+        shutil.copytree(REPO / "lib", root / "lib", ignore=shutil.ignore_patterns("__pycache__", "*.test.py"))
+        for skill in (REPO / ".claude/skills").iterdir():
+            if skill.name != "fleet-shutdown":
+                (skills / skill.name).symlink_to(skill)
+        self.assertEqual(sum(s.read_text().count(old) for s in SOURCES), 1,
+                         f"NO VERDICT: the text a control removes occurs once: {old!r}")
+        for source in SOURCES:
+            (root / source.relative_to(REPO)).write_text(source.read_text().replace(old, new))
+        return root / SCRIPT.relative_to(REPO)
 
     def test_no_example_is_a_command_that_runs(self):
-        service = json.loads((HERE / "config.example.json").read_text())["service"]
-        for key in ("stop_command", "power_off_command"):
-            self.assertIsNone(shutil.which(service[key].split()[0]), key)
+        for skill, keys in (("fleet-shutdown", ("stop_command", "power_off_command")), ("restart", ("reboot_command",))):
+            service = json.loads((HERE.parent / skill / "config.example.json").read_text())["service"]
+            for key in keys:
+                self.assertIsNone(shutil.which(service[key].split()[0]), key)
 
     def launchd(self, machine):
         w = self.world(scope="user", machine=machine)
@@ -939,7 +1084,7 @@ def add(n, case, kw, old, new, marker):
             self.assertIn(marker, str(e), f"NO VERDICT: the control of {case.__name__} failed for another reason")
         else:
             self.fail(f"NO VERDICT: {case.__name__} passes without the property it is about")
-    machine = "_machine_on" if kw.get("machine") == "on" else ""
+    machine = f"_machine_{kw['machine']}" if "machine" in kw else ""
     setattr(ShutdownTest, f"test_{case.__name__}{machine}", test)
     setattr(ShutdownTest, f"test_control_{n:02}_{case.__name__}", control)
 
