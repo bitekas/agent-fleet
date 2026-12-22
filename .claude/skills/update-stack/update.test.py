@@ -155,7 +155,7 @@ elif name == "apt-get":
         # A mirror that is down is exit 0 with a warning, unless --error-on=any.
         say(read("mirror"), 100 if read("mirror") and "--error-on=any" in args else 0)
     if "install" in args and "-f" in args:
-        sys.exit(0)
+        sys.exit(0 if "--no-remove" in args else 64)
     if "upgrade" in args and "--with-new-pkgs" in args:
         if "-s" in args:
             say(read("pending", "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."))
@@ -924,6 +924,7 @@ def cancel_settles(w):
     w.shut()
     r = w.through()
     expect(r.stdout.startswith("FAILED ci") and w.state("box") == "updated", "the others go on without the guest", r)
+    expect([c for c in w.calls("apt-get") if "-f install" in c and "--no-remove" in c], "a repair removes no package")
     w.put("ci", "audit", "half configured: libexample")
     r = w.run("cancel", "--by", OTHER)
     expect(r.returncode == 2 and w.rec()["cancelled_by"] is None, "only a fleet admin cancels", r)
@@ -936,6 +937,15 @@ def cancel_settles(w):
     w.put("ci", "audit")
     r = w.run("verify")
     expect(r.returncode == 0 and r.stdout.startswith("CANCELLED ") and w.slot() == "active", "repaired, it is closed", r)
+
+
+def cancel_without_a_machine(w):
+    """It died while it was drained and was taken out of the config: the way out must work."""
+    w.drained()
+    w.config(machines={"mac": None}, runners=w.conf["runners"][1:])
+    r = w.run("cancel", "--by", PERSON)
+    expect(r.returncode == 0 and r.stdout.startswith("CANCELLED ") and w.slot() == "active"
+           and "its own labels: mac-builds, ios" in r.stdout, "a cancel leaves out a machine the config lost", r)
 
 
 def open_across_the_boot(w):
@@ -1201,7 +1211,9 @@ MUTANTS = [
     (anyway_each_time, THREE, "        if code == 4:\n            return code, lines\n", "", "while an agent has not saved"),
     (last_agent_changes, {"agents": ("ada", "linus")}, "LEFT_OUT: \"update.py verify --wait 540\"}.get(", "LEFT_OUT: \"\", UPDATED: \"\"}.get(",
      "linus reads where the update is"),
-    (cancel_settles, {}, "            if s[\"state\"] == WAITING:  # nothing", "            if True:  # nothing", "left broken"),
+    (cancel_settles, {}, "            if s[\"state\"] == WAITING and name in machines:  # nothing", "            if True:  # nothing", "left broken"),
+    (cancel_settles, {}, " --no-remove -f install", " -f install", "a repair removes no package"),
+    (cancel_without_a_machine, {}, " and name in machines:  # nothing", ":  # nothing", "a machine the config lost"),
     (cancel_settles, {}, "        if after_boot and seen == ", "        if seen == ", "not restarted is proven as it is"),
     (cancel_settles, {}, "    admin(\"--by\", a.by)\n    d = hostrecord.state_dir(SKILL)\n    if load(d) is None:\n",
      "    d = hostrecord.state_dir(SKILL)\n    if load(d) is None:\n", "only a fleet admin cancels"),

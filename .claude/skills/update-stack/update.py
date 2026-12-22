@@ -543,7 +543,7 @@ class Machine:
         try:
             said = self.must(self.as_root(f"{APT_ENV} {UPGRADE}"), LONG_SECS)
         except Failed:
-            self.sh(self.as_root(f"{APT_ENV} apt-get -y -q -f install"), LONG_SECS)
+            self.sh(self.as_root(f"{APT_ENV} apt-get -y -q --no-remove -f install"), LONG_SECS)
             raise
         kept = re.search(r"kept back:\n((?:  .*\n?)+)", said)
         if kept:
@@ -1130,7 +1130,7 @@ def cmd_cancel(a):
         rec["cancelled_by"] = a.by
         save(d, rec)
         for name, s in rec["machines"].items():
-            if s["state"] == WAITING:  # nothing touched it, so it needs no proof
+            if s["state"] == WAITING and name in machines:  # nothing touched it, so it needs no proof
                 give_back(d, rec, name, machines[name])
                 s["state"] = LEFT_OUT
         code, lines = closed(d, rec, settle_all(d, rec, machines))
