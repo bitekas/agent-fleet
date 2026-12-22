@@ -84,7 +84,6 @@ DRAINED_LABEL = "update-stack-drained"
 TAKING, DRAINING, DRAINED, RETURNED = "taking", "draining", "drained", "returned"
 WAITING, UPDATING, PERSON, FAILED, UPDATED, OFF, PROVEN, LEFT_OUT = (
     "waiting", "updating", "person", "failed", "updated", "off", "proven", "left-out")
-SETTLED = (PROVEN, LEFT_OUT)
 
 POLL_SECS = float(os.environ.get("UPDATE_STACK_POLL_SECS", 10))  # the test's seam
 IDLE_SECS = 60       # a runner is idle when two looks this far apart both say so
@@ -102,7 +101,8 @@ BOOTABLE = (AUDIT + NEWEST + '[ -z "$k" ] || { [ -s "$k" ] && [ -s "${k%/*}/init
             '{ echo "the newest kernel, $v, is not whole or has no initrd"; exit 1; }')
 BOOTED = (AUDIT + NEWEST + '[ -z "$k" ] || [ "$(uname -r)" = "$v" ] || '
           '{ echo "runs kernel $(uname -r), not the newest, $v"; exit 1; }')
-APT_ENV = "env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l"
+# What apt says is read in English, by apt(), pending() and survey().
+APT_ENV = "env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l"
 UPGRADE = ("apt-get -y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef "
            "-o Dpkg::Options::=--force-confold --with-new-pkgs upgrade")
 
@@ -226,7 +226,7 @@ def shape(rec):
             raise ValueError("a runner in no known state")
     for m in rec["machines"].values():
         m["done"], m["boot_before"], datetime.fromisoformat(m["deadline"])
-        if m["state"] not in (WAITING, UPDATING, PERSON, FAILED, UPDATED, OFF, *SETTLED):
+        if m["state"] not in (WAITING, UPDATING, PERSON, FAILED, UPDATED, OFF, PROVEN, LEFT_OUT):
             raise ValueError("a machine in no known state")
 
 
@@ -267,7 +267,9 @@ def trying(d):
 
 
 def undrained(rec):
-    return [r for r in rec["runners"] if r["state"] in (TAKING, DRAINING)]
+    """The runners still to drain: not those of a machine left out, whatever their state."""
+    return [r for r in rec["runners"] if r["state"] in (TAKING, DRAINING)
+            and rec["machines"][r["machine"]]["state"] != LEFT_OUT]
 
 
 def late(rec):
@@ -398,20 +400,26 @@ WAYS = {"label": Label, "slot": Slot}
 
 
 def drain(d, rec, machines):
-    """Take every runner that was not taken yet, and see which have finished."""
+    """Take every runner that was not taken yet, and see which have finished. One that
+    raises stays as it is and the others go on: a note for each such runner."""
+    notes = []
     for r in undrained(rec):
         way, m = WAYS[r["drain"]], machines[r["machine"]]
-        if r["state"] == TAKING:
-            way.take(r, m)
-            r["state"] = DRAINING
-        elif not way.idle(r, m):
-            r["idle_since"] = None
-        elif r["idle_since"] is None:
-            r["idle_since"] = iso(now())
-        elif now() - datetime.fromisoformat(r["idle_since"]) >= timedelta(seconds=IDLE_SECS):
-            way.stop(r, m)
-            r["state"] = DRAINED
+        try:
+            if r["state"] == TAKING:
+                way.take(r, m)
+                r["state"] = DRAINING
+            elif not way.idle(r, m):
+                r["idle_since"] = None
+            elif r["idle_since"] is None:
+                r["idle_since"] = iso(now())
+            elif now() - datetime.fromisoformat(r["idle_since"]) >= timedelta(seconds=IDLE_SECS):
+                way.stop(r, m)
+                r["state"] = DRAINED
+        except FleetError as e:
+            notes.append(f"note: the runner {r['name']} on {r['machine']} stays {r['state']}, and status tries again: {e}")
         save(d, rec)
+    return notes
 
 
 def give_back(d, rec, name, m):
@@ -420,6 +428,15 @@ def give_back(d, rec, name, m):
             WAYS[r["drain"]].give_back(r, m)
             r["state"] = RETURNED
             save(d, rec)
+
+
+def release(d, rec, name, m):
+    """give_back() for a machine that is left out: why its workers have no work yet, or
+    None. It never raises, so the next machine gets its turn."""
+    try:
+        give_back(d, rec, name, m)
+    except FleetError as e:
+        return f"its CI workers did not get their work back: {e}"
 
 
 def jobs_on(runners):
@@ -591,7 +608,7 @@ class Machine:
         if item == "macos":
             found = self.macos_offer()
             return f"macOS {found[1]}" if found else ""
-        return self.must("apt-get -s --with-new-pkgs upgrade" if item == "apt"
+        return self.must("LC_ALL=C apt-get -s --with-new-pkgs upgrade" if item == "apt"
                          else f"{self.m['brew']} outdated --formula --quiet", log=False)
 
     # ------------------------------------------------------------ the restart, and the proof
@@ -722,12 +739,13 @@ def result(rec):
 def question(rec, machine):
     runners = [r for r in undrained(rec) if r["machine"] == machine]
     jobs = "; ".join(f"{j['name']}, since {j['started_at']}: {j['html_url']}" for _, j in jobs_on(runners))
+    why = f"still has CI work: {jobs}" if jobs else f"is not drained yet: {', '.join(r['name'] for r in runners)}"
     others = ", ".join(x for x in left_out_with(rec, machine) if x != machine)
     if others:
         others = f", and with it {others}, which restarts together with it"
-    return (f"{machine} still has CI work: {jobs or ', '.join(r['name'] for r in runners)}. Nothing is stopped until you "
-            f"answer. Say \"wait\" for another {rec['drain_minutes']} minutes, \"cancel the job\" (it shows as cancelled and "
-            f"can be run again), or \"leave {machine} out\" of this update{others}.")
+    return (f"{machine} {why}. Nothing is stopped until you answer. Say \"wait\" for another {rec['drain_minutes']} minutes, "
+            "\"cancel the job\" (GitHub cancels its whole workflow run, every other job in it too; the run can be started "
+            f"again), or \"leave {machine} out\" of this update{others}.")
 
 
 def left_out_with(rec, machine):
@@ -885,18 +903,14 @@ def cmd_start(a):
                        "answers": [], "job": None, "agents": [], "verifier": None, "cancelled_by": None}
                 save(d, new)
                 out = [f"OPENED {new['id']}, for {who}, ends with {a.end}"]
-                try:
-                    drain(d, new, machines)
-                except EnvironmentFault as e:
-                    out.append(f"note: not every runner is taken yet, and status tries again: {e}")
-                return 0, [*out, *report(d, new)[2]]
+                return 0, [*out, *drain(d, new, machines), *report(d, new)[2]]
     return 1, [f"ALREADY-OPEN {rec['id']}, opened by {rec['opened_by']} for {rec['requester']}, ends with {rec['end']}",
                "next: update.py status"]
 
 
 def cmd_status(a):
     d = hostrecord.state_dir(SKILL)
-    until = time.monotonic() + a.wait
+    until, notes = time.monotonic() + a.wait, []
     while True:
         rec, at_work = standing(d)
         if rec is None:
@@ -905,7 +919,7 @@ def cmd_status(a):
             with trying(d) as mine:
                 if mine.acquired:
                     rec = open_record(d)
-                    drain(d, rec, config()[1])
+                    notes = drain(d, rec, config()[1])
         waiting = undrained(rec) or (rec["job"] and rec["job"]["ended_at"] is None and at_work)
         new = [m for m in late(rec) if not rec["machines"][m]["asked_at"]]
         if settling(rec) or not waiting or new or time.monotonic() >= until:
@@ -918,7 +932,7 @@ def cmd_status(a):
             for m in new:
                 rec["machines"][m]["asked_at"] = iso(now())
             save(d, rec)
-    return code, [first, *lines]
+    return code, [first, *notes, *lines]
 
 
 def cmd_answer(a):
@@ -930,14 +944,20 @@ def cmd_answer(a):
             raise Refused(f"nobody is being asked about {a.machine} (past the limit: {', '.join(late(rec)) or 'none'})")
         rec["answers"].append({"by": a.by, "machine": a.machine, "say": a.say, "at": iso(now())})
         save(d, rec)
+        notes = []
         if a.say == "leave-out":
-            for name in left_out_with(rec, a.machine):
-                give_back(d, rec, name, machines[name])
+            together = left_out_with(rec, a.machine)
+            for name in together:
                 rec["machines"][name]["state"] = LEFT_OUT
             save(d, rec)
+            notes = [f"note: {name}: {why}; verify tries again" for name in together
+                     for why in [release(d, rec, name, machines[name])] if why]
             if all(s["state"] == LEFT_OUT for s in rec["machines"].values()):
-                close(d, rec, f"left out by {a.by}")
-                return 0, [f"CLOSED {rec['id']}: every machine was left out, and every runner has its work back"]
+                if all(r["state"] == RETURNED for r in rec["runners"]):
+                    close(d, rec, f"left out by {a.by}")
+                    return 0, [f"CLOSED {rec['id']}: every machine was left out, and every runner has its work back"]
+                rec["cancelled_by"] = a.by  # nothing is left but verify's next try
+                save(d, rec)
         else:
             minutes = rec["drain_minutes"]
             if a.say == "cancel-job":
@@ -947,7 +967,7 @@ def cmd_answer(a):
             rec["machines"][a.machine].update(deadline=iso(now() + timedelta(minutes=minutes)), asked_at=None)
             save(d, rec)
         code, first, lines = report(d, rec)
-        return 0, [f"RECORDED {a.say} for {a.machine}", first, *lines]
+        return 0, [f"RECORDED {a.say} for {a.machine}", *notes, first, *lines]
 
 
 def shutdown(a, *more):
@@ -1088,16 +1108,25 @@ def cmd_verify(a):
 
 
 def settle_all(d, rec, machines):
-    """{machine: why it is not proven} after one look at each that was not. One that
-    config.json no longer lists is not coming back: the update closes without it."""
+    """{machine: why it is not proven} after one look at each that was not. One left out
+    needs no proof, only its workers' work back. One that config.json no longer lists is
+    not coming back: the update closes without it."""
+    left = {}
     for name, s in rec["machines"].items():
-        if name not in machines and s["state"] not in SETTLED:
+        if s["state"] == PROVEN:
+            continue
+        if name not in machines:
             s["state"] = LEFT_OUT
-            s["notes"] += [f"it is no longer in config.json, and its runner {r['name']} stays drained; its own labels: "
-                           f"{', '.join(r.get('labels', [])) or 'none'}" for r in rec["runners"]
-                           if r["machine"] == name and r["state"] != RETURNED]
-    return {name: why for name, s in rec["machines"].items() if s["state"] not in SETTLED
-            for why in [Machine(d, rec, machines[name]).settle()] if why}
+            lost = [f"it is no longer in config.json, and its runner {r['name']} stays drained; its own labels: "
+                    f"{', '.join(r.get('labels', [])) or 'none'}" for r in rec["runners"]
+                    if r["machine"] == name and r["state"] != RETURNED]
+            s["notes"] += [n for n in lost if n not in s["notes"]]
+            continue
+        why = (release(d, rec, name, machines[name]) if s["state"] == LEFT_OUT else
+               Machine(d, rec, machines[name]).settle())
+        if why:
+            left[name] = why
+    return left
 
 
 def closed(d, rec, left):
@@ -1128,11 +1157,10 @@ def cmd_cancel(a):
     with locked(d):
         rec, machines = open_record(d), config()[1]
         rec["cancelled_by"] = a.by
-        save(d, rec)
-        for name, s in rec["machines"].items():
-            if s["state"] == WAITING and name in machines:  # nothing touched it, so it needs no proof
-                give_back(d, rec, name, machines[name])
+        for s in rec["machines"].values():
+            if s["state"] == WAITING:  # nothing touched it, so it needs no proof
                 s["state"] = LEFT_OUT
+        save(d, rec)
         code, lines = closed(d, rec, settle_all(d, rec, machines))
     if fleet_shutdown():
         lines.append(f"next: shutdown.py cancel --by {a.by}, which brings the other agents back")

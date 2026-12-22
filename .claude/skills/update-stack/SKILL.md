@@ -85,17 +85,19 @@ it says, and `run` answers `RUNNING` instead of starting a second job. When
 `status` exits 4 with `ASK` once the limit (`drain_minutes`) has passed with a job
 still running. **Nothing is stopped until a fleet admin answers**, and silence means
 keep waiting. Post the `message:` line once, addressed to the requester, and pass the
-answer on:
+answer on. Where `status` prints a `note:` for that machine, its runner could not be
+reached, and no job may be running there at all: post the note with the message.
 
 | They say | `update.py answer --by <their chat id> --machine <name> --say` | It does |
 |---|---|---|
 | wait | `wait` | the same time again |
-| cancel the job | `cancel-job` | cancels the run on GitHub, where it can be run again |
+| cancel the job | `cancel-job` | cancels the job's **whole workflow run** on GitHub, every other job in it too; the run can be started again there |
 | leave it out | `leave-out` | gives that machine's workers their work back; it is not updated this time |
 
 **A guest and the agent host are left out together**, because the guest restarts with
 its host. No agent has to stop then: the rest is updated while the fleet works, and
-`verify` closes the update.
+`verify` closes the update. A `note:` in the answer names a machine whose workers could
+not be given their work back; `verify` tries again, and closes nothing before that.
 
 ## 5. When something fails
 
@@ -127,8 +129,9 @@ nothing about a machine that is half-way. Where only the shutdown was cancelled,
 update stays open, and `status` names the command that opens a shutdown again.
 
 It is refused while a step is at work. Machines nothing touched get their workers back
-at once; every other one is proven first, without a restart, and one that is broken
-stays drained: `NOT-PROVEN`, and the update stays open until `verify` succeeds.
+at once; every other one is proven first, without a restart. One that is broken stays
+drained, and one that cannot be reached holds up no other: `NOT-PROVEN` names both, and
+the update stays open until `verify` succeeds.
 
 ## 7. Starting again
 
@@ -155,7 +158,7 @@ only then.** A `proof` command that does not answer within two minutes is
 |---|---|
 | `check` | `READY`, 0; `NOT-READY`, 1 |
 | `start --requester <chat id> --post-to <address> --end restart\|off [--drain-minutes N]` | `OPENED <id>`, 0; `NOT-READY` or `ALREADY-OPEN <id>`, 1 |
-| `status [--wait SECS]` | `DRAINING`, `DRAINED`, `UPDATING <machine> <step>`, `UPDATED`, `PROVING`, 0; `ASK <machine>`, 4; `DIED`, `FAILED`, `NONE`, 1; `PERSON`, 5. Then a line per machine and runner, `message:` and `next:` |
+| `status [--wait SECS]` | `DRAINING`, `DRAINED`, `UPDATING <machine> <step>`, `UPDATED`, `PROVING`, 0; `ASK <machine>`, 4; `DIED`, `FAILED`, `NONE`, 1; `PERSON`, 5. Then a `note:` per runner that could not be reached, a line per machine and runner, `message:` and `next:` |
 | `answer --by <chat id> --machine <name> --say wait\|cancel-job\|leave-out` | `RECORDED`, 0; `CLOSED` when nothing is left to update, 0 |
 | `run [--wait SECS] [--anyway-by <chat id>]` | `STARTED <id>` or `RUNNING <id>`, 0; `NOT-DRAINED` or `NOT-ALL-OUT`, 4 |
 | `finish [--dry-run] [--wait SECS] [--anyway-by <chat id>]` | what `shutdown.py power-off` says; `NOT-READY <machine>`, 1 |

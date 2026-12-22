@@ -157,13 +157,17 @@ elif name == "apt-get":
     if "install" in args and "-f" in args:
         sys.exit(0 if "--no-remove" in args else 64)
     if "upgrade" in args and "--with-new-pkgs" in args:
+        # Like the real one, it speaks the machine's language unless told otherwise.
+        english = os.environ.get("LC_ALL") == "C"
         if "-s" in args:
-            say(read("pending", "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."))
+            text = read("pending", "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.")
+            say(text if english else text.replace("upgraded", "aktualisiert"))
         while (M / "slow").exists():
             time.sleep(0.05)
         told_to_fail("upgrade")
         time.sleep(float(read("takes", "0")))
-        say("Reading package lists...\nThe following packages have been kept back:\n  libexample tool-example\n"
+        say("Reading package lists...\n" + ("The following packages have been kept back:" if english else
+            "Die folgenden Pakete sind nicht dabei:") + "\n  libexample tool-example\n"
             "Setting up linux-image...")
 elif name == "brew":
     if args == ["update"] or args[0] == "pin":
@@ -649,6 +653,7 @@ def busy_at_the_limit(w):
     r = w.run("status", "--wait", 60)
     expect(r.returncode == 4 and r.stdout.startswith("ASK ci") and "https://example.com/run/1/job" in r.stdout
            and "with it box" in r.stdout, "the question names the job and what it would leave out", r)
+    expect("cancels its whole workflow run, every other job in it too" in r.stdout, "and what a cancel would take with it", r)
     began = time.monotonic()
     r = w.run("status", "--wait", 2)
     expect(time.monotonic() - began > 2 and r.returncode == 4, "a question that was asked is waited on", r)
@@ -917,6 +922,75 @@ def last_agent_changes(w):
     expect(r.returncode == 0 and (w.tmp / "restart-machine").exists(), "and ends it", r)
 
 
+def one_runner_fails(w):
+    """GitHub refuses what concerns the mac's runner, which comes first."""
+    (w.tmp / "gh-down").write_text("runners/7")
+    r = w.open()
+    expect(r.returncode == 0 and "note: the runner mac-1 on mac stays taking" in r.stdout and w.slot() == "frozen",
+           "a runner that cannot be taken keeps no other from it", r)
+    w.a_minute_later(True)
+    r = w.run("status")
+    expect(r.returncode == 0 and r.stdout.startswith("DRAINING ") and "\nnote: the runner mac-1 on mac" in r.stdout
+           and w.slot() == "inactive", "and the other is drained meanwhile", r)
+    w.past_limit()
+    r = w.run("status")
+    expect(r.returncode == 4 and r.stdout.startswith("ASK mac\nnote: ") and "mac is not drained yet: mac-1" in r.stdout,
+           "at the limit a person is asked about it", r)
+    r = w.run("answer", "--by", PERSON, "--machine", "mac", "--say", "leave-out")
+    expect(r.returncode == 0 and "note: mac: its CI workers did not get their work back" in r.stdout
+           and "\nDRAINED " in r.stdout, "left out, it holds up nothing", r)
+    w.shut()
+    r = w.through()
+    expect(r.stdout.startswith("UPDATED ") and "mac brew update" not in w.calls("brew") and not w.calls("shutdown"),
+           "the rest is updated without it", r)
+    expect(w.run("finish", "--wait", 0).returncode == 0, "and restarted")
+    w.boot()
+    r = w.run("verify")
+    expect(r.returncode == 1 and "NOT-PROVEN mac: its CI workers did not get" in r.stdout and w.record.exists(),
+           "nothing is closed over a worker without its work", r)
+    (w.tmp / "gh-down").unlink()
+    r = w.run("verify")
+    expect(r.returncode == 0 and r.stdout.startswith("PROVEN ") and w.labels() == ["mac-builds", "ios"], "then it has it back", r)
+
+
+def left_out_together(w):
+    """The agent host's own runner does not get its work back, and its guest comes after it."""
+    s = json.loads((w.tmp / "gh.json").read_text())
+    w.github(runners=[*s["runners"], {"id": 8, "name": "box-1", "status": "online", "busy": False,
+                                      "labels": [{"name": "box-jobs", "type": "custom"}]}])
+    w.config(runners=[*w.conf["runners"], {"repo": REPOSITORY, "name": "box-*", "machine": "box", "drain": "label"}])
+    w.run("check")
+    w.busy("ci-1-")
+    w.busy("mac-1", run=2)
+    w.start()
+    w.a_minute_later(True)
+    w.run("status")
+    w.past_limit()
+    r = w.run("answer", "--by", PERSON, "--machine", "mac", "--say", "leave-out")
+    expect(r.returncode == 0 and w.labels() == ["mac-builds", "ios"], "the mac is left out", r)
+    (w.tmp / "gh-down").write_text("runners/8")
+    r = w.run("answer", "--by", PERSON, "--machine", "ci", "--say", "leave-out")
+    expect(r.returncode == 0 and w.slot() == "active", "one that fails does not cost the other its workers", r)
+    expect(w.record.exists() and "next: update.py verify" in r.stdout and "note: box: its CI workers did not get" in r.stdout,
+           "the update stays open for the one that failed", r)
+    expect({w.state("box"), w.state("ci")} == {"left-out"}, "and both count as left out")
+    (w.tmp / "gh-down").unlink()
+    r = w.run("verify")
+    expect(r.returncode == 0 and w.labels("box-1") == ["box-jobs"] and not w.record.exists(), "and then it is closed", r)
+
+
+def cancel_goes_on(w):
+    """The guest, which is the first machine of the record, is down."""
+    w.drained()
+    w.put("ci", "down")
+    r = w.run("cancel", "--by", PERSON)
+    expect(r.returncode == 1 and "NOT-PROVEN ci: its CI workers did not get" in r.stdout and w.labels() == ["mac-builds", "ios"],
+           "a machine that is down does not keep the others from their workers", r)
+    w.drop("ci", "down")
+    r = w.run("verify")
+    expect(r.returncode == 0 and r.stdout.startswith("CANCELLED ") and w.slot() == "active", "and it gets them later", r)
+
+
 def cancel_settles(w):
     """A guest whose upgrade broke keeps its runners drained after a cancel too."""
     w.fails("ci", "upgrade", 100, "E: dpkg was interrupted")
@@ -1016,6 +1090,7 @@ def root_by_a_person(w):
     w.put("box", "pending", "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.")
     r = w.run("check")
     expect(r.returncode == 0 and "box: a person runs what needs root there" in r.stdout, "check says it first", r)
+    expect("box: apt: 3 upgraded, 0 newly" in r.stdout, "and what apt would do, in whatever language the machine speaks", r)
     w.drained()
     w.shut()
     r = w.through()
@@ -1169,7 +1244,7 @@ MUTANTS = [
     (snapshot_once, {}, "        if what in self.s[\"done\"]:\n", "        if False:\n", "the good state is not replaced"),
     (snapshot_once, {}, "        if at_work:\n            return answer(0, f\"UPDATING", "        if True:\n            return answer(0, f\"UPDATING",
      "a dead job is told"),
-    (busy_at_the_limit, {}, "        elif not way.idle(r, m):\n", "        elif late(rec):\n            way.stop(r, m)\n        elif not way.idle(r, m):\n",
+    (busy_at_the_limit, {}, "            elif not way.idle(r, m):\n", "            elif late(rec):\n                way.stop(r, m)\n            elif not way.idle(r, m):\n",
      "is not stopped"),
     (busy_at_the_limit, {}, "    admin(\"--by\", a.by)\n    d = hostrecord.state_dir(SKILL)\n    with locked(d):\n",
      "    d = hostrecord.state_dir(SKILL)\n    with locked(d):\n", "only a fleet admin answers"),
@@ -1211,9 +1286,22 @@ MUTANTS = [
     (anyway_each_time, THREE, "        if code == 4:\n            return code, lines\n", "", "while an agent has not saved"),
     (last_agent_changes, {"agents": ("ada", "linus")}, "LEFT_OUT: \"update.py verify --wait 540\"}.get(", "LEFT_OUT: \"\", UPDATED: \"\"}.get(",
      "linus reads where the update is"),
-    (cancel_settles, {}, "            if s[\"state\"] == WAITING and name in machines:  # nothing", "            if True:  # nothing", "left broken"),
+    (one_runner_fails, {}, "        except FleetError as e:\n            notes.append(", "        except KeyError as e:\n            notes.append(",
+     "keeps no other from it"),
+    (one_runner_fails, {}, "    return code, [first, *notes, *lines]", "    return code, [first, *lines]", "the other is drained meanwhile"),
+    (one_runner_fails, {}, "\n            and rec[\"machines\"][r[\"machine\"]][\"state\"] != LEFT_OUT]", "]", "it holds up nothing"),
+    (one_runner_fails, {}, "        if s[\"state\"] == PROVEN:\n            continue\n", "        if s[\"state\"] in (PROVEN, LEFT_OUT):\n            continue\n",
+     "nothing is closed over"),
+    (left_out_together, {}, "    except FleetError as e:\n        return f\"its CI", "    except KeyError as e:\n        return f\"its CI",
+     "does not cost the other its workers"),
+    (left_out_together, {}, "                if all(r[\"state\"] == RETURNED for r in rec[\"runners\"]):", "                if True:", "stays open for the one"),
+    (cancel_goes_on, {}, "    except FleetError as e:\n        return f\"its CI", "    except KeyError as e:\n        return f\"its CI",
+     "does not keep the others"),
+    (root_by_a_person, {}, "\"LC_ALL=C apt-get -s", "\"apt-get -s", "what apt would do"),
+    (whole, {}, "\"env LC_ALL=C ", "\"env ", "when to worry"),
+    (cancel_settles, {}, "            if s[\"state\"] == WAITING:  # nothing", "            if True:  # nothing", "left broken"),
     (cancel_settles, {}, " --no-remove -f install", " -f install", "a repair removes no package"),
-    (cancel_without_a_machine, {}, " and name in machines:  # nothing", ":  # nothing", "a machine the config lost"),
+    (cancel_without_a_machine, {}, "        if name not in machines:\n", "        if False:\n", "a machine the config lost"),
     (cancel_settles, {}, "        if after_boot and seen == ", "        if seen == ", "not restarted is proven as it is"),
     (cancel_settles, {}, "    admin(\"--by\", a.by)\n    d = hostrecord.state_dir(SKILL)\n    if load(d) is None:\n",
      "    d = hostrecord.state_dir(SKILL)\n    if load(d) is None:\n", "only a fleet admin cancels"),
@@ -1235,7 +1323,7 @@ MUTANTS = [
     (not_ready, {}, "    who = admin(\"--requester\", a.requester)\n", "    who = \"Ada Example\"\n", "only a fleet admin asks"),
     (crash_is_no_answer, {}, "    except Exception as e:  # noqa: BLE001", "    except KeyError as e:  # noqa: BLE001", "never 1"),
     (bad_config, {}, "            if \"macos\" in m[\"update\"] and not m[\"reach\"]:\n", "            if False:\n", "would end its own job"),
-    (never_comes_back, {}, "            s[\"state\"] = LEFT_OUT\n            s[\"notes\"] +=", "            s[\"notes\"] +=",
+    (never_comes_back, {}, "            s[\"state\"] = LEFT_OUT\n            lost =", "            lost =",
      "no longer holds the update open"),
     (busy_at_the_limit, {}, "in (\"in_progress\", \"queued\")", "in (\"in_progress\",)", "names the job"),
     (held_formula, {}, "stderr=subprocess.STDOUT if log else err", "stderr=subprocess.STDOUT", "a held formula is not upgraded"),
