@@ -90,7 +90,7 @@ POLL_SECS = float(os.environ.get("UPDATE_STACK_POLL_SECS", 10))  # the test's se
 IDLE_SECS = 60       # a runner is idle when two looks this far apart both say so
 QUICK_SECS = 120     # a command that only asks, a proof command among them
 LONG_SECS = 7200     # one package or system-update command
-GONE_SECS = 300      # a machine told to power off stops answering within this
+STOP_SECS = 300      # what a unit may take to stop, and a machine to power off
 CANCEL_MINUTES = 15  # what a cancelled job gets to end before the question comes back
 QUEUED_HOURS = 20    # GitHub gives up on a job queued for 24
 
@@ -344,7 +344,7 @@ class Slot:
 
     @staticmethod
     def must(r, m, script):
-        code, said = execute(argv_on(m, script))
+        code, said = execute(argv_on(m, script), STOP_SECS)
         if code != 0:
             raise EnvironmentFault(f"{r['unit']} on {m['name']}: {tail(said)}")
 
@@ -633,7 +633,7 @@ class Machine:
         self.remember_boot()
         if self.boot_id() is not None:
             self.tell("shutdown -h now")
-        until, misses = time.monotonic() + GONE_SECS, 0
+        until, misses = time.monotonic() + STOP_SECS, 0
         while misses < 2:  # one unanswered look can be the network's
             misses = 0 if self.boot_id() else misses + 1
             if time.monotonic() >= until:
