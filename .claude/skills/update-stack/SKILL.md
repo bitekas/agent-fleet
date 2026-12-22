@@ -123,7 +123,8 @@ is not repeated.
 
 `update.py cancel --by <chat id>`, and then, when it prints it, the `shutdown.py
 cancel` line that brings the agents back. In that order: the fleet shutdown knows
-nothing about a machine that is half-way.
+nothing about a machine that is half-way. Where only the shutdown was cancelled, the
+update stays open, and `status` names the command that opens a shutdown again.
 
 It is refused while a step is at work. Machines nothing touched get their workers back
 at once; every other one is proven first, without a restart, and one that is broken
@@ -137,7 +138,7 @@ in the background where your harness allows it.
 | It says | Do |
 |---|---|
 | `NONE` | nothing: an ordinary start |
-| `OPEN` | an update is under way and nothing is to be proven yet: go on with your start |
+| `OPEN` | an update is under way and nothing is to be proven yet: go on with your start. **When it says that you opened it**, section 3 step 3 is yours still: the draining moves only while somebody looks |
 | `HELD-BY <agent>` | that agent proves the machines: go on with your start |
 | `PROVEN` | post its `message:`. Everything is proven, the CI workers take jobs, and the update is closed |
 | `NOT-PROVEN <machine>: <why>` | a machine may still be starting, and GitHub shows a runner offline for about two minutes after its machine is back: run it again. Past the machine's `back_minutes`, post the message and repair. While you wait for a person, a scheduled task runs it every ten minutes (`/scheduled-tasks`) |

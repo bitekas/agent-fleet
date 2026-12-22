@@ -737,10 +737,14 @@ def github_is_behind(w):
     """The runner is up and GitHub still shows it offline: wait for it."""
     w.restarted("off")
     w.runner("mac-1", status="offline")
+    (w.tmp / "gh-down").write_text("^GET")
     argv, env = w.argv("ada", "verify", "--wait", 60)
     p = subprocess.Popen(argv, env=env, cwd=w.tmp, stdout=subprocess.PIPE, text=True)
     try:
         time.sleep(3)
+        expect(p.poll() is None, "verify goes on while GitHub does not answer")
+        (w.tmp / "gh-down").unlink()
+        time.sleep(1)
         expect(p.poll() is None, "verify waits for a runner GitHub still shows offline")
         expect(w.labels() == ["update-stack-drained"], "and gives it no work yet")
         r = w.run("verify", agent="grace")
@@ -942,6 +946,18 @@ def open_across_the_boot(w):
     r = w.open()
     expect(r.returncode == 1 and r.stdout.startswith("ALREADY-OPEN"), "and no second update begins before the proof", r)
     expect(w.run("run").returncode == 2, "nor does the job run again")
+
+
+def shutdown_called_off(w):
+    """Somebody cancelled the fleet shutdown alone: the update must find its way on."""
+    w.updated()
+    (w.tmp / "claims/fleet-shutdown/open.json").unlink()
+    expect(w.run("finish", "--wait", 0).returncode == 2, "without the shutdown nothing ends the machine")
+    r = w.run("status")
+    expect(r.returncode == 0 and "next: shutdown.py start --machine restart --first update-stack" in r.stdout,
+           "status names the way on", r)
+    w.shut()
+    expect("next: update.py finish" in w.run("status").stdout, "and then it ends as usual")
 
 
 def ends_must_agree(w):
@@ -1159,7 +1175,7 @@ MUTANTS = [
      "            code, said = execute(shlex.split(line), QUICK_SECS, self.log)\n            if code == 127:\n",
      "a proof command that failed is no proof"),
     (slow_proof_is_no_proof, {"tweak": LIMIT}, "        code, said = None, f\"no end", "        code, said = 0, f\"no end", "never answers is no proof"),
-    (github_is_behind, {}, "            if not left or time.monotonic() >= until:\n", "            if True:\n", "verify waits for a runner"),
+    (github_is_behind, {}, "            if not left or time.monotonic() >= until:\n", "            if True:\n", "while GitHub does not answer"),
     (github_is_behind, {}, "        if not mine.acquired:\n            return 1", "        if False:\n            return 1",
      "one agent proves, the others go on"),
     (broken_packages, {}, "        why = Machine(d, rec, machines[host]).unbootable()\n", "        why = None\n", "broken packages is not restarted"),
@@ -1191,6 +1207,9 @@ MUTANTS = [
      "    d = hostrecord.state_dir(SKILL)\n    if load(d) is None:\n", "only a fleet admin cancels"),
     (open_across_the_boot, {}, "    return hostrecord.load(d, shape)\n",
      "    rec = hostrecord.load(d, shape)\n    return rec if rec and rec[\"boot\"] == boot() else None\n", "the record outlives the restart"),
+    (shutdown_called_off, {}, "if fleet_shutdown()\n             else stop_the_fleet(rec),", "if True\n             else \"\",", "names the way on"),
+    (github_is_behind, {}, "        except FleetError as e:\n            return str(e)\n", "        except KeyError as e:\n            return str(e)\n",
+     "while GitHub does not answer"),
     (ends_must_agree, {}, "    if shut[\"machine\"] != rec[\"end\"]:\n", "    if False:\n", "that would end otherwise is refused"),
     (run_needs_its_shutdown, {}, "    if undrained(rec) and not settling(rec):\n        return 4", "    if False:\n        return 4",
      "while a runner may still work"),

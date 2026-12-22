@@ -651,6 +651,14 @@ class Machine:
             time.sleep(POLL_SECS)
 
     def settle(self):
+        """why_not(), and a look that failed is one more reason to look again: right after
+        a boot the network, GitHub or the service manager may not answer yet."""
+        try:
+            return self.why_not()
+        except FleetError as e:
+            return str(e)
+
+    def why_not(self):
         """Prove the machine, then give its runners work: why not yet, or None. GitHub
         shows a runner offline for a while after its machine is back, so the caller
         asks again until its time is up."""
@@ -728,6 +736,11 @@ def left_out_with(rec, machine):
     return together if machine in together else [machine]
 
 
+def stop_the_fleet(rec):
+    return (f"shutdown.py start --machine {rec['end']} --first {SKILL} --requester {rec['requester']} "
+            f"--post-to {rec['post_to']}, then /fleet-shutdown section 3")
+
+
 def report(d, rec, at_work=False):
     """(exit code, the result line, the lines after it) for where the update stands."""
     post = f"post to: {rec['post_to']}"
@@ -753,8 +766,7 @@ def report(d, rec, at_work=False):
         elif fleet_shutdown():
             step = "/fleet-shutdown section 3; its last agent runs update.py run"
         else:
-            step = (f"shutdown.py start --machine {rec['end']} --first {SKILL} --requester {rec['requester']} "
-                    f"--post-to {rec['post_to']}, then /fleet-shutdown section 3")
+            step = stop_the_fleet(rec)
         return answer(0, f"DRAINED {rec['id']}", step)
     at = next((x for x, state in states.items() if state == UPDATING), None)
     at = f"{at} {rec['machines'][at]['step']}" if at else rec["id"]
@@ -763,7 +775,8 @@ def report(d, rec, at_work=False):
             return answer(0, f"UPDATING {at}", "update.py status --wait 540")
         return answer(1, f"DIED {at}", f"read {d / rec['id']}/job.log, then update.py run, which goes on at that step")
     bad = {state: [x for x, s in states.items() if s == state] for state in (FAILED, PERSON)}
-    go_on = {UPDATED: "update.py finish --dry-run, post its message, then update.py finish",
+    go_on = {UPDATED: "update.py finish --dry-run, post its message, then update.py finish" if fleet_shutdown()
+             else stop_the_fleet(rec),  # it was cancelled by itself, and the agents work again
              LEFT_OUT: "update.py verify --wait 540"}.get(
                  states[rec["host"]], "a fleet admin's cancel, update.py cancel --by <chat id>")
     if bad[FAILED]:
@@ -1055,7 +1068,8 @@ def cmd_verify(a):
     if rec is None:
         return 0, ["NONE: no update of the stack is open"]
     if not provable(rec):
-        return 0, [f"OPEN {rec['id']}: an update of the stack is under way, and nothing is to be proven yet", *report(d, rec, held(d))[2]]
+        return 0, [f"OPEN {rec['id']}: an update of the stack, opened by {rec['opened_by']}, is under way, and nothing "
+                   "is to be proven yet", *report(d, rec, held(d))[2]]
     until = time.monotonic() + a.wait
     with trying(d) as mine:
         if not mine.acquired:
