@@ -226,7 +226,7 @@ right now, which is stronger evidence than `healthy` and needs nothing;
 state and not a revival case: send `0` to dismiss it and re-triage; `unreachable` -
 there is no tmux session at all, so the agent is DOWN rather than merely logged out,
 and the service unit is where to look - unless `shutdown.py status` lists it as
-`saved` (`/fleet-shutdown`): it stopped on purpose and is not revived; `unknown` -
+`saved` or `given up` (`/fleet-shutdown`): it stopped on purpose and is not revived; `unknown` -
 read the pane yourself, and the capture comes back in the output's `pane` field
 rather than on stderr.)
 

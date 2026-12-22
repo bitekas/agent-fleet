@@ -80,8 +80,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 class World:
-    def __init__(self, script=SCRIPT, agents=("ada", "grace", "linus"), scope="system"):
-        self.script, self.scope = script, scope
+    def __init__(self, script=SCRIPT, agents=("ada", "grace", "linus"), scope="system", machine="off"):
+        self.script, self.scope, self.machine = script, scope, machine
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="fleet-shutdown-test-")))
         self.agents, self.record = self.tmp / "agents", self.tmp / "claims/fleet-shutdown/open.json"
         for d in ("bin", "units/system", "units/user", "home", "proc/sys/kernel/random", "xdg/systemd/user"):
@@ -153,8 +153,11 @@ class World:
         r.said = f"{args[0]} by {agent}: exit {r.returncode}\n{r.stdout}{r.stderr}"
         return r
 
-    def start(self, agent="ada", *extra):
-        r = self.run(agent, "start", "--requester", PERSON, "--post-to", ADDRESS, *extra)
+    def open(self, agent="ada", requester=PERSON):
+        return self.run(agent, "start", "--machine", self.machine, "--requester", requester, "--post-to", ADDRESS)
+
+    def start(self, agent="ada"):
+        r = self.open(agent)
         expect(r.returncode == 0 and r.stdout.startswith("OPENED "), "start opens a shutdown", r)
         return r
 
@@ -264,7 +267,7 @@ def stale_after_boot(w):
 def start_over_stale(w):
     w.start()
     w.boot("boot-two")
-    r = w.run("grace", "start", "--requester", PERSON, "--post-to", ADDRESS)
+    r = w.open("grace")
     expect(r.returncode == 0, "a record from before the boot does not block a new shutdown", r)
 
 
@@ -305,7 +308,7 @@ def crash_is_no_answer(w):
     expect(p.returncode == 3 and "it was: OPEN" in p.stderr, f"an answer nobody could read is exit 3: {p.returncode}")
     shutil.rmtree(w.agents)  # nothing the script raises itself
     w.record.unlink()
-    r = w.run("ada", "start", "--requester", PERSON, "--post-to", ADDRESS)
+    r = w.open()
     expect(r.returncode == 3 and not r.stdout, "a crash is exit 3, never 1", r)
 
 
@@ -314,14 +317,19 @@ def last_to_finish_stays(w):
     somebody saved is up to notice a hung agent."""
     w.start()
     w.leaves("grace")
-    r = w.run("grace", "stop")
+    r = w.run("grace", "stop", "--wait", 0)
     expect(r.returncode == 2 and w.unit("grace") == "active", "the last to finish cannot stop", r)
     w.leaves("ada")
     r = w.run("grace", "status", "--wait", 60)
     expect("next: shutdown.py stop" in r.stdout, "the one before it is released at once", r)
     expect(w.run("grace", "stop").returncode == 0 and w.unit("grace") == "inactive", "and stops")
-    r = w.run("ada", "stop")
+    r = w.run("ada", "stop", "--wait", 0)
     expect(r.returncode == 2 and w.unit("ada") == "active", "the new last to finish cannot stop", r)
+    if w.machine == "off":
+        w.leaves("linus")
+        expect(w.run("ada", "stop").returncode == 0, "ada stops")
+        r = w.run("linus", "stop", "--wait", 0)
+        expect(r.returncode == 2 and w.unit("linus") == "active", "the last to finish cannot stop with nobody missing", r)
 
 
 def deadline(w):
@@ -403,8 +411,9 @@ def anyway_covers_the_named(w):
     expect(w.run("ada", "ask").returncode == 0, "ada asks about linus")
     w.home("margaret")
     w.unit("margaret", "active")
-    r = w.run("ada", "power-off", "--anyway-by", PERSON, "--wait", 0)
-    expect(not w.powered_off(), "an answer about linus does not cover margaret", r)
+    r = w.run("ada", "power-off" if w.machine == "off" else "stop", "--anyway-by", PERSON, "--wait", 0)
+    expect(not w.powered_off() and [w.unit(a) for a in ("ada", "linus", "margaret")] == ["active"] * 3,
+           "an answer about linus does not cover margaret", r)
     expect(r.returncode == 2 and "margaret" in r.stderr, "and it names margaret", r)
     expect("next: shutdown.py ask" in w.run("ada", "status").stdout, "so ada asks again")
 
@@ -429,7 +438,7 @@ def anyway_waits_for_the_saved(w):
 
 def only_admins(w):
     def start(who):
-        return w.run("ada", "start", "--requester", who, "--post-to", ADDRESS)
+        return w.open(requester=who)
     for who in (OTHER, "Ada Example", PERSON.lower()):
         r = start(who)
         expect(r.returncode == 2 and "is not a fleet admin" in r.stderr and not w.record.exists(),
@@ -442,6 +451,177 @@ def only_admins(w):
     expect(start(PERSON).returncode == 0, "a fleet admin opens it")
     r = w.run("ada", "cancel", "--by", OTHER)
     expect(r.returncode == 2 and w.record.exists(), "only a fleet admin cancels it", r)
+
+
+def machine_is_said(w):
+    """Which of the two shutdowns this is: never a default, on record, and binding."""
+    r = w.run("ada", "start", "--requester", PERSON, "--post-to", ADDRESS)
+    expect(r.returncode == 2 and not w.record.exists(), "start without --machine opens nothing", r)
+    r = w.start()
+    expect(r.stdout.count("the machine stays on") == 2, "start and its announcement say which", r)
+    expect("the machine stays on\n" in w.run("grace", "status").stdout, "and so does status")
+    w.leaves("grace", "linus", "ada")
+    r = w.run("ada", "power-off", "--wait", 0)
+    expect(r.returncode == 2 and "next" not in r.stdout and "shutdown.py stop" in r.stderr and not w.powered_off(),
+           "power-off refuses when the machine stays on", r)
+
+
+STARTS = "sudo systemctl start " + " ".join(f"claude-agent-{a}.service" for a in ("ada", "grace", "linus"))
+
+
+def fleet_only(w):
+    w.start()
+    for a in ("grace", "linus", "ada"):
+        w.leave(a)
+    expect(w.run("grace", "stop").returncode == 0, "grace stops")
+    r = w.run("ada", "stop", "--wait", 0)
+    expect(w.unit("ada") == "active", "the last does not stop while another session runs", r)
+    expect(r.returncode == 4 and "still running: linus\n" in r.stdout, "and it names the session", r)
+    expect(w.run("linus", "stop").returncode == 0, "linus stops")
+    before = w.record.read_text(), w.calls()
+    r = w.run("ada", "stop", "--dry-run", "--wait", 0)
+    expect(r.returncode == 0 and "message: I'm the last agent. Everyone is saved. The fleet is down and the machine "
+           f"stays on; I'm stopping now too. To start every agent again, run: {STARTS}\n" in r.stdout,
+           "the last says the fleet is down and how to start it", r)
+    expect((w.record.read_text(), w.calls()) == before and w.unit("ada") == "active", "a dry run changes nothing")
+    r = w.run("ada", "stop", "--wait", 0)
+    expect(r.returncode == 0 and w.unit("ada") == "inactive", "then it stops too", r)
+    expect(not w.powered_off(), "and nothing powers off")
+    r = w.run("ada", "status")
+    expect(r.returncode == 1 and r.stdout.startswith("DOWN ") and f"start them: {STARTS}\n" in r.stdout,
+           "status says the fleet is down", r)
+
+
+def fleet_down(w):
+    w.start()
+    w.leaves("grace", "linus", "ada")
+    expect(w.run("ada", "stop", "--wait", 0).returncode == 0, "the last stops")
+
+
+def started_again(w):
+    """The same boot: each agent restores, and one still down is not mistaken for a dead one."""
+    fleet_down(w)
+    w.unit("grace", "active")
+    r = w.run("grace", "back")
+    expect(r.returncode == 0 and r.stdout.count("\nRESTORE ") == 1,
+           "an agent started again restores its can in the same boot", r)
+    r = w.run("grace", "status")
+    expect("linus: saved, its session is inactive" in r.stdout and "grace" not in r.stdout,
+           "the agents still down read as down on purpose", r)
+    expect(w.run("grace", "stop").returncode == 2 and w.unit("grace") == "active", "nothing stops it again")
+    w.unit("linus", "active")
+    expect("\nRESTORE " in w.run("linus", "back").stdout, "the next restores too")
+    w.unit("ada", "active")
+    r = w.run("ada", "back")
+    expect(r.stdout.startswith("CLOSED ") and "\nRESTORE " in r.stdout and not w.record.exists(),
+           "the last one back closes the record", r)
+
+
+def start_over_down(w):
+    fleet_down(w)
+    w.unit("grace", "active")
+    r = w.open("grace")
+    expect(r.returncode == 0, "a finished shutdown does not block a new one", r)
+
+
+def reboot_after_down(w):
+    fleet_down(w)
+    w.boot("boot-two")
+    for a in ("grace", "linus"):
+        r = w.run(a, "back")
+        expect(r.returncode == 0 and "\nRESTORE " in r.stdout and not w.record.exists(),
+               "a reboot after the fleet went down ends it", r)
+
+
+def interrupted_stop(w):
+    """The last agent, killed after it wrote that the fleet is down and before its stop."""
+    fleet_down(w)
+    w.unit("ada", "active")
+    r = w.run("ada", "stop")
+    expect(r.returncode == 0 and w.unit("ada") == "inactive", "an interrupted last stop is finished by asking again", r)
+
+
+def stop_anyway(w):
+    w.start()
+    w.leaves("grace", "ada")
+    r = w.run("ada", "stop", "--anyway-by", PERSON, "--wait", 0)
+    expect(r.returncode == 2 and w.unit("linus") == "active", "no answer counts before the question", r)
+    w.past_deadline()
+    r = w.run("ada", "ask")
+    expect(r.returncode == 0 and "the machine stays on either way" in r.stdout and "stop anyway" in r.stdout
+           and "power off" not in r.stdout, "the question is about stopping, not the power", r)
+    r = w.run("ada", "stop", "--wait", 0)
+    expect(r.returncode == 2 and w.unit("ada") == "active", "the last does not stop while one is missing", r)
+    before = w.record.read_text()
+    r = w.run("ada", "stop", "--anyway-by", PERSON, "--dry-run", "--wait", 0)
+    expect("message: I'm the last agent. Not saved: Linus, and I stop that session anyway as Ada Example said; "
+           "everyone else is saved. The fleet is down" in r.stdout, "the message names who is not saved", r)
+    expect(w.record.read_text() == before and w.unit("linus") == "active", "a dry run stops nobody")
+    r = w.run("ada", "stop", "--anyway-by", PERSON, "--wait", 30)
+    expect(w.unit("linus") == "inactive", "stop anyway stops the agent the question named", r)
+    expect(r.returncode == 0 and w.unit("ada") == "inactive" and not w.powered_off(), "then the last stops", r)
+    o = w.rec()["override"]
+    expect((o["said_by"], o["without"]) == (PERSON, ["linus"]), f"and the answer is on record: {o}")
+    expect("linus: given up, its session is inactive" in w.run("ada", "status").stdout, "as status shows")
+    w.unit("linus", "active")
+    r = w.run("linus", "back")
+    expect(r.returncode == 0 and r.stdout.startswith("DOWN ") and "RESTORE" not in r.stdout,
+           "linus comes back with no can to restore", r)
+
+
+def late_finish_fleet_only(w):
+    w.start()
+    w.leaves("grace", "ada")
+    w.past_deadline()
+    expect(w.run("ada", "ask").returncode == 0, "ada asks")
+    expect(w.leave("linus").stdout.startswith("LAST"), "the missing agent finishing late is the last")
+    r = w.run("ada", "stop", "--anyway-by", PERSON, "--wait", 0)
+    expect(r.returncode == 0 and w.unit("ada") == "inactive" and w.unit("linus") == "active",
+           "a late answer to the one that asked stops only itself", r)
+    r = w.run("linus", "stop", "--dry-run", "--wait", 0)
+    expect("Everyone is saved" in r.stdout, "the normal path resumes", r)
+
+
+def given_up_cannot_leave(w):
+    """linus wakes while its session is being stopped: were it now the last, nobody would be left to finish."""
+    w.start()
+    w.leaves("grace", "ada")
+    can = w.can("linus")
+    w.edit(override={"said_by": PERSON, "name": "Ada Example", "without": ["linus"]})
+    r = w.run("linus", "leave", "--can", can)
+    expect(r.returncode == 2 and w.rec()["last_saved"] == "ada", "an agent given up does not become the last", r)
+    w.unit("linus", "inactive")
+    r = w.run("ada", "cancel", "--by", PERSON)
+    expect("linus is inactive; start it:" in r.stdout, "a cancel says how to start it", r)
+
+
+def fleet_only_no_command(w):
+    w.config("", "")
+    r = w.start()
+    expect("note: agents cannot stop" in r.stdout and "power this machine off" not in r.stdout,
+           "start says what a person has to do, and nothing about the power", r)
+    r = w.leave("grace")
+    expect("stays up, idle, until a person stops it" in r.stdout, "the message does not claim a stop", r)
+    w.leave("linus")
+    expect(w.run("grace", "stop").returncode == 5, "a stop names the command a person runs")
+    w.leave("ada")
+    r = w.run("ada", "stop", "--dry-run", "--wait", 0)
+    expect(r.returncode == 5 and f"To stop them, run: {STARTS.replace(' start ', ' stop ')} - and" in r.stdout
+           and f"run: {STARTS}\n" in r.stdout, "the last says what a person runs to stop and to start them", r)
+    r = w.run("ada", "stop", "--wait", 0)
+    expect(r.returncode == 5 and "message:" not in r.stdout and w.calls() == [], "and says it once", r)
+    r = w.run("grace", "back")
+    expect(r.returncode == 0 and "\nRESTORE " in r.stdout, "each restores once a person has started it again", r)
+
+
+def last_stop_fails(w):
+    w.start()
+    w.leaves("grace", "linus", "ada")
+    (w.tmp / "no-sudo").touch()
+    r = w.run("ada", "stop", "--wait", 0)
+    expect(r.returncode == 5 and "a password is required" in r.stdout and "message: I could not stop my own session. "
+           "Please run: sudo systemctl stop claude-agent-ada.service\n" in r.stdout,
+           "a last stop that fails names the command a person runs", r)
 
 
 def others_down_first(w):
@@ -551,7 +731,7 @@ def back_in_the_same_boot(w):
     w.start()
     w.leaves("grace", "linus")
     w.home("margaret")
-    for a, says in (("grace", "next: shutdown.py stop"), ("linus", "next: shutdown.py status --wait"),
+    for a, says in (("grace", "next: shutdown.py stop\n"), ("linus", "next: shutdown.py status --wait"),
                     ("margaret", "section 3")):
         r = w.run(a, "back")
         expect(r.returncode == 1 and r.stdout.startswith("OPEN ") and says in r.stdout
@@ -563,13 +743,13 @@ def roster(w):
     w.unit("margaret", "inactive")
     r = w.start()
     expect("other agents: grace, linus\n" in r.stdout, "the roster is the running sessions", r)
-    r = w.run("grace", "start", "--requester", PERSON, "--post-to", ADDRESS)
+    r = w.open("grace")
     expect(r.returncode == 1 and r.stdout.startswith("ALREADY-OPEN "), "one shutdown at a time", r)
 
 
 def silent_manager(w):
     (w.tmp / "manager-down").touch()
-    r = w.run("ada", "start", "--requester", PERSON, "--post-to", ADDRESS)
+    r = w.open()
     expect(r.returncode == 3 and not w.record.exists(), "a manager that cannot answer is no verdict", r)
 
 
@@ -589,7 +769,8 @@ def user_form(w):
 # --------------------------------------------------------- what each case must see
 
 LOCK = "    return claim_module()._DirLock(str(d))\n"
-UP = "            if not unsaved and not up:\n"
+UP = "            if not unsaved and not (up and wait_for_others):\n"
+ON = {"machine": "on"}
 MUTANTS = [
     # case, World arguments, the text removed, what replaces it, the marker
     (one_last, {"agents": ("ada", "grace", "linus", "margaret", "edsger", "barbara")},
@@ -607,8 +788,9 @@ MUTANTS = [
      "    os.write(fd, json.dumps(rec, indent=1).encode())\n", "the record is whole"),
     (crash_is_no_answer, {}, "    except Exception as e:  # noqa: BLE001", "    except KeyError as e:  # noqa: BLE001",
      "never 1"),
-    (last_to_finish_stays, {}, "    if rec[\"last_saved\"] == me:\n", "    if False:\n", "the last to finish cannot stop"),
-    (deadline, {}, "            unsaved = missing(rec)\n", "            unsaved = [] if late(rec) else missing(rec)\n",
+    (last_to_finish_stays, {}, "    if rec[\"last_saved\"] == me and not rec[\"down_at\"]:\n", "    if False:\n",
+     "the last to finish cannot stop"),
+    (deadline, {}, "            unsaved = missing(rec)\n            up", "            unsaved = [] if late(rec) else missing(rec)\n            up",
      "nor when the unsaved agent's session has died"),
     (deadline, {}, "now() > datetime.fromisoformat(rec[\"deadline\"])", "False", "past the deadline: exit 4"),
     (deadline, {}, "        if rec[\"last_saved\"] != me:\n            raise Refused(f\"only", "        if False:\n            raise Refused(f\"only",
@@ -636,16 +818,58 @@ MUTANTS = [
      "only the last agent powers off"),
     (stop_needs_leave, {}, "    if rec[\"agents\"].get(me, {}).get(\"state\") != SAVED:\n        raise", "    if False:\n        raise",
      "has not left cannot stop"),
-    (no_command, {}, "    if scope == \"system\" and argv is None:\n", "    if False:\n", "stop names the command"),
-    (dry_run, {}, "                if a.dry_run:\n", "                if False:\n", "a dry power-off prints"),
+    (no_command, {}, "        return run(argv) if argv else \"no service.stop_command\"\n", "        return run(argv) if argv else None\n",
+     "stop names the command"),
+    (dry_run, {}, "        if a.dry_run:\n            return 0, [f\"WOULD-RUN {shlex.join(argv)}",
+     "        if False:\n            return 0, [f\"WOULD-RUN {shlex.join(argv)}", "a dry power-off prints"),
+    (machine_is_said, ON, "required=True, choices=list(END)", "default=\"off\", choices=list(END)",
+     "without --machine opens nothing"),
+    (machine_is_said, ON, "            if rec[\"machine\"] != machine:\n", "            if False:\n",
+     "power-off refuses when the machine stays on"),
+    (last_to_finish_stays, ON, "    if rec[\"last_saved\"] == me and not rec[\"down_at\"]:\n", "    if False:\n",
+     "the last to finish cannot stop"),
+    (last_to_finish_stays, ON, "        if missing(rec) and not a.anyway_by:\n", "        if False:\n",
+     "the last to finish cannot stop"),
+    (last_to_finish_stays, {}, "            if rec[\"machine\"] != machine:\n", "            if False:\n",
+     "the last to finish cannot stop with nobody missing"),
+    (back_in_the_same_boot, ON, "    if rec:\n        return 1, [f\"OPEN", "    if False:\n        return 1, [f\"OPEN",
+     "is told so"),
+    (fleet_only, ON, UP, "            if not unsaved:\n", "does not stop while another session runs"),
+    (fleet_only, ON, "        start = by_hand(\"start\", units_of(rec[\"agents\"]))\n", "        start = \"\"\n",
+     "how to start it"),
+    (fleet_only, ON, "        if a.dry_run and able:\n", "        if False:\n", "how to start it"),
+    (started_again, ON, "        rec[\"down_at\"] = iso(now())\n", "", "restores its can in the same boot"),
+    (started_again, ON, "    return this_boot(rec) and bool(rec[\"down_at\"])\n", "    return False\n",
+     "read as down on purpose"),
+    (started_again, ON, "            if left:\n", "            if False:\n", "read as down on purpose"),
+    (start_over_down, ON, "    return this_boot(rec) and not rec[\"down_at\"]\n", "    return this_boot(rec)\n",
+     "does not block a new one"),
+    (reboot_after_down, ON, "rec[\"boot\"] == boot()", "True", "ends it"),
+    (interrupted_stop, ON, "    if not (is_down(rec) and rec[\"last_saved\"] == me):\n", "    if True:\n",
+     "finished by asking again"),
+    (stop_anyway, ON, "        if able and lost and not a.dry_run:\n", "        if False:\n",
+     "stops the agent the question named"),
+    (stop_anyway, ON, "    if rec[\"machine\"] == \"off\":\n        question", "    if True:\n        question",
+     "about stopping, not the power"),
+    (anyway_covers_the_named, ON, "not set(missing(rec)) <= set(named)", "not named", "does not cover margaret"),
+    (late_finish_fleet_only, ON, "            entry[\"state\"], rec[\"last_saved\"] = SAVED, me\n",
+     "            entry[\"state\"], rec[\"last_saved\"] = SAVED, rec[\"question\"] and rec[\"last_saved\"] or me\n",
+     "finishing late is the last"),
+    (given_up_cannot_leave, ON, "        if rec[\"machine\"] == \"on\" and me in given_up(rec):\n            raise",
+     "        if False:\n            raise", "does not become the last"),
+    (given_up_cannot_leave, ON, "label(rec, x) in (SAVED, \"given up\")", "label(rec, x) == SAVED",
+     "a cancel says how to start it"),
+    (fleet_only_no_command, ON, "    return finish(a, \"on\", able, act)\n", "    return finish(a, \"on\", True, act)\n",
+     "what a person runs to stop and to start"),
+    (last_stop_fails, ON, "        why = stop_session(unit, scope)\n        if why is None:\n",
+     "        why = stop_session(unit, scope)\n        if True:\n", "a last stop that fails"),
     (cancel, {}, "        close(d, rec, f\"cancelled by {a.by}\")\n", "        pass\n", "nothing powers off after a cancel"),
     (back_in_the_same_boot, {}, "    if rec:\n        return 1, [f\"OPEN", "    if False:\n        return 1, [f\"OPEN",
      "is told so"),
     (roster, {}, "            if active not in (\"inactive\", \"failed\"):\n                out[", "            if True:\n                out[",
      "the roster is the running sessions"),
     (silent_manager, {}, "        if st[\"active\"] in (\"\", \"unknown\"):\n", "        if False:\n", "is no verdict"),
-    (user_form, {"scope": "user"}, "    argv = None if scope == \"user\" else command(\"stop_command\", unit)\n",
-     "    argv = [\"/usr/bin/false\"]\n", "grace stops"),
+    (user_form, {"scope": "user"}, "    if scope == \"system\":\n        argv", "    if True:\n        argv", "grace stops"),
 ]
 
 
@@ -674,9 +898,8 @@ class ShutdownTest(unittest.TestCase):
         for key in ("stop_command", "power_off_command"):
             self.assertIsNone(shutil.which(service[key].split()[0]), key)
 
-    def test_launchd(self):
-        """A LaunchAgent is stopped by SIGTERM, and stays loaded for its start command."""
-        w = self.world(scope="user")
+    def launchd(self, machine):
+        w = self.world(scope="user", machine=machine)
         state, calls = w.tmp / "launchd.json", w.tmp / "launchd-calls"
         domain, label = f"gui/{os.getuid()}", f"{PLIST_PREFIX}.session."
         job = {"path": "/x", "state": "running", "pid": 7, "argv": ["/x"], "runs": 1}
@@ -684,10 +907,25 @@ class ShutdownTest(unittest.TestCase):
         w.env.update(FLEET_SERVICE_BACKEND="launchd", FAKE_LAUNCHD_STATE=str(state), FAKE_LAUNCHD_CALLS=str(calls),
                      FLEET_LAUNCHCTL=str(REPO / "tests/fixtures/launchd/fake-launchctl"))
         w.start()
+        return w, calls, f"{domain}/{label}"
+
+    def test_launchd(self):
+        """A LaunchAgent is stopped by SIGTERM, and stays loaded for its start command."""
+        w, calls, label = self.launchd("off")
         w.leaves("grace", "ada")
-        self.assertIn(f"kill TERM {domain}/{label}grace", calls.read_text().splitlines())
-        self.assertIn(f"grace is inactive; start it: launchctl kickstart {domain}/{label}grace",
+        self.assertIn(f"kill TERM {label}grace", calls.read_text().splitlines())
+        self.assertIn(f"grace is inactive; start it: launchctl kickstart {label}grace",
                       w.run("ada", "cancel", "--by", PERSON).stdout)
+
+    def test_launchd_fleet_only(self):
+        w, calls, label = self.launchd("on")
+        w.leaves("grace", "ada")
+        self.assertIn(f"run: launchctl kickstart {label}ada; launchctl kickstart {label}grace\n",
+                      w.run("ada", "stop", "--dry-run", "--wait", 0).stdout)
+        r = w.run("ada", "stop", "--wait", 0)
+        self.assertEqual(r.returncode, 0, r.said)
+        self.assertIn(f"kill TERM {label}ada", calls.read_text().splitlines())
+        self.assertTrue(w.run("ada", "status").stdout.startswith("DOWN "))
 
 
 def add(n, case, kw, old, new, marker):
@@ -701,7 +939,8 @@ def add(n, case, kw, old, new, marker):
             self.assertIn(marker, str(e), f"NO VERDICT: the control of {case.__name__} failed for another reason")
         else:
             self.fail(f"NO VERDICT: {case.__name__} passes without the property it is about")
-    setattr(ShutdownTest, f"test_{case.__name__}", test)
+    machine = "_machine_on" if kw.get("machine") == "on" else ""
+    setattr(ShutdownTest, f"test_{case.__name__}{machine}", test)
     setattr(ShutdownTest, f"test_control_{n:02}_{case.__name__}", control)
 
 

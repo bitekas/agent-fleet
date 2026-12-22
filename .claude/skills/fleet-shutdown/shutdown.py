@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Shut every agent of the host down with its work canned, then power the
-machine off. The procedure is SKILL.md's; this header is what the code must keep.
+"""Shut every agent of the host down with its work canned, and then power the
+machine off or leave it on. The procedure is SKILL.md's; this header is what the
+code must keep.
 
-    shutdown.py start --requester <chat id> --post-to <address> [--deadline-minutes N]
+    shutdown.py start --machine off|on --requester <chat id> --post-to <address> [--deadline-minutes N]
     shutdown.py status [--wait SECS]
     shutdown.py leave --can <dir>
-    shutdown.py stop [--dry-run]
+    shutdown.py stop [--dry-run] [--wait SECS] [--anyway-by <chat id>]
     shutdown.py ask
     shutdown.py power-off [--wait SECS] [--dry-run] [--anyway-by <chat id>]
     shutdown.py cancel --by <chat id>
@@ -14,11 +15,11 @@ machine off. The procedure is SKILL.md's; this header is what the code must keep
 EXIT CODES. An answer always has its result line first on stdout.
 
     0  done, or a shutdown is open and within its deadline
-    1  the answer is no: ALREADY-OPEN, NOT-VERIFIED, NONE; `back`: OPEN
+    1  the answer is no: ALREADY-OPEN, NOT-VERIFIED, NONE, DOWN; `back`: OPEN
     2  refusing: <why>, on stderr; nothing was changed
     3  NO VERDICT: <why>, on stderr: the environment is wrong, or a crash
     4  time is up with an agent not out: DEADLINE (status), NOT-ALL-OUT
-       (power-off); nothing was powered off
+       (power-off, stop); nothing was powered off, and the caller is still up
     5  PERSON: no agent can do this here; the line holds the command a person runs
 
 EXIT 1 WITH NO RESULT LINE IS A CRASH: Python exits 1 when this file does not
@@ -29,22 +30,31 @@ THE RECORD is <claims_dir>/fleet-shutdown/open.json, one for the host. claim.py
 (chat-transport) resolves the directory, holds the lock and writes the temporary
 file, so there is one copy of each. What holds it up:
 
+  * WHAT THE MACHINE DOES AT THE END IS SAID, NEVER ASSUMED: `start` has no default
+    for --machine, and `power-off` refuses a record that says it stays on. A wrong
+    guess here powers off a machine somebody is working on.
   * THE LAST AGENT TO FINISH STAYS UP (`last_saved`), and only it: `leave` moves
-    the name to its caller, and `stop` refuses that caller. With nobody missing it
-    powers the machine off; at the deadline with somebody missing it is the one
-    that asks the person. Were every saved agent to stop, a hung last one would
+    the name to its caller, and `stop` refuses that caller while anyone is missing
+    or the machine is to go off. At the deadline with somebody missing it is the
+    one that asks the person. Were every saved agent to stop, a hung last one would
     leave nobody to notice.
+  * BOTH KINDS END IN ONE STEP (finish): nobody missing, or a person's answer for
+    whoever is, and every other session down. Then the last agent powers the
+    machine off, or writes `down_at` and stops too. `down_at` is written BEFORE the
+    stop, because the stop kills this script.
+  * A RECORD WITH `down_at` IS NOT OPEN: the agents started after it restore their
+    work in the same boot. It stays until each of them ran `back`, so an agent
+    still down reads as down on purpose.
   * ONE AGENT GETS `LAST`: `leave` reads, decides and writes under one lock.
     Without it two agents leaving together each see the other still on, and
     nobody is last: the machine stays up with every agent gone.
-  * PAST THE DEADLINE NOTHING POWERS OFF BY ITSELF. `ask` records the question and
-    whom it names; `power-off --anyway-by` records who said yes, and covers only
-    the agents that question named, so one started since is not lost to an answer
-    about another.
+  * PAST THE DEADLINE NOTHING GOES ON BY ITSELF. `ask` records the question and whom
+    it names; `--anyway-by` records who said yes, and covers only the agents that
+    question named, so one started since is not lost to an answer about another.
   * ONLY A FLEET ADMIN'S CHAT ID opens, overrides or cancels (`fleet_admins` in the
     manifest). An empty list refuses: nobody named is nobody allowed.
   * WHO IS UP IS READ FROM THE SERVICE MANAGER, NEVER TYPED (live_agents), again
-    at every `leave` and `power-off`, so an agent started after the shutdown
+    at every `leave` and at the last step, so an agent started after the shutdown
     opened counts. A manager that cannot answer is NO VERDICT: an agent missed
     here is one the power-off kills.
   * THE RECORD CARRIES ITS BOOT'S ID (fleetlib boot_id, not the boot time, which
@@ -53,9 +63,9 @@ file, so there is one copy of each. What holds it up:
     writing leaves the record as it was, and asking again gives the same answer.
   * THE CALLER IS THE HOME CLAUDE_CONFIG_DIR NAMES, never an argument, so no
     agent can mark another as saved.
-  * POWER-OFF NEEDS EVERY OTHER SAVED SESSION DOWN, checked under the lock right
-    before the command: an agent posts its line, then stops, and must not be
-    killed between the two.
+  * THE LAST STEP NEEDS EVERY OTHER SAVED SESSION DOWN, checked under the lock right
+    before it: an agent posts its line, then stops, and must not be killed between
+    the two.
 """
 
 import argparse
@@ -81,7 +91,8 @@ RECORD = "open.json"
 CAN_PY = FLEET_ROOT / ".claude/skills/canning/can.py"
 CLAIM_PY = FLEET_ROOT / ".claude/skills/chat-transport/claim.py"
 CAN_NAME = re.compile(r"([0-9]{8}T[0-9]{4}Z)-fleet-shutdown")
-ON, SAVED = "on", "saved"
+ON, SAVED, BACK = "on", "saved", "back"
+END = {"off": "the machine is powered off at the end", "on": "the machine stays on"}
 POLL_SECS = 2
 COMMAND_SECS = 120
 PERSON_POWER_OFF = {"systemd": "sudo systemctl poweroff", "launchd": "sudo shutdown -h now"}
@@ -123,8 +134,9 @@ def load(d):
     try:
         rec = json.loads((d / RECORD).read_text(encoding="utf-8"))
         rec["id"], rec["boot"], rec["opened_by"], rec["requester"], rec["post_to"], rec["last_saved"]
+        END[rec["machine"]], rec["down_at"]
         datetime.fromisoformat(rec["deadline"])
-        if any(e["state"] not in (ON, SAVED) for e in rec["agents"].values()):
+        if any(e["state"] not in (ON, SAVED, BACK) for e in rec["agents"].values()):
             raise ValueError("an agent in no known state")
         return rec
     except FileNotFoundError:
@@ -157,8 +169,22 @@ def boot():
     return b
 
 
-def is_open(rec):
+def this_boot(rec):
     return rec is not None and rec["boot"] == boot()
+
+
+def is_down(rec):
+    """Whether the shutdown finished in this boot, with the machine left on."""
+    return this_boot(rec) and bool(rec["down_at"])
+
+
+def is_open(rec):
+    return this_boot(rec) and not rec["down_at"]
+
+
+def ended(rec):
+    """How a record that is not open ended, for closed.jsonl."""
+    return "finished" if rec["down_at"] else "ended by a reboot"
 
 
 def open_record(d):
@@ -214,6 +240,10 @@ def given_up(rec):
     return [a for a in (rec["override"] or {}).get("without", []) if rec["agents"][a]["state"] == ON]
 
 
+def label(rec, agent):
+    return "given up" if agent in given_up(rec) else rec["agents"][agent]["state"]
+
+
 def missing(rec):
     """Every other agent not saved."""
     return sorted(a for a, e in rec["agents"].items() if e["state"] == ON and a not in given_up(rec))
@@ -232,12 +262,15 @@ def asked(rec, me):
 
 
 def next_step(rec, me):
+    if rec["machine"] == "on" and me in given_up(rec):
+        return "end the turn: a person said to go on without you, and your session is being stopped"
     if rec["agents"].get(me, {}).get("state") != SAVED:
         return "SKILL.md section 3"
     if rec["last_saved"] != me:
         return "shutdown.py stop"
     if not missing(rec):
-        return "shutdown.py power-off --dry-run, post its message, then shutdown.py power-off"
+        last = "power-off" if rec["machine"] == "off" else "stop"
+        return f"shutdown.py {last} --dry-run, post its message, then shutdown.py {last}"
     if late(rec) and not asked(rec, me):
         return "shutdown.py ask, and post its message"
     return "shutdown.py status --wait 540: you finished last, so you stay up for the others"
@@ -269,8 +302,42 @@ def run(argv):
     return None if p.returncode == 0 else f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-300:]}"
 
 
-def person(what, why, by_hand):
-    return f"PERSON: {what}: {why}. A person runs: {by_hand}"
+def can_stop(scope):
+    """Whether an agent can stop a session of this scope: its user's own, or by the install's command."""
+    return scope == "user" or command("stop_command") is not None
+
+
+def stop_session(unit, scope):
+    """Ask for a session to end, without waiting for it; why that failed, or None."""
+    if scope == "system":
+        argv = command("stop_command", unit)
+        return run(argv) if argv else "no service.stop_command"
+    try:
+        return services.stop(unit, scope=scope)
+    except EnvironmentFault as e:
+        return str(e)
+
+
+def stop_line(unit, scope):
+    """What stop_session() runs, as text."""
+    return shlex.join(command("stop_command", unit)) if scope == "system" else services.hint("stop", unit, scope)
+
+
+def by_hand(verb, units):
+    """The command line a person runs to `verb` every (unit, scope) of `units`."""
+    if services.backend() == "launchd":
+        return "; ".join(services.hint(verb, unit, scope) for unit, scope in units)
+    return "; ".join(services.hint(verb, " ".join(u for u, s in units if s == scope), scope)
+                     for scope in dict.fromkeys(s for _, s in units))
+
+
+def units_of(agents):
+    """[(unit, scope)] of the agents' sessions."""
+    return [(unit, scope or "system") for unit, scope, _ in map(session, sorted(agents))]
+
+
+def person(what, why, command_line):
+    return f"PERSON: {what}: {why}. A person runs: {command_line}"
 
 
 def admin(flag, value):
@@ -298,26 +365,27 @@ def cmd_start(a):
     with locked(d):
         rec = load(d)
         if is_open(rec):
-            return 1, [f"ALREADY-OPEN {rec['id']}, opened by {rec['opened_by']} for {rec['requester']}"]
+            return 1, [f"ALREADY-OPEN {rec['id']}, opened by {rec['opened_by']} for {rec['requester']}, "
+                       f"{END[rec['machine']]}"]
         t = now()
         new = {"id": f"{t:%Y%m%dT%H%MZ}", "boot": boot(), "opened_at": iso(t), "opened_by": me,
-               "requester": a.requester, "post_to": a.post_to,
+               "machine": a.machine, "requester": a.requester, "post_to": a.post_to,
                "deadline": iso(t + timedelta(minutes=a.deadline_minutes)),
                "agents": {me: {"state": ON}}, "last_saved": None, "question": None, "override": None,
-               "powering_off_at": None}
+               "powering_off_at": None, "down_at": None}
         live = add_live(new)
         if rec:
-            close(d, rec, "ended by a reboot")
+            close(d, rec, ended(rec))
         save(d, new)
     others = [x for x in new["agents"] if x != me]
-    out = [f"OPENED {new['id']}, deadline {new['deadline']}", f"other agents: {names(others)}"]
+    out = [f"OPENED {new['id']}, deadline {new['deadline']}, {END[a.machine]}", f"other agents: {names(others)}"]
     if others:
-        out.append(f"announce: Fleet shutdown {new['id']}, asked for by {who} ({a.requester}). {names(others)}: load "
-                   f"/fleet-shutdown and follow its section 3 now. If its status does not show this shutdown "
-                   f"open, ignore this message.")
-    if any(scope == "system" for _, scope in live.values()) and command("stop_command") is None:
+        out.append(f"announce: Fleet shutdown {new['id']}, asked for by {who} ({a.requester}); "
+                   f"{END[a.machine]}. {names(others)}: load /fleet-shutdown and follow its section 3 now. "
+                   f"If its status does not show this shutdown open, ignore this message.")
+    if not all(can_stop(scope) for _, scope in live.values()):
         out.append("note: agents cannot stop their sessions here; each stays up, saved, and a person stops it")
-    if command("power_off_command") is None:
+    if a.machine == "off" and command("power_off_command") is None:
         out.append("note: agents cannot power this machine off; the last one names the command a person runs")
     lost = [x for x, (unit, scope) in live.items() if unit not in services.enabled(unit, scope)]
     if lost:
@@ -334,6 +402,12 @@ def cmd_status(a):
     until = time.monotonic() + a.wait
     while True:
         rec = load(d)
+        if is_down(rec):
+            left = {x: session(x) for x, e in rec["agents"].items() if e["state"] != BACK}
+            down = [x for x, (_, _, active) in left.items() if active in ("inactive", "failed")]
+            return 1, [f"DOWN {rec['id']}: the fleet was shut down at {rec['down_at']}, and the machine stayed on",
+                       *(f"{x}: {label(rec, x)}, its session is {left[x][2]}" for x in sorted(left)),
+                       *([f"start them: {by_hand('start', units_of(down))}"] if down else [])]
         if not is_open(rec):
             return 1, ["NONE: no fleet shutdown is open"]
         add_live(rec)
@@ -345,11 +419,11 @@ def cmd_status(a):
         time.sleep(POLL_SECS)
     return 4 if passed else 0, [
         f"{'DEADLINE' if passed else 'OPEN'} {rec['id']}, opened by {rec['opened_by']} for {rec['requester']}, "
-        f"deadline {rec['deadline']}",
+        f"deadline {rec['deadline']}, {END[rec['machine']]}",
         f"not saved: {names(missing(rec))}",
-        *([f"power off anyway, without {names(given_up(rec))}: said by {rec['override']['said_by']}"]
+        *([f"going on without {names(given_up(rec))}: said by {rec['override']['said_by']}"]
           if given_up(rec) else []),
-        *(f"{x}: {e['state']}, its session is {session(x)[2]}" for x, e in sorted(rec["agents"].items())),
+        *(f"{x}: {label(rec, x)}, its session is {session(x)[2]}" for x in sorted(rec["agents"])),
         *([f"the power-off command ran at {rec['powering_off_at']}"] if rec["powering_off_at"] else []),
         *([f"next: {next_step(rec, me)}"] if me else [])]
 
@@ -379,6 +453,9 @@ def cmd_leave(a):
         rec = open_record(d)
         if CAN_NAME.fullmatch(os.path.basename(can)).group(1) < rec["id"]:
             raise Refused(f"{can} is older than this shutdown ({rec['id']}): can what you did since")
+        if rec["machine"] == "on" and me in given_up(rec):
+            raise Refused(f"{rec['override']['name']} said to go on without {me}, whose session is being stopped; "
+                          "the can stays, and is restored when the session is started again")
         live = add_live(rec)
         entry = rec["agents"].setdefault(me, {"state": ON})
         if entry["state"] == ON:
@@ -388,81 +465,39 @@ def cmd_leave(a):
     others = missing(rec) or [x for x in [rec["last_saved"]] if x != me]
     if not others:
         return 0, ["LAST", f"next: {next_step(rec, me)}"]
-    stops = live.get(me, ("", "user"))[1] == "user" or command("stop_command") is not None
+    stops = can_stop(live.get(me, ("", "user"))[1])
+    until = "the power is off" if rec["machine"] == "off" else "a person stops it"
     n = len(others)
     return 0, [f"LEFT {n}: {names(others)}",
                f"post to: {rec['post_to']}",
                f"message: {me.capitalize()} is saved and "
-               f"{'shutting down' if stops else 'stays up, idle, until the power is off'}. "
+               f"{'shutting down' if stops else f'stays up, idle, until {until}'}. "
                f"{n} agent{'' if n == 1 else 's'} left: {names(x.capitalize() for x in others)}.",
                "next: post the message, then: shutdown.py status --wait 540, and do what its next: line says"]
 
 
-def cmd_stop(a):
-    d, me = state_dir(), caller()
-    rec = open_record(d)
-    if rec["agents"].get(me, {}).get("state") != SAVED:
-        raise Refused(f"{me} is not saved yet: leave first")
-    if rec["last_saved"] == me:
-        raise Refused(f"{me} finished last, so it stays up: shutdown.py status --wait 540")
-    unit, scope, active = session(me)
-    if active in ("inactive", "failed"):
-        return 0, [f"NOT-RUNNING {unit}"]
-    by_hand = services.hint("stop", unit, scope)
-    argv = None if scope == "user" else command("stop_command", unit)
-    if scope == "system" and argv is None:
-        return 5, [person(f"cannot stop {unit}", "no service.stop_command", by_hand)]
-    if a.dry_run:
-        return 0, [f"WOULD-RUN {shlex.join(argv) if argv else by_hand}"]
-    if argv:
-        why = run(argv)
-    else:
-        try:
-            why = services.stop(unit, scope=scope)
-        except EnvironmentFault as e:
-            why = str(e)
-    if why:
-        return 5, [person(f"cannot stop {unit}", why, by_hand)]
-    return 0, [f"STOPPING {unit}"]
+def saved(rec):
+    lost = names(x.capitalize() for x in given_up(rec))
+    if not given_up(rec):
+        return "Everyone is saved"
+    how = "and I go on without" if rec["machine"] == "off" else "and I stop that session anyway"
+    return f"Not saved: {lost}, {how} as {rec['override']['name']} said; everyone else is saved"
 
 
-def cmd_ask(a):
-    d, me = state_dir(), caller()
-    with locked(d):
-        rec = open_record(d)
-        add_live(rec)
-        if rec["last_saved"] != me:
-            raise Refused(f"only the agent that finished last asks: {rec['last_saved'] or 'nobody is saved yet'}")
-        if not late(rec):
-            raise Refused(f"nothing to ask: not saved: {names(missing(rec))}, deadline {rec['deadline']}")
-        rec["question"] = {"asked_by": me, "asked_at": iso(now()), "missing": missing(rec)}
-        save(d, rec)
-    who = names(x.capitalize() for x in missing(rec))
-    return 0, [f"ASK {names(missing(rec))}",
-               f"post to: {rec['post_to']}, addressed to {rec['requester']}",
-               f"message: Not saved by the deadline: {who}. The machine stays on until you answer. Say \"power off "
-               f"anyway\" to turn it off now and lose what {who} did not save, or \"cancel\" to keep it on and "
-               "bring the others back.",
-               "next: post the message, then: shutdown.py status --wait 540, and do what its next: line says"]
-
-
-def cmd_power_off(a):
-    d, me, argv = state_dir(), caller(), command("power_off_command")
-    by_hand = PERSON_POWER_OFF[services.backend()]
-    until = time.monotonic() + a.wait
+def finish(a, machine, wait_for_others, act):
+    """The last agent's own step, in both kinds of shutdown: the answer of
+    act(d, rec, live), under the lock, once nobody is missing, or a person answered
+    for whoever is, and every other saved session has ended. An act that answers
+    None is asked again. `wait_for_others` is False where no agent can end its
+    session, so waiting for it would never end."""
     who = a.anyway_by and admin("--anyway-by", a.anyway_by)
-
-    def saved():
-        lost = given_up(rec)
-        return (f"Not saved: {names(x.capitalize() for x in lost)}, and I go on without as "
-                f"{rec['override']['name']} said; everyone else is saved") if lost else "Everyone is saved"
-
-    def cannot(why):
-        return 5, [person("cannot power the machine off", why, by_hand), f"post to: {rec['post_to']}",
-                   f"message: I'm the last agent. {saved()}. I cannot power the machine off. Please run: {by_hand}"]
+    d, me = state_dir(), caller()
+    until = time.monotonic() + a.wait
     while True:
         with locked(d):
             rec = open_record(d)
+            if rec["machine"] != machine:
+                raise Refused(f"in this shutdown {END[rec['machine']]}: {next_step(rec, me)}")
             live = add_live(rec)
             if rec["last_saved"] != me:
                 raise Refused(f"{me} is not the agent that finished last")
@@ -477,27 +512,129 @@ def cmd_power_off(a):
                     save(d, rec)
             unsaved = missing(rec)
             up = [x for x in live if x != me and x not in given_up(rec)]
-            if not unsaved and argv is None:
-                return cannot("no service.power_off_command")
-            if not unsaved and not up:
-                if a.dry_run:
-                    return 0, [f"WOULD-RUN {shlex.join(argv)}", f"post to: {rec['post_to']}",
-                               f"message: I'm the last agent. {saved()}. I'm powering off the machine now. "
-                               "When my session disconnects, the power is off.",
-                               "next: post the message, then the same command without --dry-run"]
-                rec["powering_off_at"] = iso(now())
-                save(d, rec)
-                why = run(argv)
-                if why is None:
-                    return 0, ["POWERING-OFF: end the turn and keep the session; the machine ends it"]
-                rec["powering_off_at"] = None
-                save(d, rec)
-                return cannot(why)
+            if not unsaved and not (up and wait_for_others):
+                answer = act(d, rec, live)
+                if answer:
+                    return answer
+                up = [x for x in live if x != me]
         if time.monotonic() >= until:
-            return 4, [f"NOT-ALL-OUT after {a.wait} s; nothing was powered off",
+            return 4, [f"NOT-ALL-OUT after {a.wait} s; nothing was powered off, and you are still up",
                        f"not saved: {names(unsaved)}", f"still running: {names(up)}",
                        f"next: {next_step(rec, me)}"]
         time.sleep(POLL_SECS)
+
+
+def cmd_stop(a):
+    d, me = state_dir(), caller()
+    rec = load(d)
+    # The last agent, interrupted between writing down_at and its stop, stops now.
+    if not (is_down(rec) and rec["last_saved"] == me):
+        rec = open_record(d)
+    if rec["agents"].get(me, {}).get("state") != SAVED:
+        raise Refused(f"{me} is not saved yet: leave first")
+    if rec["last_saved"] == me and not rec["down_at"]:
+        if missing(rec) and not a.anyway_by:
+            raise Refused(f"{me} finished last, so it stays up: shutdown.py status --wait 540")
+        return stop_last(a, me)
+    unit, scope, active = session(me)
+    if active in ("inactive", "failed"):
+        return 0, [f"NOT-RUNNING {unit}"]
+    line = by_hand("stop", [(unit, scope)])
+    if a.dry_run and can_stop(scope):
+        return 0, [f"WOULD-RUN {stop_line(unit, scope)}"]
+    why = "no service.stop_command" if a.dry_run else stop_session(unit, scope)
+    return (5, [person(f"cannot stop {unit}", why, line)]) if why else (0, [f"STOPPING {unit}"])
+
+
+def stop_last(a, me):
+    """The end of a shutdown that leaves the machine on."""
+    unit, scope, _ = session(me)
+    able, asked_to_stop = can_stop(scope), set()
+
+    def act(d, rec, live):
+        lost = [x for x in given_up(rec) if x in live]
+        start = by_hand("start", units_of(rec["agents"]))
+        post = [f"post to: {rec['post_to']}"]
+        if able and lost and not a.dry_run:
+            for x in set(lost) - asked_to_stop:
+                why = stop_session(*live[x])
+                if why:
+                    return 5, [person(f"cannot stop {live[x][0]}", why, by_hand("stop", [live[x]])),
+                               "next: tell the person, then the same command again"]
+                asked_to_stop.add(x)
+            return None
+        if a.dry_run and able:
+            return 0, [f"WOULD-RUN {stop_line(unit, scope)}", *post,
+                       f"message: I'm the last agent. {saved(rec)}. The fleet is down and the machine stays on; "
+                       f"I'm stopping now too. To start every agent again, run: {start}",
+                       "next: post the message, then the same command without --dry-run"]
+        if a.dry_run:
+            stop = by_hand("stop", [live[x] for x in sorted(live)])
+            return 5, [person("agents cannot stop their sessions here", "no service.stop_command", stop),
+                       *post, f"message: I'm the last agent. {saved(rec)}. Agents cannot stop their own sessions here, "
+                       f"so each stays up, idle; the machine stays on. To stop them, run: {stop} - and to start every "
+                       f"agent again afterwards, run: {start}",
+                       "next: post the message, then the same command without --dry-run"]
+        rec["down_at"] = iso(now())
+        save(d, rec)
+        why = stop_session(unit, scope)
+        if why is None:
+            return 0, [f"STOPPING {unit}"]
+        line = by_hand("stop", [(unit, scope)])
+        return 5, [person(f"cannot stop {unit}", why, line),
+                   *([*post, f"message: I could not stop my own session. Please run: {line}"] if able else []),
+                   "next: end the turn and take no work"]
+    return finish(a, "on", able, act)
+
+
+def cmd_ask(a):
+    d, me = state_dir(), caller()
+    with locked(d):
+        rec = open_record(d)
+        add_live(rec)
+        if rec["last_saved"] != me:
+            raise Refused(f"only the agent that finished last asks: {rec['last_saved'] or 'nobody is saved yet'}")
+        if not late(rec):
+            raise Refused(f"nothing to ask: not saved: {names(missing(rec))}, deadline {rec['deadline']}")
+        rec["question"] = {"asked_by": me, "asked_at": iso(now()), "missing": missing(rec)}
+        save(d, rec)
+    who = names(x.capitalize() for x in missing(rec))
+    if rec["machine"] == "off":
+        question = ("The machine stays on until you answer. Say \"power off anyway\" to turn it off now and lose "
+                    f"what {who} did not save, or \"cancel\" to keep it on and bring the others back.")
+    else:
+        question = ("The shutdown waits until you answer; the machine stays on either way. Say \"stop anyway\" to "
+                    f"stop {who} too and lose what was not saved, or \"cancel\" to bring the others back.")
+    return 0, [f"ASK {names(missing(rec))}",
+               f"post to: {rec['post_to']}, addressed to {rec['requester']}",
+               f"message: Not saved by the deadline: {who}. {question}",
+               "next: post the message, then: shutdown.py status --wait 540, and do what its next: line says"]
+
+
+def cmd_power_off(a):
+    argv, line = command("power_off_command"), PERSON_POWER_OFF[services.backend()]
+
+    def cannot(rec, why):
+        return 5, [person("cannot power the machine off", why, line), f"post to: {rec['post_to']}",
+                   f"message: I'm the last agent. {saved(rec)}. I cannot power the machine off. Please run: {line}"]
+
+    def act(d, rec, live):
+        if argv is None:
+            return cannot(rec, "no service.power_off_command")
+        if a.dry_run:
+            return 0, [f"WOULD-RUN {shlex.join(argv)}", f"post to: {rec['post_to']}",
+                       f"message: I'm the last agent. {saved(rec)}. I'm powering off the machine now. "
+                       "When my session disconnects, the power is off.",
+                       "next: post the message, then the same command without --dry-run"]
+        rec["powering_off_at"] = iso(now())
+        save(d, rec)
+        why = run(argv)
+        if why is None:
+            return 0, ["POWERING-OFF: end the turn and keep the session; the machine ends it"]
+        rec["powering_off_at"] = None
+        save(d, rec)
+        return cannot(rec, why)
+    return finish(a, "off", argv is not None, act)
 
 
 def cmd_cancel(a):
@@ -507,7 +644,8 @@ def cmd_cancel(a):
         rec = load(d)
         if not is_open(rec):
             return 1, ["NONE: no fleet shutdown is open"]
-        gone = {x: session(x) for x, e in sorted(rec["agents"].items()) if e["state"] == SAVED and x != me}
+        gone = {x: session(x) for x in sorted(rec["agents"])
+                if x != me and label(rec, x) in (SAVED, "given up")}
         close(d, rec, f"cancelled by {a.by}")
     out = [f"CANCELLED {rec['id']}"]
     if rec["powering_off_at"]:
@@ -520,8 +658,18 @@ def cmd_back(a):
     d, me, out = state_dir(), caller(), []
     with locked(d):
         rec = load(d)
-        if rec and not is_open(rec):
-            close(d, rec, "ended by a reboot")
+        if is_down(rec):
+            rec["agents"].setdefault(me, {})["state"] = BACK
+            left = [x for x, e in rec["agents"].items() if e["state"] != BACK]
+            if left:
+                save(d, rec)
+                out = [f"DOWN {rec['id']}: the fleet was shut down and is starting again; not back yet: {names(left)}"]
+            else:
+                close(d, rec, ended(rec))
+                out = [f"CLOSED {rec['id']}: every agent is back"]
+            rec = None
+        elif rec and not is_open(rec):
+            close(d, rec, ended(rec))
             out, rec = [f"CLOSED {rec['id']}: the machine has booted since"], None
     if rec:
         return 1, [f"OPEN {rec['id']}: a fleet shutdown is under way; take no work and restore nothing",
@@ -540,19 +688,22 @@ def parser():
         s.set_defaults(fn=fn)
         return s
     s = mode("start", cmd_start)
+    s.add_argument("--machine", required=True, choices=list(END),
+                   help="off: power the machine off at the end; on: leave it on")
     s.add_argument("--requester", required=True, help="the chat id of the person who asked")
     s.add_argument("--post-to", required=True, help="the address every agent posts its line to")
     s.add_argument("--deadline-minutes", type=int, default=15)
     mode("status", cmd_status).add_argument("--wait", type=int, default=0, metavar="SECS",
                                             help="return when there is something for you to do, or after SECS")
     mode("leave", cmd_leave).add_argument("--can", required=True, help="your agent-level can")
-    mode("stop", cmd_stop).add_argument("--dry-run", action="store_true")
     mode("ask", cmd_ask)
-    s = mode("power-off", cmd_power_off)
-    s.add_argument("--anyway-by", metavar="CHAT-ID",
-                   help="who answered `ask` with: power off anyway, without the agents it named")
-    s.add_argument("--wait", type=int, default=300, metavar="SECS", help="how long the other sessions may take to end")
-    s.add_argument("--dry-run", action="store_true")
+    for name, fn in (("stop", cmd_stop), ("power-off", cmd_power_off)):
+        s = mode(name, fn)
+        s.add_argument("--dry-run", action="store_true")
+        s.add_argument("--anyway-by", metavar="CHAT-ID", help="the last agent: who answered `ask` with: go on "
+                                                              "without the agents it named")
+        s.add_argument("--wait", type=int, default=300, metavar="SECS",
+                       help="the last agent: how long the other sessions may take to end")
     mode("cancel", cmd_cancel).add_argument("--by", required=True, metavar="CHAT-ID", help="who said to cancel")
     mode("back", cmd_back)
     return p

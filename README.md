@@ -188,7 +188,7 @@ it is.
   agent's own session onto the Claude binary already installed), `canning`
   (put a task, or all of an agent's work, away in a can and restore it),
   `fleet-shutdown` (can every agent's work, stop them all, power the machine
-  off, and restore them after the next boot).
+  off or leave it on, and restore them once they are started again).
 - **Chat:** `chat-transport` (the interface every transport implements, and
   the claim helper that decides which one agent acts on a request several
   could take); `slack-communication` (the working transport);

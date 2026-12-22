@@ -325,7 +325,7 @@ what each state means). Then:
 | `stopped` | idle with none of its daemons running, so nothing will wake it. Proceed to step 3 exactly as for `healthy`, and report the reading: the wake line is `/agent-revive`'s, never this sweep's. |
 | `follower-down` | idle and deaf to the daemons named in `followers_down` (its scheduler, or its chat transport) or in `logs_replaced` (a daemon writing to a replaced log), while something else can still wake it. A job in `followers_down` needs a wake exactly as `stopped` does; a job in `logs_replaced` needs its unit restarted, which the refresh job does on its next run, not a wake. Either way: proceed to step 3 as for `healthy`, and report the reading with the jobs named; the wake line is `/agent-revive`'s, never this sweep's. |
 | `status-modal` | a dialog is already open. Escape, re-triage, then proceed. |
-| `unreachable`, `unknown`, or any state this table does not list | read the pane by hand and report it. Issue no verdict. An `unreachable` agent that `shutdown.py status` lists as `saved` stopped on purpose (`/fleet-shutdown`): leave it down. |
+| `unreachable`, `unknown`, or any state this table does not list | read the pane by hand and report it. Issue no verdict. An `unreachable` agent that `shutdown.py status` lists as `saved` or `given up` stopped on purpose (`/fleet-shutdown`): leave it down. |
 
 **In every state, a non-empty `followers_down` goes into the report** with the
 jobs it names: a `working` agent keeps its state, and the dead follower is still a

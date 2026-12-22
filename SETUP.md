@@ -528,8 +528,8 @@ or a fleet skill that `skills` lists and the fleet has; a doc path holding a
   fleet release (`owner`) and the chat address of the person it asks to apply
   one (`notify`). Leave both `null`: `/adding-an-agent` writes them with your
   first agent (section 7).
-- **`fleet_admins`** names the people who may shut the whole fleet and its
-  machine down (`/fleet-shutdown`), each by `name` and chat `id`
+- **`fleet_admins`** names the people who may shut the whole fleet down,
+  with or without its machine (`/fleet-shutdown`), each by `name` and chat `id`
   (`<transport>:<user id>`). Left empty, nobody may.
 
 Commit `.claude/fleet.json` and `.claude/settings.json` in the install

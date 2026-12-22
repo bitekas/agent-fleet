@@ -22,7 +22,7 @@
     "templates/skill-groups.json defines each one, and an install takes a group by adding every",
     "name in its `skills`, and every skill its `requires` names, to this list and setting the",
     "conventions keys it fills.",
-    "fleet_admins: the people who may shut the whole fleet and its machine down (the",
+    "fleet_admins: the people who may shut the whole fleet down, with or without its machine (the",
     "fleet-shutdown skill), each {\"name\": ..., \"id\": ...}: name is what a message calls them,",
     "id their chat id, <transport>:<user id>, which is what is checked. Empty means nobody may.",
     "Required keys: schema, fleet, skills, transports. Every other key is optional; an absent",

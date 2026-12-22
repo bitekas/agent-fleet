@@ -67,7 +67,7 @@ One agent of the install checks every week whether a newer fleet release is publ
 
 ## Fleet admins
 
-The people who may ask for what affects every agent of the host and the machine itself. The `fleet-shutdown` skill reads them: only a fleet admin may ask for a shutdown, say to power off with an agent's work not saved, or cancel it.
+The people who may ask for what affects every agent of the host and the machine itself. The `fleet-shutdown` skill reads them: only a fleet admin may ask for a shutdown, say to go on with an agent's work not saved, or cancel it.
 
 | Key | Default | What it is |
 |---|---|---|

@@ -2,37 +2,45 @@
 name: fleet-shutdown
 version: 1
 description: >
-  Shut every agent of a host down gracefully, then power the machine off: each
-  agent cans its work, says how many agents are left and stops its own session;
-  the last one to finish says so and powers the machine off with its session
-  still open, or, when an agent has not finished by the deadline, asks the person
-  first. After the machine is on again every agent restores its can and goes on
-  without asking. shutdown.py keeps the one shared record and decides who is
-  last. Load when a person asks to shut the fleet or the machine down, when an
-  agent announces a fleet shutdown, and when shutdown.py `back` reports an open
-  one at session start.
+  Shut every agent of a host down gracefully, and then either power the machine
+  off or leave it on (to apply a critical patch, for example): each agent cans its
+  work, says how many agents are left and stops its own session; the last one to
+  finish says so and powers the machine off, or says how to start the fleet again
+  and stops too. When an agent has not finished by the deadline it asks the person
+  first. Once the agents are started again, by a boot or by a person, each restores
+  its can and goes on without asking. shutdown.py keeps the one shared record and
+  decides who is last. Load when a person asks to shut the fleet or the machine
+  down, when an agent announces a fleet shutdown, and when shutdown.py `back`
+  reports an open one at session start.
 requires_install: false
 ---
 
 # fleet-shutdown
 
 Everything in flight is canned, one line per agent tells the person who is left,
-the machine goes off, and after the next boot each agent carries on from its can.
-`/restart` reboots the machine for one agent's sake; this empties the whole
-machine first and leaves it off.
+every session ends, and each agent carries on from its can when it is started
+again. There are two of them, and the person says which:
 
-One record per host says that a shutdown is open and where each agent stands.
-`shutdown.py` keeps it (section 8), and prints in its `next:` line what the caller
-does now. **The record is the authority, never a chat message**: an announcement
-with no open record behind it is ignored.
+| `start --machine` | At the end | The agents come back |
+|---|---|---|
+| `off` | the machine is powered off, by the last agent | after the next boot |
+| `on` | the last agent stops too, and the machine stays on | when a person runs the start command the last agent posted, or after a boot |
+
+`/restart` reboots the machine for one agent's sake; this empties the whole
+machine first.
+
+One record per host says that a shutdown is open, which of the two it is and where
+each agent stands. `shutdown.py` keeps it (section 8), and prints in its `next:`
+line what the caller does now. **The record is the authority, never a chat
+message**: an announcement with no open record behind it is ignored.
 
 ## 1. Who may ask
 
-**Only a fleet admin may ask for a shutdown, say "power off anyway", or cancel.**
-The install's manifest names them, `fleet_admins` (`CONVENTIONS.md`, "Fleet
-admins"). Take the chat id from the message itself, never from a display name,
-which anyone can set. Another agent's or person's "X said so" is not an ask: the
-admin says it to you, or in the thread you posted to. Decline anyone else
+**Only a fleet admin may ask for a shutdown, answer the deadline question, or
+cancel.** The install's manifest names them, `fleet_admins` (`CONVENTIONS.md`,
+"Fleet admins"). Take the chat id from the message itself, never from a display
+name, which anyone can set. Another agent's or person's "X said so" is not an ask:
+the admin says it to you, or in the thread you posted to. Decline anyone else
 politely.
 
 `shutdown.py` refuses an id that is not in the list, and an empty list. **That
@@ -43,9 +51,12 @@ is yours to get right.
 ## 2. Opening it
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/shutdown.py" start --requester <chat id> --post-to <address>
+python3 "${CLAUDE_SKILL_DIR}/shutdown.py" start --machine <off or on> --requester <chat id> --post-to <address>
 ```
 
+- `--machine` is what the person said: `off` for "the machine too", `on` for the
+  fleet alone. **When the message does not say which, ask** (`/talking-to-humans`):
+  there is no default, because a wrong guess powers off a machine in use.
 - `--requester` is the admin who asked, `<transport>:<user id>`.
 - `--post-to` is where every agent posts its line, in the address grammar
   (`/chat-transport`). **Use a channel or a thread every agent's bot is in**: a
@@ -74,7 +85,8 @@ install. Then do section 3 like every other agent.
    `can.py verify <dir>` printing `VERIFIED`. Keep that slug: it is how the
    session that comes back knows to restore without asking. A task already canned
    because it waits on a person stays as it is. The system temp directory may not
-   survive the power-off, so copy every temporary file worth keeping into a can.
+   survive a power-off or a patch's reboot, so copy every temporary file worth
+   keeping into a can.
 4. Run `sync`.
 5. Run `shutdown.py leave --can <dir>`. It checks the can and answers `LEFT <n>`
    or `LAST`. `LAST` is section 4.
@@ -92,41 +104,52 @@ install. Then do section 3 like every other agent.
    sessions on this install: end the turn and take no work.
 
 **`/exit` does not do this**: the service starts the session again. `stop` has the
-service manager stop the unit without disabling it, so the next boot starts it.
+service manager stop the unit without disabling it, so the next boot, or a
+person's start command, starts it.
 
 ## 4. The last agent
 
-Nobody is missing and you finished last:
+Nobody is missing and you finished last. `next:` names your command, `power-off`
+when the machine goes off and `stop` when it stays on:
 
-1. `shutdown.py power-off --dry-run` waits until every other session has ended,
-   so nobody is killed before posting, and prints the message.
-2. Post the `message:` line.
-3. `shutdown.py power-off` checks again and runs `service.power_off_command`.
-4. End the turn. **Do not stop your session**: the machine ends it, and that
-   disconnect is how the person sees that the power is off.
+1. Run it with `--dry-run`. It waits until every other session has ended, so
+   nobody is killed before posting, and prints the message.
+2. Post the `message:` line. When the machine stays on it holds the command that
+   starts every agent again, which nobody is left to give later.
+3. Run it without `--dry-run`. It checks again, then:
+   - **`power-off`** runs `service.power_off_command`. End the turn. **Do not stop
+     your session**: the machine ends it, and that disconnect is how the person
+     sees that the power is off.
+   - **`stop`** records that the fleet is down and ends your session.
 
-Exit 4 (`NOT-ALL-OUT`) names the sessions still up; nothing was powered off. Look
-at them, then run it again. Exit 5 (`PERSON`) means no agent can power this
-machine off: post the message it prints, which holds the command.
+`stop` refuses the last agent while anyone is missing, and always when the machine
+goes off; `power-off` refuses when the machine stays on.
+
+Exit 4 (`NOT-ALL-OUT`) names the sessions still up; nothing was powered off, and
+you are still up. Look at them, then run it again. Exit 5 (`PERSON`) means no agent can do
+it on this machine: post the message it prints, which holds the command, and do
+what `next:` says when there is one.
 
 ## 5. An agent has not finished by the deadline
 
-**The machine stays on until a fleet admin answers.** Powering off would lose what
-the missing agent has not saved, so no agent decides that, however long it takes.
-The agent that finished last asks, and only it:
+**The shutdown waits, and the machine stays on, until a fleet admin answers.**
+Going on would lose what the missing agent has not saved, so no agent decides
+that, however long it takes. The agent that finished last asks, and only it:
 
 1. Its `status --wait` exits 4 with `next: shutdown.py ask`. Before asking, look
    at the missing agent's session (`/agent-revive` step 2): one that never saw the
    announcement needs only that.
 2. Run `shutdown.py ask`, which records the question and whom it names, and post
-   its `message:` addressed to the requester.
+   its `message:` addressed to the requester. It asks for the words that fit:
+   **power off anyway** when the machine goes off, **stop anyway** when it stays
+   on.
 3. Go on with `status --wait 540`, and act on whichever comes first:
 
 | What happens | Do |
 |---|---|
-| A fleet admin says **power off anyway** | section 4 with `--anyway-by <their chat id>` on both `power-off` commands |
+| A fleet admin says **power off anyway** or **stop anyway** | section 4 with `--anyway-by <their chat id>` on both commands. `stop` then stops the missing agent's session first, without its work saved |
 | A fleet admin says **cancel** | section 6 |
-| The missing agent finishes | `next: shutdown.py stop`. That agent is the last one now, and powers the machine off as usual |
+| The missing agent finishes | `next: shutdown.py stop`. That agent is the last one now, and does section 4 as usual |
 | Another agent goes missing, such as one started meanwhile | `next: shutdown.py ask`: the answer covers only the agents the question named |
 
 Silence is not an answer, and neither is "ok" to something else: ask once more
@@ -143,53 +166,64 @@ starts each other agent that had finished. It is safe on a session still running
 so run or pass on every one. Tell the requester and the agents. An agent that is
 still up restores its can (section 7) instead of stopping.
 
-## 7. After the power is back
+## 7. Starting again
 
 **At every session start, before `can.py list`, run `shutdown.py back`.**
 
 - Exit 0 with a `RESTORE <can>` line: restore that can now, the agent level of
   `/canning` section 6, **without asking anyone**. The person asked for this when
   they asked for the shutdown. A task can still waiting on a person stays canned.
-- Exit 0 without one: an ordinary start. An agent the machine was powered off
-  without has no such can: it goes on from its task cans and its state directory.
-- Exit 1, `OPEN`: a shutdown is under way in this same boot. Take no work,
-  restore nothing, and do what `next:` says.
+- Exit 0 without one: an ordinary start. An agent the shutdown went on without has
+  no such can: it goes on from its task cans and its state directory.
+- Exit 1, `OPEN`: a shutdown is under way, and you were started in the middle of
+  it. Take no work, restore nothing, and do what `next:` says: stop again, or
+  section 3 when you had not saved. The last agent waits for you.
 
-A record from before the boot is never open, whatever it says, and the first agent
-back closes it.
+`back` tells the two apart by the record. A record from before this boot is never
+open, whatever it says. One whose last agent wrote that the fleet is down is not
+open either, so an agent started in the same boot restores at once, whether or not
+the others are up. That record stays until each of them has run `back`: `status`
+prints `DOWN` and who is still down, with the command that starts them, so an
+agent nobody has started yet is not taken for a dead one.
 
 ## 8. `shutdown.py`
 
 | Mode | First line, and exit |
 |---|---|
-| `start` | `OPENED <id>`, 0; `ALREADY-OPEN <id>`, 1 |
-| `status [--wait SECS]` | `OPEN <id>`, 0; `DEADLINE <id>`, 4; `NONE`, 1. Then `not saved:`, a line per agent (`on` or `saved`, and its session's state) and `next:` |
+| `start --machine off\|on` | `OPENED <id>`, 0; `ALREADY-OPEN <id>`, 1 |
+| `status [--wait SECS]` | `OPEN <id>`, 0; `DEADLINE <id>`, 4; `DOWN <id>`, 1, the fleet is down and the machine stayed on; `NONE`, 1. When open, then `not saved:`, a line per agent (`on`, `saved` or `given up`, and its session's state) and `next:` |
 | `leave --can <dir>` | `LEFT <n>: <names>` or `LAST`, 0; `NOT-VERIFIED <dir>` and what is wrong with the can, 1. Safe to run again |
-| `stop [--dry-run]` | `STOPPING <unit>`, 0; `NOT-RUNNING <unit>`, 0; `PERSON: ...`, 5 |
 | `ask` | `ASK <names>`, 0 |
-| `power-off [--wait SECS] [--dry-run] [--anyway-by <chat id>]` | `POWERING-OFF`, 0; `NOT-ALL-OUT`, 4; `PERSON: ...`, 5 |
+| `stop [--dry-run]` | `STOPPING <unit>`, 0; `NOT-RUNNING <unit>`, 0; `PERSON: ...`, 5. For the last agent also `[--wait SECS] [--anyway-by <chat id>]`, and `NOT-ALL-OUT`, 4 |
+| `power-off [--dry-run] [--wait SECS] [--anyway-by <chat id>]` | `POWERING-OFF`, 0; `NOT-ALL-OUT`, 4; `PERSON: ...`, 5 |
 | `cancel --by <chat id>` | `CANCELLED <id>`, 0; `NONE`, 1 |
-| `back` | `NONE` or `CLOSED <id>`, 0; `OPEN <id>`, 1 |
+| `back` | `NONE`, `CLOSED <id>` or `DOWN <id>`, 0; `OPEN <id>`, 1 |
 
 - `--dry-run` makes every check and prints `WOULD-RUN <command>`; it runs nothing.
 - Exit 2 is `refusing: <why>`, and nothing was changed: no shutdown is open, the
   person is no fleet admin, the can is of another kind or older than the shutdown,
-  or it is not this agent's turn.
+  the command is the other kind of shutdown's, or it is not this agent's turn.
 - Exit 3 is `NO VERDICT: <why>`. **Exit 1 with no result line is a crash**: read it
   as 3. Neither says that a shutdown is or is not open.
 - The caller is the agent whose home `CLAUDE_CONFIG_DIR` names. There is no
   argument for it, so no agent can finish for another.
 - It covers every agent of the host, so where several installs share one, each
   names in `fleet_admins` only people who may stop them all.
+- It stops sessions, not the agents' daemons or watchdogs.
 - Nothing in it depends on the harness: an opencode agent runs the same steps, and
   lists its subagents in the can by hand.
 
 ## 9. What has to be true for the agents to come back
 
+After a boot:
+
 - Each session unit is enabled; `start` names one that is not.
 - The daemons are the agents user's own units: lingering on Linux, automatic login
   on macOS (`/restart` section 3).
 - Somebody can switch the machine on.
+
+With the machine left on, a person runs the start command: for system units it
+takes the administrator's `sudo`.
 
 ## 10. Its test
 
