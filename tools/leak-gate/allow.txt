@@ -40,3 +40,4 @@
 .claude/skills/machine-setup/technical/macos-ci.md:12bc402518c490a5504b01ecf620e5184fe433c19577d5294411a274b305ef08
 .claude/skills/machine-setup/technical/macos-ci.md:7b5eaa97e0d5048541fd8b9105f8f388c757296217587603724c3d7597a13f04
 .claude/skills/machine-setup/technical/macos-ci.md:6dd80d761be88e12ccedffcc45e4599296ccfeab630cd4f513036c3c08e71d35
+.claude/skills/machine-setup/technical/macos-ci.md:1b2bb9188ef60dd334a31739be4ee344a89dbf81a594ddff8363f29709430c16
