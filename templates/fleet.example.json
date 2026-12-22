@@ -23,7 +23,7 @@
     "name in its `skills`, and every skill its `requires` names, to this list and setting the",
     "conventions keys it fills.",
     "fleet_admins: the people who may shut the whole fleet down, with or without its machine (the",
-    "fleet-shutdown skill), each {\"name\": ..., \"id\": ...}: name is what a message calls them,",
+    "fleet-shutdown skill), or have the machines updated (update-stack), each {\"name\": ..., \"id\": ...}: name is what a message calls them,",
     "id their chat id, <transport>:<user id>, which is what is checked. Empty means nobody may.",
     "Required keys: schema, fleet, skills, transports. Every other key is optional; an absent",
     "key takes the fleet default shown in CONVENTIONS.md."
@@ -43,7 +43,7 @@
     "knowledge-base", "claude-skill", "web-hierarchy-server", "google-spreadsheet",
     "notion-workspace", "rate-graphic", "chat-transport", "adding-an-agent",
     "install-agent-fleet", "safe-box", "figma-workspace", "machine-setup", "availability",
-    "canning", "fleet-shutdown"
+    "canning", "fleet-shutdown", "update-stack"
   ],
   "transports": {
     "_comment": [

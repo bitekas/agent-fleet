@@ -122,7 +122,8 @@ as needing no reply:
    stands. An agent-level can is restored only by the step that left it: a
    handover's resume message (`/agent-health` step 10), `/soft-restart` step 7,
    `/restart` after the reboot, or `/fleet-shutdown` section 7; restoring it
-   earlier breaks a handover's hold.
+   earlier breaks a handover's hold. Where the install lists `update-stack`, run its
+   `update.py verify` after `shutdown.py back` (`/update-stack` section 7).
    A task can is restored once its wait has cleared (`/canning` section 6); one
    still waiting stays canned.
 6. **When `fleet settings fleet_updates.owner` names you**, confirm that the

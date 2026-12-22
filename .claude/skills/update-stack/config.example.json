@@ -1,0 +1,60 @@
+{
+  "_comment": [
+    "TEMPLATE. Copy to config.json in this skill's install context",
+    "(`fleet where update-stack config.json` prints the path) and replace every placeholder.",
+    "",
+    "update.py reads it. No credential appears here. JSON has no comments, so every",
+    "_comment key is documentation; keep or delete them in your config.json.",
+    "",
+    "Every command is run as written, without a shell: a program on PATH or by absolute path,",
+    "then its arguments. A way in must never wait for an answer nobody gives: ssh takes",
+    "BatchMode and a ConnectTimeout."
+  ],
+  "_drain_minutes": "How long the CI jobs that run may take to end before a fleet admin is asked. Longer than the longest usual job.",
+  "drain_minutes": 90,
+  "_machines": [
+    "One entry per machine, in any order; the order of the update is fixed. The first below is a",
+    "guest of the agent host, the second a remote Mac, the third the agent host itself. Delete what",
+    "you do not have; the agent host stays.",
+    "",
+    "name: what messages call it. reach: the words before a command that runs it there; empty for",
+    "the agent host, and for exactly that one. guest: true when it restarts with the agent host.",
+    "os: linux or macos. root: the words before a command that needs root, for example `sudo -n`;",
+    "empty when `reach` already is root; `person` when no agent has the right, and the command is",
+    "then given to a person. update: apt on linux; brew, macos on macos.",
+    "before: commands run on the agent host, once, before the machine is changed: a snapshot.",
+    "brew: how `brew` is run there, by absolute path; Homebrew works only for the user that owns it,",
+    "so for another one: `cd / && sudo -n -H -u <that user> <path to brew>`.",
+    "hold: formulae never upgraded, such as a build tool the CI jobs pin.",
+    "owner, owner_password_file: the administrator macOS asks for, and a file with that password;",
+    "both empty, and a person installs macOS updates.",
+    "back_minutes: how long a restart may take before it counts as not coming back (default 15).",
+    "proof: commands run on the agent host that exit 0 only when the machine can do its work. Reach",
+    "it as the user the CI jobs run as, and call a tool those jobs need.",
+    "console: where a person opens its screen when it does not come back."
+  ],
+  "machines": [
+    { "name": "your-ci-guest", "guest": true, "reach": "incus exec your-ci-guest --", "os": "linux", "root": "",
+      "before": ["incus snapshot create your-ci-guest before-update --reuse"], "update": ["apt"],
+      "proof": ["incus exec your-ci-guest -- systemctl is-active docker"], "console": "incus console your-ci-guest" },
+    { "name": "your-ci-mac", "reach": "ssh -o BatchMode=yes -o ConnectTimeout=15 your-admin@your-ci-mac", "os": "macos",
+      "root": "sudo -n", "update": ["brew"], "brew": "/opt/homebrew/bin/brew", "hold": ["your-pinned-formula"],
+      "owner": "", "owner_password_file": "", "back_minutes": 30,
+      "proof": ["ssh -o BatchMode=yes -o ConnectTimeout=15 your-ci-user@your-ci-mac 'xcodebuild -version && git --version'"],
+      "console": "where your Mac's screen can be opened" },
+    { "name": "your-agent-host", "reach": "", "os": "linux", "root": "sudo -n", "update": ["apt"], "back_minutes": 15,
+      "proof": [], "console": "where your agent host's console can be opened" }
+  ],
+  "_runners": [
+    "One entry per CI runner, or per name pattern (* matches anything). Without CI machines: an",
+    "empty list. repo: where it is registered; organisation runners are not covered. machine: a name",
+    "from above. drain: `label` for a runner that stays registered (it needs a label of its own),",
+    "`slot` for a supervisor that registers a new one-job runner each time; `unit` is then that",
+    "supervisor's systemd unit on the machine, and `name` matches the runners it registers."
+  ],
+  "runners": [
+    { "repo": "your-owner/your-repo", "name": "your-mac-runner-*", "machine": "your-ci-mac", "drain": "label" },
+    { "repo": "your-owner/your-repo", "name": "your-ci-guest-1-*", "machine": "your-ci-guest", "drain": "slot",
+      "unit": "your-ci-guest-runner@1" }
+  ]
+}

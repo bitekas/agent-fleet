@@ -67,7 +67,7 @@ python3 "${CLAUDE_SKILL_DIR}/shutdown.py" start --machine <off, restart or on> -
   direct-message id belongs to one bot, and the others cannot post to it. When the
   person asked in a direct message, tell them there which channel to watch.
 - `--deadline-minutes` is 15 unless the person says otherwise.
-- `--first <skill>` only when that skill told you to: work that needs every session
+- `--first <skill>` only when that skill told you to, as `/update-stack` does: work that needs every session
   down is then done by the last agent before the end (section 4).
 
 It finds the running agents itself. Post its `announce:` line where `CONTEXT.md`

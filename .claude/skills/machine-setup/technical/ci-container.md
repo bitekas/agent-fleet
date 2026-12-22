@@ -472,7 +472,8 @@ from.
 The `images:ubuntu/26.04` image carries neither `unattended-upgrades` nor
 `needrestart` (measured 2026-12-16), so nothing in the container upgrades or
 restarts by itself; its packages, Docker and iptables among them, are upgraded
-deliberately, with the slots stopped. If automatic upgrades are ever added
+deliberately, with the slots stopped: `/update-stack` does it, with the agent host's
+own update. If automatic upgrades are ever added
 inside, the needrestart exemption is written there first: `dockerd`,
 `containerd` and the slot units are ordinary services to it, and a restart of
 `dockerd` kills every job. A job's own packages come from the image, and a

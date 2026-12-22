@@ -529,8 +529,9 @@ or a fleet skill that `skills` lists and the fleet has; a doc path holding a
   one (`notify`). Leave both `null`: `/adding-an-agent` writes them with your
   first agent (section 7).
 - **`fleet_admins`** names the people who may shut the whole fleet down,
-  with or without its machine (`/fleet-shutdown`), each by `name` and chat `id`
-  (`<transport>:<user id>`). Left empty, nobody may.
+  with or without its machine (`/fleet-shutdown`), or have the machines updated
+  (`/update-stack`), each by `name` and chat `id` (`<transport>:<user id>`). Left
+  empty, nobody may.
 
 Commit `.claude/fleet.json` and `.claude/settings.json` in the install
 repository. They are the install's, and they stay there.
@@ -954,6 +955,14 @@ skill, and for a key the example marks `_optional`, when it is left out.
       left out (the stall-watchdog skill, "On an opencode agent")
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
+- [ ] `update-stack` - `drain_minutes`; per machine `machines[].name`,
+      `machines[].reach`, `machines[].os`, `machines[].root`,
+      `machines[].update`, `machines[].proof`, `machines[].console`, and
+      where they apply `machines[].guest`, `machines[].before`,
+      `machines[].brew`, `machines[].hold`, `machines[].owner`,
+      `machines[].owner_password_file`, `machines[].back_minutes`; per CI
+      runner `runners[].repo`, `runners[].name`, `runners[].machine`,
+      `runners[].drain`, `runners[].unit` for a one-job slot
 - [ ] `verify-screen-vs-figma` - `figma.file_key`, `figma.pages.current`,
       `figma.pages.incoming`, `figma.pages.scratchpad`,
       `repo.landing_branch`, `paths.oracle_dir`, `paths.screen_configs_dir`,

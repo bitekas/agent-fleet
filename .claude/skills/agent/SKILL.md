@@ -42,7 +42,8 @@ agent took a request several could pick up, and where any agent marks a person
 offline (section 6). The host settings file names it (`claims_dir` in
 `~/.config/agent-fleet/host.json`); an agent writes there only through the claim
 helper (`/chat-transport`), for an offline mark `availability.py`
-(`/availability`), and for a fleet shutdown `shutdown.py` (`/fleet-shutdown`).
+(`/availability`), for a fleet shutdown `shutdown.py` (`/fleet-shutdown`), and for
+an update of the machines `update.py` (`/update-stack`).
 
 ### The knowledge base is the shared exception for knowledge
 
@@ -423,8 +424,10 @@ list` and read each wait's conversation for an answer that arrived unseen. A
 canned task counts as parked for section 4's compaction duty. Where the install
 lists `fleet-shutdown`, run its `shutdown.py back` before that list at session
 start: it says whether a shutdown is still open, and which can to restore at once
-(`/fleet-shutdown` section 7). A row that leaves the table unanswered, irrelevant
-or stale, closes its can (`can.py close <can> --outcome dropped`), and the
+(`/fleet-shutdown` section 7). Where it lists `update-stack` too, `update.py verify`
+comes right after: it proves the machines an update has just restarted
+(`/update-stack` section 7). A row that leaves the table unanswered, irrelevant or
+stale, closes its can (`can.py close <can> --outcome dropped`), and the
 requester is told.
 
 The timers are scheduled tasks because a sleeping wait holds the turn (section
