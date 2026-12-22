@@ -358,13 +358,17 @@ with open(os.path.join(os.path.dirname(_SCRIPT), "SKILL.md"), encoding="utf-8") 
 check("SKILL.md quotes the default wake line verbatim",
       " ".join(c.DEFAULT_WAKE_MESSAGE.split()) in _skill_text, c.DEFAULT_WAKE_MESSAGE)
 
+# The log is created (main refuses one it cannot write), so it lives in this run's
+# own state directory: a fixed path in the shared /tmp that another user's run
+# created first is a log this user cannot write.
+_XLOG = os.path.join(_state, "x.log")
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     rc = c.main(["--message", "ping", "--delay", "0", "--wake-message", "go",
-                 "--wake-delay", "5", "--ready-timeout", "60", "--log", "/tmp/x.log"])
+                 "--wake-delay", "5", "--ready-timeout", "60", "--log", _XLOG])
 check("--wake-message, --wake-delay, --ready-timeout and --log reach the sender",
       rc == 0 and _plan_of(_spawned[-1]) == {
-          "socket": SOCK, "target": T, "ready_timeout": 60.0, "log": "/tmp/x.log",
+          "socket": SOCK, "target": T, "ready_timeout": 60.0, "log": _XLOG,
           "steps": [{"name": "message", "text": "ping", "wait": 0.0},
                     {"name": "wake", "text": "go", "wait": 5.0}]},
       "rc=%r plan=%r" % (rc, _plan_of(_spawned[-1])))
