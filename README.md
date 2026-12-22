@@ -178,7 +178,8 @@ it is.
   upgrade it later), `adding-an-agent`, `safe-box` (a one-time form on
   127.0.0.1 that takes a secret from a person into a file, outside the
   session), `machine-setup` (what keeps a Linux host from breaking the agents
-  on it, and a check that judges a host against what the install declares).
+  on it, and a check that judges a host against what the install declares; the
+  guides for a CI container, a CI Mac and a VPN).
 - **Agent rules and writing:** `agent`, `talking-to-humans`, `knowledge-base`,
   `claude-skill`, `availability` (whether a person is at work now and until
   when, from the hours each person stated, a dated absences file and the

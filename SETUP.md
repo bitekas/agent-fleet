@@ -331,7 +331,9 @@ trusted again is rebuilt.
    the upgrade window is when a missing exemption restarts the sessions. The
    rest - the environment a unit runs in, the per-user state the agents
    share, `/tmp`, memory and swap, CI runners on the same host, moving a
-   fleet to another host - before the agents' work needs it.
+   fleet to another host - before the agents' work needs it. The same skill
+   has the guides for a Mac that runs CI (`technical/macos-ci.md`) and for
+   reaching a machine from outside its network (`technical/vpn.md`).
 
 ### A macOS host
 

@@ -10,9 +10,12 @@ description: >
   and its sweep, memory and swap, CI runners on an agent host, and moving a
   fleet to another host; and the playbook for a CI container, an Incus system
   container that holds the ceilings with one throwaway Docker runner per job
-  inside it. Its installation/check judges a host read-only against the values
-  the install declares. Load when preparing or auditing a host, before setting
-  up CI on one, after an agent session restarted by itself, a full /tmp or an
+  inside it. Also the guide that turns a Mac, physical, virtual or rented, into
+  a CI machine that builds and signs apps, and the choice and set-up of a VPN
+  to reach any of these machines. Its installation/check judges a Linux host
+  read-only against the values the install declares. Load when preparing or
+  auditing a host, before setting up CI on one or on a Mac, when a machine must
+  be reached from outside its network, after an agent session restarted by itself, a full /tmp or an
   OOM kill, and before moving agents to another machine; not for ordinary work
   in a repository.
 requires_install: true
@@ -23,7 +26,10 @@ requires_install: true
 A Linux fleet host runs every agent as a long-lived session under its own system
 unit, each agent's daemons as user units of the agents user, and often builds,
 test runs and CI runners beside them. Each section below is a trap such a host
-sets: what you see, why, what to set up, and the check that proves it.
+sets: what you see, why, what to set up, and the check that proves it. Two
+guides reach further: `technical/macos-ci.md` sets up a Mac that runs CI and no
+agents (section 7), and `technical/vpn.md` is how any of these machines is
+reached from outside its network.
 `SETUP.md` section 1 is the order a host is set up in; its step 6 is this skill.
 `installation/check` judges a host against the values the install declares in
 this skill's `config.json` (section 9). `[admin]` marks a step that needs root.
@@ -390,6 +396,14 @@ container chooses (name, ceilings, slots, per-job caps, labels, job image,
 repository) apart from the mechanism every one shares. The container goes in
 `restart_exemption.containers`, and the check judges its ceilings (section 9).
 
+**A Mac instead.** Building and signing an iOS or macOS app, and running a
+project's macOS tests, need a Mac of their own, which runs no agents.
+`technical/macos-ci.md` is its playbook, written as a conversation with the
+person who has the Mac: physical, virtual or in the cloud, from the first start
+to a signed build. The Mac is persistent, so accounts, a job hook and checks of
+the disk do the separating that a throwaway container does here. Its headings
+mark each step not yet proven on a real machine.
+
 ## 8. Moving a fleet to another host
 
 **Symptom**: on the new host a session receives its whole old scheduler and
@@ -459,7 +473,8 @@ fleet check-all <agent-name>                    # every row clean
 python3 <fleet>/.claude/skills/machine-setup/installation/check
 ```
 
-It reads; it changes nothing on the host. It prints one row per leg, then its
+It judges a Linux host, never a CI Mac, whose guide carries its own checks. It
+reads; it changes nothing on the host. It prints one row per leg, then its
 verdict as the last line, and exits as every fleet check does: `0` set up and
 current, `1` a leg it could not judge or a host with no current record (the
 line says which), `2` a leg that fails. `fleet check-all` runs it with the rest.

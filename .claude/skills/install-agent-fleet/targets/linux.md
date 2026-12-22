@@ -84,7 +84,9 @@ asks for that same password, which `../bootstrap-target.sh --install
 is the one install with no administrator (`../SKILL.md`, "Two users on the
 target"). A machine
 that is not always on the same network address needs a fixed one - a DHCP
-reservation in the router - or `<host>` stops answering after a restart.
+reservation in the router - or `<host>` stops answering after a restart. One
+that must be reached from outside its network needs a VPN:
+`../../machine-setup/technical/vpn.md`.
 
 ## 4. Size (every target)
 
