@@ -101,12 +101,14 @@ default, and `<tag>` the newest release. `SETUP.md` is the rest of the way.
 - **The `fleet` command** (`bin/fleet`): installs the fleet on a host, adopts a
   project as an install (`fleet adopt <project>`: its manifest, and the session
   check that tells every session started there when the fleet is missing,
-  outdated or not linked), links each agent's skills, upgrades and rolls back
-  the host checkout, resolves an install's settings, chooses the install's
-  skills and reports each one's install state (`fleet skills`), runs every
-  skill's install check, reports drift, and opens an agent's Claude Code
-  session in your terminal (`fleet attach <agent>`; `--read-only` to watch
-  without typing into it; with no agent, the agents whose session is live).
+  outdated or not linked), links each agent's skills, says whether origin
+  publishes a newer release and what it changes (`fleet check-update`),
+  upgrades and rolls back the host checkout, resolves an install's settings,
+  chooses the install's skills and reports each one's install state (`fleet
+  skills`), runs every skill's install check, reports drift, and opens an
+  agent's Claude Code session in your terminal (`fleet attach <agent>`;
+  `--read-only` to watch without typing into it; with no agent, the agents
+  whose session is live).
 - **Templates** (`templates/`): the install manifest, the optional skill groups
   (`skill-groups.json`), the persona charters (a lead engineer, a health
   doctor, a root orchestrator, a QA engineer, a graphic designer, an
@@ -134,7 +136,8 @@ names, ids, paths, people, and how that organisation builds and ships software.
 **The install manifest, `.claude/fleet.json` in the install repository, joins
 the two**: the minimum fleet version the install needs, the skills its agents
 link, its chat transports, its conventions, its house rules, where its secrets
-live, and the identity its agents use when they contribute to the fleet.
+live, which agent asks whom to apply a newer fleet release (every week, while
+one waits), and the identity its agents use when they contribute to the fleet.
 `templates/fleet.example.json` is its fill-in form. Fleet scripts find the
 manifest through `lib/fleetlib/`; `fleet settings` prints the resolved values
 and `fleet where <skill>` prints where a skill's SPECIFIC files live.
@@ -255,8 +258,10 @@ lists every difference and why.
 ## Documents
 
 - `SETUP.md` - from an empty host to running agents.
-- `CONVENTIONS.md` - the conventions slot and the house rules, with their
-  defaults.
+- `CONVENTIONS.md` - the conventions slot, the house rules and the
+  fleet-update keys, with their defaults.
+- `CHANGELOG.md` - what each release changes for an install, and what it must
+  do.
 - `CONTRIBUTING.md` - hooks, branches, commit identity, landing, tags, outside
   pull requests.
 - `SECURITY.md` - reporting a vulnerability, and the commit gate's threat model.

@@ -54,6 +54,17 @@ The `agent` skill's section 7 states each rule once with its key.
 - `start` is before `end`;
 - `questions_per_message` is a positive integer; `state_the_fact` and `ascii_skill_prose` are `true` or `false`.
 
+## Fleet updates
+
+One agent of the install checks every week whether a newer fleet release is published and asks a person to apply it; the duty is the `agent` skill's section 9. The manifest names both ends, and `fleet settings fleet_updates` prints them:
+
+| Key | Default | What it is |
+|---|---|---|
+| `fleet_updates.owner` | `null` | the agent that checks: the install's health doctor (an agent made from `templates/personas/health-doctor.md`) when it has one, else its first agent; `null` means no agent checks |
+| `fleet_updates.notify` | `null` | the chat address the ask goes to, in the chat-transport grammar: the person who runs `fleet upgrade` on the host |
+
+`adding-an-agent` writes both with the install's first agent and moves `owner` to a health doctor added later, so exactly one agent asks. **Checked when the manifest loads:** `owner` is `null` or an agent name; `notify` is `null` or an address on a transport `transports.enabled` names, its ids in that transport's shapes.
+
 ## Contributing to the fleet
 
 An install whose agents commit to the fleet repository declares `upstream` in its manifest; one whose agents do not leaves it out. Where any install on a host declares it, or the checkout owner's identities file names anyone, `fleet upgrade` refuses a commit not made by a trusted identity as outside work; anywhere else it skips that check and trusts the release tag (`SETUP.md` section 9).

@@ -14,6 +14,8 @@
     "And it takes the figma-screens skill group, whose `requires` (figma-workspace and ui-design)",
     "it already lists: skills lists every skill of the group, and each has a synthetic config.json",
     "and CONTEXT.md under .claude/skills/<skill>/. The group fills no conventions key.",
+    "fleet_updates names ada, the agent whose project this fixture is in the fleet's own tests,",
+    "and a direct-message address, both synthetic.",
     "transports.enabled names slack: load it with the registry at tests/fixtures/transports",
     "(FLEET_TRANSPORTS_DIR, or the skills_dir argument) until the fleet tree carries the real",
     "slack-communication/transport.json; the fixture descriptor holds the same values."
@@ -53,6 +55,7 @@
     "ascii_skill_prose": false
   },
   "secrets": { "legacy_env": "EXAMPLE_SECRETS_DIR", "default_dir": "~/.example-secrets" },
+  "fleet_updates": { "owner": "ada", "notify": "slack:dm:DEXAMPLEADA" },
   "upstream": {
     "_comment": [
       "deny_list names a file that deliberately holds no entry, only comments: `fleet settings`",

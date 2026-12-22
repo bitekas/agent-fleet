@@ -666,7 +666,7 @@ UBUNTU_PROFILE = 'if [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bi
 
 
 class World:
-    def __init__(self, tag="v1.0.0", host=True, readonly=True, manifest=None):
+    def __init__(self, tag="v1.0.0", host=True, readonly=True, manifest=None, origin=None):
         self.root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="w-"))
         self.home = self.root / "home"
         self.agents = self.root / "agents"
@@ -687,7 +687,7 @@ class World:
         write(self.home / ".profile", UBUNTU_PROFILE)
         (self.agents / "claims").mkdir(parents=True)
         (self.agents / "claims").chmod(0o700)
-        git(self.root, "clone", "-q", ORIGIN.path, self.fleet)
+        git(self.root, "clone", "-q", origin or ORIGIN.path, self.fleet)
         git(self.fleet, "checkout", "-q", "--detach", tag)
         sub = self.fleet / Path(LOCK).parent
         write(sub / "node_modules" / ".fleet-lock.sha256",
@@ -1584,6 +1584,130 @@ def upgrade_succeeds_restores_the_mode_and_a_second_run_changes_nothing():
     assert len(w.upgrades_log().read_text().splitlines()) == 1
 
 
+# ------------------------------------------------------------------ check-update
+
+# The CHANGELOG.md the update origin's v1.10.0 carries: one entry per release,
+# v1.1.0's included, which a host at v1.1.0 already has and must not be shown.
+UPDATE_CHANGELOG = ("# Changelog\n\nWhat each release changes.\n\n## v1.10.0\n\n- Ten.\n\n"
+                    "## v1.9.0\n\n- Nine.\n\n## v1.1.0\n\n- One.\n")
+
+
+def update_origin(root):
+    """A clone of ORIGIN at `root` whose only tags are v1.0.0 and v1.1.0, both
+    annotated releases: what a host checkout is cloned from before the newer
+    releases are published (publish())."""
+    git(root.parent, "clone", "-q", ORIGIN.path, root)
+    for t in git(root, "tag", "-l").split():
+        if t not in ("v1.0.0", "v1.1.0"):
+            git(root, "tag", "-d", t)
+    return root
+
+
+def publish(root, releases=True, changelog=True, others=True):
+    """Publish on the update origin: with `releases`, v1.9.0 and v1.10.0, annotated,
+    v1.10.0 carrying UPDATE_CHANGELOG when `changelog`; with `others`, three tags
+    that are no release: v2.0.0 lightweight, v3.0.0-rc1 and release-4 annotated."""
+    if releases:
+        write(root / "notes/nine.txt", "nine\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "nine")
+        git(root, "tag", "-a", "v1.9.0", "-m", "v1.9.0")
+        if changelog:
+            write(root / "CHANGELOG.md", UPDATE_CHANGELOG)
+        write(root / "notes/ten.txt", "ten\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "ten")
+        git(root, "tag", "-a", "v1.10.0", "-m", "v1.10.0")
+    if others:
+        git(root, "tag", "v2.0.0")
+        git(root, "tag", "-a", "v3.0.0-rc1", "-m", "v3.0.0-rc1")
+        git(root, "tag", "-a", "release-4", "-m", "release-4")
+
+
+def host_git_state(w):
+    """The host checkout's git state a fetch would change: every ref, the object
+    count, and FETCH_HEAD."""
+    return (git(w.fleet, "for-each-ref", "--format=%(refname) %(objectname)"),
+            git(w.fleet, "count-objects", "-v"), (w.fleet / ".git/FETCH_HEAD").exists())
+
+
+@case
+def check_update_names_the_newest_release_by_version_and_its_changelog_and_writes_nothing():
+    root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="upd-"))
+    upd = update_origin(root / "origin")
+    w = World(tag="v1.1.0", origin=upd)
+    publish(upd)
+    assert max(["v1.0.0", "v1.1.0", "v1.9.0", "v1.10.0"]) == "v1.9.0", "control: text order picks another tag"
+    assert "refs/tags/v2.0.0" in git(w.fleet, "ls-remote", "--tags", "origin"), "control: origin lists v2.0.0"
+    assert subprocess.run(["git", "-C", str(w.fleet), "cat-file", "-e", "v1.10.0^{commit}"], env=git_env(),
+                          capture_output=True).returncode, "control: the host checkout lacks v1.10.0"
+    tmp = Path(tempfile.mkdtemp(dir=root, prefix="tmp-"))
+    before, state = snap(w.fleet), host_git_state(w)
+    r = w.fleet_cmd("check-update", TMPDIR=tmp)
+    ok(r, 1)
+    assert r.stdout.splitlines() == ["UPDATE v1.1.0 -> v1.10.0", "to apply: fleet upgrade v1.10.0",
+                                     "changes (CHANGELOG.md at v1.10.0):", "## v1.10.0", "", "- Ten.", "",
+                                     "## v1.9.0", "", "- Nine."], r.stdout
+    same(before, snap(w.fleet), "the host checkout")
+    assert host_git_state(w) == state, "the host checkout's refs, objects or FETCH_HEAD changed"
+    assert list(tmp.iterdir()) == [], f"left behind: {list(tmp.iterdir())}"
+    git(w.fleet, "fetch", "-q", "origin", "tag", "v1.10.0")
+    assert host_git_state(w) != state, "control: the git-state oracle sees a fetch"
+
+
+@case
+def check_update_is_up_to_date_when_origin_publishes_no_newer_release():
+    # v2.0.0 (lightweight), v3.0.0-rc1 and release-4 are tags but no release:
+    # `upgrade` refuses the first, and the others are no vMAJOR.MINOR.PATCH.
+    root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="upd-"))
+    upd = update_origin(root / "origin")
+    w = World(tag="v1.1.0", origin=upd)
+    publish(upd, releases=False)
+    listed = git(w.fleet, "ls-remote", "--tags", "origin")
+    assert all(f"refs/tags/{t}" in listed for t in ("v2.0.0", "v3.0.0-rc1", "release-4")), \
+        "control: origin lists every tag that is no release"
+    r = w.fleet_cmd("check-update")
+    ok(r)
+    assert r.stdout == "UP-TO-DATE v1.1.0\n", r.stdout
+    publish(upd, others=False)
+    assert w.fleet_cmd("check-update").stdout.startswith("UPDATE v1.1.0 -> v1.10.0\n"), \
+        "control: a published release is seen"
+
+
+@case
+def check_update_says_when_the_newer_release_has_no_changelog():
+    root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="upd-"))
+    upd = update_origin(root / "origin")
+    w = World(tag="v1.1.0", origin=upd)
+    publish(upd, changelog=False)
+    r = w.fleet_cmd("check-update")
+    ok(r, 1)
+    assert r.stdout.splitlines() == ["UPDATE v1.1.0 -> v1.10.0", "to apply: fleet upgrade v1.10.0",
+                                     "changes: v1.10.0 carries no CHANGELOG.md"], r.stdout
+
+
+@case
+def check_update_gives_no_verdict_when_it_cannot_tell_and_never_up_to_date():
+    def no_verdict(r, why):
+        ok(r, 3)
+        assert r.stdout.startswith("NO VERDICT: ") and why in r.stdout, r.stdout
+        assert "UP-TO-DATE" not in r.stdout + r.stderr and "UPDATE" not in r.stdout, r.stdout
+
+    root = Path(tempfile.mkdtemp(dir=SCRATCH, prefix="upd-"))
+    upd = update_origin(root / "origin")
+    w = World(tag="v1.1.0", origin=upd)
+    ok(w.fleet_cmd("check-update"))   # control: this world has a verdict
+    git(w.fleet, "remote", "set-url", "origin", root / "nowhere")
+    no_verdict(w.fleet_cmd("check-update"), "ls-remote")
+    git(w.fleet, "remote", "set-url", "origin", upd)
+    for t in git(upd, "tag", "-l").split():
+        git(upd, "tag", "-d", t)
+    git(upd, "tag", "v1.1.0")   # lightweight: a tag origin lists that is no release
+    no_verdict(w.fleet_cmd("check-update"), "origin publishes no release tag")
+    no_verdict(World(tag=ORIGIN.U).fleet_cmd("check-update"), "carries no release tag")
+    no_verdict(World(host=False).fleet_cmd("check-update"), "not installed")
+
+
 # ------------------------------------------------------------------ status
 
 # The fake systemctl's `show` answers, keyed "<manager>:<unit>" (see FAKE_SYSTEMCTL).
@@ -2353,6 +2477,7 @@ def settings_prints_resolved_values_and_one_key():
     ok(r)
     s = json.loads(r.stdout)
     assert s["house_rules"]["questions_per_message"] == 1 and s["conventions"]["release"] is None, s
+    assert s["fleet_updates"] == {"owner": None, "notify": None}, "the defaults: no agent checks"
     assert w.fleet_cmd("settings", "fleet.min_tag", **env).stdout == "v1.0.0\n"
     assert w.fleet_cmd("settings", "house_rules.times.cities.0.tz", **env).stdout == "UTC\n"
     assert json.loads(w.fleet_cmd("settings", "transports", **env).stdout) == {"enabled": ["slack"], "default": "slack"}

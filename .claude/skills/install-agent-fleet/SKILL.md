@@ -687,9 +687,11 @@ named; the questions are here.
    describe --tags --abbrev=0 --match 'v[0-9]*' origin/HEAD`; the current one is
    the tag in `fleet status`'s first row. When they are the same, say so and
    stop.
-2. Show the person what changes: `git -C <fleet> log --oneline
-   <current>..<newest>`. A new MAJOR version is tried on one agent first, as
-   SETUP section 9 describes; which agent is the person's question.
+2. Show the person what changes: the `CHANGELOG.md` entries `<fleet>/bin/fleet
+   check-update` prints for the releases after the current one, and `git -C
+   <fleet> log --oneline <current>..<newest>`. A new MAJOR version is tried on
+   one agent first, as SETUP section 9 describes; which agent is the person's
+   question.
 3. `<fleet>/bin/fleet upgrade <newest>` (an SSH command reads no login
    profile, so it names the command by its path; at the administrator's own
    login `fleet upgrade <newest>` is the same command). An install outside

@@ -124,6 +124,9 @@ as needing no reply:
    or `/restart` after the reboot; restoring it earlier breaks a handover's hold.
    A task can is restored once its wait has cleared (`/canning` section 6); one
    still waiting stays canned.
+6. **When `fleet settings fleet_updates.owner` names you**, confirm that the
+   weekly fleet-update check is set, and set it if it is not (`/agent`
+   section 9).
 
 Standing duties are not requests: they do not queue behind the request in
 flight, and they do not displace it.
