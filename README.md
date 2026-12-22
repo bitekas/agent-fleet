@@ -263,6 +263,7 @@ lists every difference and why.
 - `SETUP.md` - from an empty host to running agents.
 - `CONVENTIONS.md` - the conventions slot, the house rules and the
   fleet-update keys, with their defaults.
+- `TODO.md` - work that is agreed and not yet done.
 - `CHANGELOG.md` - what each release changes for an install, and what it must
   do.
 - `CONTRIBUTING.md` - hooks, branches, commit identity, landing, tags, outside
