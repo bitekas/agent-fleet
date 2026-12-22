@@ -856,8 +856,9 @@ Prints `runner.tar.gz: OK`.
 
 ### 8.2 The hook (UNPROVEN in this form)
 
-A longer hook with the same rules passed this section's check on a macOS virtual machine;
-this shorter one has passed it only on Linux, with stand-ins for `security` and `pgrep`.
+A longer hook with the same rules has worked in real jobs in the login session of a macOS
+virtual machine, at their start and end. This shorter one has passed its trial only on
+Linux, with stand-ins for `security` and `pgrep`.
 
 It runs before and after every job, as the runner's user. It removes signing
 material and the job's workspace and keeps the caches that make builds fast
@@ -1198,7 +1199,7 @@ gh api -X DELETE repos/<owner>/<repo>/actions/runners/<id>/labels/<hold-label> -
 
 The last line lists `<label>` and no `<hold-label>`.
 
-## 14. The last proof: a signed build with a neighbour (UNPROVEN)
+## 14. The last proof: a signed build with a neighbour
 
 1. A job that only prints: `id -un` is the runner's user, `sudo -n true` fails,
    `xcodebuild -version` is the pinned one, and on an app-build runner
@@ -1206,7 +1207,9 @@ The last line lists `<label>` and no `<hold-label>`.
 2. A signed app build on one runner **while a short job starts and ends on
    another** runner of `<ci>`. The build succeeds, and the short job's log has the
    hook's line `keychains and profiles left alone`. If no short job fell inside the
-   build, it proved nothing: again. A build that runs alone never meets this case.
+   build, it proved nothing: again. A build that runs alone never meets this case. The
+   app build's own first hook run cleans up, because no other job runs yet. A first
+   signed iPhone build, with empty caches, took 12 and a half minutes on 6 processors.
 3. The test job on `<test>`'s runner.
 
 **What the runners of one user share**: the keychain search list, installed
