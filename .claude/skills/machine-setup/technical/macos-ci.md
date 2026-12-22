@@ -862,7 +862,12 @@ this shorter one has passed it only on Linux, with stand-ins for `security` and 
 It runs before and after every job, as the runner's user. It removes signing
 material and the job's workspace and keeps the caches that make builds fast
 (DerivedData, package caches, `_work/_tool`). Save it as
-`~/<runner-dir>/hooks/clean.sh`, mode 755:
+`~/<runner-dir>/hooks/clean.sh`, mode 755.
+
+**The hook never opens `~/Downloads`, `~/Desktop` or `~/Documents`, and never searches the
+whole home folder.** In the login session macOS asks for permission to open those three, in
+a dialog nobody sees, and the job hangs in `Set up runner` until someone clicks. Over SSH it
+does not ask. The hook below opens none of them; keep it so when you add to it:
 
 ```bash
 #!/bin/bash
@@ -923,26 +928,73 @@ exit 0
 A hook that exits non-zero before a job fails that job. GitHub sets no time
 limit on a hook.
 
-Check, before any runner is started: the keychain half must be skipped while
-another job runs and must run when none does. The test needs the real shape, a
-process named `Runner.Worker` that is an ANCESTOR of the hook and another beside
-it, because a hook started from a plain shell never meets the `pgrep` trap. Its
-second half deletes keychains and profiles, so it runs only on an idle machine:
+**The hook's trial** (UNPROVEN in this form), before any runner is started. Two things make
+it real:
 
-```bash
-mkdir -p ~/hooktest && cd ~/hooktest
-printf '%s\n' '#include <stdlib.h>' '#include <unistd.h>' \
-  'int main(int c, char **v) { if (c > 1) return system(v[1]) != 0; sleep(30); return 0; }' |
-  cc -x c -o Runner.Worker -
-K="$HOME/Library/Keychains/hooktest.keychain-db"
-security create-keychain -p hooktest "$K"
-./Runner.Worker & other=$!
-sleep 1
-./Runner.Worker "/bin/bash $HOME/<runner-dir>/hooks/clean.sh"; ls "$K"      # left alone; the file is listed
-kill "$other"; wait "$other" 2>/dev/null
-./Runner.Worker "/bin/bash $HOME/<runner-dir>/hooks/clean.sh"; ls "$K"      # deleted; No such file
-cd ~ && rm -rf ~/hooktest
-```
+- **It runs in `<ci>`'s login session, started by launchd, never over SSH**: only there does
+  macOS ask for permission, as it does in a job.
+- **It has the shape of a job**: a process named `Runner.Worker` that is an ANCESTOR of the
+  hook, and another beside it. A hook started from a plain shell never meets the `pgrep`
+  trap. The keychain half must be skipped while the other one runs, and must run after it.
+
+It deletes keychains and profiles, so it runs only on an idle machine.
+
+1. `[ci]`, as `<ci>`: the stand-in.
+
+   ```bash
+   mkdir -p ~/hooktest && cd ~/hooktest
+   printf '%s\n' '#include <stdlib.h>' '#include <unistd.h>' \
+     'int main(int c, char **v) { if (c > 1) return system(v[1]) != 0; sleep(30); return 0; }' |
+     cc -x c -o Runner.Worker -
+   ```
+
+   And the script, saved as `~/hooktest/trial.sh`:
+
+   ```bash
+   cd ~/hooktest || exit 1
+   K="$HOME/Library/Keychains/hooktest.keychain-db"
+   H="/bin/bash $HOME/<runner-dir>/hooks/clean.sh"
+   security create-keychain -p hooktest "$K"
+   ./Runner.Worker & other=$!
+   sleep 1
+   ./Runner.Worker "$H"; [ -e "$K" ] && echo "1 ok: left alone" || echo "1 WRONG: deleted beside another job"
+   kill "$other"; wait "$other" 2>/dev/null
+   ./Runner.Worker "$H"; [ -e "$K" ] && echo "2 WRONG: still there" || echo "2 ok: deleted"
+   echo "trial ended"
+   ```
+
+2. `[ci]` `~/hooktest/trial.plist`, with `<home>` written in full:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key>             <string>hooktest</string>
+     <key>ProgramArguments</key>  <array><string>/bin/bash</string><string><home>/hooktest/trial.sh</string></array>
+     <key>RunAtLoad</key>         <true/>
+     <key>StandardOutPath</key>   <string><home>/hooktest/trial.log</string>
+     <key>StandardErrorPath</key> <string><home>/hooktest/trial.log</string>
+   </dict>
+   </plist>
+   ```
+
+3. `[admin]` Start it in the session, wait up to a minute, and read it:
+
+   ```bash
+   U=$(id -u <ci>); L=~<ci>/hooktest/trial.log
+   sudo launchctl bootstrap gui/$U ~<ci>/hooktest/trial.plist
+   for i in $(seq 1 60); do sudo grep -q 'trial ended' "$L" && break; sleep 1; done
+   sudo cat "$L"; sudo launchctl bootout gui/$U/hooktest
+   ```
+
+   Prints `1 ok`, `2 ok` and `trial ended`. No `trial ended` means that the hook hangs:
+   section 18, "hangs in `Set up runner`".
+
+4. `[ci]` `rm -rf ~/hooktest`.
+
+`<test>` has no login session, and neither do its jobs: for its hook, `/bin/bash
+~/hooktest/trial.sh` over SSH takes the place of items 2 and 3.
 
 ## 9. Prove the machine before GitHub knows it (items 4 and 5 UNPROVEN)
 
@@ -971,7 +1023,7 @@ everything back about a minute and a half:
    stays clean, because it judges the cache and not the installed copy. Only a
    compile meets the missing file.
 5. `[ci]`, as `<test>`: the test suite its runner will run, with `<job-path>`.
-6. `[ci]`: the hook's check (step 8.2), and one simulator started as `<ci>`:
+6. The hook's trial (step 8.2), and, `[ci]`, one simulator started as `<ci>`:
    `xcrun simctl boot <device> && xcrun simctl bootstatus <device>`, then `shutdown`. Its
    first start took about half a minute.
 
@@ -1240,6 +1292,7 @@ Never start the old machine again with its runners in place.
 | `errSecInternalComponent` after `unable to build chain` | the intermediate certificate (step 5.3) |
 | a tool is not found, or is the system's old one | `.path` was rewritten by a registration (step 11.3), or the property list has another PATH |
 | a job hangs on a developer tool | a dialog nobody sees: the license, first launch or `DevToolsSecurity` (step 6.2) |
+| a job hangs in `Set up runner` | the job hook waits. `sudo pgrep -a -u <ci> -x find` names its child process, and `sudo sample <pid> 3` shows where it stands. A `find` in `open()` on `~/Downloads`, `~/Desktop` or `~/Documents` waits for a permission dialog on the screen: take that folder out of the hook (step 8.2) |
 | a job fails in `Set up runner` | the hook exited non-zero: its output is in the job's log |
 | a missing header, a corrupt source file, or a failure that moves between runs | the disk, before anything else (section 17) |
 | a runner is `online` and takes no job | it is still on hold: `<hold-label>` instead of `<label>` (section 13) |
