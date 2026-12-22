@@ -4313,7 +4313,9 @@ def login_check_neither_recurses_nor_waits_on_what_the_profile_starts():
     pid = int((w.home / "bg.pid").read_text())
     try:
         assert f"ok     your login shell (/bin/bash) finds fleet: " in r.stdout, r.stdout
-        assert took < 30, f"status took {took:.0f}s: the check waited on the profile's background job"
+        # Below the check's own 60 s limit, which is what waiting on the job
+        # costs, and above what a slow machine needs: 41 s was measured in CI.
+        assert took < 55, f"status took {took:.0f}s: the check waited on the profile's background job"
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
