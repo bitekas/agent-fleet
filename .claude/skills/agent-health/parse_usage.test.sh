@@ -165,6 +165,21 @@ windows="$(python3 "$p" "$fx/usage-healthy.txt" --floor-only | python3 -c '
 import json,sys; print("|".join(l["window"] for l in json.load(sys.stdin)["limits"]))')"
 [ "$windows" = "short|long|long" ] || bad "window classification was '$windows'"
 
+# --- text the client appends to a name or a reset ----------------------------
+# `usage-weekly-day-suffix.txt` is `usage-healthy.txt` with `· Up to 2x` after
+# each weekly name and `· day 4 of 7` after each weekly reset (Claude Code
+# 2.1.355). It must give the same names and the same resolved resets. An
+# unresolved reset is None, which never passes, so a used account would stay
+# excluded from the pool for ever with nothing red.
+[ -s "$fx/usage-weekly-day-suffix.txt" ] || bad "fixture usage-weekly-day-suffix.txt is missing or empty"
+suffix="$(python3 -c '
+import importlib.util,sys
+spec=importlib.util.spec_from_file_location("pu", sys.argv[1])
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a,b=[[(l["name"], l["window"], m.resolve_reset(l["resets"], 1789600000)) for l in m.parse_limits(open(f).read())] for f in sys.argv[2:4]]
+print(len(b), all(r is not None for _,_,r in b), a == b)' "$p" "$fx/usage-healthy.txt" "$fx/usage-weekly-day-suffix.txt")"
+[ "$suffix" = "3 True True" ] || bad "a capture with appended text read '$suffix', expected '3 True True'"
+
 # --- an empty capture is inconclusive, never ok ------------------------------
 empty_verdict="$(printf '' | python3 "$p" --floor-only | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
 [ "$empty_verdict" = "inconclusive" ] || bad "empty capture returned '$empty_verdict'"
