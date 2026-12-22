@@ -19,13 +19,18 @@ Nothing here reaches a real unit, log, cursor, process or host setting:
 The one exception is section LIVE, which runs in a macOS CI job only
 (sys.platform darwin and GITHUB_ACTIONS=true), on the repository owner's own
 runner: it bootstraps one temporary LaunchAgent, labelled
-com.agent-fleet-test.smoke<pid>.sched.smoke, in the runner user's gui domain
-(its user domain when there is none), from a plist under a temp directory, kills
-it, and boots it out; anywhere else it prints NOT RUN. A run killed before its finally (a cancelled or timed-out job)
+com.agent-fleet-test.smoke<pid>.sched.smoke, in the runner user's gui domain,
+from a plist under a temp directory, kills it, and boots it out; anywhere else
+it prints NOT RUN. A runner whose user has no GUI login session (a LaunchDaemon
+with a UserName: fleetlib.services.gui_session is False) has no domain LIVE can
+bootstrap into, so there LIVE prints one line starting SKIPPED, naming the
+missing session and what is not covered, and runs none of its checks; live_gate
+decides, and its checks, run everywhere, fake the detector's answer. A run killed
+before its finally (a cancelled or timed-out job)
 leaves that job loaded, and its finally is the only one that names its pid, so
 LIVE first boots out every com.agent-fleet-test.smoke* label the domain holds
-(stale_smoke_labels, checked offline). On that runner it never reports a pass it did not reach: a
-bootstrap that fails is a failed check, not a skip.
+(stale_smoke_labels, checked offline). With a GUI login session it never reports
+a pass it did not reach: a bootstrap that fails is a failed check, not a skip.
 
 Exit 0 every check passed; 1 a check failed (a failure is a finding whatever
 the controls say); 3 NO VERDICT: no check failed, but a negative control did not
@@ -3093,12 +3098,11 @@ def live_smoke():
     os.makedirs(os.path.join(lhome, "Library", "LaunchAgents"))
     prefix = f"com.agent-fleet-test.smoke{os.getpid()}"
     lc = "/bin/launchctl"
-    dom = "gui" if subprocess.run([lc, "print", f"gui/{UID}"], capture_output=True).returncode == 0 else "user"
     host = os.path.join(TMP, "live-host.json")
     with open(host, "w") as f:
         json.dump({"schema": 1, "agents_root": os.path.join(TMP, "live-agents"), "fleet_checkout": FLEET,
                    "claims_dir": os.path.join(TMP, "claims"), "launchd_prefix": prefix,
-                   "launchd_domain": dom}, f)
+                   "launchd_domain": "gui"}, f)
     saved = dict(os.environ)
     os.environ.update({"FLEET_SERVICE_BACKEND": "launchd", "FLEET_HOST_CONFIG": host, "HOME": lhome})
     for k in ("FLEET_LAUNCHCTL", "AGENT_DAEMONS_PROC", "FLEET_PROC"):
@@ -3136,7 +3140,7 @@ def live_smoke():
     try:
         S.enable(label, now=True)
         s1 = wait(lambda s: s["active"] == "active" and s["pid"] > 0, 15)
-        check(f"LIVE ({dom} domain): bootstrap starts the job", s1["active"] == "active", f"{s1} {raw()}")
+        check("LIVE (gui domain): bootstrap starts the job", s1["active"] == "active", f"{s1} {raw()}")
         # The shim execs the script a moment after launchd reports the pid: wait for
         # the script's own line. argv[0] is not compared: a framework Python (the
         # runner's, Homebrew's) re-execs itself as its Python.app binary, which
@@ -3208,8 +3212,48 @@ check("LIVE's substitutions fill every placeholder of agent-sched.plist.in, its 
       _lerr or str(_lp))
 
 
-if sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true":
+LIVE_SKIPPED = ("SKIPPED LIVE: no GUI login session for this user on this runner (launchctl print gui/<uid> "
+                "fails, fleetlib.services.gui_session), so bootstrapping, respawning and booting out a real "
+                "LaunchAgent is NOT covered here")
+
+
+def live_gate(platform, ci, gui_session):
+    """What LIVE does here: "not-run" off a macOS CI job, without asking
+    `gui_session`; "skip" in one whose user has no GUI login session, where the
+    bootstrap fails (user/<uid>: 5, Input/output error); "run" otherwise."""
+    if platform != "darwin" or not ci:
+        return "not-run"
+    return "run" if gui_session() else "skip"
+
+
+_asked = []
+
+
+def _session(answer):
+    def ask():
+        _asked.append(answer)
+        return answer
+    return ask
+
+
+check("LIVE off a macOS CI job is NOT RUN, and never asks whether there is a GUI login session "
+      "(negative control: the skip below cannot fire on Linux)",
+      [live_gate("linux", True, _session(False)), live_gate("darwin", False, _session(False))]
+      == ["not-run", "not-run"] and _asked == [], str(_asked))
+check("LIVE in a macOS CI job runs when its user has a GUI login session, and is SKIPPED when it has none",
+      [live_gate("darwin", True, _session(True)), live_gate("darwin", True, _session(False))]
+      == ["run", "skip"] and _asked == [True, False], str(_asked))
+check("LIVE's skip line says SKIPPED, names the missing session and that LIVE is NOT covered",
+      LIVE_SKIPPED.startswith("SKIPPED LIVE: no GUI login session") and "NOT covered here" in LIVE_SKIPPED)
+
+sys.path.insert(0, os.path.join(FLEET, "lib"))
+from fleetlib import services as live_services  # noqa: E402
+
+LIVE = live_gate(sys.platform, os.environ.get("GITHUB_ACTIONS") == "true", live_services.gui_session)
+if LIVE == "run":
     live_smoke()
+elif LIVE == "skip":
+    print(LIVE_SKIPPED)
 else:
     print("[NOT RUN] LIVE: a real LaunchAgent is bootstrapped in a macOS CI job only "
           "(sys.platform darwin and GITHUB_ACTIONS=true)")

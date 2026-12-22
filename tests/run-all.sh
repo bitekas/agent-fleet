@@ -22,6 +22,12 @@
 # An entry that names no discovered test, or carries no reason, fails the run
 # before any test runs (`tests/runner.py platforms` names every finding).
 #
+# Skipped parts: a test that cannot run a part of itself on this host at all,
+# for a reason it detects at run time (a macOS user with no GUI login session),
+# prints one line starting "SKIPPED " that names the reason and what is not
+# covered, and exits on the verdict of what ran. Under a PASS this prints each
+# such line, and the summary counts the tests that printed one.
+#
 # Environment: FLEET_HOST_CONFIG=tests/fixtures/host.json always, and
 # FLEET_CONTEXT_ROOT=tests/fixtures/install when that fixture install has a
 # manifest; FLEET_CONTEXT_ROOT is unset otherwise, and FLEET_LEAK_DENY_FILE is
@@ -104,6 +110,7 @@ done
 result=()
 fails=0
 skipped=0
+partial=0
 i=0
 for t in "${tests[@]}"; do
   if [ -n "${why[$i]}" ]; then
@@ -126,6 +133,10 @@ for t in "${tests[@]}"; do
   if [ "$rc" -eq 0 ]; then
     result[$i]=PASS
     echo "PASS  ${secs}s  $t"
+    if grep -q '^SKIPPED ' "$log"; then
+      partial=$((partial + 1))
+      grep '^SKIPPED ' "$log" | sed 's/^/      | /'
+    fi
   else
     result[$i]="FAIL($rc)"
     fails=$((fails + 1))
@@ -141,6 +152,6 @@ for t in "${tests[@]}"; do
   if [ -z "${result[$i]:-}" ]; then echo "NOT RUN  $t"; missing=$((missing + 1)); fi
   i=$((i + 1))
 done
-echo "== ${#tests[@]} discovered, $((${#result[@]} - skipped)) ran, $skipped skipped, $fails failed, $missing not run"
+echo "== ${#tests[@]} discovered, $((${#result[@]} - skipped)) ran ($partial with a SKIPPED part), $skipped skipped, $fails failed, $missing not run"
 [ "$fails" -eq 0 ] && [ "$missing" -eq 0 ] && [ "${#result[@]}" -eq "${#tests[@]}" ] || exit 1
 exit 0

@@ -120,8 +120,9 @@ jobs:
               npm ci --prefix "$dir"
             done
       - name: Chromium for the sign-in driver tests
-        # macOS draws a headful Chromium through WindowServer, which is why the
-        # runner runs in the logged-in GUI session: no Xvfb. It downloads into the
+        # macOS draws a headful Chromium through WindowServer, in the runner
+        # user's GUI login session: no Xvfb. A runner with no such session skips
+        # the browser half (CONTRIBUTING.md section 5). It downloads into the
         # workspace, which the runner empties after the job.
         timeout-minutes: 8
         run: |

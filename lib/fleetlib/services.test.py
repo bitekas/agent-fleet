@@ -525,6 +525,28 @@ class LaunchdLifecycleTest(ServicesTest):
         os.environ["FLEET_SERVICE_BACKEND"] = "systemd"
         self.assertTrue(services.domain_exists())
 
+    def test_gui_session_is_the_gui_domain_on_macos_only(self):
+        # The fake answers `print gui/<uid>` with exit 0 until the domain is listed
+        # absent, then with 113, as launchd does with nobody logged in.
+        self.assertIs(services.gui_session("darwin"), True)
+        self.assertEqual(self.lcalls_get(), [f"print gui/{UID}"])
+        self.lstate_put({"absent_domains": [f"user/{UID}"]})
+        self.assertIs(services.gui_session("darwin"), True, "another domain's absence is not the gui domain's")
+        self.lstate_put({"absent_domains": [f"gui/{UID}"]})
+        self.assertIs(services.gui_session("darwin"), False, "no gui domain: no login session")
+        self.host(launchd_prefix=PFX, launchd_domain="user")
+        self.assertIs(services.gui_session("darwin"), False,
+                      "a user-domain host still asks the gui domain: the user domain exists without a login")
+        self.assertEqual(self.lcalls_get()[-1], f"print gui/{UID}")
+        # NEGATIVE CONTROL: off macOS launchctl is never called, whatever the backend.
+        calls = len(self.lcalls_get())
+        self.assertIsNone(services.gui_session("linux"))
+        if sys.platform != "darwin":
+            self.assertIsNone(services.gui_session(), "this host is not macOS: there is no question to ask")
+        self.assertEqual(len(self.lcalls_get()), calls, "off macOS the detector called launchctl")
+        os.environ["FLEET_LAUNCHCTL"] = str(self.tmp / "no-launchctl")
+        self.assertFleetError(EnvironmentFault, services.gui_session, "darwin", exit_code=3)
+
     def test_definition_commands_are_the_program_arguments(self):
         self.write_plist(self.label, ["/opt/homebrew/bin/python3", "-u", "/tmp/a b.py"])
         self.assertEqual(services.definition(self.label)["commands"], ["/opt/homebrew/bin/python3 -u /tmp/a b.py"])

@@ -238,6 +238,23 @@ def domain_exists(scope="user"):
     return not _launchd() or _launchctl("print", domain(scope)).returncode == 0
 
 
+def gui_session(platform=sys.platform):
+    """Whether this user has a GUI login session on this Mac: True when launchd
+    answers `print gui/<uid>`, the domain of the user's Aqua session, which exists
+    only while the user is logged in at the console (on a host, the automatic
+    login). False when it does not: a process launchd starts for the user outside
+    a login (a LaunchDaemon with a UserName) has none, and there a headful window
+    cannot draw and `launchctl bootstrap user/<uid>` fails (5: Input/output
+    error, measured on a CI runner). None on any other platform, without calling
+    launchctl. Always the gui domain, whatever host.json's launchd_domain says:
+    the user domain exists without a login. A launchctl that cannot run is
+    EnvironmentFault, never False. The fleet's tests ask this, and only this,
+    whether a part that needs a session can run (FLEET_LAUNCHCTL is the seam)."""
+    if platform != "darwin":
+        return None
+    return _launchctl("print", f"gui/{os.getuid()}").returncode == 0
+
+
 def domain(scope="user"):
     """The launchd domain target of a scope: `gui/<uid>` (or host.json's
     launchd_domain), or `system`."""

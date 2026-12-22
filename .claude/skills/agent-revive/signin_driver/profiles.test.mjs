@@ -17,19 +17,29 @@
 //      Chromium is reached, profiles-check end to end, and no password on any
 //      output. Needs signin_driver's node_modules, a chromium build (the driver's
 //      browsers/, or PLAYWRIGHT_BROWSERS_PATH), and a display: DISPLAY or xvfb-run
-//      on Linux, the console user's Aqua session (launchctl print gui/<uid>) on macOS.
+//      on Linux, this user's GUI login session on macOS (fleetlib.services.gui_session,
+//      launchd's gui/<uid>: a headful window draws through WindowServer only there).
 //      Half A also holds that `share` refuses on macOS, naming SKILL.md step 7e, and
 //      that the refusal is macOS's alone (on Linux the same call fails for its own
-//      reason, never with the macOS text).
+//      reason, never with the macOS text), and decides half B with the session
+//      detector's answer faked (halfBPlan).
 //
 // ── EXIT CODES: THREE, NEVER TWO ─────────────────────────────────────────────
-//   0  PASS        every property holds, in BOTH halves
+//   0  PASS        every property holds, in BOTH halves; or in half A, with half B
+//                  SKIPPED on a Mac whose user has no GUI login session
 //   1  FAIL        at least one property is broken - each one is named
-//   3  NO VERDICT  a control misbehaved, OR half B could not run on this host.
+//   3  NO VERDICT  a control misbehaved, OR half B could not run on this host for
+//                  want of something it should have: node_modules, chromium, a
+//                  display on Linux, a short TMPDIR, an answer from the detector.
 //                  ⚠️ A run where half B never started is not a smaller pass: the
 //                  properties that matter most (the profile survives, the password
 //                  stays off every output) live there, and a green that skipped
 //                  them is the comfortable lie this exit code exists to refuse.
+//                  The one exception is a Mac user with no GUI login session (a
+//                  runner started as a LaunchDaemon), where no headful window can
+//                  draw at all: half B is not run and a line starting SKIPPED
+//                  names the missing session and what is not covered, which
+//                  tests/run-all.sh prints under this file's PASS.
 //
 // ── WHY THE CONTROLS ARE LOAD-BEARING ────────────────────────────────────────
 // Most of what this file asserts is an ABSENCE - no password in the output, no
@@ -335,14 +345,32 @@ try {
   if (process.platform === 'darwin') ok('share on macOS: exit 2, not on macOS, naming SKILL.md step 7e', `${sh.status}:${macText}`, '2:true');
   else ok('share on Linux fails for its own reason, never with the macOS refusal', `${sh.status !== 0}:${macText}`, 'true:false');
 
+  // ── half B's plan, with the GUI login session detector's answer faked ──
+  const asked = [];
+  const answer = a => () => { asked.push(a); if (a instanceof Error) throw a; return a; };
+  const ready = { haveModules: true, haveChromium: true, browsers: '/b', xDisplay: true, sockLen: 1, sockMax: 103 };
+  const noSession = halfBPlan({ ...ready, darwin: true, askSession: answer(false) });
+  ok('macOS, no GUI login session: half B is SKIPPED naming the session, and nothing is NO VERDICT',
+     `${/^no GUI login session for this user on this runner/.test(noSession.skip || '')}:${noSession.notHere.length}`, 'true:0');
+  const withSession = halfBPlan({ ...ready, darwin: true, askSession: answer(true) });
+  ok('macOS with a GUI login session: half B runs', `${withSession.skip}:${withSession.notHere.length}`, 'null:0');
+  const unanswered = halfBPlan({ ...ready, darwin: true, askSession: answer(new Error('no python3')) });
+  ok('macOS where the detector gives no answer: NO VERDICT naming it, never a skip',
+     `${unanswered.skip}:${/GUI login session: no python3$/.test(unanswered.notHere.join('; '))}`, 'null:true');
+  const askedOnMac = asked.length;
+  const linuxPlan = halfBPlan({ ...ready, darwin: false, askSession: answer(false) });
+  ok('Linux never asks the detector and never skips half B (so the skip cannot fire there)',
+     `${asked.length - askedOnMac}:${linuxPlan.skip}:${linuxPlan.notHere.length}`, '0:null:0');
+  if (process.platform !== 'darwin') {
+    ok("fleetlib's detector, reached as half B reaches it, answers None off macOS", guiSession(), null);
+  }
+
   // ══ HALF B: real browsers ══════════════════════════════════════════════════
   const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH || join(HERE, 'browsers');
   const haveChromium = (() => { try { return readdirSync(browsers).some(d => d.startsWith('chromium-')); } catch { return false; } })();
   const haveModules = existsSync(join(HERE, 'node_modules', 'playwright-extra'));
   const darwin = process.platform === 'darwin';
-  const haveDisplay = darwin
-    ? spawnSync('/bin/launchctl', ['print', `gui/${process.getuid()}`], { stdio: 'ignore' }).status === 0
-    : !!process.env.DISPLAY || spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0;
+  const xDisplay = !darwin && (!!process.env.DISPLAY || spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0);
   // The longest unix socket a driver of half B makes, in the longest run dir it gets
   // (T/rb, or a profiles-check one under P: signin.mjs, checkProfile): Chromium's
   // singleton socket on Linux, the driver's own on macOS. A run dir the first does not
@@ -351,12 +379,14 @@ try {
   const inRunDir = darwin ? ['driver.sock'] : ['org.chromium.Chromium.XXXXXX', 'SingletonSocket'];
   const sockLen = Math.max(...[join(T, 'rb'), join(P, 'arpc-4194304-0')].map(rd => Buffer.byteLength(join(rd, ...inRunDir))));
   const sockMax = darwin ? 103 : 107;
-  const notHere = [!haveModules && 'no node_modules in signin_driver (npm ci there)', !haveChromium && `no chromium under ${browsers}`,
-    !haveDisplay && (darwin ? 'no Aqua session (nobody logged in at the console)' : 'no DISPLAY and no xvfb-run'),
-    sockLen > sockMax && `TMPDIR is too long for a unix socket (${sockLen} bytes)`].filter(Boolean);
+  let askedHere = false;
+  const { skip, notHere } = halfBPlan({ darwin, haveModules, haveChromium, browsers, xDisplay, sockLen, sockMax,
+    askSession: () => { askedHere = true; return guiSession(); } });
+  if (!darwin) ok('on this host, not macOS, the GUI login session detector was not asked', askedHere, false);
+  if (skip) console.log(`SKIPPED half B, the headful browser launches: ${skip}`);
   if (notHere.length) {
     inconclusive.push(`half B did not run: ${notHere.join('; ')}`);
-  } else {
+  } else if (!skip) {
     try {
       await halfB(browsers);
       // Positive evidence for the run's own home (childEnv above): on Linux Chromium
@@ -391,6 +421,42 @@ try {
   try { rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
   catch (e) { console.log(`note: could not remove ${T}: ${e.message}`); }
   ok("this run's own temp dirs, T and P, are removed (no process of the run still writes into them)", existsSync(T) || existsSync(P), false);
+}
+
+// Whether this user has a GUI login session: fleetlib.services.gui_session, the
+// one detector the fleet's tests ask, so this file never probes launchd itself.
+// true or false on macOS, null elsewhere; throws when fleetlib gives no answer.
+// -B: the import writes no bytecode into the fleet tree.
+function guiSession() {
+  const code = 'import sys; sys.path.insert(0, sys.argv[1]); from fleetlib import services; print(services.gui_session())';
+  const r = spawnSync('python3', ['-B', '-c', code, join(SKILL, '..', '..', '..', 'lib')], { encoding: 'utf8', timeout: 60000 });
+  const said = String(r.stdout || '').trim();
+  if (r.status === 0 && ['True', 'False', 'None'].includes(said)) return { True: true, False: false, None: null }[said];
+  const why = r.error ? r.error.code || r.error.message : String(r.stderr || said || 'no output').trim().split('\n').pop();
+  throw new Error(`python3 fleetlib.services.gui_session exited ${r.status}: ${why}`);
+}
+
+// What half B does on this host: { skip, notHere }. skip, when set, is the reason
+// of the SKIPPED line: on macOS with no GUI login session no headful window can
+// draw at all. notHere lists what the host lacks that it should have, each a reason
+// for NO VERDICT. askSession is called on macOS only, and an answer other than
+// true or false (or a throw) is NO VERDICT, never a skip.
+function halfBPlan({ darwin, haveModules, haveChromium, browsers, xDisplay, askSession, sockLen, sockMax }) {
+  let session = null, unknown = null;
+  if (darwin) {
+    try { session = askSession(); } catch (e) { unknown = e.message; }
+    if (unknown === null && typeof session !== 'boolean') unknown = `the answer was ${JSON.stringify(session)}`;
+  }
+  const notHere = [!haveModules && 'no node_modules in signin_driver (npm ci there)', !haveChromium && `no chromium under ${browsers}`,
+    !darwin && !xDisplay && 'no DISPLAY and no xvfb-run',
+    unknown !== null && `cannot tell whether this user has a GUI login session: ${unknown}`,
+    sockLen > sockMax && `TMPDIR is too long for a unix socket (${sockLen} bytes)`].filter(Boolean);
+  const skip = session === false
+    ? 'no GUI login session for this user on this runner (launchctl print gui/<uid> fails, fleetlib.services.gui_session), '
+      + 'so the stored profile, the cookie across a restart, the busy-profile refusal, profiles-check and the password '
+      + "scan of a live browser's output are NOT covered here"
+    : null;
+  return { skip, notHere };
 }
 
 async function halfB(browsers) {
