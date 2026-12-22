@@ -624,16 +624,22 @@ def frozen_slot_comes_back(w):
     expect(w.closed()["outcome"] == f"cancelled by {PERSON}", "and the log says why it ended")
 
 
+def upgrading(w, seconds=60):
+    """Wait for the started job to reach the guest's upgrade: `run` answers as soon as the
+    job is in the record, which is before that."""
+    until = time.monotonic() + seconds
+    while not w.upgrades():
+        expect(time.monotonic() < until, "the guest's upgrade begins")
+        time.sleep(0.1)
+
+
 def snapshot_once(w):
     """The job dies in the middle of the guest's upgrade."""
     w.drained()
     w.shut()
     w.put("ci", "slow")
     expect(w.run("run").returncode == 0, "the job starts")
-    until = time.monotonic() + 60
-    while not w.upgrades():
-        expect(time.monotonic() < until, "the guest's upgrade begins")
-        time.sleep(0.1)
+    upgrading(w)
     os.killpg(int((w.tmp / "job.pid").read_text()), signal.SIGKILL)
     r = w.run("status")
     expect(r.returncode == 1 and r.stdout.startswith("DIED ci apt"), "a dead job is told, with its step", r)
@@ -812,6 +818,7 @@ def one_job(w):
     w.shut()
     w.put("ci", "slow")
     expect(w.run("run").returncode == 0, "the job starts")
+    upgrading(w)
     r = w.run("run", agent="grace")
     expect(r.returncode == 0 and r.stdout.startswith("RUNNING ") and len(w.calls("systemd-run")) == 1,
            "a second agent starts no second job", r)
@@ -824,7 +831,7 @@ def one_job(w):
     expect(r.returncode == 2 and "not left half-way" in r.stderr and w.rec()["cancelled_by"] is None,
            "a cancel in the middle of a step is refused", r)
     expect(w.upgrades() == ["ci"],
-           "even a second job does nothing while the first one lives")
+           f"even a second job does nothing while the first one lives: {w.upgrades()}")
     job.kill()
     job.wait()
     w.drop("ci", "slow")
