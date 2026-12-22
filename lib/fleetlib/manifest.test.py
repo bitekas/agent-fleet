@@ -40,6 +40,7 @@ DESIGN_HOUSE_RULES = {
 }
 DESIGN_SECRETS = {"legacy_env": None, "default_dir": "~/.fleet-secrets"}
 DESIGN_FLEET_UPDATES = {"owner": None, "notify": None}
+DESIGN_FLEET_ADMINS = []
 
 
 def setp(d, dotted, value):
@@ -196,6 +197,21 @@ REFUSALS = [
      "fleet_updates.notify", "conversation"),
     ("fleet_updates.notify with a malformed thread", [("fleet_updates.notify", "slack:channel:CEXAMPLE1:noon")],
      "fleet_updates.notify", "thread"),
+    ("fleet_admins not a list", [("fleet_admins", {"name": "Ada", "id": "slack:UEXAMPLE99"})], "fleet_admins"),
+    ("fleet_admins holding a bare id", [("fleet_admins", ["slack:UEXAMPLE99"])], "fleet_admins[0]"),
+    ("fleet admin without an id", [("fleet_admins", [{"name": "Ada"}])], "fleet_admins[0].id"),
+    ("fleet admin without a name", [("fleet_admins", [{"id": "slack:UEXAMPLE99"}])], "fleet_admins[0].name"),
+    ("unknown fleet admin key", [("fleet_admins", [{"name": "Ada", "id": "slack:UEXAMPLE99", "role": "x"}])],
+     "fleet_admins[0].role"),
+    ("fleet admin by display name", [("fleet_admins", [{"name": "Ada", "id": "Ada"}])], "fleet_admins[0].id",
+     "not a chat id"),
+    ("fleet admin on a transport not enabled",
+     [("fleet_admins", [{"name": "Ada", "id": "discord:UEXAMPLE99"}])], "fleet_admins[0].id",
+     "does not name"),
+    ("fleet admin with an address for an id", [("fleet_admins", [{"name": "Ada", "id": "slack:dm:DEXAMPLEADA"}])],
+     "fleet_admins[0].id", "not a slack user id"),
+    ("fleet admin twice", [("fleet_admins", [{"name": n, "id": "slack:UEXAMPLE99"} for n in ("Ada", "Grace")])],
+     "fleet_admins[1].id", "already holds"),
 ]
 
 # Bracketed values that are install data, not the template's placeholder form.
@@ -287,6 +303,13 @@ class LoadTest(IsolatedTest):
                 m = fixture()
                 m["fleet_updates"] = value
                 self.assertEqual(manifest.settings(self.load(m))["fleet_updates"], {**DESIGN_FLEET_UPDATES, **value})
+
+    def test_fleet_admins_load_and_read_back(self):
+        for value in ([], [{"name": "Ada", "id": "slack:UEXAMPLE99"}, {"name": "Ada", "id": "slack:UEXAMPLE98"}]):
+            with self.subTest(value=value):
+                m = fixture()
+                m["fleet_admins"] = value
+                self.assertEqual(manifest.settings(self.load(m))["fleet_admins"], value)
 
     def test_minimal_manifest_loads(self):
         self.assertEqual(self.load(MINIMAL), MINIMAL)
@@ -527,6 +550,7 @@ class SettingsTest(IsolatedTest):
         self.assertEqual(manifest.DEFAULT_HOUSE_RULES, DESIGN_HOUSE_RULES)
         self.assertEqual(manifest.DEFAULT_SECRETS, DESIGN_SECRETS)
         self.assertEqual(manifest.DEFAULT_FLEET_UPDATES, DESIGN_FLEET_UPDATES)
+        self.assertEqual(manifest.DEFAULT_FLEET_ADMINS, DESIGN_FLEET_ADMINS)
         self.assertEqual(manifest.DEFAULT_CONVENTIONS, {k: None for k in manifest.CONVENTION_KEYS})
 
     def test_minimal_manifest_gets_every_default(self):
@@ -534,6 +558,7 @@ class SettingsTest(IsolatedTest):
         self.assertEqual(s["house_rules"], DESIGN_HOUSE_RULES)
         self.assertEqual(s["secrets"], DESIGN_SECRETS)
         self.assertEqual(s["fleet_updates"], DESIGN_FLEET_UPDATES)
+        self.assertEqual(s["fleet_admins"], DESIGN_FLEET_ADMINS)
         self.assertEqual(s["conventions"], {k: None for k in manifest.CONVENTION_KEYS})
         self.assertNotIn("upstream", s, "upstream has no defaults")
         self.assertEqual((s["schema"], s["fleet"], s["skills"], s["transports"]),
@@ -646,7 +671,12 @@ class TemplateTest(IsolatedTest):
         manifest.load(self.tmp / "inst", skills_dir=FIXTURE_TRANSPORTS)
 
     def test_template_has_every_schema_key(self):
-        have = paths_of(manifest.strip_comments(template()))
+        # fleet_admins is empty in the template, so its comment carries the item keys.
+        self.assertEqual(template()["fleet_admins"], [])
+        said = " ".join(template()["_comment"])
+        self.assertIn('fleet_admins: ', said)
+        self.assertIn('{"name": ..., "id": ...}', said)
+        have = paths_of(manifest.strip_comments(template())) | {"fleet_admins[].name", "fleet_admins[].id"}
         self.assertEqual(sorted(set(manifest.schema_keys()) - have), [])
         self.assertEqual(sorted(have - set(manifest.schema_keys())), [])
 
@@ -679,6 +709,10 @@ class ConventionsDocTest(unittest.TestCase):
         self.assertEqual(sorted(rows), sorted(manifest.FLEET_UPDATES_KEYS), "one row per key, no more")
         for k, v in rows.items():
             self.assertEqual(json.loads(v), manifest.DEFAULT_FLEET_UPDATES[k], k)
+
+    def test_states_the_fleet_admins_default(self):
+        rows = dict(re.findall(r"^\| `(fleet_admins)` \| `(.+?)` \|", self.TEXT, re.M))
+        self.assertEqual({k: json.loads(v) for k, v in rows.items()}, {"fleet_admins": manifest.DEFAULT_FLEET_ADMINS})
 
     def test_states_every_house_rule_with_its_default(self):
         leaves = {"questions_per_message": ("questions_per_message",),

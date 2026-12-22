@@ -22,7 +22,7 @@ quickly by a reader who may have nothing else. This file is the mechanism: the
 layout, what each part holds, the order of the stop, the restore and the close.
 When to can, and whom to tell, is the rule that sends you here: `/agent`
 section 6 for a question nobody answers, and the save step of `/agent-health`,
-`/soft-restart` and `/restart` for the agent level.
+`/soft-restart`, `/restart` and `/fleet-shutdown` for the agent level.
 
 ---
 
@@ -149,7 +149,7 @@ install has that skill, or what you knew at the time.
 
 ### Agent level
 
-- **Why**: handover, soft-restart or reboot; who asked, and where.
+- **Why**: handover, soft-restart, reboot or fleet shutdown; who asked, and where.
 - **Task cans**: `can.py` lists every open task can as `- <can name>: ...`;
   you say whether it was canned now or earlier while waiting on someone.
   `verify` refuses a line naming a can that does not exist.
@@ -177,9 +177,9 @@ install has that skill, or what you knew at the time.
 5. Replace every placeholder, then `can.py verify <dir>` until it prints
    `VERIFIED <dir>`.
 
-**The agent level** (a handover, a soft-restart, a reboot): can each task in
-flight first, as above; a task canned earlier while waiting on someone stays as
-it is. Then `can.py new <slug> --level agent`, fill it, and verify it.
+**The agent level** (a handover, a soft-restart, a reboot, a fleet shutdown): can
+each task in flight first, as above; a task canned earlier while waiting on
+someone stays as it is. Then `can.py new <slug> --level agent`, fill it, and verify it.
 
 ## 4. Stopping the subagent tree
 

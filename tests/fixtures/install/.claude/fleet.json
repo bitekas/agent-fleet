@@ -15,7 +15,7 @@
     "it already lists: skills lists every skill of the group, and each has a synthetic config.json",
     "and CONTEXT.md under .claude/skills/<skill>/. The group fills no conventions key.",
     "fleet_updates names ada, the agent whose project this fixture is in the fleet's own tests,",
-    "and a direct-message address, both synthetic.",
+    "and a direct-message address, both synthetic. fleet_admins names one synthetic person.",
     "transports.enabled names slack: load it with the registry at tests/fixtures/transports",
     "(FLEET_TRANSPORTS_DIR, or the skills_dir argument) until the fleet tree carries the real",
     "slack-communication/transport.json; the fixture descriptor holds the same values."
@@ -31,7 +31,7 @@
     "software-development", "definition-of-done", "worktree-workflow", "tooling-index",
     "architecture-map", "e2e-suite", "repo-and-environments", "release", "device-emulators",
     "ui-design", "availability", "canning", "figma-screen-reference", "figma-implement-screen",
-    "verify-screen-vs-figma"
+    "verify-screen-vs-figma", "fleet-shutdown"
   ],
   "transports": { "enabled": ["slack"], "default": "slack" },
   "conventions": {
@@ -56,6 +56,7 @@
   },
   "secrets": { "legacy_env": "EXAMPLE_SECRETS_DIR", "default_dir": "~/.example-secrets" },
   "fleet_updates": { "owner": "ada", "notify": "slack:dm:DEXAMPLEADA" },
+  "fleet_admins": [ { "name": "Ada Example", "id": "slack:UEXAMPLE99" } ],
   "upstream": {
     "_comment": [
       "deny_list names a file that deliberately holds no entry, only comments: `fleet settings`",

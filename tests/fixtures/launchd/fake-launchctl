@@ -12,7 +12,8 @@ Every call is appended to $FAKE_LAUNCHD_CALLS, one line of arguments.
 Verbs: print <domain>/<label>, print <domain> (exit 113 for a domain listed in
 absent_domains, as for a gui domain with no logged-in user), print-disabled <domain>, bootstrap <domain> <plist>,
 bootout <domain>/<label>, enable|disable <domain>/<label>, kickstart [-k]
-<domain>/<label>. `print` writes the layout of tests/fixtures/launchd/print-running.txt
+<domain>/<label>, kill TERM <domain>/<label> (the job exits 0, as the session
+supervisor does on SIGTERM, and stays loaded). `print` writes the layout of tests/fixtures/launchd/print-running.txt
 (captured on macOS 27.0.1); services.test.py checks the two agree key for key, so this
 fake cannot drift from the capture unnoticed. A canned entry answers a call whose
 arguments it names with a fixture file verbatim (its #fixture lines dropped) and that
@@ -181,6 +182,13 @@ elif verb == "kickstart" and len(args) in (2, 3):
         not_found(dom, label)
     if kill or job["state"] != "running":
         spawn(job)
+    save()
+elif verb == "kill" and len(args) == 3 and args[1] == "TERM":
+    dom, label, job = job_of(args[2])
+    if job is None:
+        not_found(dom, label)
+    job.update(state="not running", last_exit="0")
+    job.pop("pid", None)
     save()
 else:
     die(f"fake-launchctl: unsupported call: {' '.join(args)}", 64)

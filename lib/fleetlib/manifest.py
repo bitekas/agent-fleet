@@ -19,9 +19,9 @@ must list, and is_skill_name(name) of a skill name's form: validate() reads
 both, and so does `fleet skills --select`, which applies the skills rules alone
 to a manifest whose other values may still be placeholders.
 
-settings(m) is the view skills read: house rules, conventions, secrets and
-fleet_updates with the fleet defaults applied. `fleet settings` prints it, after check_paths(m,
-root) has refused a convention or a deny list that names a file neither the
+settings(m) is the view skills read: house rules, conventions, secrets,
+fleet_updates and fleet_admins with the fleet defaults applied. `fleet settings`
+prints it, after check_paths(m, root) has refused a convention or a deny list that names a file neither the
 install nor, for a skill the manifest lists, the fleet tree has.
 
 The key tuples below are the ONE enumeration of schema 1. Validation, the
@@ -41,7 +41,7 @@ from . import transports as _transports
 from .paths import AGENT_NAME, fleet_root
 
 TOP_KEYS = ("schema", "fleet", "skills", "transports", "conventions",
-            "house_rules", "secrets", "upstream", "fleet_updates")
+            "house_rules", "secrets", "upstream", "fleet_updates", "fleet_admins")
 REQUIRED = ("schema", "fleet", "skills", "transports")
 FLEET_KEYS = ("repo", "min_tag")
 TRANSPORT_KEYS = ("enabled", "default")
@@ -57,6 +57,7 @@ SECRETS_KEYS = ("legacy_env", "default_dir")
 UPSTREAM_KEYS = ("identity", "deny_list", "outside_pr_reviewer")
 IDENTITY_KEYS = ("name", "email")
 FLEET_UPDATES_KEYS = ("owner", "notify")
+FLEET_ADMIN_KEYS = ("name", "id")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 CHAT_TRANSPORT_SKILL = "chat-transport"
 
@@ -79,6 +80,8 @@ DEFAULT_SECRETS = {"legacy_env": None, "default_dir": "~/.fleet-secrets"}
 # No agent checks for fleet updates until the install names one (the `agent`
 # skill, section 9): `adding-an-agent` writes both keys with the first agent.
 DEFAULT_FLEET_UPDATES = {"owner": None, "notify": None}
+# Nobody until the install names them, so an act kept for a fleet admin is refused.
+DEFAULT_FLEET_ADMINS = []
 
 _SKILL = re.compile(r"[a-z0-9][a-z0-9-]*")
 _TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
@@ -101,6 +104,7 @@ def schema_keys():
     keys += [f"upstream.{k}" for k in UPSTREAM_KEYS]
     keys += [f"upstream.identity.{k}" for k in IDENTITY_KEYS]
     keys += [f"fleet_updates.{k}" for k in FLEET_UPDATES_KEYS]
+    keys += [f"fleet_admins[].{k}" for k in FLEET_ADMIN_KEYS]
     return keys
 
 
@@ -190,6 +194,18 @@ class _Checker:
             self.fail(key, f"is {v!r}, whose conversation is not a {parts[0]} conversation id")
         if len(parts) == 4 and not re.fullmatch(ids["message"], parts[3]):
             self.fail(key, f"is {v!r}, whose thread is not a {parts[0]} message id")
+
+    def person(self, v, key, enabled, registry):
+        """Refuse `v` unless it is a person's chat id, `<transport>:<user id>`, on an
+        enabled transport and in that transport's user id shape."""
+        self.string(v, key)
+        transport, _, user = v.partition(":")
+        if not user:
+            self.fail(key, f"is {v!r}, which is not a chat id (<transport>:<user id>)")
+        if transport not in enabled:
+            self.fail(key, f"is {v!r}, on transport {transport!r}, which transports.enabled does not name")
+        if not re.fullmatch(registry[transport]["ids"]["user"], user):
+            self.fail(key, f"is {v!r}, whose user id is not a {transport} user id")
 
     def zone(self, v, key):
         self.string(v, key)
@@ -359,6 +375,17 @@ def validate(m, *, skills_dir=None, source="install manifest"):
     if u["notify"] is not None:
         c.address(u["notify"], "fleet_updates.notify", t["enabled"], registry)
 
+    admins = m.get("fleet_admins", DEFAULT_FLEET_ADMINS)
+    if not isinstance(admins, list):
+        c.fail("fleet_admins", "is not a list")
+    for i, admin in enumerate(admins):
+        key = f"fleet_admins[{i}]"
+        c.obj(admin, key, FLEET_ADMIN_KEYS, FLEET_ADMIN_KEYS)
+        c.string(admin["name"], f"{key}.name")
+        c.person(admin["id"], f"{key}.id", t["enabled"], registry)
+        if admin["id"] in [x["id"] for x in admins[:i]]:
+            c.fail(f"{key}.id", f"is {admin['id']!r}, which the list already holds")
+
 
 _READ_TIME = re.compile(r"<[^<>]*>")  # search: a doc path that is filled in when it is read
 
@@ -451,7 +478,8 @@ def settings(m):
     `upstream` has NO defaults and stays absent when the manifest omits it: a
     defaulted `deny_list` of null would read as the install's statement that it
     has no private values, which only the install may make. `fleet_updates` is
-    merged over its defaults like house_rules.
+    merged over its defaults like house_rules, and `fleet_admins` is a list, empty
+    when absent.
     """
     out = {
         "schema": m["schema"],
@@ -462,6 +490,7 @@ def settings(m):
         "house_rules": _merge(DEFAULT_HOUSE_RULES, m.get("house_rules", {})),
         "secrets": _merge(DEFAULT_SECRETS, m.get("secrets", {})),
         "fleet_updates": _merge(DEFAULT_FLEET_UPDATES, m.get("fleet_updates", {})),
+        "fleet_admins": copy.deepcopy(m.get("fleet_admins", DEFAULT_FLEET_ADMINS)),
     }
     if "upstream" in m:
         out["upstream"] = copy.deepcopy(m["upstream"])

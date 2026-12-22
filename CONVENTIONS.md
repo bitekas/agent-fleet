@@ -65,6 +65,16 @@ One agent of the install checks every week whether a newer fleet release is publ
 
 `adding-an-agent` writes both with the install's first agent and moves `owner` to a health doctor added later, so exactly one agent asks. **Checked when the manifest loads:** `owner` is `null` or an agent name; `notify` is `null` or an address on a transport `transports.enabled` names, its ids in that transport's shapes.
 
+## Fleet admins
+
+The people who may ask for what affects every agent of the host and the machine itself. The `fleet-shutdown` skill reads them: only a fleet admin may ask for a shutdown, say to power off with an agent's work not saved, or cancel it.
+
+| Key | Default | What it is |
+|---|---|---|
+| `fleet_admins` | `[]` | a list of `{"name", "id"}`: `name` is what a message calls the person; `id` is their chat id, `<transport>:<user id>`, the only part that is compared. Empty means nobody may |
+
+A fleet admin is a role in the install, not the operating system's administrator (`SETUP.md`, "The two users"). **Checked when the manifest loads:** every `id` is on a transport `transports.enabled` names, in that transport's user id shape, and listed once.
+
 ## Contributing to the fleet
 
 An install whose agents commit to the fleet repository declares `upstream` in its manifest; one whose agents do not leaves it out. Where any install on a host declares it, or the checkout owner's identities file names anyone, `fleet upgrade` refuses a commit not made by a trusted identity as outside work; anywhere else it skips that check and trusts the release tag (`SETUP.md` section 9).

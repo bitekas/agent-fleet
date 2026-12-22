@@ -27,7 +27,7 @@ SCOPES. "user": the user's own manager (`systemctl --user`; launchd's
 (`systemctl`; launchd's `system` domain), where the stall watchdog runs.
 
 BACKEND. `FLEET_SERVICE_BACKEND=systemd|launchd`, else launchd on macOS and
-systemd everywhere else. The process readers (proc_*, boot_time) follow the
+systemd everywhere else. The process readers (proc_*, boot_*) follow the
 PLATFORM, not the backend: a procfs tree when FLEET_PROC or AGENT_DAEMONS_PROC
 names one (the test seam, on any OS) or the platform has /proc, the kernel's
 sysctl on macOS. Programs: FLEET_SYSTEMCTL (else AGENT_DAEMONS_SYSTEMCTL, else
@@ -694,6 +694,19 @@ def start(*names, scope="user"):
         _launchctl("kickstart", f"{domain(scope)}/{name}", check=True)
 
 
+def stop(*names, scope="user"):
+    """Ask the manager to stop each unit, without waiting until it is down, so a
+    unit's own process can stop its unit: systemd `stop --no-block`; launchd
+    `kill TERM`, on which the session supervisor ends the session and exits 0,
+    the one exit KeepAlive does not relaunch. Neither disables the unit, so the
+    next boot starts it. hint("stop") and hint("start") print the same pair."""
+    for name in names:
+        if _launchd():
+            _launchctl("kill", "TERM", f"{domain(scope)}/{name}", check=True)
+        else:
+            _systemctl(scope, "stop", "--no-block", name, check=True)
+
+
 # ------------------------------------------------------------------ rendering
 
 def render(src, text, subs, tag):
@@ -849,4 +862,23 @@ def boot_time():
             return None
     if sys.platform == "darwin":
         return parse_timeval(_sysctl((1, 21), 16))
+    return None
+
+
+def boot_id():
+    """This boot's identity, a string that differs after every boot, or None.
+    What "since this boot" is compared by: boot_time() is the wall clock minus
+    the uptime, so it moves when the clock is stepped (time sync soon after a
+    boot), and one boot then reads as two."""
+    proc = _procfs()
+    if proc:
+        try:
+            return (Path(proc) / "sys/kernel/random/boot_id").read_text().strip() or None
+        except OSError:
+            return None
+    if sys.platform == "darwin":
+        import ctypes
+        buf, size = ctypes.create_string_buffer(64), ctypes.c_size_t(64)
+        if _libc().sysctlbyname(b"kern.bootsessionuuid", buf, ctypes.byref(size), None, 0) == 0:
+            return buf.value.decode("ascii", "replace") or None
     return None

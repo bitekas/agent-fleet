@@ -125,7 +125,8 @@ as needing no reply:
 5. **List your open cans** (`can.py list`, `/canning`) and say where each
    stands. An agent-level can is restored only by the step that left it: a
    handover's resume message (`/agent-health` step 10), `/soft-restart` step 7,
-   or `/restart` after the reboot; restoring it earlier breaks a handover's hold.
+   `/restart` after the reboot, or `/fleet-shutdown` section 7; restoring it
+   earlier breaks a handover's hold.
    A task can is restored once its wait has cleared (`/canning` section 6); one
    still waiting stays canned.
 6. **When `fleet settings fleet_updates.owner` names you**, confirm that the

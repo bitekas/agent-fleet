@@ -186,7 +186,9 @@ it is.
 - **Keeping a session running and reachable:** `scheduled-tasks`,
   `stall-watchdog`, `self-compact`, `restart`, `soft-restart` (restart one
   agent's own session onto the Claude binary already installed), `canning`
-  (put a task, or all of an agent's work, away in a can and restore it).
+  (put a task, or all of an agent's work, away in a can and restore it),
+  `fleet-shutdown` (can every agent's work, stop them all, power the machine
+  off, and restore them after the next boot).
 - **Chat:** `chat-transport` (the interface every transport implements, and
   the claim helper that decides which one agent acts on a request several
   could take); `slack-communication` (the working transport);

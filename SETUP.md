@@ -528,6 +528,9 @@ or a fleet skill that `skills` lists and the fleet has; a doc path holding a
   fleet release (`owner`) and the chat address of the person it asks to apply
   one (`notify`). Leave both `null`: `/adding-an-agent` writes them with your
   first agent (section 7).
+- **`fleet_admins`** names the people who may shut the whole fleet and its
+  machine down (`/fleet-shutdown`), each by `name` and chat `id`
+  (`<transport>:<user id>`). Left empty, nobody may.
 
 Commit `.claude/fleet.json` and `.claude/settings.json` in the install
 repository. They are the install's, and they stay there.
@@ -794,6 +797,8 @@ example's value or stays out of the file.
       `upstream.deny_list`, `upstream.outside_pr_reviewer`
 - [ ] `fleet_updates.owner`, `fleet_updates.notify` - keep the example's null
       until the first agent: /adding-an-agent writes both (section 7)
+- [ ] `fleet_admins` - one entry per person, their name and chat id; an empty
+      list means nobody may shut the fleet down
 
 **Each skill's `config.json`**, from that skill's `config.example.json`, for
 every skill in the manifest's `skills` that ships one: every key the example
@@ -880,6 +885,9 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `mcp.connector_name`, `tokens.read.path`, `tokens.write.path`,
       `tokens.content.path`, `names.token`, `names.cache_hours`,
       `post.prefix`, `state.dir`
+- [ ] `fleet-shutdown` - `service.stop_command` (keeps its <unit> token, which
+      the script fills) and `service.power_off_command`, each an empty string
+      where the agents user has no sudo
 - [ ] `google-spreadsheet` - `identity.agent`, `identity.subject_template`,
       `credential.key_path`, `api.sheets_base`, `api.drive_base`,
       `scopes.sheets`, `scopes.drive`
@@ -1050,4 +1058,5 @@ value there is a string such as `your-restart-command` or
 `<absolute path to the pool file>`, which no single pattern finds. An `<agent>`
 token that the example's comment says the reading script or agent fills
 (agent-revive's `fleet` block, restart's `service.unit` and
-`service.reattach_command`, soft-restart's `service.unit`) stays.
+`service.reattach_command`, soft-restart's `service.unit`) stays, and so does
+fleet-shutdown's `<unit>`.

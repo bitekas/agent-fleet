@@ -33,6 +33,8 @@ the marker named, so it fails for that reason and not on its own plumbing:
   Q  a unit without the line not claude-code test_absent_key_is_claude_code
   O  the user scope read before the system   test_system_scope_first_then_user
   F  an unloaded launchd plist counted       test_an_unloaded_plist_is_not_what_the_agent_runs
+  N  stop() that waits for the unit          test_stop_does_not_wait
+  B  boot_id() read from the clock           test_boot_id_is_the_boot_not_the_clock
 
 Deleting a control turns its check back into one nobody showed can fail.
 """
@@ -479,6 +481,16 @@ class LaunchdLifecycleTest(ServicesTest):
         services.reload()
         self.assertEqual(len(self.lcalls_get()), n)
 
+    def test_stop_leaves_the_label_loaded_for_its_start(self):
+        self.write_plist(self.label, ["/x"])
+        services.enable(self.label, now=True)
+        services.stop(self.label)
+        self.assertIn(f"kill TERM gui/{UID}/{self.label}", self.lcalls_get())
+        st = services.status(self.label)
+        self.assertEqual((st["load"], st["active"]), ("loaded", "inactive"))
+        services.start(self.label)
+        self.assertEqual(services.status(self.label)["active"], "active")
+
     def test_a_crash_restart_counts_as_a_restart(self):
         self.write_plist(self.label, ["/bin/sleep", "300"])
         services.enable(self.label, now=True)
@@ -653,6 +665,16 @@ class SystemdTest(ServicesTest):
                          [["--user", "enable", "--now", u], ["--user", "enable", "agent-daemons-refresh.timer"],
                           ["--user", "disable", "--now", u], ["disable", u], ["--user", "restart", u],
                           ["--user", "start", u], ["--user", "daemon-reload"]])
+
+    def test_stop_does_not_wait(self):
+        """An agent stops its own unit from inside it: a stop that waited would be
+        killed by what it waits for, and reported as a failure."""
+        self.systemd()
+        u = f"claude-agent-{A}.service"
+        services.stop(u)
+        services.stop(u, scope="system")
+        self.assertEqual([c["args"] for c in self.scalls_get()],
+                         [["--user", "stop", "--no-block", u], ["stop", "--no-block", u]], "stop returns at once")
 
     def test_enabled_reads_the_wants_links(self):
         self.systemd()
@@ -840,6 +862,22 @@ class ProcTest(ServicesTest):
             self.assertEqual(services.proc_env(7), {"K": "v"})
             self.assertEqual(services.boot_time(), 1_000)
 
+    def test_boot_id_is_the_boot_not_the_clock(self):
+        proc = make_proc(self.tmp / "proc", btime=1_000)
+        os.environ["FLEET_PROC"] = str(proc)
+        self.assertIsNone(services.boot_id(), "no id is None, never a value two boots could share")
+        (proc / "sys/kernel/random").mkdir(parents=True)
+        (proc / "sys/kernel/random/boot_id").write_text("one\n")
+        first = services.boot_id()
+        make_proc(proc, btime=1_090)
+        self.assertEqual(services.boot_id(), first, "a stepped clock is the same boot")
+        (proc / "sys/kernel/random/boot_id").write_text("two\n")
+        self.assertNotEqual(services.boot_id(), first)
+
+    def test_boot_id_of_this_host(self):
+        self.assertRegex(services.boot_id() or "", r"^[0-9A-Fa-f-]{36}$")
+        self.assertEqual(services.boot_id(), services.boot_id())
+
     def test_darwin_process_environment_is_unknown(self):
         with mock.patch.object(sys, "platform", "darwin"):
             self.assertIsNone(services.proc_env(os.getpid()))
@@ -926,6 +964,11 @@ CONTROLS = {
           "HarnessTest.test_system_scope_first_then_user", "the system scope is read first, then the user scope"),
     "F": ('        if d is not None and d["source"] == "loaded":\n', "        if d is not None:\n",
           "HarnessTest.test_an_unloaded_plist_is_not_what_the_agent_runs", "a plist that is not loaded"),
+    "N": ('_systemctl(scope, "stop", "--no-block", name, check=True)', '_systemctl(scope, "stop", name, check=True)',
+          "SystemdTest.test_stop_does_not_wait", "stop returns at once"),
+    "B": ('return (Path(proc) / "sys/kernel/random/boot_id").read_text().strip() or None',
+          'return (Path(proc) / "sys/kernel/random/boot_id").read_text().strip() and str(boot_time())',
+          "ProcTest.test_boot_id_is_the_boot_not_the_clock", "a stepped clock is the same boot"),
 }
 
 
@@ -1034,6 +1077,12 @@ class ControlTest(unittest.TestCase):
 
     def test_F_unloaded_plist_counted(self):
         self.control("F")
+
+    def test_N_a_stop_that_waits(self):
+        self.control("N")
+
+    def test_B_boot_told_by_the_clock(self):
+        self.control("B")
 
 
 if __name__ == "__main__":

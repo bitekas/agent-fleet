@@ -2,6 +2,12 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v5.2.0
+
+- `fleet-shutdown`: shut every agent of a host down with its work canned, then power the machine off. Each agent cans its work, posts how many agents are left and stops its own session; the last one says so and powers the machine off, and after the next boot every agent restores its can without asking. `shutdown.py` keeps one record per host, so exactly one agent is last. At the deadline (15 minutes) with an agent not saved, the machine stays on and the agent that finished last asks the person, who says "power off anyway" or "cancel".
+- The manifest key `fleet_admins`, a list of `{"name", "id"}`, `id` a chat id (`<transport>:<user id>`), names the people who may ask for a fleet shutdown, say to power off with an agent's work not saved, or cancel it. It is optional and empty by default: `fleet-shutdown` then refuses to start.
+  - To act: add `fleet-shutdown` to `skills` in `.claude/fleet.json` with `canning` and `chat-transport` beside it, name the people in `fleet_admins`, write its `config.json` and `CONTEXT.md` (its Install section lists what each holds), run `fleet link`, and raise `fleet.min_tag` to `v5.2.0`, because an older fleet refuses the key. A charter that lists which steps restore an agent-level can adds `/fleet-shutdown` section 7 to them. Where the agents user has no sudo, leave both commands empty: agents then stay up, saved, and the last one names the command a person runs.
+
 ## v5.1.0
 
 - `fleet check-update` says whether origin publishes a release newer than the host checkout's, and changes nothing: `UP-TO-DATE <tag>` (exit 0); `UPDATE <tag> -> <newer>`, the `fleet upgrade <newer>` line that applies it and this file's entries since `<tag>` (exit 1); or `NO VERDICT: <why>` (exit 3) when it cannot tell.

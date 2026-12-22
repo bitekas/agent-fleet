@@ -2478,6 +2478,7 @@ def settings_prints_resolved_values_and_one_key():
     s = json.loads(r.stdout)
     assert s["house_rules"]["questions_per_message"] == 1 and s["conventions"]["release"] is None, s
     assert s["fleet_updates"] == {"owner": None, "notify": None}, "the defaults: no agent checks"
+    assert s["fleet_admins"] == [], "the default: nobody"
     assert w.fleet_cmd("settings", "fleet.min_tag", **env).stdout == "v1.0.0\n"
     assert w.fleet_cmd("settings", "house_rules.times.cities.0.tz", **env).stdout == "UTC\n"
     assert json.loads(w.fleet_cmd("settings", "transports", **env).stdout) == {"enabled": ["slack"], "default": "slack"}

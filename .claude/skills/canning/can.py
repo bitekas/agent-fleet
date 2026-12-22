@@ -457,7 +457,7 @@ def can_md(level: str, created: str, agent: str, inv: dict, wts: list[dict],
         "Restore": "the ordered steps for this task" if level == "task" else
                    "followers first, then each task can whose wait has cleared, in order; a can "
                    "still waiting stays canned",
-        "Why": "handover, soft-restart or reboot; who asked, where",
+        "Why": "handover, soft-restart, reboot or fleet shutdown; who asked, where",
         "Followers and monitors": "the exact commands; or none",
         "Scheduled tasks": "ids and pending runs; or none",
         "Claims": "each claim held; or none",

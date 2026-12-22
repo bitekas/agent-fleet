@@ -41,8 +41,8 @@ directory: the one machine-wide directory where the claim rule records which
 agent took a request several could pick up, and where any agent marks a person
 offline (section 6). The host settings file names it (`claims_dir` in
 `~/.config/agent-fleet/host.json`); an agent writes there only through the claim
-helper (`/chat-transport`) and, for an offline mark, `availability.py`
-(`/availability`).
+helper (`/chat-transport`), for an offline mark `availability.py`
+(`/availability`), and for a fleet shutdown `shutdown.py` (`/fleet-shutdown`).
 
 ### The knowledge base is the shared exception for knowledge
 
@@ -420,9 +420,12 @@ restored (`/canning`) when the last answer it waits on arrives, and `can.py list
 --waiting-on <Where>` finds it: at once when idle, otherwise when the current
 task finishes or parks. At session start and after a compaction, run `can.py
 list` and read each wait's conversation for an answer that arrived unseen. A
-canned task counts as parked for section 4's compaction duty. A row that leaves
-the table unanswered, irrelevant or stale, closes its can (`can.py close <can>
---outcome dropped`), and the requester is told.
+canned task counts as parked for section 4's compaction duty. Where the install
+lists `fleet-shutdown`, run its `shutdown.py back` before that list at session
+start: it says whether a shutdown is still open, and which can to restore at once
+(`/fleet-shutdown` section 7). A row that leaves the table unanswered, irrelevant
+or stale, closes its can (`can.py close <can> --outcome dropped`), and the
+requester is told.
 
 The timers are scheduled tasks because a sleeping wait holds the turn (section
 4) and a Monitor ends with the session, and on some builds with a compaction
