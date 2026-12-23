@@ -38,7 +38,8 @@ Exit codes: 0 done; 1 a finding, which the line names; 2 refused, nothing writte
 3 no verdict or an environment fault, the line saying what may have been written.
 
 Notion's API as documented at developers.notion.com for version 2026-12-01, read
-2026-12-23: databases, data sources, views, pages, query, request limits.
+2026-12-23: databases, data sources, views, pages, query, request limits. Where a line
+says "measured", the API itself answered so on that day.
 """
 
 import argparse
@@ -240,7 +241,7 @@ def call(method, path, body=None):
                 continue
             why = {401: " (the token is refused)",
                    403: " (the integration lacks a capability: it reads, inserts and updates content)",
-                   404: " (it does not exist, or it is not shared with the integration)"}.get(e.code, "")
+                   404: " (it does not exist, is in the trash, or is not shared with the integration)"}.get(e.code, "")
             said = str(said).replace(token(), "[token]")[:300]
             raise EnvironmentFault(f"Notion answered {e.code} to {method} {path.split('?')[0]}{why}: {said}"
                                    + (unknown if e.code >= 500 and e.code != 529 else "")) from None
@@ -279,11 +280,18 @@ def an_id(text):
 
 
 def database(db_id):
-    """(the database, its one data source). A data source's `properties` is the schema."""
+    """(the database, its one data source). A data source's `properties` is the schema.
+
+    It reads one task too. A tracker whose page is in Notion's trash still answers for its
+    fields and its views, with `in_trash` false, and only its tasks are gone (measured
+    2026-12-23): without this read, that tracker passes installation/check --online."""
     db = call("GET", f"/v1/databases/{db_id}")
+    if db.get("in_trash"):
+        raise Finding("the database is in Notion's trash")
     sources = db.get("data_sources") or []
     if len(sources) != 1:
         raise Finding(f"the database holds {len(sources)} data sources, and a task tracker is exactly one")
+    call("POST", f"/v1/data_sources/{sources[0]['id']}/query", {"page_size": 1})
     return db, call("GET", f"/v1/data_sources/{sources[0]['id']}")
 
 
@@ -362,10 +370,12 @@ def online_findings(cfg):
     found = [f"the tracker has no field {mapped(cfg)[f]!r} ({f})" for f in absent] + wrong
     if shown is not None:
         found += overview_findings(cfg, shown)
-    if not found and (shown is None or unsaid):
-        raise EnvironmentFault("every field is right, and the tracker does not say "
-                               + (f"whether the overview hides {unsaid}" if unsaid else "what the overview shows")
-                               + ": a person opens it and compares it with SKILL.md section 4")
+    if not found and unsaid:    # a field added since the view was last written; writing it again lists every field
+        raise EnvironmentFault(f"every field is right, and Notion does not say whether the overview hides {unsaid}: "
+                               "run `task_tracker.py setup` with --apply again, which hides what is not one of the four")
+    if not found and shown is None:
+        raise EnvironmentFault("every field is right, and the tracker does not say what the overview shows: "
+                               "a person opens it and compares it with SKILL.md section 4")
     return found
 
 
@@ -399,8 +409,8 @@ def new_property(field):
 
 
 def view_body(cfg, source):
-    """The four columns shown, in order, and every other field hidden by name: what an unlisted
-    field does is documented nowhere."""
+    """The four columns shown, in order, and every other field hidden by name. Notion hides a field
+    the request leaves out too (measured 2026-12-23); naming it is the documented way."""
     props, want = source["properties"], [mapped(cfg)[f] for f in OVERVIEW]
     return {"name": VIEW, "configuration": {"type": "table", "properties":
             [{"property_id": props[n]["id"], "visible": True} for n in want]
@@ -512,7 +522,7 @@ def holders(cfg, source, pre):
         if name not in row["properties"]:
             raise EnvironmentFault(f"Notion returned a task without its {name!r}, so the numbers cannot be read")
         text = "".join(t["plain_text"] for t in row["properties"][name][kind]).strip()
-        m = re.fullmatch(re.escape(pre) + r"(\d+)", text)
+        m = re.fullmatch(re.escape(pre) + r"(\d+)", text, re.I)    # one typed by hand as 7f3 is 7F3, taken
         if m:
             out.setdefault(int(m.group(1)), []).append(row["id"])
     return out
@@ -603,7 +613,8 @@ def new(args):
             _sleep(random.uniform(0.2, 2))
             if any(i != task["id"] for i in here):
                 n = after(holders(cfg, source, pre))
-                call("PATCH", f"/v1/pages/{task['id']}", {"properties": code(n)})
+                task = call("PATCH", f"/v1/pages/{task['id']}", {"properties": code(n)})
+                where = task.get("url") or where    # Notion writes the title, here the code, into the address
     except EnvironmentFault as e:
         raise EnvironmentFault(f"the task is filed at {where}, and its code is not settled: {e} "
                                "Give nobody its code before you have read it as the only one") from None

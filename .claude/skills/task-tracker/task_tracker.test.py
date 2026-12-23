@@ -8,10 +8,13 @@ local server's address, and a token that is not the test's is refused by it.
 
 THE SERVER IS STRICT WHERE THE REAL ONE IS, because a lenient fake proves nothing:
 it returns two rows a page however many were asked for, leaves archived tasks out
-unless asked, returns only the title unless `filter_properties` names more, answers
-400 to a field type or an option it does not know, and hides nothing about a view's
-column that was never set. What it cannot prove is the real API itself: its shapes
-are copied from developers.notion.com, version 2026-12-01.
+unless asked, returns only the title unless `filter_properties` names more, and answers
+400 to a field type it does not know or a second title. Its shapes are copied from
+developers.notion.com, version 2026-12-01. These answers are the real API's, measured
+2026-12-23: a view keeps the order it was sent and stores a field the request left out as
+hidden; a field added later is not in it until it is written again; `starts_with` ignores
+the case of letters; a page's address carries its title; a tracker whose page is in the
+trash still returns its fields and views, and 404 for its tasks.
 
 EVERY WRITE IS LOGGED (`server.writes`), so "it wrote nothing" and "it changed only
 this" are read off the log, not off the script's own words.
@@ -59,6 +62,7 @@ class Notion(HTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.dbs, self.views, self.rows, self.blocks = {}, {}, {}, []
         self.requests, self.on, self.n = [], {}, 0
+        self.trashed = set()    # databases whose page is in the trash: all of them still reads, but its tasks
 
     def id(self):
         self.n += 1
@@ -90,7 +94,17 @@ class Notion(HTTPServer):
         self.views = {**({} if first else self.views), v: {
             "id": v, "name": name, "type": "table", "db": d, "data_source_id": self.dbs[d]["source"]["id"],
             "configuration": conf}, **(self.views if first else {})}
+        if conf:
+            self.views[v]["configuration"] = self.listed(self.views[v], conf)
         return v
+
+    def listed(self, view, conf):
+        """A written configuration, as Notion keeps it: a field the request left out is hidden."""
+        self.sent = conf["properties"]
+        said = {c["property_id"] for c in self.sent}
+        rest = [p["id"] for p in self.dbs[view["db"]]["source"]["properties"].values() if p["id"] not in said]
+        return {**conf, "properties": copy.deepcopy(conf["properties"])
+                + [{"property_id": i, "visible": False} for i in rest]}
 
     def add_row(self, d, code, archived=False, field="Code"):
         r = self.id()
@@ -107,6 +121,8 @@ class Notion(HTTPServer):
             kind = props[name]["type"]
             if set(v) != {kind}:
                 raise ValueError(f"{name} is {kind}, given {v}")
+            if kind == "title":     # the address of a page carries its title
+                row["url"] = f"https://www.notion.com/x/{v[kind][0]['text']['content']}-{row['id']}"
             if kind in ("title", "rich_text"):
                 if any(len(t["text"]["content"]) > 2000 for t in v[kind]):
                     raise ValueError("a text over 2000 characters")
@@ -136,7 +152,7 @@ class Notion(HTTPServer):
             v = self.views[parts[1]]
             if method == "PATCH":
                 v["name"] = body.get("name", v["name"])
-                v["configuration"] = {**(v["configuration"] or {}), **body["configuration"]}
+                v["configuration"] = self.listed(v, body["configuration"])
             return v
         if parts[0] == "data_sources":
             db = next(d for d in self.dbs.values() if d["source"]["id"] == parts[1])
@@ -159,12 +175,16 @@ class Notion(HTTPServer):
         raise KeyError(path)
 
     def query(self, db, query, body):
+        if db["id"] in self.trashed:
+            raise KeyError("the tasks of a trashed tracker")
+        if "filter" not in body:
+            return self.page_of([r for r in self.rows.values() if r["db"] == db["id"]][:body["page_size"]], None)
         f = body["filter"]
         (kind, cond), = ((k, v) for k, v in f.items() if k != "property")
         if db["source"]["properties"][f["property"]]["type"] != kind:
             raise ValueError("the filter is of another type than its field")
         rows = [r for i, r in self.rows.items() if r["db"] == db["id"]
-                and self.code(i, f["property"]).startswith(cond["starts_with"])
+                and self.code(i, f["property"]).lower().startswith(cond["starts_with"].lower())
                 and (body.get("archive_status") == "all" or not r["archived"])]
         asked = query.get("filter_properties", [])
         rows = [{**r, "properties": {n: p for n, p in r["properties"].items() if n in asked or p["type"] == "title"}}
@@ -295,9 +315,10 @@ class Setup(Case):
             self.assertEqual(tt.options(db["source"]["properties"][self.cfg["fields"][f]]), ["low", "medium", "high"])
         view, = self.server.views.values()      # the default view became the overview; no second one
         by_id = {p["id"]: n for n, p in db["source"]["properties"].items()}
-        listed = {by_id[c["property_id"]]: c["visible"] for c in view["configuration"]["properties"]}
-        self.assertEqual([n for n, v in listed.items() if v], FOUR)
-        self.assertEqual(set(listed), set(kinds), "every other field is hidden by name")
+        for listed in (view["configuration"]["properties"], self.server.sent):
+            listed = {by_id[c["property_id"]]: c["visible"] for c in listed}
+            self.assertEqual([n for n, v in listed.items() if v], FOUR)
+            self.assertEqual(set(listed), set(kinds), "every other field is hidden by name, in the request too")
         self.assertEqual((view["name"], view["id"]), ("Overview", self.cfg["notion"]["overview_view_id"]))
         self.assertEqual(self.check("--online")[0], 0)
 
@@ -399,6 +420,8 @@ class Codes(Case):
         self.assertEqual(self.next("--version", "2.7", "--type", "R"), "7R1")
         self.server.add_row(db, "7F30", archived=True)
         self.assertEqual(self.next("--version", "2.7", "--type", "F"), "7F31", "an archived task keeps its number")
+        self.server.add_row(db, "7f33")
+        self.assertEqual(self.next("--version", "2.7", "--type", "F"), "7F34", "a code typed in small letters is taken")
         self.server.add_row(db, "XB4")
         self.assertEqual(self.next("--no-release", "--type", "B"), "XB5")
         self.assertEqual(self.server.writes, [])
@@ -453,7 +476,7 @@ class New(Case):
         self.server.on["POST /v1/pages"] = once(lambda: rival.append(self.server.add_row(db, "7F1")))
         out = self.run_it(*self.ARGS)
         ours = list(self.server.rows)[-1]
-        self.assertTrue(out.startswith("7F2 "), out)
+        self.assertEqual(out.strip(), f"7F2 https://www.notion.com/x/7F2-{ours}", "the link is the new code's")
         self.assertEqual((self.server.code(rival[0]), self.server.code(ours)), ("7F1", "7F2"))
         self.assertEqual(len(self.slept), 1, "it waits before it reads the numbers again")
 
@@ -476,12 +499,13 @@ class New(Case):
         reads = []
 
         def lag():
-            reads.append(1)
-            return (200, {"results": [], "has_more": False}, {}) if len(reads) in (2, 3) else None
+            if self.server.rows:
+                reads.append(1)
+                return (200, {"results": [], "has_more": False}, {}) if len(reads) < 3 else None
 
         self.server.on["POST /v1/data_sources"] = lag
         self.assertTrue(self.run_it(*self.ARGS).startswith("7F1 "))
-        self.assertEqual((len(reads), len(self.server.writes)), (4, 1))
+        self.assertEqual((len(reads), len(self.server.writes)), (3, 1))
 
     def test_a_write_without_an_answer_is_unknown_and_not_repeated(self):
         self.made()
@@ -497,8 +521,7 @@ class New(Case):
 
     def test_a_filed_task_whose_check_fails_is_named(self):
         self.made()
-        reads = []
-        self.server.on["POST /v1/data_sources"] = lambda: reads.append(1) or ((503, {}, {}) if len(reads) > 1 else None)
+        self.server.on["POST /v1/data_sources"] = lambda: (503, {}, {}) if self.server.rows else None
         err = self.run_it(*self.ARGS, code=3)
         self.assertIn("the task is filed at https://www.notion.com/x/", err)
 
@@ -631,7 +654,7 @@ class Check(Case):
         self.made()
         view = self.server.views[self.cfg["notion"]["overview_view_id"]]
         hidden = view["configuration"]["properties"].pop()
-        self.red("NO VERDICT: every field is right, and the tracker does not say whether the overview hides", "--online")
+        self.red("NO VERDICT: every field is right, and Notion does not say whether the overview hides", "--online")
         view["configuration"]["properties"].append({"property_id": hidden["property_id"]})      # listed, and not said
         self.red("whether the overview hides", "--online")
         view["configuration"]["properties"][-1] = hidden
@@ -644,6 +667,17 @@ class Check(Case):
         self.server.on.clear()
         tt.API = "http://127.0.0.1:9"
         self.red("NO VERDICT: no answer from Notion", "--online")
+
+    def test_a_tracker_in_the_trash_is_never_a_pass(self):
+        db = self.made()
+        self.server.trashed.add(db)
+        self.assertIn("in the trash", self.red("NO VERDICT: Notion answered 404 to POST /v1/data_sources", "--online"))
+        self.run_it("setup", "--database", db, "--apply", code=3)
+        self.run_it(*New.ARGS, code=3)
+        self.server.trashed.clear()
+        self.server.dbs[db]["in_trash"] = True
+        self.red("the database is in Notion's trash", "--online")
+        self.assertEqual(self.server.writes, [])
 
     def test_another_tracker_is_read_by_its_own_command(self):
         def tracker(doc, code=0):

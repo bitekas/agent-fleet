@@ -53,7 +53,8 @@ one it does not apply, and the agent says nothing about a tracker.
 `<release><type><n>`, for example `7F3`:
 
 - **release**: the minor number of the version the task is filed for: `7` for
-  2.7. 3.7 has the same one, and its numbers count on from there. Work that belongs to no release takes the install's own prefix instead
+  2.7. 3.7 has the same one, and its numbers count on from there. Work that
+  belongs to no release takes the install's own prefix instead
   (`code.no_release_prefix`, for example `M`: `MB12`).
 - **type**: `F` a feature, `B` a bug, `R` a refactor.
 - **n**: one more than the highest number any task with the same release and type

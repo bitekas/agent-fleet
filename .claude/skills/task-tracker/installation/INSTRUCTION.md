@@ -61,6 +61,9 @@ Run it once more: it says that there is nothing to change.
   `"short_description": "Name"`; setup refuses to go on without.
 - **A field for people that is a Notion person field is refused**: it holds only
   people with an account, and a requester may have none. Use text or a select.
+- **A field somebody adds later** is one the overview does not mention, and
+  `installation/check --online` says `NO VERDICT` until setup is run again with
+  `--apply`, which hides it there.
 - **If it cannot make the view**, a person does: open the database, add a table view
   called `Overview`, and in its property settings show the code, the short
   description, the target version and the owner, in that order, and hide the rest.
