@@ -1,0 +1,48 @@
+{
+  "_comment": [
+    "TEMPLATE. Copy it to config.json in this skill's install context (the directory",
+    "`fleet where task-tracker` prints). installation/INSTRUCTION.md says when each value is",
+    "known; installation/check refuses the addresses and ids below as they stand.",
+    "",
+    "Every _comment key is documentation; leave them in your config.json or delete them."
+  ],
+  "tracker": {
+    "_comment": "kind: \"notion\" (task_tracker.py creates it, completes it and files tasks in it) or \"other\" (any other tracker; agents write to it through its own skill or tool). url: the address where a person opens the list of tasks.",
+    "kind": "notion",
+    "url": "https://www.notion.com/acme/your-task-tracker"
+  },
+  "notion": {
+    "_optional": true,
+    "_comment": "Only for kind \"notion\". Both ids are printed by `task_tracker.py setup`: the database, and the view that shows the four columns. The token is not here: it is /notion-workspace's.",
+    "database_id": "00000000-1111-2222-3333-444444444444",
+    "overview_view_id": "00000000-1111-2222-3333-555555555555"
+  },
+  "other": {
+    "_optional": true,
+    "_comment": "Only for kind \"other\". fields_command: a program and its arguments, run from the install root without a shell, that prints the tracker's fields and overview as JSON (installation/INSTRUCTION.md section 3 gives the shape), so that `installation/check --online` can read the tracker. null when there is none: that check then has no verdict and a person compares by eye.",
+    "fields_command": ["python3", "path/to/your-tracker-fields.py"]
+  },
+  "code": {
+    "_comment": "The start of the code of a task that belongs to no release, in place of the release's number: one to three capital letters. SKILL.md section 2.",
+    "no_release_prefix": "M"
+  },
+  "fields": {
+    "_optional": ["request_link", "request_wording"],
+    "_comment": "What this tracker calls each field of SKILL.md section 3; setup creates them under these names. \"@body\" means the field is kept in the task's body and not in a field of its own; the four the overview shows cannot be. request_link and request_wording are optional: leave out either, or both.",
+    "code": "Code",
+    "short_description": "Short description",
+    "description": "@body",
+    "requested_by": "Requested by",
+    "approved_by": "Approved by",
+    "owner": "Owner",
+    "acceptance_tester": "Acceptance tester",
+    "merged_at": "Merged at",
+    "merged_to": "Merged to",
+    "target_version": "Target version",
+    "complexity": "Complexity",
+    "effort": "Effort",
+    "impact": "Impact",
+    "request_link": "Request link",
+    "request_wording": "Request wording"
+  }
+}

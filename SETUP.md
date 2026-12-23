@@ -624,6 +624,17 @@ mode 600, in a secrets directory, and never in the repository. A skill's install
 by the command its instruction's "Record the install" step gives, which reads
 the version from that skill's `SKILL.md`; never write that file by hand.
 
+### The task tracker
+
+With `task-tracker`, every request that becomes work has one task a person can
+open, and an agent's reply gives that task's code, linked. Set it up with the
+other skills, before the first agent takes work: **propose Notion**, where the
+skill's own tool creates the database, its fields and its overview after a dry run
+the person has seen; **any other tracker works**, with its fields' names in the
+skill's `config.json`. `/task-tracker`'s `installation/INSTRUCTION.md` has both. An
+install that wants no tracker leaves the skill out of `skills`, and no agent
+mentions one.
+
 ## 6. The knowledge store
 
 Install `/knowledge-base` by its `installation/INSTRUCTION.md`: the store root
@@ -955,6 +966,16 @@ skill, and for a key the example marks `_optional`, when it is left out.
       on the opencode harness, `capture.kind` set to opencode, `opencode.url`,
       `opencode.password_file` and `opencode.session_file`, with the tmux keys
       left out (the stall-watchdog skill, "On an opencode agent")
+- [ ] `task-tracker` - `tracker.kind`, `tracker.url`,
+      `code.no_release_prefix`; for Notion `notion.database_id` and
+      `notion.overview_view_id`, for any other tracker `other.fields_command`,
+      the other block left out; what the tracker calls each field:
+      `fields.code`, `fields.short_description`, `fields.description`,
+      `fields.requested_by`, `fields.approved_by`, `fields.owner`,
+      `fields.acceptance_tester`, `fields.merged_at`, `fields.merged_to`,
+      `fields.target_version`, `fields.complexity`, `fields.effort`,
+      `fields.impact`, and where they are kept `fields.request_link` and
+      `fields.request_wording`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `update-stack` - `drain_minutes`; per machine `machines[].name`,

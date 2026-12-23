@@ -43,7 +43,7 @@
     "knowledge-base", "claude-skill", "web-hierarchy-server", "google-spreadsheet",
     "notion-workspace", "rate-graphic", "chat-transport", "adding-an-agent",
     "install-agent-fleet", "safe-box", "figma-workspace", "machine-setup", "availability",
-    "canning", "fleet-shutdown", "update-stack"
+    "canning", "fleet-shutdown", "update-stack", "task-tracker"
   ],
   "transports": {
     "_comment": [

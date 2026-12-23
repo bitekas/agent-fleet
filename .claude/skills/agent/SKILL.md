@@ -209,6 +209,9 @@ answered by a path rather than by scrolling a conversation.
   reporting a change as done. It states practice: the install's conventions
   outrank it wherever a key names a skill or a document. When `skills` does not
   list it, the install has not taken it, and this step does not apply.
+- **When the install's `skills` lists `task-tracker`** (`fleet settings
+  skills`), the answer to a request gives its task's code, linked:
+  `/task-tracker` section 1.
 - **When a task is finished, compact.** The working context of a task you have
   reported is the largest thing you carry into the next one and the least useful.
   Run `/self-compact`: its preflight first - no subagent in flight, no background

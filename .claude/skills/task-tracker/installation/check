@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""[" -f "${BASH_SOURCE:-$0}" ] || { echo "a Python script: run it with python3" >&2; exit 126; }; exec python3 "${BASH_SOURCE:-$0}" "$@" || exit # sh/bash: hand off to python3 before reading the docstring
+Is the task tracker installed in this install, and is it as SKILL.md says?
+
+Prints ONE line and exits:
+
+    0  installed, current      -> proceed
+    1  installed, not current  -> do not proceed; the line names every finding
+       (or NO VERDICT: the line says what could not be looked at)
+    2  not installed           -> do not proceed; follow INSTRUCTION.md
+
+    check            config.json only: its keys, its values and what they contradict
+    check --online   the above, then the live tracker: it answers, every field
+                     config.json names is there with a type that can hold it, the three
+                     levels offer low, medium and high, and the overview shows exactly
+                     the four columns
+
+THE OFFLINE LINE SAYS THAT THE TRACKER WAS NOT READ. It is the default because
+`fleet skills` runs every check, on machines with no network and in tests. Reword it
+into a plain OK and a tracker that was never created reads as installed.
+
+THREE OUTCOMES, NEVER TWO. A tracker that did not answer, an answer that is cut
+short, a view that does not say whether it hides a field, a tracker with no command
+to read it by: each is NO VERDICT and exits 1, because "nothing wrong was seen" and
+"nothing was seen" would otherwise print the same.
+
+THE ARTIFACT-DERIVED FORM (claude-skill section 3): no .install-state.json. Nothing
+is per host, and config.json and the live tracker are judged by the current rules, so
+a rule that changes reads here as not current.
+
+ITS CONTROLS are the Check cases of task_tracker.test.py: each finding above is
+planted in a fake tracker and must be named, and the untouched one must pass. When a
+planted one passes, this check is measuring nothing: its greens are NO VERDICT until
+that case is repaired.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+SKILL = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, SKILL)
+
+
+def main(argv):
+    if argv not in ([], ["--online"]):
+        return 2, f"NOT INSTALLED: unknown arguments {argv}; usage: check [--online]"
+    import task_tracker as tt
+    from fleetlib import FleetError
+    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
+        version = re.search(r"^version:\s*(\d+)\s*$", f.read(4096), re.M).group(1)
+    try:
+        path = tt.config_file()
+        if not os.path.lexists(path):
+            return 2, f"NOT INSTALLED: no {path}. Follow {SKILL}/installation/INSTRUCTION.md"
+        cfg = tt.config()
+        found = tt.config_findings(cfg)
+        if found:
+            return 1, f"NOT CURRENT (version {version}): config.json: " + "; ".join(found)
+        if not argv:
+            return 0, (f"OK: config.json is complete (version {version}). The tracker itself was NOT read: "
+                       "`check --online` reads it")
+        found = tt.online_findings(cfg)
+    except tt.Finding as e:
+        return 1, f"NOT CURRENT (version {version}): {e}"
+    except FleetError as e:
+        return 1, f"NO VERDICT: {e}"
+    if found:
+        return 1, f"NOT CURRENT (version {version}): " + "; ".join(found)
+    return 0, f"OK: installed and current (version {version}); the tracker answered, with every field and the overview"
+
+
+if __name__ == "__main__":
+    try:
+        code, line = main(sys.argv[1:])
+    except Exception as e:  # noqa: BLE001 - a crash is a verdict nobody reached, never a traceback
+        code, line = 1, f"NO VERDICT: installation/check crashed ({type(e).__name__}: {e})"
+    print(line)
+    sys.exit(code)

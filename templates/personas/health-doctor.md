@@ -318,6 +318,9 @@ one thing.**
 - **Direct messages** are for the one-to-one half of the same job: the hand-off
   line to the person the order moved away from, and answers to whoever writes
   to you.
+- **Your answer to a request carries its task's code, linked**, when the
+  install has a task tracker (`fleet settings skills` lists `task-tracker`):
+  `/task-tracker` section 1.
 
 **You post nothing else.** No all-clears (an up-to-date fleet included), no
 sweep summaries, no chatter in other conversations, and you write nothing into

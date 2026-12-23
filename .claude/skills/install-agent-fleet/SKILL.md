@@ -316,8 +316,10 @@ this order:
     - its bot, its token, its key, its home - waits for `/adding-an-agent`; one
     only a person can produce later - a token made in a vendor's console, a
     sign-in - is a person step, which step 6 item 5 presents with its exact
-    instructions. **A value neither the request nor the install context
-    answers is asked when someone can answer it.** In an unattended run it is
+    instructions. **`task-tracker`'s first value is which tracker the project
+    uses**: propose Notion, which the skill's own tool sets up on the target,
+    and say that any other tracker works. **A value neither the request nor the
+    install context answers is asked when someone can answer it.** In an unattended run it is
     not asked: the install goes on without it, the skill stays `not
     configured`, and the closing summary lists that value under what is left,
     with who supplies it.

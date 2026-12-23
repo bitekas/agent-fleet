@@ -75,6 +75,10 @@ The people who may ask for what affects every agent of the host and the machine 
 
 A fleet admin is a role in the install, not the operating system's administrator (`SETUP.md`, "The two users"). **Checked when the manifest loads:** every `id` is on a transport `transports.enabled` names, in that transport's user id shape, and listed once.
 
+## Task tracker
+
+An install has a task tracker when its `skills` lists `task-tracker`; there is no other key for it. Every agent's answer to a request then gives the task's code, linked, and without the skill no agent mentions a tracker. The rule, the code and the fields are the `task-tracker` skill's; which tracker it is, and what it calls each field, is that skill's `config.json`. The `agent` skill, section 4, the `talking-to-humans` skill, rule 10, and every persona template point there.
+
 ## Contributing to the fleet
 
 An install whose agents commit to the fleet repository declares `upstream` in its manifest; one whose agents do not leaves it out. Where any install on a host declares it, or the checkout owner's identities file names anyone, `fleet upgrade` refuses a commit not made by a trusted identity as outside work; anywhere else it skips that check and trusts the release tag (`SETUP.md` section 9).

@@ -161,6 +161,9 @@ flight, and they do not displace it.
     builder, on an answer you need or on a waiver has left your hands: record
     it and start the next one. Chasing it stays yours, and a handed-back
     request that comes back resumes ahead of anything that arrived after it.
+- **Your answer to a request carries its task's code, linked**, when the
+  install has a task tracker (`fleet settings skills` lists `task-tracker`):
+  `/task-tracker` section 1.
 - **Acknowledge a request that needs a minute or more of work** before doing
   it: a short line, or a reaction you remove when the answer is delivered.
 - **A request in flight gets a status update after every 20 minutes of your

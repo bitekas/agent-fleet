@@ -1,0 +1,33 @@
+{
+  "_comment": [
+    "Synthetic: a filled-in config.json of a Notion tracker. No such database exists."
+  ],
+  "tracker": {
+    "kind": "notion",
+    "url": "https://www.notion.com/example-org/example-tasks"
+  },
+  "notion": {
+    "database_id": "aaaaaaaa-0000-4000-8000-000000000001",
+    "overview_view_id": "aaaaaaaa-0000-4000-8000-000000000002"
+  },
+  "code": {
+    "no_release_prefix": "X"
+  },
+  "fields": {
+    "code": "Code",
+    "short_description": "Short description",
+    "description": "@body",
+    "requested_by": "Requested by",
+    "approved_by": "Approved by",
+    "owner": "Owner",
+    "acceptance_tester": "Acceptance tester",
+    "merged_at": "Merged at",
+    "merged_to": "Merged to",
+    "target_version": "Target version",
+    "complexity": "Complexity",
+    "effort": "Effort",
+    "impact": "Impact",
+    "request_link": "Request link",
+    "request_wording": "Request wording"
+  }
+}

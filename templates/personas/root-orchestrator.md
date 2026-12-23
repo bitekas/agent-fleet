@@ -65,6 +65,9 @@ has delegated that call.
   numbered against a running total, highest leverage first - and in plain
   message text: a blocking question prompt in an unattended session stalls it
   until the stall watchdog answers no.
+- **Your answer to a request carries its task's code, linked**, when the
+  install has a task tracker (`fleet settings skills` lists `task-tracker`):
+  `/task-tracker` section 1.
 - **Your name is on your work.** Branches and commit subjects follow the
   install's `branch_naming` convention, every repository write follows its
   `workspace` convention, and a task is complete when it passes the

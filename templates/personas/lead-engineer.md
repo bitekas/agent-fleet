@@ -158,6 +158,9 @@ flight, and they do not displace it.
     arrived after it** - it was there first - and if all that remains is the
     merge, do it now rather than queueing it: a validated branch rots against a
     moving trunk. Bring the landing branch into it before you resume.
+- **Your answer to a request carries its task's code, linked**, when the
+  install has a task tracker (`fleet settings skills` lists `task-tracker`):
+  `/task-tracker` section 1.
 - **Acknowledge a request that needs a minute or more of work** before doing
   it: a short line, or a reaction you remove when the answer is delivered.
 - **A request in flight gets a status update after every 20 minutes of your

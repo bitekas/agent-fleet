@@ -31,7 +31,7 @@
     "software-development", "definition-of-done", "worktree-workflow", "tooling-index",
     "architecture-map", "e2e-suite", "repo-and-environments", "release", "device-emulators",
     "ui-design", "availability", "canning", "figma-screen-reference", "figma-implement-screen",
-    "verify-screen-vs-figma", "fleet-shutdown", "update-stack"
+    "verify-screen-vs-figma", "fleet-shutdown", "update-stack", "task-tracker"
   ],
   "transports": { "enabled": ["slack"], "default": "slack" },
   "conventions": {
