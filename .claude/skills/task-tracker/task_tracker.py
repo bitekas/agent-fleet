@@ -14,8 +14,9 @@ calls it. installation/check uses config_findings() and online_findings().
 What holds it up:
 
   * SETUP ONLY ADDS. It creates fields that are missing and never changes, renames
-    or deletes one that is there: a field of the wrong type is a finding, and then
-    nothing at all is written. A view is changed only when this run created its
+    or deletes one that is there, nor its options: a field of the wrong type, or a
+    status whose options config.json does not name, is a finding, and then nothing at
+    all is written. A view is changed only when this run created its
     database, or config.json names it as the overview.
   * AFTER --apply THE PLAN IS MADE AGAIN from what Notion now returns, and must be
     empty. That is what makes a second run change nothing, and it is measured on
@@ -55,7 +56,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date
 from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
@@ -70,6 +70,7 @@ TRIES = 4                           # of a request Notion says it did not take (
 ROUNDS = 8                          # reads of a new code before giving up
 
 LEVELS = ("low", "medium", "high")
+STATUSES = ("to do", "merged", "released")
 WHO = ("text", "choice", "choices")
 # field -> (the kinds of tracker field that can hold it, the Notion type setup creates)
 FIELDS = {
@@ -80,6 +81,7 @@ FIELDS = {
     "approved_by": (WHO, "rich_text"),
     "owner": (WHO, "select"),
     "acceptance_tester": (WHO, "rich_text"),
+    "status": (("choice", "status"), "select"),     # "status": the tracker's own workflow state
     "merged_at": (("date",), "date"),
     "merged_to": (("text", "choice"), "rich_text"),
     "target_version": (("text", "choice"), "select"),
@@ -128,6 +130,11 @@ def mapped(cfg):
     return {f: n for f, n in cfg["fields"].items() if not f.startswith("_") and n is not None}
 
 
+def steps(cfg):
+    """{each of STATUSES: the tracker's options that stand for it, the one to write first}."""
+    return {s: (cfg.get("status_options") or {}).get(s) or [s] for s in STATUSES}
+
+
 def config_findings(cfg, ids=True):
     """What is wrong in config.json by itself. `ids=False` leaves out the tracker's own
     address and ids, which `setup` is run to learn."""
@@ -159,6 +166,12 @@ def config_findings(cfg, ids=True):
         found.append("tracker.url is still the example's")
     if not re.fullmatch(r"[A-Z]{1,3}", str(cfg["code"]["no_release_prefix"])):
         found.append("code.no_release_prefix is not one to three capital letters")
+    lists = [v for s, v in cfg.get("status_options", {}).items() if not s.startswith("_")]
+    if not all(isinstance(v, list) and v and all(isinstance(o, str) and o.strip() for o in v) for v in lists):
+        found.append("status_options does not give each status a list of the tracker's option names")
+    else:
+        every = [o.lower() for v in lists for o in v]
+        found += [f"status_options names {o!r} twice" for o in sorted({o for o in every if every.count(o) > 1})]
     names = {f: n for f, n in cfg["fields"].items() if not f.startswith("_")}
     for f, n in names.items():
         if n is None and f in OPTIONAL:
@@ -337,6 +350,15 @@ def field_findings(cfg, live):
                             if have["kind"] in ("people", "created_by", "last_edited_by") else ""))
         elif f in LEVELLED and sorted(o.lower() for o in have.get("options") or []) != sorted(LEVELS):
             wrong.append(f"{name!r} ({f}) offers {have.get('options') or 'nothing'}, not {', '.join(LEVELS)}")
+        elif f == "status":
+            offered, named = have.get("options") or [], [o for v in steps(cfg).values() for o in v]
+            lacks = [o for o in named if o.lower() not in [x.lower() for x in offered]]
+            loose = [o for o in offered if o.lower() not in [x.lower() for x in named]]
+            if lacks:
+                wrong.append(f"{name!r} (status) has no option {', '.join(map(repr, lacks))}")
+            if loose:
+                wrong.append(f"{name!r} (status) offers {', '.join(map(repr, loose))}, which stand for none of "
+                             f"{', '.join(STATUSES)}: name each in status_options")
     return absent, wrong
 
 
@@ -403,9 +425,9 @@ def other_tracker(cfg):
 
 # ------------------------------------------------------------------------- setup
 
-def new_property(field):
-    kind = FIELDS[field][1]
-    return {kind: {"options": [{"name": o} for o in LEVELS]} if field in LEVELLED else {}}
+def new_property(cfg, field):
+    names = LEVELS if field in LEVELLED else [o for v in steps(cfg).values() for o in v] if field == "status" else ()
+    return {FIELDS[field][1]: {"options": [{"name": o} for o in names]} if names else {}}
 
 
 def view_body(cfg, source):
@@ -460,7 +482,7 @@ def setup(args):
             return
         db_id = call("POST", "/v1/databases", {
             "parent": {"type": "page_id", "page_id": page}, "title": [{"text": {"content": args.title}}],
-            "initial_data_source": {"properties": {mapped(cfg)[f]: new_property(f) for f in fields}}})["id"]
+            "initial_data_source": {"properties": {mapped(cfg)[f]: new_property(cfg, f) for f in fields}}})["id"]
         first = views(db_id)
         ours = first[0]["id"] if len(first) == 1 else None
     absent, view, write, wrong = plan(cfg, db_id, ours)
@@ -481,7 +503,7 @@ def setup(args):
         if absent:
             # A database has one title field and keeps its own, so an added code is plain text.
             call("PATCH", f"/v1/data_sources/{source['id']}", {"properties": {
-                mapped(cfg)[f]: {"rich_text": {}} if f == "code" else new_property(f) for f in absent}})
+                mapped(cfg)[f]: {"rich_text": {}} if f == "code" else new_property(cfg, f) for f in absent}})
             _, source = database(db_id)
         body = view_body(cfg, source)
         if view:
@@ -539,20 +561,13 @@ def value(prop, field, text):
         return {kind: [{"text": {"content": text[i:i + 1000]}} for i in range(0, len(text), 1000)]}
     if kind == "multi_select":
         return {kind: [{"name": n.strip()} for n in text.split(",") if n.strip()]}
-    if kind == "select":
-        if field in LEVELLED:
-            if text.lower() not in LEVELS:
-                raise Refused(f"{field} is {', '.join(LEVELS)}, not {text!r}")
-            text = next(o for o in options(prop) if o.lower() == text.lower())
+    if kind in ("select", "status"):
+        if field in LEVELLED and text.lower() not in LEVELS:
+            raise Refused(f"{field} is {', '.join(LEVELS)}, not {text!r}")
+        text = next((o for o in options(prop) if o.lower() == text.lower()), text)
         if "," in text:
             raise Refused(f"{field}: a choice in Notion holds no comma: {text!r}")
         return {kind: {"name": text}}
-    if kind == "date":
-        try:
-            date.fromisoformat(text)
-        except ValueError:
-            raise Refused(f"{field} is a day like 2030-01-31, not {text!r}") from None
-        return {kind: {"start": text}}
     return {kind: text}
 
 
@@ -562,9 +577,10 @@ def given(cfg, args):
         f, eq, text = pair.partition("=")
         if not eq or not text.strip():
             raise Refused(f"{pair!r} is not FIELD=VALUE; a value nobody knows yet is left out")
-        if f in ("code", "target_version") or f not in FIELDS or f in out:
-            raise Refused(f"{f!r} is given twice or is no field to give: the code and the version come from "
-                          "--version or --no-release, the others are " + ", ".join(FIELDS))
+        givable = [x for x in FIELDS if x not in ("code", "target_version", "status", "merged_at", "merged_to")]
+        if f not in givable or f in out:
+            raise Refused(f"{f!r} is given twice or is no field to give: the code and the version come from --version "
+                          "or --no-release, and a new task is \"to do\" and not merged. The others: " + ", ".join(givable))
         if mapped(cfg).get(f, BODY) == BODY:
             raise Refused(f"{f} is not a field of this tracker: write it in the task's body once it is filed")
         out[f] = text.strip()
@@ -572,6 +588,8 @@ def given(cfg, args):
         raise Refused("short_description=TEXT is missing")
     if not args.no_release:
         out["target_version"] = args.version
+    if mapped(cfg)["status"] != BODY:
+        out["status"] = steps(cfg)["to do"][0]
     return out
 
 

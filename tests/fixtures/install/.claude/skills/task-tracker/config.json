@@ -21,6 +21,7 @@
     "approved_by": "Approved by",
     "owner": "Owner",
     "acceptance_tester": "Acceptance tester",
+    "status": "Status",
     "merged_at": "Merged at",
     "merged_to": "Merged to",
     "target_version": "Target version",

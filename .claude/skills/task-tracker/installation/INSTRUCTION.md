@@ -34,6 +34,11 @@ In `config.json` set:
   Leave out `request_link`, `request_wording` or both when the team does not want
   them. A field the tracker cannot hold is `@body`: it is then kept in the task's
   body. The four the overview shows cannot be.
+- `status_options`: only for a tracker that has steps of its own. Name every one
+  of its options once, under the value it stands for, the one agents write first:
+  `{"to do": ["Backlog", "In progress"], "merged": ["In testing"], "released":
+  ["Live"]}`. For any other tracker delete the block, and the options are the three
+  words themselves.
 
 ## 2. Notion
 
@@ -61,6 +66,9 @@ Run it once more: it says that there is nothing to change.
   `"short_description": "Name"`; setup refuses to go on without.
 - **A field for people that is a Notion person field is refused**: it holds only
   people with an account, and a requester may have none. Use text or a select.
+- **The status of a database that is there** may be a select or Notion's own status
+  field. Setup never changes its options: when they are not the three words, map them
+  in `status_options`. In a new database setup makes a select.
 - **A field somebody adds later** is one the overview does not mention, and
   `installation/check --online` says `NO VERDICT` until setup is run again with
   `--apply`, which hides it there.
@@ -78,6 +86,7 @@ one field per row, named as `fields` says:
 |---|---|
 | `code`, `short_description`, `description`, `request_wording` | `text` |
 | `requested_by`, `approved_by`, `owner`, `acceptance_tester` | `text`, `choice` (one of a list), `choices` (several): never a kind that takes only the tracker's own accounts |
+| `status` | `choice`, or `status` (the tracker's own workflow state): the options to do, merged and released, or its own, each named in `status_options` |
 | `merged_at` | `date` |
 | `merged_to`, `target_version` | `text`, `choice` |
 | `complexity`, `effort`, `impact` | `choice`, with exactly low, medium and high |

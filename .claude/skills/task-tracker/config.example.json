@@ -26,6 +26,13 @@
     "_comment": "The start of the code of a task that belongs to no release, in place of the release's number: one to three capital letters. SKILL.md section 2.",
     "no_release_prefix": "M"
   },
+  "status_options": {
+    "_optional": true,
+    "_comment": "Which options of the tracker's status field stand for each of the three values. Only for a tracker with steps of its own, such as {\"to do\": [\"Backlog\", \"In progress\"], \"merged\": [\"In testing\"], \"released\": [\"Live\"]}: every option is named once, and the first of each list is the one agents write. Without this block the options are the three words, as below.",
+    "to do": ["to do"],
+    "merged": ["merged"],
+    "released": ["released"]
+  },
   "fields": {
     "_optional": ["request_link", "request_wording"],
     "_comment": "What this tracker calls each field of SKILL.md section 3; setup creates them under these names. \"@body\" means the field is kept in the task's body and not in a field of its own; the four the overview shows cannot be. request_link and request_wording are optional: leave out either, or both.",
@@ -36,6 +43,7 @@
     "approved_by": "Approved by",
     "owner": "Owner",
     "acceptance_tester": "Acceptance tester",
+    "status": "Status",
     "merged_at": "Merged at",
     "merged_to": "Merged to",
     "target_version": "Target version",

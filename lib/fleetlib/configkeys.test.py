@@ -41,7 +41,8 @@ KNOWN_GROUPS = {
     "definition-of-done": [("repo.worktrees_dir",)],
     "e2e-suite": [("e2e.device",), ("e2e.instrument_fault",)],
     "soft-restart": [("health_agent",)],
-    "task-tracker": [("notion",), ("other",), ("fields.request_link", "fields.request_wording")],
+    "task-tracker": [("notion",), ("other",), ("status_options",),
+                     ("fields.request_link", "fields.request_wording")],
 }
 
 EXAMPLE = {

@@ -87,6 +87,7 @@ the only one.
 | `approved_by` | the person who really approved it; in the body, their words and a link to them | the agent that got the approval, when it comes; never before, and never for somebody else |
 | `owner` | who does the work, an agent or a person | whoever takes it, when they take it |
 | `acceptance_tester` | the person who will try the finished work and accept it | the owner, once that person agreed |
+| `status` | `to do`, `merged` or `released`, and nothing else | `to do`: the agent that files it. `merged`: the owner, together with `merged_at` and `merged_to`. `released`: whoever releases the target version, once its users have it |
 | `merged_at` | the day it was first merged into the branch its version ships from | the owner, on that day |
 | `merged_to` | that branch | the owner, with it |
 | `target_version` | the version it is planned for now; empty when it belongs to no release | the agent that files it; whoever moves it |
@@ -105,10 +106,16 @@ the only one.
 - **Merged somewhere else as well** (to a release branch first and later to the
   main one, or the other way round): the two fields keep the first merge into the
   branch the version ships from, and every other merge is a line in the body.
+- **The status of work that ships with no release** (a document, say) stays
+  `merged`.
+- **A tracker may have finer steps of its own.** `status_options` in `config.json`
+  says which of them stand for each of the three. Every one of them is read as that
+  value, and the first is the one to write when nothing finer is known.
 - **Moved to another version**: `target_version` changes, with a line in the body
   saying who asked. The code stays.
 - **Dropped**: the task stays. Its `short_description` begins with `Dropped: `,
-  `target_version` is emptied, and the body says who dropped it and why.
+  `target_version` is emptied, and the body says who dropped it and why. Its status
+  stays what it was.
 - **Images are in the task itself.** An image that exists only in a chat is
   downloaded from there and uploaded into the body (the transport's and the
   tracker's own skills); a path or a link to it is not an image. When it cannot be
@@ -138,7 +145,7 @@ python3 "$T" new --version 2.7 --type F short_description="Dark mode" requested_
 python3 "$T" new --no-release --type B short_description="The backup job stops"
 ```
 
-`new` prints the code and the task's link once the code is read back as the only
+`new` gives the task the status `to do`, and prints the code and the task's link once the code is read back as the only
 one, and exits 0 only then. On any other exit the one line it prints says what is
 wrong, and whether a task is there already or may be: 1 a finding, 2 refused with
 nothing written, 3 no verdict. The body, with its images, and every later change go

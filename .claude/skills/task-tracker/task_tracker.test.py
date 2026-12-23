@@ -78,6 +78,8 @@ class Notion(HTTPServer):
             (kind, conf), = ((k, v) for k, v in spec.items() if k != "type")
             if kind not in TYPES:
                 raise ValueError(f"unknown type {kind}")
+            if kind in ("select", "multi_select", "status"):
+                conf = {"options": [], **conf}
             out[name] = {"id": f"p%3A{self.id()[:8]}", "name": name, "type": kind, kind: copy.deepcopy(conf)}
         return out
 
@@ -121,6 +123,12 @@ class Notion(HTTPServer):
             kind = props[name]["type"]
             if set(v) != {kind}:
                 raise ValueError(f"{name} is {kind}, given {v}")
+            if kind in ("select", "status") and v[kind]:
+                offered = props[name][kind]["options"]
+                if v[kind]["name"] not in [o["name"] for o in offered]:
+                    if kind == "status":        # a page write adds an option to a select, never to a status field
+                        raise ValueError(f"{v[kind]['name']} is no option of {name}")
+                    offered.append(dict(v[kind]))
             if kind == "title":     # the address of a page carries its title
                 row["url"] = f"https://www.notion.com/x/{v[kind][0]['text']['content']}-{row['id']}"
             if kind in ("title", "rich_text"):
@@ -313,6 +321,7 @@ class Setup(Case):
         self.assertEqual(kinds, {n: tt.FIELDS[f][1] for f, n in self.cfg["fields"].items() if n != "@body"})
         for f in tt.LEVELLED:
             self.assertEqual(tt.options(db["source"]["properties"][self.cfg["fields"][f]]), ["low", "medium", "high"])
+        self.assertEqual(tt.options(db["source"]["properties"]["Status"]), ["to do", "merged", "released"])
         view, = self.server.views.values()      # the default view became the overview; no second one
         by_id = {p["id"]: n for n, p in db["source"]["properties"].items()}
         for listed in (view["configuration"]["properties"], self.server.sent):
@@ -360,6 +369,36 @@ class Setup(Case):
         for want in ("7F1 ", "7F2 "):
             self.assertTrue(self.run_it(*New.ARGS).startswith(want))
         self.assertEqual(self.server.code(list(self.server.rows)[-1], "Name"), "Dark mode")
+
+    STEPS = ("Backlog", "In progress", "On hold", "In testing", "Ready", "Live", "Old")
+
+    def test_a_tracker_with_steps_of_its_own_is_mapped_and_not_changed(self):
+        for kind in ("status", "select"):
+            with self.subTest(kind):
+                self.cfg.pop("status_options", None)
+                self.save()
+                db = self.server.add_db("Ours", {"Code": {"title": {}}, "Status": {kind: {"options": [
+                    {"name": n} for n in self.STEPS]}}})
+                was = copy.deepcopy(self.server.dbs[db]["source"]["properties"]["Status"])
+                self.server.requests.clear()
+                err = self.run_it("setup", "--database", db, "--apply", code=1)     # the control: no map
+                self.assertIn("has no option 'to do', 'merged', 'released'", err)
+                self.assertIn("offers 'Backlog', 'In progress', ", err)
+                self.cfg["status_options"] = {"to do": ["In progress", "backlog", "On hold"], "merged": ["Ready", "In testing"],
+                                              "released": ["Live"]}
+                self.save()
+                self.assertIn("offers 'Old', which stand for none", self.run_it("setup", "--database", db, "--apply", code=1))
+                self.assertEqual(self.server.writes, [])
+                self.cfg["status_options"]["released"].append("Old")
+                self.save()
+                out = self.run_it("setup", "--database", db, "--apply")
+                self.cfg.update(json.loads(out.split("config.json takes:")[1]))
+                self.save()
+                self.assertEqual(self.check("--online")[0], 0)
+                self.run_it(*New.ARGS)
+                row = list(self.server.rows.values())[-1]["properties"]["Status"]
+                self.assertEqual((row["type"], row[kind]), (kind, {"name": "In progress"}), "the first one named")
+                self.assertEqual(self.server.dbs[db]["source"]["properties"]["Status"], was)
 
     def test_a_title_field_nobody_fills_is_a_finding(self):
         db = self.server.add_db("Ours", {"Name": {"title": {}}})
@@ -449,7 +488,7 @@ class New(Case):
     def test_it_files_the_task_and_prints_its_code_and_link(self):
         db = self.made()
         self.server.add_row(db, "7F1")
-        out = self.run_it(*self.ARGS, "requested_by=Ada, by phone", "impact=HIGH", "merged_at=2030-01-31",
+        out = self.run_it(*self.ARGS, "requested_by=Ada, by phone", "impact=HIGH",
                           "request_link=https://example.com/m/1", "request_wording=" + "make it dark, a=b " * 200)
         row = list(self.server.rows)[-1]
         self.assertEqual(out.strip(), f"7F2 {self.server.rows[row]['url']}")
@@ -457,7 +496,8 @@ class New(Case):
         self.assertEqual(self.server.code(row), "7F2")
         self.assertEqual(p["Target version"]["select"], {"name": "2.7"})
         self.assertEqual(p["Impact"]["select"], {"name": "high"})
-        self.assertEqual(p["Merged at"]["date"], {"start": "2030-01-31"})
+        self.assertEqual(p["Status"]["select"], {"name": "to do"})
+        self.assertIsNone(p["Merged at"]["date"])
         self.assertEqual(p["Request link"]["url"], "https://example.com/m/1")
         self.assertEqual(self.server.code(row, "Requested by"), "Ada, by phone")
         self.assertEqual(self.server.code(row, "Request wording"), ("make it dark, a=b " * 200).strip())
@@ -534,7 +574,8 @@ class New(Case):
 
     def test_what_cannot_be_written_is_refused_before_anything_is(self):
         self.made()
-        for bad, says in (("impact=huge", "low, medium, high"), ("merged_at=soon", "a day like"), ("owner=", "FIELD=VALUE"),
+        for bad, says in (("impact=huge", "low, medium, high"), ("status=merged", "no field to give"),
+                          ("merged_at=2030-01-31", "not merged"), ("merged_to=main", "not merged"), ("owner=", "FIELD=VALUE"),
                           ("owner=Ada, Ben", "no comma"), ("description=x", "body"), ("code=7F1", "no field to give"),
                           ("target_version=2.8", "no field to give"), ("colour=red", "no field to give"),
                           ("short_description=again", "given twice")):
@@ -611,10 +652,13 @@ class Check(Case):
                                     ("code", "no_release_prefix", "m1", "capital letters"),
                                     ("tracker", "kind", "paper", "not \"notion\" or \"other\""),
                                     ("tracker", "kind", "other", "there is no `other` object"),
+                                    (None, "status_options", {"to do": ["A"], "merged": ["B"]}, "status_options.released is missing"),
+                                    (None, "status_options", {"to do": ["A"], "merged": [], "released": ["C"]}, "a list of"),
+                                    (None, "status_options", {"to do": ["A", "B"], "merged": ["b"], "released": ["C"]}, "names 'b' twice"),
                                     ("tracker", "url", "the wiki", "not a web address")):
             with self.subTest(says):
                 self.cfg = copy.deepcopy(whole)
-                self.cfg[where][key] = v
+                (self.cfg[where] if where else self.cfg)[key] = v
                 self.save()
                 self.red(says)
         self.cfg = whole
@@ -636,6 +680,10 @@ class Check(Case):
                  lambda: props["Merged at"].update(type="url")),
                 ("is a people field", lambda: props["Requested by"].update(type="people")),
                 ("not low, medium, high", lambda: props["Effort"]["select"]["options"].append({"name": "huge"})),
+                ("no option 'released'", lambda: props["Status"]["select"]["options"].pop()),
+                ("offers 'parked', which stand for none of to do, merged, released",
+                 lambda: props["Status"]["select"]["options"].append({"name": "parked"})),
+                ("'Status' (status) is a text field, not choice or status", lambda: props["Status"].update(type="rich_text")),
                 ("the overview shows ['Code', 'Short description', 'Target version', 'Owner', ",
                  lambda: cols[-1].update(visible=True)),
                 ("the overview shows ['Short description', 'Code'", lambda: cols.insert(0, cols.pop(1))),
@@ -691,8 +739,11 @@ class Check(Case):
         doc = {"fields": {n: {"kind": tt.FIELDS[f][0][0]} for f, n in names.items()}, "overview": FOUR}
         for f in tt.LEVELLED:
             doc["fields"][names[f]]["options"] = ["High", "Low", "Medium"]
+        doc["fields"]["Status"]["options"] = ["To do", "Merged", "Released"]
         tracker(doc)
         self.assertEqual(self.check("--online")[0], 0)
+        tracker({**doc, "fields": {**doc["fields"], "Status": {"kind": "status", "options": ["To do", "Merged"]}}})
+        self.red("'Status' (status) has no option 'released'", "--online")
         tracker({**doc, "overview": FOUR[:3]})
         self.red("NOT CURRENT", "--online")
         tracker({**doc, "overview": None})
@@ -724,7 +775,7 @@ class Texts(unittest.TestCase):
         for fields, kinds in re.findall(r"^\| (`\w+`(?:, `\w+`)*) \| (`.*) \|$",
                                         (HERE / "installation/INSTRUCTION.md").read_text(encoding="utf-8"), re.M):
             for f in re.findall(r"`(\w+)`", fields):
-                guide[f] = set(re.findall(r"`(\w+)`", kinds))
+                guide[f] = set(re.findall(r"`(\w+)`", kinds)) - {"status_options"}
         self.assertEqual(guide, {f: set(k) for f, (k, _) in tt.FIELDS.items()})
 
 

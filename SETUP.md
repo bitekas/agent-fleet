@@ -969,10 +969,13 @@ skill, and for a key the example marks `_optional`, when it is left out.
 - [ ] `task-tracker` - `tracker.kind`, `tracker.url`,
       `code.no_release_prefix`; for Notion `notion.database_id` and
       `notion.overview_view_id`, for any other tracker `other.fields_command`,
-      the other block left out; what the tracker calls each field:
+      the other block left out; for a tracker with status steps of its own
+      `status_options.to do`, `status_options.merged` and
+      `status_options.released`; what the tracker calls each field:
       `fields.code`, `fields.short_description`, `fields.description`,
       `fields.requested_by`, `fields.approved_by`, `fields.owner`,
-      `fields.acceptance_tester`, `fields.merged_at`, `fields.merged_to`,
+      `fields.acceptance_tester`, `fields.status`, `fields.merged_at`,
+      `fields.merged_to`,
       `fields.target_version`, `fields.complexity`, `fields.effort`,
       `fields.impact`, and where they are kept `fields.request_link` and
       `fields.request_wording`
