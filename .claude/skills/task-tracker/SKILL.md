@@ -106,6 +106,9 @@ the only one.
 - **Merged somewhere else as well** (to a release branch first and later to the
   main one, or the other way round): the two fields keep the first merge into the
   branch the version ships from, and every other merge is a line in the body.
+- **Merged work taken back out** (a revert): the status returns to `to do`,
+  `merged_at` and `merged_to` are emptied, and the body says what was taken out and
+  why.
 - **The status of work that ships with no release** (a document, say) stays
   `merged`.
 - **A tracker may have finer steps of its own.** `status_options` in `config.json`
