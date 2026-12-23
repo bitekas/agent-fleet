@@ -138,9 +138,9 @@ python3 "$T" new --no-release --type B short_description="The backup job stops"
 ```
 
 `new` prints the code and the task's link once the code is read back as the only
-one. Exit 0 is that and nothing else; 1, the task is there and needs a hand; 2,
-refused, and nothing was written; 3, no verdict, and the line says whether a task
-may have been written. The body, with its images, and every later change go
+one, and exits 0 only then. On any other exit the one line it prints says what is
+wrong, and whether a task is there already or may be: 1 a finding, 2 refused with
+nothing written, 3 no verdict. The body, with its images, and every later change go
 through `/notion-workspace`.
 
 **On any other tracker** do the same through that tracker's own skill or tool:
