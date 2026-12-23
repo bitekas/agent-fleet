@@ -319,12 +319,25 @@ average. A tmpfs counts against the memory of the cgroup that writes it.
   rather than each caller remembering to.
 - A ceiling on CI that leaves the agents headroom (section 7), and a pids limit
   from the measured peak: the pids controller counts threads.
+- On a machine that runs Incus (the agent host with its CI container, or the
+  machine a virtual agent host runs on), `incus.service` outlives an OOM kill
+  inside it: `sudo systemctl edit incus.service`, and in the editor:
+
+  ```ini
+  [Service]
+  OOMPolicy=continue
+  ```
+
+  systemd's default is `stop`: when the kernel kills one process of the unit
+  for memory, systemd ends the unit, the Incus daemon with it. `continue` logs
+  the kill and leaves the rest running.
 
 **Check**, and when something died `Killed`, read the host's kernel log, not a
 container's, which reads empty:
 
 ```bash
 swapon --show; free -g
+systemctl show incus.service -p OOMPolicy          # where Incus runs: OOMPolicy=continue
 sudo dmesg -T | grep -iE 'out of memory|oom-kill'   # oom_memcg= names the cgroup whose limit ran out
 ```
 

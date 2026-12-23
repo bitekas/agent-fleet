@@ -740,8 +740,9 @@ rm -f "$f"
 `mktemp` makes a file only you can read, which the joined private values
 need. `awk 1` joins the lists line by line (`upstream.deny_list` in each
 install's `.claude/fleet.json`, relative to the install). On a host whose
-installs have no list, the joined file is one line that matches nothing:
-`printf 'sub:no-commit-says-this\n' > "$f"`. With no administrator the last
+installs have no list, the joined file is one random line, which no file can
+hold: `printf 'sub:%s\n' "$(openssl rand -hex 16)" > "$f"`. A fixed line
+written here would match this guide itself. With no administrator the last
 line has no `--part checkout`. It ends with a
 `FINDING:` when your login shell does not find `fleet` (section 3); after the
 line it names and a new login, `fleet upgrade <tag>` is the whole command.
