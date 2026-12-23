@@ -142,7 +142,10 @@ function launchDriver({ agent: a, runDir: rd, log, extra = [] }) {
   // it. Under /bin/sh, a SIGTERM, SIGINT or SIGHUP to the driver's process group (a
   // service stop, profiles-check's timeout below) leaves an xvfb-run.XXXXXX directory in
   // the temp dir, and a SIGHUP leaves the Xvfb running as well; bash runs the trap for
-  // all three (xvfb-run of Ubuntu 26.04, measured 2026-11-14).
+  // all three (xvfb-run of Ubuntu 26.04, measured 2026-11-14). A SIGKILL of the group, or
+  // a SIGTERM while the trap runs, leaves the directory under bash too (measured
+  // 2026-12-23): signal a driver's group once, and never one that is already ending. So
+  // does an xauth that fails in the trap after a normal end, and the Xvfb then runs on.
   const useXvfb = process.platform !== 'darwin' && !has('no-xvfb') && !process.env.DISPLAY;
   let cmd = process.execPath, cmdArgs = args;
   if (useXvfb) {

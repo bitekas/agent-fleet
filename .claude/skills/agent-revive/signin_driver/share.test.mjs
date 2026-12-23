@@ -395,7 +395,8 @@ try {
   writeFileSync(join(P, 'planted'), '');
   control('the leftover scan of P finds a planted entry (so its silence below means something)', readdirSync(P).includes('planted'), true);
   rmSync(join(P, 'planted'), { force: true });
-  ok('nothing a driver, xvfb-run or browser of half B made is left in the TMPDIR they were given - after a quit, a SIGTERM and a SIGKILL', readdirSync(P).join(', '), '');
+  // A SIGKILL of xvfb-run itself is not among the ends: nothing can remove its directory then.
+  ok('nothing a driver, xvfb-run or browser of half B made is left in the TMPDIR they were given - after a quit, a SIGTERM to the process group and a SIGKILL of the driver process', readdirSync(P).join(', '), '');
   try { rmSync(P, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log(`note: could not remove ${P}: ${e.message}`); }
   try { rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log(`note: could not remove ${T}: ${e.message}`); }
   ok("this run's own temp dirs, T and P, are removed (no process of the run still writes into them)", existsSync(T) || existsSync(P), false);
@@ -746,8 +747,17 @@ async function halfB(browsers) {
   ok('...the loser left no record and no timer', !existsSync(join(loserRd, STATE_FILE)) && !readdirSync('/proc').some(d => { const a = cmdline(d); return a.includes('unshare') && a.includes(loserRd); }), true);
   r = await run(winner === rc ? 'shrt-c' : 'shrt-b', winner || rb, ['unshare']);
   await allGone('the winner, unshared', ws, winner || rb);
+
+  // ── after a quit, a driver's whole process group ends by itself ──
+  // ⚠️ THE RUN DIR IS GONE BEFORE xvfb-run IS: its EXIT trap, which removes its directory in
+  // P and stops Xvfb, starts only once the driver process has exited. A signal that reaches
+  // the group while the trap runs kills the xauth or rm it is running and leaves that
+  // directory in P, so the sweep at the end of this file must find no driver to signal
+  // unless this check failed or half B threw. Without this check the sweep cuts a clean-up
+  // short, and the leftover scan of P reports the sweep's own doing.
+  control("the last two drivers' process groups are found while they run (so their absence below means something)", [...started].slice(-2).filter(groupIsOurs).length, 2);
   await Promise.all([run('shrt-b', rb, ['quit']), run('shrt-c', rc, ['quit'])]);
-  await until(() => !existsSync(rb) && !existsSync(rc), 20000);
+  ok("quit: the last two drivers' process groups end by themselves, xvfb-run and Xvfb included, and no driver's group is left for the final sweep", await until(() => ![...started].some(groupIsOurs), 20000), true);
 
   ok('no call reached a real sudo or tailscale (the PATH tripwire is empty)', existsSync(join(T, 'tripwire.txt')) ? readFileSync(join(T, 'tripwire.txt'), 'utf8') : '', '');
   control('...while the stand-in took the funnel calls (so the tripwire was not simply bypassed by nothing)', tsCalls().includes('"--bg"'), true);

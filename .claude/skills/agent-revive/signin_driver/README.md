@@ -41,7 +41,11 @@ logged in at the console (the Aqua session, launchd's `gui/<uid>`), so `start`
 never uses xvfb-run there, and a unix socket path holds 103 bytes instead of 107.
 On Linux the client runs `xvfb-run` under `bash`: under `/bin/sh` (dash on Debian
 and Ubuntu) a SIGTERM, SIGINT or SIGHUP to it skips the EXIT trap that removes its
-temp dir and stops its Xvfb.
+temp dir and stops its Xvfb. Under `bash` too, a SIGKILL of the driver's process group,
+or a SIGTERM while that trap runs, leaves an `xvfb-run.XXXXXX` directory (mode 0700,
+holding the X authority file of a display that is gone) in the system temp dir: remove
+it by hand. An `xauth` that fails in that trap after a `quit` leaves the directory and a
+running Xvfb: stop that Xvfb by its pid as well.
 `share` additionally needs `x11vnc`, `websockify`, noVNC and a `tailscale` that may
 run a Funnel on `share.funnel_port` (the install's `config.json`); `installation/check` runs each.
 `share` is Linux only: x11vnc shares an X11 display, and on macOS `share` exits 2
