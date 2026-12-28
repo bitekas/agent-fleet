@@ -49,7 +49,8 @@ from fleetlib import _testkit  # noqa: E402
 TOKEN = "ntn_testtoken"
 PAGE = "0123456789abcdef0123456789abcdef"
 CHECK = str(HERE / "installation" / "check")
-TYPES = {"title", "rich_text", "select", "multi_select", "date", "url", "people", "status"}
+TYPES = {"title", "rich_text", "select", "multi_select", "date", "url", "people", "status", "number", "relation"}
+MEASURED = {f: f.replace("_", " ").capitalize() for f in tt.STATISTICS}
 FOUR = ["Code", "Short description", "Target version", "Owner"]
 
 
@@ -75,12 +76,14 @@ class Notion(HTTPServer):
     def props(self, given):
         out = {}
         for name, spec in given.items():
-            (kind, conf), = ((k, v) for k, v in spec.items() if k != "type")
+            # That Notion takes a description here is UNVERIFIED: its reference names the key only in answers.
+            (kind, conf), = ((k, v) for k, v in spec.items() if k not in ("type", "description"))
             if kind not in TYPES:
                 raise ValueError(f"unknown type {kind}")
             if kind in ("select", "multi_select", "status"):
                 conf = {"options": [], **conf}
-            out[name] = {"id": f"p%3A{self.id()[:8]}", "name": name, "type": kind, kind: copy.deepcopy(conf)}
+            out[name] = {"id": f"p%3A{self.id()[:8]}", "name": name, "type": kind, kind: copy.deepcopy(conf),
+                         "description": spec.get("description")}
         return out
 
     def add_db(self, title, props):
@@ -112,7 +115,8 @@ class Notion(HTTPServer):
         r = self.id()
         props = self.dbs[d]["source"]["properties"]
         self.rows[r] = {"id": r, "url": f"https://www.notion.com/x/{r}", "db": d, "archived": archived, "properties": {
-            n: {"type": p["type"], p["type"]: [] if p["type"] in ("title", "rich_text") else None}
+            n: {"type": p["type"], p["type"]: [] if p["type"] in ("title", "rich_text", "multi_select", "people", "relation")
+                else None}
             for n, p in props.items()}}
         self.fill(self.rows[r], {field: {props[field]["type"]: [{"text": {"content": code}}]}})
         return r
@@ -177,6 +181,8 @@ class Notion(HTTPServer):
             row = self.rows[self.add_row(db["id"], "", field=title)]
             self.fill(row, body["properties"])
             return row
+        if method == "GET" and parts[0] == "pages":
+            return self.rows[parts[1]]
         if method == "PATCH" and parts[0] == "pages":
             self.fill(self.rows[parts[1]], body["properties"])
             return self.rows[parts[1]]
@@ -186,7 +192,8 @@ class Notion(HTTPServer):
         if db["id"] in self.trashed:
             raise KeyError("the tasks of a trashed tracker")
         if "filter" not in body:
-            return self.page_of([r for r in self.rows.values() if r["db"] == db["id"]][:body["page_size"]], None)
+            return self.page_of([r for r in self.rows.values() if r["db"] == db["id"] and (
+                body.get("archive_status") == "all" or not r["archived"])], body.get("start_cursor"))
         f = body["filter"]
         (kind, cond), = ((k, v) for k, v in f.items() if k != "property")
         if db["source"]["properties"][f["property"]]["type"] != kind:
@@ -369,6 +376,37 @@ class Setup(Case):
         for want in ("7F1 ", "7F2 "):
             self.assertTrue(self.run_it(*New.ARGS).startswith(want))
         self.assertEqual(self.server.code(list(self.server.rows)[-1], "Name"), "Dark mode")
+
+    def test_the_statistics_fields_are_added_with_their_description_and_nobody_types_them(self):
+        db = self.made()
+        self.assertFalse(set(MEASURED.values()) & set(self.server.dbs[db]["source"]["properties"]), "the control: no block")
+        self.cfg["statistics_fields"] = dict(MEASURED)
+        self.save()
+        self.assertTrue(self.run_it(*New.ARGS), "a task is filed before the fields are there")
+        self.server.requests.clear()
+        self.assertIn("the tracker has no field 'Plan review hours'", self.check("--online")[1])
+        self.assertIn("'Tests by phase' (rich_text)", self.run_it("setup", "--database", db))
+        self.assertEqual(self.server.writes, [])
+        self.run_it("setup", "--database", db, "--apply")
+        props = self.server.dbs[db]["source"]["properties"]
+        self.assertEqual({f: props[n]["type"] for f, n in MEASURED.items()}, {f: k for f, (k, _) in tt.STATISTICS.items()})
+        self.assertEqual({f for f, n in MEASURED.items() if props[n]["description"]}, {f for f in MEASURED if f.endswith("hours")})
+        self.assertIn("added up over everyone", props["Implementation hours"]["description"])
+        self.assertEqual(self.check("--online")[0], 0)
+        self.assertIn("nobody types it", self.run_it(*New.ARGS, "code_review_hours=3", code=2))
+
+    def test_a_statistics_field_of_the_wrong_type_or_name_is_a_finding(self):
+        self.cfg["statistics_fields"] = {**MEASURED, "plan_review_rounds": "Effort"}
+        self.save()
+        self.assertIn("two fields are both called 'Effort'", self.run_it("setup", "--parent", PAGE, code=2))
+        self.cfg["statistics_fields"] = dict(MEASURED)
+        self.save()
+        db = self.server.add_db("Ours", {"Code": {"title": {}}, "Plan review hours": {"rich_text": {}}})
+        self.assertIn("is a rich_text field, not number", self.run_it("setup", "--database", db, "--apply", code=1))
+        self.assertEqual(self.server.writes, [])
+        del self.cfg["statistics_fields"]["tests_by_phase"]
+        self.save()
+        self.assertIn("statistics_fields.tests_by_phase is missing", self.run_it("setup", "--database", db, code=2))
 
     STEPS = ("Backlog", "In progress", "On hold", "In testing", "Ready", "Live", "Old")
 

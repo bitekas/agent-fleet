@@ -91,6 +91,25 @@ FIELDS = {
     "request_link": (("link", "text"), "url"),
     "request_wording": (("text",), "rich_text"),
 }
+# The fields /process-statistics fills, where an install has it: field -> (the Notion type, its description in Notion).
+CLOCK = ("Hours on the clock, with nights, queues and breaks, added up over everyone who worked on it. Do not add this "
+         "column up over tickets: a shared test or review counts on each.")
+STATISTICS = {
+    "engineer_models": ("multi_select", None),
+    "engineer_reasoning_effort": ("multi_select", None),
+    "plan_writing_hours": ("number", CLOCK),
+    "plan_review_hours": ("number", CLOCK),
+    "plan_review_rounds": ("number", None),
+    "implementation_hours": ("number", CLOCK),
+    "code_review_hours": ("number", CLOCK),
+    "code_review_rounds": ("number", None),
+    "test_queue_hours": ("number", CLOCK),
+    "test_running_hours": ("number", CLOCK),
+    "tests_by_phase": ("rich_text", None),
+    "waiting_for_people_hours": ("number", CLOCK),
+    "waiting_for_people_working_hours": ("number", CLOCK),
+    "measurement_notes": ("rich_text", None),
+}
 LEVELLED = ("complexity", "effort", "impact")
 OPTIONAL = ("request_link", "request_wording")
 OVERVIEW = ("code", "short_description", "target_version", "owner")
@@ -128,6 +147,11 @@ def config():
 def mapped(cfg):
     """{field: the tracker's name for it}, without the optional ones the install leaves out."""
     return {f: n for f, n in cfg["fields"].items() if not f.startswith("_") and n is not None}
+
+
+def statistics_names(cfg):
+    """{statistics field: the tracker's name for it}; empty where the install does not measure."""
+    return {f: n for f, n in (cfg.get("statistics_fields") or {}).items() if not f.startswith("_")}
 
 
 def steps(cfg):
@@ -180,7 +204,12 @@ def config_findings(cfg, ids=True):
             found.append(f"fields.{f} names no field of the tracker")
         elif n == BODY and f in OVERVIEW:
             found.append(f"fields.{f} is {BODY}, and the overview can only show a field")
-    used = [n for n in names.values() if n not in (None, BODY)]
+    measured = statistics_names(cfg)
+    found += [f"statistics_fields.{f} names no field of the tracker" for f, n in measured.items()
+              if not isinstance(n, str) or not n.strip() or n == BODY]
+    if measured and kind != "notion":
+        found.append("statistics_fields is only for a Notion tracker: /process-statistics writes to no other")
+    used = [n for n in [*names.values(), *measured.values()] if n not in (None, BODY)]
     found += [f"two fields are both called {n!r}" for n in sorted({str(n) for n in used if used.count(n) > 1})]
     if kind == "notion" and "notion-workspace" not in manifest.load(paths.install_root())["skills"]:
         found.append("tracker.kind is \"notion\" and the install's skills do not list notion-workspace, "
@@ -256,8 +285,10 @@ def call(method, path, body=None):
                    403: " (the integration lacks a capability: it reads, inserts and updates content)",
                    404: " (it does not exist, is in the trash, or is not shared with the integration)"}.get(e.code, "")
             said = str(said).replace(token(), "[token]")[:300]
-            raise EnvironmentFault(f"Notion answered {e.code} to {method} {path.split('?')[0]}{why}: {said}"
-                                   + (unknown if e.code >= 500 and e.code != 529 else "")) from None
+            fault = EnvironmentFault(f"Notion answered {e.code} to {method} {path.split('?')[0]}{why}: {said}"
+                                     + (unknown if e.code >= 500 and e.code != 529 else ""))
+            fault.status = e.code
+            raise fault from None
         except (OSError, http.client.HTTPException, ValueError) as e:
             never_sent = isinstance(getattr(e, "reason", None), (ConnectionRefusedError, socket.gaierror))
             raise EnvironmentFault(f"no answer from Notion to {method} {path.split('?')[0]} ({type(e).__name__})."
@@ -372,6 +403,18 @@ def notion_findings(cfg, source):
     return absent, wrong
 
 
+def statistics_findings(cfg, source):
+    """field_findings for the statistics fields. Apart from it, because `new` files a task without them."""
+    absent, wrong = [], []
+    for f, name in statistics_names(cfg).items():
+        have = source["properties"].get(name)
+        if have is None:
+            absent.append(f)
+        elif have["type"] != STATISTICS[f][0]:
+            wrong.append(f"{name!r} ({f}) is a {have['type']} field, not {STATISTICS[f][0]}")
+    return absent, wrong
+
+
 def overview_findings(cfg, shown):
     want = [mapped(cfg)[f] for f in OVERVIEW]
     return [] if shown == want else [f"the overview shows {shown}, not {want}"]
@@ -381,7 +424,7 @@ def online_findings(cfg):
     """What is wrong in the live tracker. Raises EnvironmentFault when it cannot be told."""
     if cfg["tracker"]["kind"] == "notion":
         _, source = database(cfg["notion"]["database_id"])
-        absent, wrong = notion_findings(cfg, source)
+        absent, wrong = (a + b for a, b in zip(notion_findings(cfg, source), statistics_findings(cfg, source)))
         view = call("GET", f"/v1/views/{cfg['notion']['overview_view_id']}")
         if view.get("data_source_id") != source["id"]:
             raise Finding("notion.overview_view_id is a view of another database")
@@ -389,7 +432,7 @@ def online_findings(cfg):
     else:
         (live, shown), unsaid = other_tracker(cfg), []
         absent, wrong = field_findings(cfg, live)
-    found = [f"the tracker has no field {mapped(cfg)[f]!r} ({f})" for f in absent] + wrong
+    found = [f"the tracker has no field {({**mapped(cfg), **statistics_names(cfg)})[f]!r} ({f})" for f in absent] + wrong
     if shown is not None:
         found += overview_findings(cfg, shown)
     if not found and unsaid:    # a field added since the view was last written; writing it again lists every field
@@ -426,6 +469,9 @@ def other_tracker(cfg):
 # ------------------------------------------------------------------------- setup
 
 def new_property(cfg, field):
+    if field in STATISTICS:
+        kind, says = STATISTICS[field]
+        return {kind: {}, **({"description": says} if says else {})}
     names = LEVELS if field in LEVELLED else [o for v in steps(cfg).values() for o in v] if field == "status" else ()
     return {FIELDS[field][1]: {"options": [{"name": o} for o in names]} if names else {}}
 
@@ -446,7 +492,7 @@ def views(db_id):
 def plan(cfg, db_id, ours=None):
     """(fields to add, the overview or None, whether it must be written, findings) for a database that is there."""
     _, source = database(db_id)
-    absent, wrong = notion_findings(cfg, source)
+    absent, wrong = (a + b for a, b in zip(notion_findings(cfg, source), statistics_findings(cfg, source)))
     ours = ours or cfg.get("notion", {}).get("overview_view_id")
     every = views(db_id)
     view = next((v for v in every if v["id"] == ours), None) or next((v for v in every if v.get("name") == VIEW), None)
@@ -469,20 +515,21 @@ def find_database(page, title):
 
 def setup(args):
     cfg = checked(ids=False)
-    fields = [f for f, n in mapped(cfg).items() if n != BODY]
-    label = lambda f: f"{mapped(cfg)[f]!r} ({FIELDS[f][1] if f != 'code' or not db_id else 'rich_text'})"  # noqa: E731
+    names = {f: n for f, n in {**mapped(cfg), **statistics_names(cfg)}.items() if n != BODY}
+    types = {f: (FIELDS[f][1] if f in FIELDS else STATISTICS[f][0]) for f in names}
+    label = lambda f: f"{names[f]!r} ({types[f] if f != 'code' or not db_id else 'rich_text'})"  # noqa: E731
     page = an_id(args.parent) if args.parent else None
     db_id = an_id(args.database) if args.database else find_database(page, args.title)
     ours = None
     if db_id is None:
-        print(f"create the database {args.title!r} on the page, with the fields " + ", ".join(map(label, fields)))
+        print(f"create the database {args.title!r} on the page, with the fields " + ", ".join(map(label, names)))
         print(f"make its table the view {VIEW!r}: " + ", ".join(mapped(cfg)[f] for f in OVERVIEW))
         if not args.apply:
             print("NOTHING WAS WRITTEN. Run it again with --apply to do this.")
             return
         db_id = call("POST", "/v1/databases", {
             "parent": {"type": "page_id", "page_id": page}, "title": [{"text": {"content": args.title}}],
-            "initial_data_source": {"properties": {mapped(cfg)[f]: new_property(cfg, f) for f in fields}}})["id"]
+            "initial_data_source": {"properties": {names[f]: new_property(cfg, f) for f in names}}})["id"]
         first = views(db_id)
         ours = first[0]["id"] if len(first) == 1 else None
     absent, view, write, wrong = plan(cfg, db_id, ours)
@@ -503,7 +550,7 @@ def setup(args):
         if absent:
             # A database has one title field and keeps its own, so an added code is plain text.
             call("PATCH", f"/v1/data_sources/{source['id']}", {"properties": {
-                mapped(cfg)[f]: {"rich_text": {}} if f == "code" else new_property(cfg, f) for f in absent}})
+                names[f]: {"rich_text": {}} if f == "code" else new_property(cfg, f) for f in absent}})
             _, source = database(db_id)
         body = view_body(cfg, source)
         if view:
@@ -513,7 +560,7 @@ def setup(args):
                                               "position": {"type": "start"}, **body})
         absent, view, write, wrong = plan(cfg, db_id, view["id"])
         if absent or write or wrong:
-            left = [mapped(cfg)[f] for f in absent] + wrong + (["the overview"] if write else [])
+            left = [names[f] for f in absent] + wrong + (["the overview"] if write else [])
             raise Finding(f"written, and Notion does not show it as written: {', '.join(left)}. Look at the database")
         print("WRITTEN, and read back")
     db, _ = database(db_id)
@@ -577,6 +624,8 @@ def given(cfg, args):
         f, eq, text = pair.partition("=")
         if not eq or not text.strip():
             raise Refused(f"{pair!r} is not FIELD=VALUE; a value nobody knows yet is left out")
+        if f in STATISTICS:
+            raise Refused(f"{f} is measured by /process-statistics, and nobody types it")
         givable = [x for x in FIELDS if x not in ("code", "target_version", "status", "merged_at", "merged_to")]
         if f not in givable or f in out:
             raise Refused(f"{f!r} is given twice or is no field to give: the code and the version come from --version "

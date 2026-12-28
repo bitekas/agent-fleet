@@ -52,5 +52,23 @@
     "impact": "Impact",
     "request_link": "Request link",
     "request_wording": "Request wording"
+  },
+  "statistics_fields": {
+    "_optional": true,
+    "_comment": "Only for an install that measures how long each step of a ticket takes (/process-statistics), and only for kind \"notion\". What the tracker calls each of the fields that skill fills; setup creates them under these names. No person and no other command writes them.",
+    "engineer_models": "Engineer models",
+    "engineer_reasoning_effort": "Engineer reasoning effort",
+    "plan_writing_hours": "Plan writing hours",
+    "plan_review_hours": "Plan review hours",
+    "plan_review_rounds": "Plan review rounds",
+    "implementation_hours": "Implementation hours",
+    "code_review_hours": "Code review hours",
+    "code_review_rounds": "Code review rounds",
+    "test_queue_hours": "Test queue hours",
+    "test_running_hours": "Test running hours",
+    "tests_by_phase": "Tests by phase",
+    "waiting_for_people_hours": "Waiting for people hours",
+    "waiting_for_people_working_hours": "Waiting for people working hours",
+    "measurement_notes": "Measurement notes"
   }
 }

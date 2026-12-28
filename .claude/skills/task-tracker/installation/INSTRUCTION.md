@@ -34,6 +34,8 @@ In `config.json` set:
   Leave out `request_link`, `request_wording` or both when the team does not want
   them. A field the tracker cannot hold is `@body`: it is then kept in the task's
   body. The four the overview shows cannot be.
+- `statistics_fields`: only when the install takes `process-statistics` too, and only
+  for Notion; else delete the block. `setup` creates these fields like the others.
 - `status_options`: only for a tracker that has steps of its own. Name every one
   of its options once, under the value it stands for, the one agents write first:
   `{"to do": ["Backlog", "In progress"], "merged": ["In testing"], "released":
