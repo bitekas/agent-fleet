@@ -207,6 +207,8 @@ message's permalink, which must match the install's
 | 6 - presented to the requester | TODO | |
 | 6 - the tester's pass | AFTER HAND-OFF | the feature's thread |
 | 7 | TODO | |
+| 8 - architecture accepted | TODO | |
+| 8 - code accepted | TODO | |
 
 ## 6. Hand-off
 

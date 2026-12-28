@@ -215,6 +215,9 @@ section 1).
 - **Run independent pieces in parallel, and own the merge.** Independent means
   disjoint files, no ordering, no shared mutable resource. Two correct changes
   can merge cleanly into a wrong whole: check the combined tree.
+- **Spawn a technical expert beside every agent that changes code.** It accepts
+  the architecture before the code and the code before it lands
+  (`/definition-of-done` Rule 8, where the install lists that skill).
 - **Review comes from someone who did not build it, asked to falsify.** Ask
   "could this introduce another bug", and withhold your own reading: a reviewer
   who can infer the answer you want returns it.

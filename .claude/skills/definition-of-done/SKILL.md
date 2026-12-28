@@ -2,7 +2,7 @@
 name: definition-of-done
 version: 1
 description: >
-  What done means for any change, as seven numbered rules that the rest of an
+  What done means for any change, as eight numbered rules that the rest of an
   install cites BY NUMBER: run the post-task consistency scan; drive the
   sanctioned entry points rather than an ad-hoc equivalent; land it (merged and
   pushed to the landing branch (`repo.landing_branch`) without asking, with
@@ -38,7 +38,7 @@ requires_install: false
 
 # Process: shipping changes (definition of done)
 
-**Where it applies.** Rules 1 to 4 bind any code project. Rules 5 and 6 bind
+**Where it applies.** Rules 1 to 4 and Rule 8 bind any code project. Rules 5 and 6 bind
 any project with a user interface: Rule 5 every change to a screen or component,
 Rule 6 every feature merge, its pass run on the development build `CONTEXT.md`
 names. Rule 5's screenshots are never conditional. Exactly two facts about a
@@ -84,7 +84,7 @@ change that rule binds is blocked, and the reason is reported to the human
 principal; it is never reported as skipped. Only what "Where it applies" lists
 lifts a step, or part of one.
 
-**Seven rules, and their NUMBERS are part of the contract.** Agent charters,
+**Eight rules, and their NUMBERS are part of the contract.** Agent charters,
 other skills, prompts and design documents cite these sections by number
 ("Rule 3", "Rule 4(b)"), usually with no title and no quote beside it. So
 **renumbering or reordering them silently repoints every inbound citation at a
@@ -101,6 +101,7 @@ sub-rules under its own number, but never renumber.
 | **5** | Show the screenshots | every change to a screen or component |
 | **6** | A human tests the feature on the dev build, the agent drives, the pass is measured | every feature merge |
 | **7** | A feature ships complete | every feature |
+| **8** | A technical expert accepts the architecture, then the code | every task that changes code |
 
 **This table is machine-read**: `check_checklist.py` takes the rule numbers
 from its `| **N** |` rows, so a feature checklist owes a row per rule listed
@@ -787,6 +788,52 @@ it never becomes a ticket for afterwards.
 `CONTEXT.md` names where each surface lives on the install, the storefronts,
 and the roadmap a follow-up is filed in.
 
+## Rule 8 - A technical expert accepts the architecture, then the code
+
+**Every task that changes code gets two agents, spawned in parallel: the one
+that implements it, and a new technical expert** (made from the fleet's
+`templates/personas/technical-expert.md`). Each brief names the other agent's
+id, so that they talk to each other directly. The expert gets the task and the
+code, and no opinion on how it should be done.
+
+1. **The architecture.** The implementer writes its proposal and sends it to the
+   expert: what is wrong or missing, the root cause where it is a bug, the
+   change, the options it dropped, and the tests. The expert accepts it or
+   declines it with what has to change, and this repeats until it is accepted.
+   **No code is written before that.**
+2. **The code.** When it is finished, the implementer sends the branch and the
+   commit to the SAME expert. The expert reads the change itself and fills in
+   the checklist. **Every hard rule is ticked, or the change is declined.** It
+   repeats until the expert accepts, and it is accepted at a named commit.
+3. **The record** is one file per task, made from `technical-review.template.md`
+   beside this file, at `review.dir/<task-slug>.md`. The expert writes it, and
+   it lands with the change. The hard rules stand in that template and nowhere
+   else.
+
+**`check_review.py` refuses a landing without it**: before every push to the
+landing branch, and again in CI before anything deploys from it. Between the
+landing branch and the commit that is to land, it refuses a commit that no
+accepted review covers, a record with an open box or an open finding, and a
+record whose architecture was never accepted. A change made after the accepted
+commit is a commit no review covers. A merge of the landing branch that git
+makes without a conflict needs no new review; one resolved by hand does.
+
+**What needs no review:** a change to text only (`review.text_paths`), and the
+commits CI makes. **An urgent fix to the live product may land first**, with
+`Review: owed` in its commit message. Its review is finished within 24 hours:
+`check_review.py` names it on every run until then, and refuses every other
+landing after that.
+
+**An expert that is gone** (its session ended, its context lost) is replaced by
+a new one, which reads the record and the code from the start. The record names
+both. The implementer never reviews its own work, and the agent that spawned
+the two never ticks a box.
+
+**What this does not replace:** the bug hunt in the running build, the e2e runs
+and the tester's pass. The expert reads code; it does not use the product. What
+stays with the owner (the expert's charter lists it) still needs the owner's
+own yes before it lands.
+
 ## Install
 
 **Asks for:** the landing branch; the shared checkout's worktrees directory,
@@ -796,8 +843,9 @@ runner and its spec directory; the path of the consistency-scan prompt; the
 design file's key, the ids of its current and incoming pages, the name prefixes
 of a frame marked for deletion and of one in build, and the design-id registry
 probe (or none, where there is no design file or no probe); the feature
-checklist directory, the people who may waive a row, and the pattern a chat
-message permalink matches. For `CONTEXT.md`: the human principal and the
+checklist directory, the people who may waive a row, the pattern a chat
+message permalink matches; the technical-review directory and the paths that
+hold only text. For `CONTEXT.md`: the human principal and the
 design's approvers, what fills each role of the role table (or how its rule is
 met without one), the e2e runner's scoped invocations, the design-id registry,
 the dev-build commands, which clock times the tester's pass and how its floor
