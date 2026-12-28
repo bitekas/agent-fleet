@@ -2,6 +2,7 @@
 """Is this person working now, and until when? One answer for every agent.
 
     availability.py check <person> [--at <ISO with zone>]
+    availability.py worked <person> --from <ISO with zone> --until <ISO with zone>
     availability.py validate
     availability.py absence add <person> --from <d> --until <d|open> --kind <kind> --source <address> [--note <text>]
     availability.py absence end <id> --at <d|now> --source <address>
@@ -1169,6 +1170,35 @@ def mode_check(args, now):
     return Result(0 if v.working else 1, [(line_of(p, v), p)])
 
 
+def mode_worked(args, now):
+    """The parts of a time that lay inside the person's hours and outside their
+    absences, by their hours as they stand now. Marks do not count: a mark says that
+    a person did not answer, not that they were off. Absences leave the file
+    DROP_AFTER after they end, so a time that reaches further back is no verdict."""
+    try:
+        t0, t1 = parse_iso(args.start), parse_iso(args.until)
+    except ValueError as e:
+        raise Refused(f"bad --from or --until: {e}; give ISO 8601 with a zone, e.g. 2027-01-04T09:00Z")
+    if t1 <= t0:
+        raise Refused(f"--until {args.until} is not after --from {args.start}")
+    w = World(now)
+    p = w.typed_person(args.person)
+    with about(p):
+        if t0 < now - DROP_AFTER:
+            raise Fault(f"--from {args.start} is more than {DROP_AFTER.days} days ago, and absences that ended "
+                        f"before then are no longer in the file")
+        absences, out = w.absences_of(p), []
+        for s, e in spans(p.hours, t0, t1):
+            at, e = max(s, t0), min(e, t1)
+            for a in absences:
+                if at < min(a.start, e):
+                    out.append((at, min(a.start, e)))
+                at = max(at, a.end or t1)
+            if at < e:
+                out.append((at, e))
+    return Result(0, [(f"WORKED {iso(a)} until {iso(b)}", p) for a, b in out] or [("NONE", p)])
+
+
 def mode_validate(args, now):
     findings = []
     cfg, f = read_config()
@@ -1418,6 +1448,11 @@ def parser():
     c.add_argument("person")
     c.add_argument("--at")
     c.set_defaults(fn=mode_check)
+    k = sub.add_parser("worked")
+    k.add_argument("person")
+    k.add_argument("--from", dest="start", required=True)
+    k.add_argument("--until", required=True)
+    k.set_defaults(fn=mode_worked)
     sub.add_parser("validate").set_defaults(fn=mode_validate)
 
     ab = sub.add_parser("absence").add_subparsers(dest="change", required=True)

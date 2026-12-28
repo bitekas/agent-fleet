@@ -125,6 +125,7 @@ python3 "${CLAUDE_SKILL_DIR}/availability.py" check "Ada Example"
 | Invocation | Exit and line |
 |---|---|
 | `check <person> [--at <ISO with zone>]` | `0 WORKING <person> until <ISO-UTC>\|open`; `1 OFF <person> until <ISO-UTC>\|unknown (<why>)`, where `<why>` is `outside hours`, `absence <id> <kind>`, or `marked offline since <ISO-UTC>, set by <agent>` |
+| `worked <person> --from <ISO with zone> --until <ISO with zone>` | `0`, one `WORKED <ISO-UTC> until <ISO-UTC>` line per part of that time inside their hours and outside every absence, by their hours as they stand now; `NONE` when there is none. Offline marks do not count. `3` when `--from` is more than 30 days ago: absences that ended before then have left the file |
 | `validate` | `0 VALID`, or `3`, one `NO VERDICT: <finding>` line per finding |
 | `absence add <person> --from <d> --until <d>\|open --kind <kind> --source <address> [--note <text>]` | `0 ADDED <entry json>`; `0 UNCHANGED <id>` when an absence of this person from the same `--source` with the same `--from`, `--until` and `--kind` as typed is in the file, live, ended or removed (a replay) |
 | `absence end <id> --at <d>\|now --source <address>` | `0 ENDED <entry json>` (its `until` set to `--at`, the source added to `ended_by`); `0 UNCHANGED <id>` when that source already ended it (a replay keeps the end in force); `2 refusing` when it was removed |

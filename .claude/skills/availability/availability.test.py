@@ -37,7 +37,9 @@ the line, so a run that died before judging anything never reads as a pass.
 
 Run: python3 .claude/skills/availability/availability.test.py [-k <name>]
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -192,6 +194,54 @@ class Case(unittest.TestCase):
         self.assertEqual(rc, code, f"lines {lines}, stderr {err}")
         self.assertTrue(lines and lines[0].startswith(start), f"lines {lines}, stderr {err}")
         return lines
+
+
+class Worked(Case):
+    """`worked` at a fixed clock (the module's seam), because it refuses a time long past."""
+
+    def worked(self, person, start, until, rows=None, absences=(), now="2027-04-10T00:00+00:00"):
+        w = World(self, rows=rows)
+        _testkit.write_json(w.absences, {"absences": [
+            {"id": f"a-{n}", "person": who, "kind": "sick", "from": a, "until": b, "source": SRC, "note": ""}
+            for n, (who, a, b) in enumerate(absences)]})
+        m = in_process(self, w)
+        m.clock = lambda: datetime.fromisoformat(now)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = m.main(["worked", person, "--from", start, "--until", until])
+        return code, out.getvalue().strip().splitlines()
+
+    def test_a_night_and_a_weekend_are_left_out(self):
+        # Friday 17:00 to Monday 10:00 in Berlin: half an hour on Friday, one hour on Monday.
+        self.assertEqual(self.worked("Ada Example", "2027-04-02T15:00:30Z", "2027-04-05T08:00Z"),
+                         (0, ["WORKED 2027-04-02T15:00:30Z until 2027-04-02T15:30Z", "WORKED 2027-04-05T07:00Z until 2027-04-05T08:00Z"]))
+        self.assertEqual(self.worked("Ada Example", "2027-04-03T08:00Z", "2027-04-04T08:00Z"), (0, ["NONE"]))
+
+    def test_each_side_of_a_clock_change_has_its_own_offset(self):
+        # Clocks go forward on Sunday 2027-03-28: 09:00 is 08:00Z on Friday and 07:00Z on Monday.
+        self.assertEqual(self.worked("Ada Example", "2027-03-26T00:00Z", "2027-03-30T00:00Z"),
+                         (0, ["WORKED 2027-03-26T08:00Z until 2027-03-26T16:30Z", "WORKED 2027-03-29T07:00Z until 2027-03-29T15:30Z"]))
+
+    def test_an_absence_is_cut_out_and_only_of_its_own_person(self):
+        day = ("2027-04-05T00:00Z", "2027-04-06T00:00Z")
+        two = [("Ada Example", "2027-04-05T09:00Z", "2027-04-05T10:00Z"), ("Ada Example", "2027-04-05T14:00Z", None)]
+        self.assertEqual(self.worked("Ada Example", *day, absences=two),
+                         (0, ["WORKED 2027-04-05T07:00Z until 2027-04-05T09:00Z", "WORKED 2027-04-05T10:00Z until 2027-04-05T14:00Z"]))
+        self.assertEqual(self.worked("Ada Example", *day, absences=[("Ben Example", "2027-04-01T00:00Z", None)]),
+                         (0, ["WORKED 2027-04-05T07:00Z until 2027-04-05T15:30Z"]))
+        self.assertEqual(self.worked("Ada Example", *day, absences=[("Ada Example", "2027-04-01T00:00Z", None)]), (0, ["NONE"]))
+
+    def test_a_person_on_the_default_hours_is_told_apart(self):
+        code, lines = self.worked("Nobody Example", "2027-04-05T00:00Z", "2027-04-06T00:00Z")
+        self.assertEqual((code, lines), (0, ["WORKED 2027-04-05T14:00Z until 2027-04-05T23:00Z" + SUFFIX]))
+
+    def test_a_time_that_cannot_be_judged_is_no_verdict(self):
+        code, lines = self.worked("Ada Example", "2027-03-10T00:00Z", "2027-04-06T00:00Z")
+        self.assertEqual(code, 3)
+        self.assertIn("more than 30 days ago", lines[0])
+        self.assertEqual(self.worked("Ada Example", "2027-03-12T00:00Z", "2027-03-12T01:00Z"), (0, ["NONE"]), "the control: 29 days")
+        for bad in (("2027-04-05T00:00Z", "2027-04-05T00:00Z"), ("2027-04-05", "2027-04-06T00:00Z")):
+            self.assertEqual(self.worked("Ada Example", *bad)[0], 2)
 
 
 class Hours(Case):
