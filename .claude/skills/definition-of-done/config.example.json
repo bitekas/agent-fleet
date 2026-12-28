@@ -63,9 +63,9 @@
     "permalink_pattern": "^https://acme\\.slack\\.com/archives/[A-Z0-9]+/p[0-9]+(\\?thread_ts=[0-9]+\\.[0-9]+(&\\S*)?)?$"
   },
   "review": {
-    "_comment": "The technical review (SKILL.md, Rule 8), read by check_review.py. dir is the repo-relative directory where each task's review record lives, one <task-slug>.md per task, committed on the task's branch and landing with it. text_paths are git pathspecs of files that hold only text: a change that touches nothing else needs no review. Keep it narrow: a file a program reads is not text, whatever its suffix. ci_authors are the author e-mails of the commits CI makes, which need no review either.",
+    "_comment": "The technical review (SKILL.md, Rule 8), read by check_review.py. dir is the repo-relative directory where each task's review record lives, one <task-slug>.md per task, committed on the task's branch and landing with it. text_paths are git pathspecs of files that hold only text: a change that touches nothing else needs no review. `git ls-files -- <pathspec>` prints what one matches; without `:(glob)`, `docs/**/*.md` misses a file directly in docs/. Keep it narrow: a file a program reads is not text, whatever its suffix. ci_authors are the author e-mails of the commits CI makes, which need no review either (an empty list where it makes none). All three are REQUIRED: without one, check_review.py issues NO VERDICT (exit 2) on every run.",
     "dir": "docs/reviews",
-    "text_paths": ["docs/**/*.md"],
+    "text_paths": [":(glob)docs/**/*.md"],
     "ci_authors": ["ci@example.com"]
   }
 }

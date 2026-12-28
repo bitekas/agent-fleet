@@ -837,7 +837,8 @@ skill, and for a key the example marks `_optional`, when it is left out.
 - [ ] `definition-of-done` - `repo.landing_branch`,
       `repo.dev_stack_command`, `repo.deploy_command`, `e2e.runner`,
       `e2e.specs_dir`, `process.consistency_scan_prompt`, `checklist.dir`,
-      `checklist.waivers`, `checklist.permalink_pattern`; for an install with
+      `checklist.waivers`, `checklist.permalink_pattern`, `review.dir`,
+      `review.text_paths`, `review.ci_authors`; for an install with
       a shared checkout `repo.worktrees_dir`, and for one without, that key
       left out; for a project whose
       screens are built from a design file `figma.file_key`,
