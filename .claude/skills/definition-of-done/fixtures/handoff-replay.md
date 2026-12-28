@@ -98,6 +98,8 @@ Every link is an obviously fake placeholder.
 | 6 - visual sweep | DONE | https://chat.example.com/feature-thread/m/2000000000000012 |
 | 6 - the tester's pass | AFTER HAND-OFF | the feature's thread |
 | 7 | DONE | https://chat.example.com/feature-thread/m/2000000000000013 |
+| 8 - architecture accepted | DONE | https://chat.example.com/feature-thread/m/2000000000000014 |
+| 8 - code accepted | DONE | https://chat.example.com/feature-thread/m/2000000000000015 |
 
 ## 6. Hand-off
 

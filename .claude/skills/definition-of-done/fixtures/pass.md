@@ -92,6 +92,8 @@ links point at design.example.com.
 | 6 - presented to the requester | DONE | https://chat.example.com/feature-thread/m/1000000000000016?thread=1000000000000011 |
 | 6 - the tester's pass | AFTER HAND-OFF | the feature's thread |
 | 7 | DONE | `docs/plan.md` |
+| 8 - architecture accepted | DONE | https://chat.example.com/feature-thread/m/1000000000000017 |
+| 8 - code accepted | DONE | https://chat.example.com/feature-thread/m/1000000000000018 |
 
 ## 6. Hand-off
 

@@ -36,5 +36,10 @@
     "dir": "docs/checklists",
     "waivers": ["Olive", "Tess", "Dana"],
     "permalink_pattern": "https://chat\\.example\\.com/[a-z0-9-]+/m/[0-9]+(\\?thread=[0-9]+)?"
+  },
+  "review": {
+    "dir": "docs/reviews",
+    "text_paths": [":(glob)docs/**/*.md"],
+    "ci_authors": ["ci@example.com"]
   }
 }
