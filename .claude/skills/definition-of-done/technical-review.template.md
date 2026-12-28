@@ -59,7 +59,8 @@ never the implementer's.
   - Evidence:
 - [ ] **Covered by unit tests.**
   - Evidence:
-- [ ] **Covered by end-to-end tests.**
+- [ ] **Covered by end-to-end tests.** A small fix that touches only the server
+      needs none: its unit tests cover it, and the evidence says so.
   - Evidence:
 - [ ] **Descriptive names** for parameters, variables, functions and classes.
   - Evidence:
