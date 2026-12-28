@@ -191,7 +191,6 @@ COLUMNS = {
     "5": [["rule", "status", "evidence"]],
     "6": [["checker run by", "commit", "at (utc)"]],
 }
-SECTION_ORDER = list(COLUMNS)
 # A section whose ABSENCE is unfinished work rather than a malformed file: 4b
 # joined the template after checklists already existed, and a checklist without
 # it owes a hunt, which is a finding (exit 1), not a NO VERDICT (exit 2).
@@ -254,13 +253,23 @@ RULE_TABLE_ROW = re.compile(r"^\|\s*\*\*(\d+)\*\*\s*\|")
 # -- small helpers --
 
 def git(cwd, *args):
-    """(returncode, stdout stripped). Never raises on a git failure."""
+    """(returncode, stdout without its trailing whitespace). Never raises on a
+    git failure."""
     try:
         p = subprocess.run(["git", "-C", cwd] + list(args),
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8", errors="replace")
     except OSError as e:
         return 127, str(e)
-    return p.returncode, p.stdout.strip()
+    return p.returncode, p.stdout.rstrip()
+
+
+def commit_sha(root, cell):
+    """The full sha of the commit a cell names in this clone, or None."""
+    c = cell.strip().strip("`").strip()
+    if not SHA.match(c):
+        return None
+    rc, full = git(root, "rev-parse", "--verify", "-q", c + "^{commit}")
+    return full if rc == 0 else None
 
 
 def strip_comments(text):
@@ -282,6 +291,75 @@ def split_row(line):
 
 def norm_col(c):
     return re.sub(r"\s+", " ", c.replace("*", "").strip().lower())
+
+
+def split_sections(text, keys, header="header", optional=()):
+    """{section key: [(line number, line), ...]} for the sections `keys` names,
+    each with its heading line first. A section is found by the number its
+    heading starts with, and the one keyed "header" by `header`, which its
+    heading starts with. A section that is missing and not `optional`, or there
+    twice, is NO VERDICT."""
+    sections = {}
+    key = None
+    for i, line in enumerate(strip_comments(text).split("\n"), 1):
+        m = HEADING.match(line)
+        if m:
+            title = m.group(2)
+            k = SECTION_KEY.match(title)
+            key = ("header" if title.lower().startswith(header)
+                   else k.group(1) if k else None)
+            if key not in keys:
+                key = None
+            elif key in sections:
+                raise NoVerdict("section %s appears twice (line %d)" % (key, i))
+            else:
+                sections[key] = []
+        if key:
+            sections[key].append((i, line))
+    missing = [k for k in keys if k not in sections and k not in optional]
+    if missing:
+        raise NoVerdict("missing section(s): %s" % ", ".join(
+            "Header" if k == "header" else k for k in missing))
+    return sections
+
+
+def read_tables(key, lines, want):
+    """The tables of one section, each a list of (line, {column: cell}). `want`
+    is their columns, a list per table; any other shape is NO VERDICT."""
+    raw = []
+    inside = False
+    for i, line in lines:
+        is_row = line.lstrip().startswith("|")
+        if is_row and not inside:
+            raw.append([])
+        if is_row:
+            raw[-1].append((i, line))
+        inside = is_row
+    if len(raw) != len(want):
+        raise NoVerdict("section %s (line %d) holds %d tables, expected %d"
+                        % (key, lines[0][0], len(raw), len(want)))
+    tables = []
+    for table, columns in zip(raw, want):
+        if len(table) < 2:
+            raise NoVerdict("section %s's table (line %d) has no header separator"
+                            % (key, table[0][0]))
+        cols = [norm_col(c) for c in split_row(table[0][1])]
+        if cols != columns:
+            raise NoVerdict("section %s's table (line %d) has columns %s, expected %s"
+                            % (key, table[0][0], cols, columns))
+        sep = split_row(table[1][1])
+        if len(sep) != len(cols) or not all(re.match(r"^:?-+:?$", c) for c in sep):
+            raise NoVerdict("section %s's table (line %d) has no valid separator row"
+                            % (key, table[1][0]))
+        rows = []
+        for ln, line in table[2:]:
+            cells = split_row(line)
+            if len(cells) != len(cols):
+                raise NoVerdict("line %d has %d cells, its table has %d"
+                                % (ln, len(cells), len(cols)))
+            rows.append((ln, dict(zip(cols, cells))))
+        tables.append(rows)
+    return tables
 
 
 def looks_like_ref(s, strict):
@@ -353,81 +431,17 @@ class Checklist(object):
     def find(self, line, msg):
         self.findings.append((line, msg))
 
-    # The file -> {section key: (heading line, [table, ...])}, each table a list
-    # of (line, {column: cell}); a FINDING_IF_MISSING section may be absent.
+    # The file -> {section key: (heading line, [table, ...])}; a
+    # FINDING_IF_MISSING section may be absent.
     def parse(self):
         try:
             with open(self.path, encoding="utf-8") as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as e:
             raise NoVerdict("unreadable: %s" % e)
-        lines = strip_comments(text).split("\n")
-        sections = {}
-        key = None
-        for i, line in enumerate(lines, 1):
-            m = HEADING.match(line)
-            if m:
-                title = m.group(2)
-                k = SECTION_KEY.match(title)
-                if title.lower().startswith("header"):
-                    key = "header"
-                elif k:
-                    key = k.group(1)
-                else:
-                    key = None
-                if key in COLUMNS:
-                    if key in sections:
-                        raise NoVerdict("section %s appears twice (line %d)" % (key, i))
-                    sections[key] = {"line": i, "tables": [], "cur": None}
-                else:
-                    key = None
-                continue
-            if key is None:
-                continue
-            sec = sections[key]
-            if line.lstrip().startswith("|"):
-                if sec["cur"] is None:
-                    sec["cur"] = []
-                    sec["tables"].append(sec["cur"])
-                sec["cur"].append((i, line))
-            else:
-                sec["cur"] = None
-        missing = [k for k in SECTION_ORDER
-                   if k not in sections and k not in FINDING_IF_MISSING]
-        if missing:
-            raise NoVerdict("missing section(s): %s" % ", ".join(
-                "Header" if k == "header" else k for k in missing))
-        out = {}
-        for k in SECTION_ORDER:
-            if k not in sections:
-                continue
-            sec = sections[k]
-            if len(sec["tables"]) != len(COLUMNS[k]):
-                raise NoVerdict("section %s (line %d) holds %d tables, expected %d"
-                                % (k, sec["line"], len(sec["tables"]), len(COLUMNS[k])))
-            tables = []
-            for table, want in zip(sec["tables"], COLUMNS[k]):
-                if len(table) < 2:
-                    raise NoVerdict("section %s's table (line %d) has no header separator"
-                                    % (k, table[0][0]))
-                cols = [norm_col(c) for c in split_row(table[0][1])]
-                if cols != want:
-                    raise NoVerdict("section %s's table (line %d) has columns %s, expected %s"
-                                    % (k, table[0][0], cols, want))
-                sep = split_row(table[1][1])
-                if len(sep) != len(cols) or not all(re.match(r"^:?-+:?$", c) for c in sep):
-                    raise NoVerdict("section %s's table (line %d) has no valid separator row"
-                                    % (k, table[1][0]))
-                rows = []
-                for ln, raw in table[2:]:
-                    cells = split_row(raw)
-                    if len(cells) != len(cols):
-                        raise NoVerdict("line %d has %d cells, its table has %d"
-                                        % (ln, len(cells), len(cols)))
-                    rows.append((ln, dict(zip(cols, cells))))
-                tables.append(rows)
-            out[k] = (sec["line"], tables)
-        return out
+        sections = split_sections(text, COLUMNS, optional=FINDING_IF_MISSING)
+        return {k: (lines[0][0], read_tables(k, lines, COLUMNS[k]))
+                for k, lines in sections.items()}
 
     # -- evidence --
     def resolve(self, kind, target):
@@ -463,10 +477,9 @@ class Checklist(object):
             self.find(ln, "%s `%s` is %s" % (column, cell, "neither a commit sha nor a URL"
                                              if allow_url else "not a commit sha"))
             return None
-        rc, full = git(self.root, "rev-parse", "--verify", "-q", c + "^{commit}")
-        if rc != 0:
+        full = commit_sha(self.root, c)
+        if not full:
             self.find(ln, "%s %s does not resolve to a commit in this clone" % (column, c))
-            return None
         return full
 
     def check_ancestor(self, ln, column, sha, handoff):
@@ -478,11 +491,9 @@ class Checklist(object):
     def recorded_handoff(self, rows6):
         """(line, full sha) of the hand-off commit section 6 records, or None."""
         for ln, cells in rows6:
-            c = cells["commit"].strip().strip("`").strip()
-            if SHA.match(c):
-                rc, full = git(self.root, "rev-parse", "--verify", "-q", c + "^{commit}")
-                if rc == 0:
-                    return ln, full
+            full = commit_sha(self.root, cells["commit"])
+            if full:
+                return ln, full
         return None
 
     def check_served(self, served, single, checklist_dir):
@@ -826,19 +837,27 @@ def default_config():
         return str(paths.skill_context(SKILL) / "config.json")
     except Exception as e:  # noqa: BLE001 - any resolution failure is NO VERDICT
         raise NoVerdict("cannot resolve the install's config.json for %s (%s: %s); "
-                        "pass --config, or set FLEET_CONTEXT_ROOT to the install root"
+                        "set FLEET_CONTEXT_ROOT to the install root"
                         % (SKILL, type(e).__name__, e))
 
 
-def load_config(path):
-    """(waivers, checklist directory or None, permalink regex, design file?)
-    from the config."""
+def read_config(path):
+    """The config file's JSON object."""
     try:
         with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
     except (OSError, ValueError) as e:
         raise NoVerdict("config %s unreadable: %s" % (path, e))
-    block = (cfg.get("checklist") or {}) if isinstance(cfg, dict) else {}
+    if not isinstance(cfg, dict):
+        raise NoVerdict("config %s is not a JSON object" % path)
+    return cfg
+
+
+def load_config(path):
+    """(waivers, checklist directory or None, permalink regex, design file?)
+    from the config."""
+    cfg = read_config(path)
+    block = cfg.get("checklist") or {}
     if not isinstance(block, dict):
         block = {}
     waivers = block.get("waivers")
@@ -990,11 +1009,17 @@ def main(argv):
     return worst
 
 
-if __name__ == "__main__":
+def run_checker(main):
+    """Exit with a checker's verdict. Python's own exit 1 for a crash would read
+    as "findings", so whatever else ends the run is NO VERDICT."""
     try:
         sys.exit(main(sys.argv[1:]))
     except SystemExit:
         raise
-    except BaseException as e:  # noqa: BLE001 - Python's own exit 1 would read as "findings"
+    except BaseException as e:  # noqa: BLE001
         print("NO VERDICT: internal error: %r" % (e,), file=sys.stderr)
         sys.exit(2)
+
+
+if __name__ == "__main__":
+    run_checker(main)
