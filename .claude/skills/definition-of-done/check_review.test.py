@@ -110,7 +110,8 @@ class Project:
 class ReviewTest(IsolatedTest):
     def setUp(self):
         super().setUp()
-        for k in [k for k in os.environ if k.startswith("GIT_")]:
+        # An agent's session sets PYTHONDONTWRITEBYTECODE, which would hide a run that writes.
+        for k in [k for k in os.environ if k.startswith("GIT_") or k == "PYTHONDONTWRITEBYTECODE"]:
             del os.environ[k]
         os.environ.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                            "GIT_AUTHOR_NAME": "Ada", "GIT_AUTHOR_EMAIL": "ada@example.com",
