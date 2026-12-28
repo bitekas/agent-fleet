@@ -1,0 +1,72 @@
+# shellcheck shell=bash
+# record_test.sh - tells /process-statistics when a test run waits, runs and ends.
+#
+# A file to SOURCE from bash, never to run. It gives one function, which the script in which a check waits for
+# its place calls at four moments:
+#
+#   record_test joined "$@"     before it waits, with the command it will run
+#   record_test started         the moment it has its place
+#   record_test gave-up         where it gives up waiting and says that nothing ran
+#   record_test ended           in its EXIT trap, after the place is given back
+#
+# SKILL.md, "Tests", says which script makes which call and how a script finds this file.
+#
+# What it must keep true, and what breaks without it:
+#
+#   * A TEST RUN NEVER DEPENDS ON IT. It always returns 0, prints nothing, and a recorder that fails or hangs costs
+#     at most the 5 seconds after which process_statistics.py ends itself.
+#   * THE FIRST SCRIPT OWNS THE RUN. It makes the number (the time and its own process id) and exports it; a script
+#     further in finds the number and records only that it started. The last start counts.
+#   * THE FIRST SCRIPT KNOWS ITSELF BY ITS PROCESS ID, not by "I made the number": a script that replaces itself
+#     with `exec` keeps the id and loses everything else, its EXIT trap too. PROCESS_STATISTICS_STARTED does the same
+#     for "started": without it the new copy would record a second start, and all the time before it would count as queue.
+#   * "joined", "started" AND "gave-up" GO IN THE BACKGROUND, WITH EVERY FILE CLOSED. An open lock file would hold the
+#     place in the queue for the next one, and an open output would keep its reader waiting.
+#   * "ended" STAYS IN THE FOREGROUND. What is still in the background when a service unit's command ends is killed, and
+#     that run would have no end.
+#   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
+#     end with the same code.
+#
+# PROCESS_STATISTICS_OFF=1 switches it off. A test of a lock or of a queue script sets it, or it would record runs that
+# nobody made; and where a test gives a lock a folder of its own, that lock must not call `started`: it sits inside a
+# real run, whose start it would move.
+
+record_test_program="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/process_statistics.py"
+record_test_command=""
+
+record_test_send() {
+  local fd
+  for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    eval "exec $fd>&-"
+  done
+  exec python3 "$record_test_program" record test "$1" --run="$PROCESS_STATISTICS_RUN" --at="$2" --in="$PWD" \
+    --command="$record_test_command"
+}
+
+record_test() {
+  [ "${PROCESS_STATISTICS_OFF:-}" != 1 ] || return 0
+  local event="${1:-}" at
+  [ "$#" -eq 0 ] || shift
+  at="$(date +%s)"
+  case "$event" in
+    joined)
+      [ -z "${PROCESS_STATISTICS_RUN:-}" ] || return 0
+      export PROCESS_STATISTICS_RUN="$at-$$"
+      record_test_command="$*"
+      ;;
+    started)
+      [ "${PROCESS_STATISTICS_STARTED:-}" != "$$" ] || return 0
+      export PROCESS_STATISTICS_STARTED="$$"
+      ;;
+    ended)
+      [ "${PROCESS_STATISTICS_RUN:-}" != "" ] && [ "${PROCESS_STATISTICS_RUN##*-}" = "$$" ] || return 0
+      # The braces take the shell's own line about a child that a signal ended.
+      { ( record_test_send ended "$at" ); } </dev/null >/dev/null 2>&1 || :
+      return 0
+      ;;
+  esac
+  [ -n "${PROCESS_STATISTICS_RUN:-}" ] || return 0
+  # Two subshells: the outer one ends at once, so the script never has this as a job of its own to wait for.
+  ( ( record_test_send "$event" "$at" ) </dev/null >/dev/null 2>&1 & ) </dev/null >/dev/null 2>&1 || :
+  return 0
+}

@@ -1,0 +1,22 @@
+{
+  "_comment": [
+    "Synthetic: a filled-in config.json. No such tracker, field or command exists."
+  ],
+  "report_after_days": 3,
+  "copied_fields": {
+    "blocked": "Waiting on",
+    "rank": null,
+    "readiness": null,
+    "product_roadmap": "Roadmap entry"
+  },
+  "test_phases": [
+    {
+      "pattern": "run_example_e2e",
+      "phase": "end-to-end"
+    },
+    {
+      "pattern": "example-unit-tests",
+      "phase": "unit tests"
+    }
+  ]
+}

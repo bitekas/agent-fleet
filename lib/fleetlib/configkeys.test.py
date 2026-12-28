@@ -42,7 +42,8 @@ KNOWN_GROUPS = {
     "e2e-suite": [("e2e.device",), ("e2e.instrument_fault",)],
     "soft-restart": [("health_agent",)],
     "task-tracker": [("notion",), ("other",), ("status_options",),
-                     ("fields.request_link", "fields.request_wording")],
+                     ("fields.request_link", "fields.request_wording"), ("statistics_fields",)],
+    "process-statistics": [("copied_fields",)],
 }
 
 EXAMPLE = {

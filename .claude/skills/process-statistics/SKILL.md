@@ -1,0 +1,235 @@
+---
+name: process-statistics
+version: 1
+description: >
+  How long each step of a ticket took, measured as it happens and shown on the
+  ticket: writing the plan, its review, building, the code's review, tests
+  waiting for a place and running, waiting for people, and the engineer's model
+  and effort. Who records which step with which command, how every number is
+  calculated and what it does not mean, how a script in which tests wait reports
+  its runs, and the nightly run that copies the tickets from Notion and fills
+  fourteen fields there. Load before starting or handing over a plan or code on
+  a ticket, before giving a verdict on one, before asking a person something
+  about a ticket's work, and before changing a script in which tests queue.
+requires_install: true
+---
+
+# Process statistics
+
+One database per install, shared by every agent on the host, and one program,
+`process_statistics.py` beside this file. **Nobody types a time or a number.** An
+agent says what just happened, in the moment it happens; the program reads the
+clock. Everything here applies when the install lists `process-statistics` (`fleet
+settings skills`). Without it, no agent records anything.
+
+```bash
+STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
+```
+
+## 1. Who records what
+
+| Who | When | Command |
+|---|---|---|
+| whoever makes the worktree | then | the line `tickets: 7F3` in its `workspace.md` (section 2) |
+| the engineer | it starts the plan, it starts the code | `record plan-started`, `record code-started` |
+| the engineer | each time it hands over, **before** it sends the message | `record plan-ready`, `record code-ready` |
+| the expert | a hand-over arrives, **before** it reads it | the same with `--received` |
+| the expert | each verdict, **before** it sends it, naming the engineer | `record plan-accepted`, `plan-declined`, `code-accepted`, `code-declined`, each with `--engineer <id>` |
+| whoever asks a person, whoever reads the answer | in the same turn | `record question`, `record answer` (section 4) |
+
+```bash
+python3 "$STATISTICS" record plan-started  --in ~/agents/ada/workspaces/dark-mode
+python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mode
+python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mode --received
+python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mode --engineer a0000000000000001
+```
+
+- **The message that hands over names the folder**, because the other side needs
+  it for `--in`. `--engineer` is the engineer's subagent id; its model and its
+  effort are read from its log at that moment, because old logs get packed away.
+- **Read the answer.** It says where the clock stands and names a missing step at
+  once: `dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
+  missing.` Of a hand-over that both sides recorded it gives the earlier time.
+- **Every step is saved**, whatever came before it. Only a second "started" while
+  that work is running changes nothing.
+- **A step recorded by mistake** is taken back: `record withdraw --step 118
+  --reason "wrong folder"`, or `--question 17`. The number is in the answer of
+  the command.
+- **A step nobody recorded stays missing.** There is no way to type a time
+  afterwards: the number would no longer be a measurement.
+- **One review over several folders is one command.** An `--engineer` belongs to
+  the folders named since the last one: `--in <A> --in <B> --engineer <x> --in <C>
+  --engineer <y>`; a second one right after it belongs to the same folders.
+- **A failed command never holds up the work.** `NO VERDICT` says what is broken;
+  go on, and tell the agent that looks after the nightly run.
+
+## 2. The assignment, and its tickets
+
+**An assignment is what one engineer builds and one expert accepts.** Its name is
+the name of the worktree's folder. Its `workspace.md` (the `workspace` convention) says
+which tickets it is for, on a line of its own:
+
+```
+tickets: 7F3, 7B12
+```
+
+- **`tickets: none`** means: record nothing here.
+- **Several engineers on one ticket each have a folder of their own**, and their
+  hours add up on the ticket. Two engineers in ONE folder have one clock: a second
+  "started" looks the same for one who helps and one who takes over.
+- **A folder in which several are joined** is an assignment like any other, and its
+  line names all their tickets.
+- **A wrong line** is corrected in `workspace.md`. The next command by hand in that
+  folder moves everything recorded there and says so. A test run never moves
+  anything.
+- **A folder used again for other work**: the first command says
+  `--new-assignment`. It starts `dark-mode 2`, and the old hours stay where they
+  are.
+- **No worktree**: `--ticket 7F3` instead of `--in`.
+
+## 3. The numbers
+
+| Field on the ticket | What it is |
+|---|---|
+| Plan writing hours | from "started" or a decline to the hand-over |
+| Plan review hours | from the hand-over to the verdict |
+| Implementation hours, code review hours | the same two for the code |
+| Plan review rounds, code review rounds | hand-overs, and verdicts without one |
+| Test queue hours, test running hours | what the test runs waited, and what they ran |
+| Tests by phase | the same two numbers per kind of test, and which tickets share them |
+| Waiting for people hours | from the question to the answer |
+| Waiting for people working hours | the part of that inside the asked person's own hours and outside their absences (`/availability`) |
+| Engineer models, engineer reasoning effort | every one that built for it |
+| Measurement notes | over how many assignments, and what is missing |
+
+**One rule for every hour:** in one assignment, two things of the same kind side by
+side count once (for test runs and questions: once per agent). The assignments of
+a ticket are added up, also when they ran side by side: two engineers who both
+build from 10:00 to 12:00 are 4 hours.
+
+- **The plan and the code have a clock each**, because building often starts while
+  the plan is still in review. So the numbers need not add up to the time that
+  passed, and one can be more than it.
+- **A hand-over is one "ready" and one "received"**, in either order; the earlier
+  one counts, and one of the two is enough. A second one of the same kind before a
+  verdict is a new round.
+- **An accepted plan starts the code when nobody has the code.** A "code started"
+  recorded later takes its place.
+- **What does not fit is left out and named**, never estimated: a verdict nobody
+  recorded, a test run without an end, a clock that went back.
+- **An empty field means "nobody recorded it"**, and the notes say for what. It is
+  not 0. A test that did not have to wait is a real 0.00.
+
+**What the numbers do not say.** They are hours on the clock: nights, breaks and
+queues are in them, and an engineer who waits for a test may be working on.
+Waiting for people is time in which a question was open, not time in which work
+stood still. A review or a test run that serves several tickets counts whole on
+each, so a column must not be added up over tickets. Tests on other machines (a
+shared build machine, CI) are not in them.
+
+## 4. Questions to people
+
+```bash
+python3 "$STATISTICS" record question --in <folder> --person slack:UEXAMPLE99 --message slack:channel:CEXAMPLE1:1799665200.000100
+python3 "$STATISTICS" record answer --question 17 --message slack:channel:CEXAMPLE1:1799681400.000200
+python3 "$STATISTICS" record answer --question 17 --dropped      # it is no longer needed
+```
+
+An address is one of the chat-transport grammar with the message's own id at the
+end (`/chat-transport`). **The wait runs from message to message**: where that id is
+itself a time it is used, so recording late costs nothing; elsewhere the moment of
+the command counts. Neither the question nor the answer is stored, only where
+they are.
+
+## 5. Tests
+
+A script in which tests wait for a place reports each run by itself. It loads
+`record_test.sh`, whose header is the full contract, and calls one function:
+
+```bash
+record_test() { :; }     # a machine without a fleet: nothing happens
+record_test_file="$(sed -n 's/.*"fleet_checkout"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+  "${FLEET_HOST_CONFIG:-${HOME:-}/.config/agent-fleet/host.json}" 2>/dev/null || :)/.claude/skills/process-statistics/record_test.sh"
+if [ -f "$record_test_file" ]; then . "$record_test_file"; fi
+```
+
+```bash
+trap 'record_test ended' EXIT
+record_test joined "$@"          # before it waits; "$@" is the command it will run
+record_test started              # the moment it has its place
+record_test gave-up              # instead: where it says that nothing ran
+```
+
+- **Every script a check waits in makes the calls**, one inside the other as they
+  are. The first one owns the run and records its start in the queue and its end;
+  the ones further in only say "started", and the last start counts.
+- **One `EXIT` trap.** A second `trap ... EXIT` replaces the first. In a script that
+  has one, the call goes into it, after the place is given back.
+- **A lock whose folder was changed records nothing**: the tests of a lock run with a
+  folder of their own, inside a real run whose start they would move. The script
+  asks for that before it calls `started`: `[ -n "${MY_LOCK_DIR:-}" ] || record_test
+  started`.
+- **A test of such a script sets `PROCESS_STATISTICS_OFF=1`.**
+- **A running script is never edited in place**, because bash reads it from its file
+  while it runs. Write the new one beside it and `mv` it over the old one.
+- **The kind of test** is the first pattern of `test_phases` (`config.json`) found
+  in the command. The command itself is not stored.
+- **Which assignment a run tests** is the worktree it was started in. A run started
+  elsewhere has none, and the nightly list counts it.
+
+## 6. The nightly run
+
+One scheduled task (`/scheduled-tasks`) of ONE agent, which also looks after the
+backup and the list:
+
+```bash
+python3 "$STATISTICS" fill            # what it would write in the tracker; writes nothing there
+python3 "$STATISTICS" fill --apply
+```
+
+1. **It checks the database** with SQLite's own check. When that fails it stops, and
+   last week's good copies stay as they are.
+2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
+   original: these fields are only ever read. A field `config.json` no longer finds
+   keeps its last values and is listed.
+3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
+   that agent's home: seven copies, on the same disk.
+4. **It writes the fourteen fields**, only on tickets with something recorded, and
+   only what differs. **Never an empty value over a value and never a smaller number
+   over a larger one**: such a ticket is left alone whole, and listed. When it is
+   right, because a step was withdrawn or a `tickets:` line corrected, `fill --apply
+   --accept-smaller 7F3 7B12` lets those tickets through.
+5. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps
+   and questions open longer than `report_after_days`, work and test runs without a
+   ticket, tickets merged with no accepted code. The agent sends each line to the
+   agent it names.
+
+**What nobody notices:** a question nobody recorded, a step recorded late, and a
+merged ticket whose merge date is empty.
+
+`show 7F3` prints one ticket's numbers and steps, without the tracker. No command
+prints the wording of a request, which is the one field that holds a person's own
+words.
+
+**Restoring**: `create --from <a backup>` moves the old file aside together with its
+`-wal` and `-shm`, then puts the copy in place. Never copy a backup over the file by
+hand: SQLite would mix the old `-wal` into it. After it, run `fill` without `--apply`
+and read what it leaves alone.
+
+---
+
+## Install
+
+**Asks for:** nothing a person must supply beyond the task tracker. It needs
+`task-tracker` with a Notion tracker (its database id names this one), and
+`availability` for the hours of the people asked. The install decides which agent
+runs it at night, which patterns name its kinds of tests, and which fields of its own
+tracker are copied beside the ones `task-tracker` maps.
+
+**Writes:** `config.json`; `statistics_fields` in the `config.json` of `task-tracker`,
+whose `setup` then adds the fourteen fields in Notion; the database,
+`process-statistics/<the tracker's database id>.sqlite3` in the claims directory
+(folder mode 700, file mode 600); one scheduled task.
+
+**Steps:** `installation/INSTRUCTION.md`; no step is per agent.
+`installation/check` judges `config.json` and the database.

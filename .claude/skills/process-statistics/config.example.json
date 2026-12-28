@@ -1,0 +1,23 @@
+{
+  "_comment": [
+    "TEMPLATE. Copy it to config.json in this skill's install context (the directory",
+    "`fleet where process-statistics` prints). installation/INSTRUCTION.md says how each value is found.",
+    "The names of the fields this skill fills on a ticket are not here: they are",
+    "`statistics_fields` in the config.json of task-tracker, which creates them.",
+    "",
+    "Every _comment key is documentation; leave them in your config.json or delete them."
+  ],
+  "report_after_days": 3,
+  "copied_fields": {
+    "_optional": true,
+    "_comment": "Fields that only this install's tracker has: the column of the copy on the left, the tracker's own name for it on the right, null for one it does not have. Everything task-tracker names in its `fields` is copied without being listed here. A field listed here is only read, never written.",
+    "blocked": "Waiting on",
+    "rank": "Place in the release",
+    "readiness": "How near",
+    "product_roadmap": "Roadmap entry"
+  },
+  "test_phases": [
+    { "pattern": "your-end-to-end-runner", "phase": "end-to-end" },
+    { "pattern": "your-unit-test-command", "phase": "unit tests" }
+  ]
+}

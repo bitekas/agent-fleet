@@ -42,8 +42,9 @@ agent took a request several could pick up, and where any agent marks a person
 offline (section 6). The host settings file names it (`claims_dir` in
 `~/.config/agent-fleet/host.json`); an agent writes there only through the claim
 helper (`/chat-transport`), for an offline mark `availability.py`
-(`/availability`), for a fleet shutdown `shutdown.py` (`/fleet-shutdown`), and for
-an update of the machines `update.py` (`/update-stack`).
+(`/availability`), for a fleet shutdown `shutdown.py` (`/fleet-shutdown`), for an
+update of the machines `update.py` (`/update-stack`), and for the hours spent on a
+ticket `process_statistics.py` (`/process-statistics`).
 
 ### The knowledge base is the shared exception for knowledge
 
@@ -212,6 +213,10 @@ answered by a path rather than by scrolling a conversation.
 - **When the install's `skills` lists `task-tracker`** (`fleet settings
   skills`), the answer to a request gives its task's code, linked:
   `/task-tracker` section 1.
+- **When the install's `skills` lists `process-statistics`** (`fleet settings
+  skills`), record each question to a person about a ticket's work when you ask
+  it, and the answer in the turn you read it: `/process-statistics` section 4.
+  Its section 1 says who records the steps of a plan and of code.
 - **When a task is finished, compact.** The working context of a task you have
   reported is the largest thing you carry into the next one and the least useful.
   Run `/self-compact`: its preflight first - no subagent in flight, no background

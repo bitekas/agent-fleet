@@ -635,6 +635,16 @@ skill's `config.json`. `/task-tracker`'s `installation/INSTRUCTION.md` has both.
 install that wants no tracker leaves the skill out of `skills`, and no agent
 mentions one.
 
+### The hours a ticket takes
+
+With `process-statistics`, agents record each step of a ticket as it happens, and a
+nightly run writes the hours, the review rounds and the engineer's model on the ticket.
+It needs a Notion `task-tracker` and `availability`. Set it up after both, by its
+`installation/INSTRUCTION.md`: fourteen fields in the tracker, which a person sees
+before they are made, one database per install, a call in every script in which tests
+wait, and one scheduled task of one agent. An install that does not want it leaves the
+skill out of `skills`, and no agent records anything.
+
 ## 6. The knowledge store
 
 Install `/knowledge-base` by its `installation/INSTRUCTION.md`: the store root
@@ -980,7 +990,25 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `fields.merged_to`,
       `fields.target_version`, `fields.complexity`, `fields.effort`,
       `fields.impact`, and where they are kept `fields.request_link` and
-      `fields.request_wording`
+      `fields.request_wording`;
+      where the hours of a ticket are measured
+      `statistics_fields.engineer_models`,
+      `statistics_fields.engineer_reasoning_effort`,
+      `statistics_fields.plan_writing_hours`,
+      `statistics_fields.plan_review_hours`,
+      `statistics_fields.plan_review_rounds`,
+      `statistics_fields.implementation_hours`,
+      `statistics_fields.code_review_hours`,
+      `statistics_fields.code_review_rounds`,
+      `statistics_fields.test_queue_hours`,
+      `statistics_fields.test_running_hours`, `statistics_fields.tests_by_phase`,
+      `statistics_fields.waiting_for_people_hours`,
+      `statistics_fields.waiting_for_people_working_hours` and
+      `statistics_fields.measurement_notes`
+- [ ] `process-statistics` - `report_after_days`, `test_phases[].pattern`,
+      `test_phases[].phase`, and where the tracker has them
+      `copied_fields.blocked`, `copied_fields.rank`, `copied_fields.readiness`,
+      `copied_fields.product_roadmap`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `update-stack` - `drain_minutes`; per machine `machines[].name`,

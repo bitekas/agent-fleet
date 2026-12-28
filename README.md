@@ -184,7 +184,9 @@ it is.
   `claude-skill`, `availability` (whether a person is at work now and until
   when, from the hours each person stated, a dated absences file and the
   offline marks agents share), `task-tracker` (one task per request, in Notion
-  or any other tracker, whose code and link every reply carries).
+  or any other tracker, whose code and link every reply carries),
+  `process-statistics` (how long each step of a ticket took, measured as it
+  happens and shown on the ticket).
 - **Keeping a session running and reachable:** `scheduled-tasks`,
   `stall-watchdog`, `self-compact`, `restart`, `soft-restart` (restart one
   agent's own session onto the Claude binary already installed), `canning`

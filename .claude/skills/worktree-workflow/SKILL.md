@@ -387,6 +387,7 @@ created: 2026-01-05T09:00Z
 by: <agent type> (agent <agent id>), in <your workspaces dir>/<name>
 chain: <the human at the top> -> root -> orchestrator-<engagement> -> me
 task: <one line - what this workspace exists to do>
+tickets: <the codes it is for, such as 7F3, 7B12, or none>
 
 plan:
   1. <the steps, written BEFORE starting>
@@ -419,6 +420,11 @@ who may: <the owning agent, or anyone who has verified the conditions>
   recorded afterwards is a description and cannot show that the work drifted
   from what was commissioned. When it drifts, append to `status` rather than
   editing the plan: the difference between them is the useful artifact.
+- **`tickets`**: when the install lists `process-statistics` (`fleet settings
+  skills`), the codes of the tickets this workspace is for, on one line, or `none`.
+  The time every step takes is counted on those tickets, so a wrong code counts on
+  somebody else's (`/process-statistics` section 2). An install without that skill
+  leaves the line out.
 - **`review`**: name the person or role **and what they must actually see**. A
   bare name is not a review; "<that person>, before/after screenshots at every
   fixed viewport" is. A workspace that lands without its named review has

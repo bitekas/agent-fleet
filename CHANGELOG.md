@@ -2,6 +2,13 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.1.0
+
+- `process-statistics`: how long each step of a ticket took, measured as it happens and shown on the ticket. Agents record that a plan or code is started, handed over, received, declined or accepted, and when a person is asked and answers; the scripts in which tests wait report every run by themselves. A nightly run copies the tickets from Notion into one SQLite database per install and fills fourteen fields: hours for writing and reviewing the plan and the code, review rounds, hours tests waited and ran, in total and per kind, hours of waiting for people and the part of it in their working hours, the engineers' models and reasoning effort, and a note that names what is missing. Hours of several assignments on one ticket are added up. Nothing is estimated, no value is ever emptied or made smaller without `--accept-smaller`, and Notion's own fields are only read.
+  - To act, only where it is wanted: add `process-statistics` to `skills` in `.claude/fleet.json` beside `task-tracker` (with a Notion tracker) and `availability`, follow its `installation/INSTRUCTION.md`, and run `fleet link`. A charter written from an earlier template needs no edit for questions and their answers: the `agent` skill carries that rule.
+- `task-tracker`: the optional block `statistics_fields` names the fields `process-statistics` fills. `setup` creates them, each with a description, and `new` refuses them as input.
+- `availability.py worked <person> --from <time> --until <time>` prints the parts of a time inside a person's working hours, absences left out.
+
 ## v6.0.0
 
 - `definition-of-done` has Rule 8: every task that changes code gets a technical expert beside the agent that implements it. The expert accepts the architecture before any code is written, then the finished code at a named commit, against the hard rules of `technical-review.template.md`. Its record, one file per task, lands with the change. `check_review.py` refuses a landing that holds a commit no accepted review covers, and names an urgent fix that landed with `Review: owed` until its review is there: after 24 hours nothing else lands.

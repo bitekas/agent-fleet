@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""[" -f "${BASH_SOURCE:-$0}" ] || { echo "a Python script: run it with python3" >&2; exit 126; }; exec python3 "${BASH_SOURCE:-$0}" "$@" || exit # sh/bash: hand off to python3 before reading the docstring
+Are process statistics installed in this install, and as SKILL.md says?
+
+Prints ONE line and exits:
+
+    0  installed, current      -> proceed
+    1  installed, not current  -> do not proceed; the line names every finding
+       (or NO VERDICT: the line says what could not be looked at)
+    2  not installed           -> do not proceed; follow INSTRUCTION.md
+
+It reads config.json, the tracker's config.json beside it, and the database: that the file is there, that SQLite's own
+check of it passes and that it holds the tables. It never creates the database and never reads the tracker, and the
+line says so: whether the tracker has the statistics fields is `installation/check --online` of task-tracker.
+
+THE ARTIFACT-DERIVED FORM (claude-skill section 3): no .install-state.json. config.json and the database are judged by
+the current rules.
+
+ITS CONTROLS are the Install cases of process_statistics.test.py: each finding is planted and must be named, and the
+untouched install must pass. When a planted one passes, this check is measuring nothing.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+SKILL = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, SKILL)
+
+
+def main(argv):
+    if argv:
+        return 2, f"NOT INSTALLED: unknown arguments {argv}; usage: check"
+    import process_statistics as ps
+    from fleetlib import FleetError, paths
+    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
+        version = re.search(r"^version:\s*(\d+)\s*$", f.read(4096), re.M).group(1)
+    follow = f"Follow {SKILL}/installation/INSTRUCTION.md"
+    try:
+        path = paths.skill_context(ps.SKILL) / "config.json"
+        if not os.path.lexists(path):
+            return 2, f"NOT INSTALLED: no {path}. {follow}"
+        found = ps.config_findings(ps.config(), ps.tracker_config())
+        if found:
+            return 1, f"NOT CURRENT (version {version}): config.json: " + "; ".join(found)
+        path = ps.database_path()
+        if not path.exists():
+            return 2, f"NOT INSTALLED: no database {path}. {follow}"
+        bad = ps.sound(ps.open_database())
+    except FleetError as e:
+        return 1, f"NO VERDICT: {e}"
+    if bad:
+        return 1, f"NOT CURRENT (version {version}): the database {path} is damaged: {bad}"
+    return 0, f"OK: installed and current (version {version}). The tracker's own fields were NOT read"
+
+
+if __name__ == "__main__":
+    try:
+        code, line = main(sys.argv[1:])
+    except Exception as e:  # noqa: BLE001 - a crash is a verdict nobody reached, never a traceback
+        code, line = 1, f"NO VERDICT: installation/check crashed ({type(e).__name__}: {e})"
+    print(line)
+    sys.exit(code)
