@@ -814,6 +814,13 @@ code, and no opinion on how it should be done.
    it lands with the change. The hard rules stand in that template and nowhere
    else.
 
+**When the install lists `process-statistics`** (`fleet settings skills`), each step
+is recorded by whoever takes it, first the record and then the message: the
+implementer records that it starts the plan or the code and each time it hands one
+over, the expert each hand-over before it reads it and each verdict, with the
+implementer's id. The message names the worktree's folder, which the other side
+needs for its own record (`/process-statistics` section 1).
+
 **`check_review.py` refuses a landing without it**, once the project calls it
 (Install): before every push to the landing branch, and again in CI before
 anything deploys from it. Until both call it nothing refuses such a landing, and
