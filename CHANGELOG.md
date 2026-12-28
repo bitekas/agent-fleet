@@ -2,6 +2,14 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.0.0
+
+- `definition-of-done` has Rule 8: every task that changes code gets a technical expert beside the agent that implements it. The expert accepts the architecture before any code is written, then the finished code at a named commit, against the hard rules of `technical-review.template.md`. Its record, one file per task, lands with the change. `check_review.py` refuses a landing that holds a commit no accepted review covers, and names an urgent fix that landed with `Review: owed` until its review is there: after 24 hours nothing else lands.
+  - To act: add the block `review` to the `config.json` of `definition-of-done` (`config.example.json` says what each key holds). Without it every run of `check_review.py` is NO VERDICT.
+  - To act: copy `templates/personas/technical-expert.md` to the install's `.claude/agents/technical-expert.md` and fill it in as its comment says.
+  - To act: call `check_review.py` in the project's pre-push hook and in CI before anything deploys. The Install section of `definition-of-done` has both. From then on a branch that was already in progress needs a record too before it lands.
+  - To act: add the rows `8 - architecture accepted` and `8 - code accepted` to section 5 of every open feature checklist. `check_checklist.py` refuses a checklist with no row for Rule 8.
+
 ## v5.3.0
 
 - `fleet-shutdown` can end in a restart: `start --machine restart` empties the machine as `off` does, and the last agent then runs `service.reboot_command` of the `restart` skill's `config.json`. Without that command the last agent names the one a person runs.
