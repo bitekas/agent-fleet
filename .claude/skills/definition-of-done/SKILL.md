@@ -818,6 +818,13 @@ record whose architecture was never accepted. A change made after the accepted
 commit is a commit no review covers. A merge of the landing branch that git
 makes without a conflict needs no new review; one resolved by hand does.
 
+It runs as `python3 "${CLAUDE_SKILL_DIR}/check_review.py" [--range
+<landing>..<head>]`, inside a checkout with the whole history; the default range
+is `origin/<repo.landing_branch>..HEAD`. The exit codes are
+`check_checklist.py`'s: `0` pass, `1` findings, `2` NO VERDICT, never a pass. Its
+header is the full contract: which commits a record covers, what makes a record
+count, how far back it looks for an owed review, and what it cannot see.
+
 **What needs no review:** a change to text only (`review.text_paths`), and the
 commits CI makes. **An urgent fix to the live product may land first**, with
 `Review: owed` in its commit message. Its review is finished within 24 hours:
@@ -844,14 +851,48 @@ design file's key, the ids of its current and incoming pages, the name prefixes
 of a frame marked for deletion and of one in build, and the design-id registry
 probe (or none, where there is no design file or no probe); the feature
 checklist directory, the people who may waive a row, the pattern a chat
-message permalink matches; the technical-review directory and the paths that
-hold only text. For `CONTEXT.md`: the human principal and the
-design's approvers, what fills each role of the role table (or how its rule is
+message permalink matches; the technical-review directory, the paths that
+hold only text and the author e-mails of CI's commits. For `CONTEXT.md`: the
+human principal and the design's approvers, what fills each role of the role table (or how its rule is
 met without one), the e2e runner's scoped invocations, the design-id registry,
 the dev-build commands, which clock times the tester's pass and how its floor
 is sized, and where each Rule 7 surface, the storefronts and the roadmap live.
 
 **Writes:** `config.json` and `CONTEXT.md`.
 
-**Steps:** none beyond writing the files above; "What the install names" says
-what `CONTEXT.md` carries.
+**Steps:** write the files above; "What the install names" says what
+`CONTEXT.md` carries. Then, for Rule 8, copy
+`templates/personas/technical-expert.md` to the install's
+`.claude/agents/technical-expert.md` and fill it in as its comment says, and
+have `check_review.py` called in two places. In both, `main` stands for
+`repo.landing_branch`.
+
+The project's pre-push hook, or these lines in the one it has:
+
+```bash
+#!/usr/bin/env bash
+# pre-push: no commit reaches the landing branch without its technical review.
+while read -r _ local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = refs/heads/main ]; then
+    python3 "<fleet checkout>/.claude/skills/definition-of-done/check_review.py" \
+      --range "$remote_sha..$local_sha" </dev/null || exit 1
+  fi
+done
+```
+
+CI, on a push to the landing branch, in a job that every deploy job `needs`
+(here GitHub Actions; pin both checkouts as the project pins its actions):
+
+```yaml
+- uses: actions/checkout@<commit>
+  with:
+    fetch-depth: 0   # a shallow clone is NO VERDICT
+- uses: actions/checkout@<commit>
+  with:
+    repository: bitekas/agent-fleet
+    ref: <the release the install runs>
+    path: .agent-fleet
+- run: python3 .agent-fleet/.claude/skills/definition-of-done/check_review.py --range "$BEFORE..$GITHUB_SHA"
+  env:
+    BEFORE: ${{ github.event.before }}
+```

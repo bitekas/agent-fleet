@@ -272,6 +272,11 @@ def commit_sha(root, cell):
     return full if rc == 0 else None
 
 
+def listed(files):
+    """The files a finding names, the first 20 of them."""
+    return ", ".join(files[:20]) + (" and %d more" % (len(files) - 20) if len(files) > 20 else "")
+
+
 def strip_comments(text):
     """Blank out HTML comments, keeping every newline so line numbers hold."""
     return re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"),
@@ -518,10 +523,10 @@ class Checklist(object):
         prefix = checklist_dir.strip("/") + "/"
         code = [f for f in out.split("\n") if f and not f.startswith(prefix)]
         if code:
-            shown = ", ".join(code[:20]) + (" and %d more" % (len(code) - 20) if len(code) > 20 else "")
             self.find(ln, "--served: %d file(s) outside %s changed between the hand-off "
                       "commit %s and the served %s, so the checker did not see the code "
-                      "being served: %s" % (len(code), prefix, sha[:12], head[:12], shown))
+                      "being served: %s" % (len(code), prefix, sha[:12], head[:12],
+                                                 listed(code)))
 
     def is_builder(self, name):
         """The ONE comparison with the header's builder: trimmed, case-insensitive."""
@@ -943,17 +948,13 @@ def main(argv):
     files, missing, looked = collect(args.paths, expect)
     single = len(files) == 1
 
-    try:
-        config = args.config or default_config()
-        waivers, checklist_dir, permalink, design = load_config(config)
-        rules = load_rules(SKILL_MD)
-        served = served_head(args.served) if args.served else None
-        if served and single and not checklist_dir:
-            raise NoVerdict("config %s has no checklist.dir, which --served needs to tell "
-                            "a checklist commit from a code change" % config)
-    except NoVerdict as e:
-        print("NO VERDICT: %s" % e, file=sys.stderr)
-        return 2
+    config = args.config or default_config()
+    waivers, checklist_dir, permalink, design = load_config(config)
+    rules = load_rules(SKILL_MD)
+    served = served_head(args.served) if args.served else None
+    if served and single and not checklist_dir:
+        raise NoVerdict("config %s has no checklist.dir, which --served needs to tell "
+                        "a checklist commit from a code change" % config)
     if not design:
         print("NOTE: figma.file_key is null in %s: no design file, so sections 1a, 1b, 1c "
               "and 4 may be empty" % config)
@@ -1016,6 +1017,9 @@ def run_checker(main):
         sys.exit(main(sys.argv[1:]))
     except SystemExit:
         raise
+    except NoVerdict as e:
+        print("NO VERDICT: %s" % e, file=sys.stderr)
+        sys.exit(2)
     except BaseException as e:  # noqa: BLE001
         print("NO VERDICT: internal error: %r" % (e,), file=sys.stderr)
         sys.exit(2)
