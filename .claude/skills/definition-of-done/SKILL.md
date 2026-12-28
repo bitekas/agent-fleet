@@ -26,7 +26,10 @@ description: >
   that a feature ships complete - every surface it touches (screens, server
   half, analytics, e2e coverage, push-notification copy, store listing per
   storefront) in one landing, with the SCOPE cut to a smaller feature that is
-  complete on its own rather than a part landed and the rest promised. Also
+  complete on its own rather than a part landed and the rest promised; and the
+  technical review of every task that changes code - an expert that does not
+  implement it accepts the architecture before any code is written, then the
+  finished code, and a script refuses a landing without that record. Also
   owns the feature checklist: one file per feature, made from this skill's
   template when the work starts (its design section before any code), every
   item pointing at evidence, checked by this skill's script before any build
@@ -814,9 +817,12 @@ code, and no opinion on how it should be done.
 landing branch, and again in CI before anything deploys from it. Between the
 landing branch and the commit that is to land, it refuses a commit that no
 accepted review covers, a record with an open box or an open finding, and a
-record whose architecture was never accepted. A change made after the accepted
-commit is a commit no review covers. A merge of the landing branch that git
-makes without a conflict needs no new review; one resolved by hand does.
+record whose last architecture round is not accepted. A review covers the
+commits its task's own branch gained after the commit round 1 was read at, up to
+the accepted one. What a merge brought in needs its own task's review. A change
+made after the accepted commit is a commit no review covers. A merge of the
+landing branch that git makes without a conflict needs no new review; one
+resolved by hand does, unless only text was in conflict.
 
 It runs as `python3 "${CLAUDE_SKILL_DIR}/check_review.py" [--range
 <landing>..<head>]`, inside a checkout with the whole history; the default range
@@ -827,7 +833,8 @@ count, how far back it looks for an owed review, and what it cannot see.
 
 **What needs no review:** a change to text only (`review.text_paths`), and the
 commits CI makes. **An urgent fix to the live product may land first**, with
-`Review: owed` in its commit message. Its review is finished within 24 hours:
+`Review: owed` in its commit message. Each commit of the fix carries the line,
+and the record names each in section 2. Its review is finished within 24 hours:
 `check_review.py` names it on every run until then, and refuses every other
 landing after that.
 

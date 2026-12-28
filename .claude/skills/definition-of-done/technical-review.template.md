@@ -4,7 +4,8 @@
 One file per task, at `review.dir/<task-slug>.md`, committed on the task's
 branch and landing with it (Rule 8). The technical expert writes it; the agent
 that implements the task commits it as it stands and edits nothing in it.
-`check_review.py` reads it.
+`check_review.py` reads it. Where a second expert took over, the Technical
+expert row names both ids, separated by a comma.
 -->
 
 | Field | Value |
@@ -15,7 +16,10 @@ that implements the task commits it as it stands and edits nothing in it.
 
 ## 1. Architecture
 
-<!-- One row per round. No code before an ACCEPTED row. -->
+<!--
+One row per round. No code before an ACCEPTED row. Read at commit: round 1 names
+the commit the task starts from.
+-->
 
 | Round | Proposal | Read at commit | Verdict | What has to change, or why it is accepted |
 |---|---|---|---|---|
@@ -26,7 +30,10 @@ that implements the task commits it as it stands and edits nothing in it.
 
 ## 2. Code
 
-<!-- One row per round. The last row names the exact commit that lands. -->
+<!--
+One row per round. The last row names the accepted commit. Open findings: write
+`none` when nothing is open.
+-->
 
 | Round | Commit | Verdict | Open findings |
 |---|---|---|---|
@@ -35,10 +42,10 @@ that implements the task commits it as it stands and edits nothing in it.
 ## 3. Hard rules
 
 <!--
-Every box is ticked, or the change is declined. Behind each: the evidence, a
-file and line or a test by name. A rule with nothing to apply to in this change
-is ticked with the reason ("no client calls this"); the reason is the expert's,
-never the implementer's.
+Every box is ticked, or the change is declined. The rules stay word for word as
+they stand here. Behind each: the evidence, a file and line or a test by name. A
+rule with nothing to apply to in this change is ticked with the reason ("no
+client calls this"); the reason is the expert's, never the implementer's.
 -->
 
 - [ ] **The root cause is fixed, never a symptom.** The issue is traced to its
