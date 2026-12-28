@@ -400,6 +400,8 @@ class ReviewTest(IsolatedTest):
         self.passes(script=other)
         (skill / "technical-review.template.md").write_text(TEMPLATE.replace("- [ ]", "-"))
         self.no_verdict("no hard rule found", script=other)
+        # Only this copy is new enough to show it: a host's fleet tree is read-only.
+        self.assertEqual(len(list(skill.iterdir())), 3, "a run wrote into the skill directory")
 
     # -- `Review: owed` --
 
@@ -532,12 +534,10 @@ class ReviewTest(IsolatedTest):
         p.git("-C", str(self.tmp / "linked"), "push", "-q", "origin", "HEAD:main")
         self.assertEqual(p.git("ls-remote", "origin", "refs/heads/main").split()[0], p.git("rev-parse", "one"))
 
-    def test_it_runs_through_a_skill_link_and_writes_nothing_beside_itself(self):
+    def test_it_runs_through_a_skill_link(self):
         self.p.task("one", self.p.base)
         (self.tmp / "link").symlink_to(HERE)
-        before = sorted(HERE.iterdir())
         self.passes(script=self.tmp / "link/check_review.py")
-        self.assertEqual(sorted(HERE.iterdir()), before)
 
 
 if __name__ == "__main__":
