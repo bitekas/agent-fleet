@@ -411,9 +411,10 @@ first case.
 
 - **A functionality bug: replicate the bug first.** Write the e2e test that
   reproduces it and watch it FAIL on the unfixed code. Then fix the bug, and make
-  sure that test passes. A test written after the fix proves only that the code
-  does what it currently does; a test that never failed has not been shown to
-  detect anything.
+  sure that test passes. **For a small fix that touches only the server it is a
+  unit test, and no e2e test is owed.** A test written after the fix proves only
+  that the code does what it currently does; a test that never failed has not
+  been shown to detect anything.
 - **New functionality: add e2e tests covering it, once the functionality is
   totally finished** - not per-fragment while it is still moving.
 - **A change to existing functionality: update the affected tests in the same
@@ -813,8 +814,10 @@ code, and no opinion on how it should be done.
    it lands with the change. The hard rules stand in that template and nowhere
    else.
 
-**`check_review.py` refuses a landing without it**: before every push to the
-landing branch, and again in CI before anything deploys from it. Between the
+**`check_review.py` refuses a landing without it**, once the project calls it
+(Install): before every push to the landing branch, and again in CI before
+anything deploys from it. Until both call it nothing refuses such a landing, and
+the rule binds all the same. Between the
 landing branch and the commit that is to land, it refuses a commit that no
 accepted review covers, a record with an open box or an open finding, and a
 record whose last architecture round is not accepted. A review covers the

@@ -99,8 +99,9 @@ capturing a running device"), not this skill's.
 - **Changed flow, text or structure** -> update the affected assertions in the
   same change.
 - **Reproduced production bug** -> the failing-test-first order applies
-  (`/definition-of-done` Rule 4): the e2e test that reproduces it, watched FAIL
-  on the unfixed code, then the fix, then the test joins the default suite.
+  (`/definition-of-done` Rule 4, which also names the fix that owes a unit test
+  instead): the e2e test that reproduces it, watched FAIL on the unfixed code,
+  then the fix, then the test joins the default suite.
 - **Deleted or relocated navigation** -> retarget the specs that drove it, in
   the SAME commit (2.1).
 - **Reshaped or retired client-to-server request contract** -> retarget the

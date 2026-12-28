@@ -9,6 +9,7 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - To act: copy `templates/personas/technical-expert.md` to the install's `.claude/agents/technical-expert.md` and fill it in as its comment says.
   - To act: call `check_review.py` in the project's pre-push hook and in CI before anything deploys. The Install section of `definition-of-done` has both. From then on a branch that was already in progress needs a record too before it lands.
   - To act: add the rows `8 - architecture accepted` and `8 - code accepted` to section 5 of every open feature checklist. `check_checklist.py` refuses a checklist with no row for Rule 8.
+- `definition-of-done` Rule 4: a small bug fix that touches only the server owes a unit test that failed on the unfixed code, and no e2e test. Every other functionality bug still starts with an e2e test.
 
 ## v5.3.0
 
