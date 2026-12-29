@@ -137,11 +137,15 @@ build from 10:00 to 12:00 are 4 hours.
 planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - implementing changes 20m - review 5m - waiting for the e2e resource 30m - e2e 2h
 ```
 
-- ` - ` parts what came one after the other, ` + ` joins what ran at the same time.
-  The line is cut wherever something begins or ends, so a test in the middle of the
-  building reads `implementation 30m - implementation + e2e 20m - implementation 1h`,
-  and the parts of one kind add up to its hours. Tests that overlap are one part, from
-  the first start to the last end.
+- ` - ` parts what came one after the other, ` + ` joins two steps at the same time (the
+  plan's review and the building). The parts of a step add up to its hour field.
+- **What ran beside a step stands in its brackets**, each kind once with the time it
+  covered there: `implementation 5h (in it: waiting for the e2e resource 30m, e2e 2h,
+  lint 3m)`. So sixty checks in a day make one short part.
+- **Tests outside every step are parts of their own**, as in the example. Those that
+  overlap are one part, from the first start to the last end, and a wait is named only
+  while no test ran. More than eight such parts in a row become one: `tests and waiting
+  7h (in it: ...)`.
 - **"feedback"** is the time from a declined verdict to "code started" (or "plan
   started"). When nobody recorded that start, the line says `feedback and
   implementing changes 30m`, and the notes name it.
@@ -150,8 +154,8 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
   never reported its end: `e2e (no end recorded)`.
 - Lengths are rounded to the minute, and a shorter step is `<1m`. A wait or a gap of
   less than half a minute is not listed.
-- **A question names the person**: `waiting for Ada Example 4h 30m`, or the chat id where
-  `/availability` does not know them.
+- **A question is `waiting for a person`** and never says who, because everybody who reads
+  the tracker would see how fast a colleague answers. Who it was is in the database.
 - **The merge comes last, with its day only**: the tracker holds no time for it.
 - **Several assignments have one line each**, with the assignment's name in front. A
   step that repeats is repeated; a long line is stored in pieces of up to 1,000

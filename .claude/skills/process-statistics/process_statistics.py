@@ -41,6 +41,7 @@ environment fault.
 """
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -101,6 +102,8 @@ COPIED = {"code": "code", "name": "short_description", "status": "status", "vers
           "request_link": "request_link", "merged_at": "merged_at", "merged_to": "merged_to"}
 ELSEWHERE = "Not counted: tests on other machines (iOS, CI)."
 NO_END = " (no end recorded)"
+ASKED = "waiting for a person"      # never who: everybody who reads the tracker would see how fast a colleague answers
+MANY = 8        # parts in a row without a step; more of them are told as one
 MOMENT = timedelta(seconds=30)      # the line of steps is written to the minute, and this rounds to none
 
 
@@ -449,8 +452,9 @@ def label(db, assignment):
 class Entry:
     """One entry of the line of steps, in_order(). Two of them are never equal, also when all they hold is."""
 
-    def __init__(self, start, end, words, ran=False):
-        self.start, self.end, self.words, self.ran = start, end, words, ran     # no end: open; ran: a test on its place
+    def __init__(self, start, end, words, kind="step"):
+        self.start, self.end, self.words = start, end, words            # no end: still open
+        self.kind = kind        # "step" of a clock, "run" of a test, its "wait" for a place, or "person" who was asked
 
 
 class Clock:
@@ -742,17 +746,6 @@ def availability(*argv):
     return p.returncode, p.stdout.strip().splitlines() or [p.stderr.strip()[-200:] or "availability.py said nothing"]
 
 
-def names_of(db):
-    """{chat id: name} of everybody who was asked and whom /availability knows by name. Read before a write begins: a
-    recorder waits for that one no longer than BUSY_SECS."""
-    out = {}
-    for r in db.execute("SELECT DISTINCT person_chat_id FROM questions WHERE withdrawn_reason IS NULL").fetchall():
-        m = re.match(r"(?:WORKING|OFF) (.+?) until ", availability("check", r[0])[1][0])
-        if m and m.group(1) != r[0]:
-            out[r[0]] = m.group(1)
-    return out
-
-
 def working_time(person, start, end):
     """(the parts of the wait inside the person's working hours as text, None), or (None, why it is not known)."""
     if end <= start:
@@ -837,42 +830,59 @@ def hours(groups):
     None when nothing was measured, which is not 0."""
     if not any(groups.values()):
         return None
-    total = timedelta()
-    for stretches in groups.values():
-        until = None
-        for a, b in sorted(stretches):
-            a = a if until is None else max(a, until)
-            if b > a:
-                total += b - a
-            until = b if until is None else max(until, b)
-    return round(total.total_seconds() / 3600, 2)
+    return round(sum(map(covered, groups.values()), timedelta()).total_seconds() / 3600, 2)
+
+
+def covered(stretches):
+    """The time that these cover, side by side counted once."""
+    total, until = timedelta(), None
+    for a, b in sorted(stretches):
+        a = a if until is None else max(a, until)
+        if b > a:
+            total += b - a
+        until = b if until is None else max(until, b)
+    return total
 
 
 def entries_of_run(phase, joined, started, ended):
     """One test run as Entries: the wait for its place, and the run."""
     waits = f"waiting for the {phase} resource"
     if ended is None:       # where it ended nobody knows, so it covers no time
-        return ([Entry(joined, joined, waits + NO_END)] if started is None else
-                [Entry(joined, started, waits)] * (started - joined >= MOMENT) + [Entry(started, started, phase + NO_END, True)])
+        return ([Entry(joined, joined, waits + NO_END, "wait")] if started is None else
+                [Entry(joined, started, waits, "wait")] * (started - joined >= MOMENT) + [Entry(started, started, phase + NO_END, "run")])
     if started is None or joined < started == ended:    # stopped in the queue, or it gave up
-        return [Entry(joined, ended, waits)]
+        return [Entry(joined, ended, waits, "wait")]
     if started - joined < MOMENT:       # that is no wait, and its seconds are not "not measured" either
-        return [Entry(joined, ended, phase, True)]
-    return [Entry(joined, started, waits), Entry(started, ended, phase, True)]
+        return [Entry(joined, ended, phase, "run")]
+    return [Entry(joined, started, waits, "wait"), Entry(started, ended, phase, "run")]
 
 
 def in_order(entries, marks):
-    """One assignment's steps in the order they happened: `planning 15m - review 5m - ...`. ` + ` joins what ran at the
-    same time. Tests that ran side by side are one part, from the first start to the last end; everything else is cut
-    where something begins or ends. `marks` are the times of all records: the line reaches from the first to the last."""
+    """One assignment's steps in the order they happened: `planning 15m - review 5m - ...`, short enough to be read also
+    on a day with sixty checks. `marks` are the times of all records: the line reaches from the first to the last.
+
+    A step of a clock is never cut by what ran beside it: tests and waits stand in its brackets, each kind once with the
+    time it covered. Where no clock ran they are parts of their own; there tests side by side are one part, from the first
+    start to the last end, a wait is only named while no test ran, and more than MANY such parts in a row become one.
+    What is still open stands once, at the end, without a length: a length up to now would be another one every night."""
     entries = sorted(entries, key=lambda e: e.start)
     times = sorted({t for e in entries for t in (e.start, e.end) if t} | {*marks[:1], *marks[-1:]})
-    line = []       # [start, end, the entries that ran then]
+    line, opened = [], []       # [start, end, the entries it is made of], and the same for what only open steps cover
+
+    def beside(a, b):
+        return [e for e in entries if e.kind != "step" and e.end and e.start < b and e.end > a]
 
     def part(a, b):
-        here = [e for e in entries if e.start < b and (e.end is None or e.end > a) or e.start == e.end == a == b]
-        beside = [e for e in here if not e.ran]
-        if line and beside == [e for e in line[-1][2] if not e.ran] and any(e.ran and e in line[-1][2] for e in here):
+        then = [e for e in entries if e.start < b and (e.end is None or e.end > a) or e.start == e.end == a == b]
+        here = [e for e in [e for e in then if e.kind == "step"] or then if e.end]
+        if then and not here:
+            opened.append([a, b, beside(a, b)])
+            return
+        if any(e.kind == "run" for e in here):
+            here = [e for e in here if e.kind != "wait"]
+        others = [e for e in here if e.kind != "run"]
+        if line and (here == line[-1][2] or others == [e for e in line[-1][2] if e.kind != "run"]
+                     and any(e.kind == "run" and e in line[-1][2] for e in here)):
             line[-1][1] = b
             line[-1][2] += [e for e in here if e not in line[-1][2]]
         else:
@@ -882,15 +892,40 @@ def in_order(entries, marks):
             part(t, t)
         if following:
             part(t, following)
-    out, listed = [], {e for a, b, here in line if b - a >= MOMENT for e in here}
+    listed = {e for a, b, here in line if b - a >= MOMENT for e in here}
+    parts = []
     for a, b, here in line:
-        if b - a < MOMENT and listed.issuperset(here):      # seconds between two parts, which name it all
+        if b - a >= MOMENT or not listed.issuperset(here):      # else it is seconds between two parts, which name it all
+            listed.update(here)
+            parts.append((a, b, here))
+    out = []
+    for steps, some in itertools.groupby(parts, key=lambda p: any(e.kind == "step" for e in p[2])):
+        some = list(some)
+        if not steps and len(some) > MANY:
+            gaps = sum((b - a for a, b, here in some if not here), timedelta())
+            within = kinds(some) + [f"not measured {length(gaps)}"] * bool(gaps)
+            out.append(f"tests and waiting {length(some[-1][1] - some[0][0])} (in it: {', '.join(within)})")
             continue
-        listed.update(here)
-        no_length = a == b and any(e.words.endswith(NO_END) for e in here)
-        out.append((" + ".join(e.words for e in here) or "not measured") + ("" if no_length else f" {length(b - a)}"))
-    still = " + ".join(f"{e.words} (open since {e.start:%Y-%m-%d %H:%M} UTC)" for e in entries if e.end is None)
-    return " - ".join(out + [still] * bool(still))
+        for a, b, here in some:
+            within = kinds([(a, b, beside(a, b))]) if steps else []
+            out.append((" + ".join(dict.fromkeys(e.words for e in here)) or "not measured")
+                       + ("" if a == b and any(e.words.endswith(NO_END) for e in here) else f" {length(b - a)}")
+                       + (f" (in it: {', '.join(within)})" if within else ""))
+    still, within = [e for e in entries if e.end is None], kinds(opened)
+    if still:
+        out.append(" + ".join(f"{e.words} (open since {e.start:%Y-%m-%d %H:%M} UTC" + (
+            f"; in it: {', '.join(within)})" if within and e == next((e for e in still if e.kind == "step"), None) else ")") for e in still))
+    return " - ".join(out)
+
+
+def kinds(parts):
+    """What each kind of entry in these [start, end, entries] covers there, each kind once, in the order they began."""
+    found = {}
+    for a, b, here in parts:
+        for e in here:
+            found.setdefault(e.words, []).append((max(a, e.start), min(b, e.end)))
+    return [words + (f" {len(spans)} times" * (len(spans) > 1) if words.endswith(NO_END) else f" {length(covered(spans))}")
+            for words, spans in found.items()]
 
 
 def length(t):
@@ -898,9 +933,8 @@ def length(t):
     return " ".join([f"{h}h"] * (h > 0) + [f"{m}m"] * (m > 0)) or "<1m"
 
 
-def statistics(db, code, people=None):
-    """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded.
-    `people` is names_of()."""
+def statistics(db, code):
+    """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded."""
     mine = [r[0] for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (code,))]
     groups = {}         # what was measured -> {(assignment, agent): stretches}
 
@@ -941,16 +975,15 @@ def statistics(db, code, people=None):
                 add("running" + what, a, r["agent"], started or ended, ended)
         for q in db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (a,)):
             questions += 1
-            name = (people or {}).get(q["person_chat_id"]) or f"a person ({q['person_chat_id']})"
             if q["wait_ended_at"] is None:
                 still.append("a question")
-                entries.append(Entry(moment(q["asked_at"]), None, f"waiting for {name}"))
+                entries.append(Entry(moment(q["asked_at"]), None, ASKED, "person"))
                 continue
             if moment(q["wait_ended_at"]) < moment(q["asked_at"]):
                 backward_waits += 1
                 continue
             add("waiting", a, q["agent"], moment(q["asked_at"]), moment(q["wait_ended_at"]))
-            entries.append(Entry(moment(q["asked_at"]), moment(q["wait_ended_at"]), f"waiting for {name}"))
+            entries.append(Entry(moment(q["asked_at"]), moment(q["wait_ended_at"]), ASKED, "person"))
             if q["working_time_during_wait"] is None:
                 no_hours += 1
                 continue
@@ -1021,9 +1054,8 @@ def show(args):
     if not wanted or len(wanted) > 1:
         raise Refused(f"{args.ticket!r} is no ticket code")
     db = open_database()
-    people = names_of(db)
     db.execute("BEGIN")
-    s = statistics(db, wanted[0], people)
+    s = statistics(db, wanted[0])
     if s["measurement_notes"] is None:
         print(f"{wanted[0]}: nothing recorded")
         return
@@ -1143,21 +1175,21 @@ def copy_tickets(db, rows):
     return said
 
 
-def summed(db, people):
+def summed(db):
     """{code: its statistics} for every ticket with something recorded. All are empty where the work began before it was
     recorded. It reads one state of the database and holds up no writer: with many runs this takes seconds."""
     db.execute("BEGIN")
     try:
-        return worked_out(db, people)
+        return worked_out(db)
     finally:
         db.execute("COMMIT")
 
 
-def worked_out(db, people):
+def worked_out(db):
     every = {r[0] for r in db.execute("SELECT ticket_code FROM assignment_tickets UNION SELECT ticket_code FROM ticket_statistics")}
     recorded = {}
     for code in sorted(every):
-        recorded[code] = {**(statistics(db, code, people) if from_the_start(db, code) else dict.fromkeys(tt.STATISTICS)), "ticket_code": code}
+        recorded[code] = {**(statistics(db, code) if from_the_start(db, code) else dict.fromkeys(tt.STATISTICS)), "ticket_code": code}
     return recorded
 
 
@@ -1217,10 +1249,9 @@ def fill(args):
         raise EnvironmentFault(f"SQLite's own check of the database does not pass, so nothing was read, written or backed up: {bad}. "
                                f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
     source, rows, said = read_tracker(cfg, tracker)
-    people = names_of(db)
     with writing(db):
         said += copy_tickets(db, rows)
-    recorded = summed(db, people)
+    recorded = summed(db)
     with writing(db):
         save(db, recorded)
     late = [code for code, s in recorded.items() if s["measurement_notes"] is None]

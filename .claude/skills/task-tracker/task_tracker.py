@@ -106,8 +106,8 @@ STATISTICS = {
     "test_queue_hours": ("number", CLOCK),
     "test_running_hours": ("number", CLOCK),
     "tests_by_phase": ("rich_text", None),
-    "steps_in_order": ("rich_text", "Every measured step in the order it happened, with how long it took. ' + ' joins what ran at "
-                                    "the same time, 'not measured' is time that no step covers. Times are UTC."),
+    "steps_in_order": ("rich_text", "Every measured step in the order it happened, with how long it took. In brackets is what ran "
+                                    "beside a step; 'not measured' is time that no step covers. Times are UTC."),
     "waiting_for_people_hours": ("number", CLOCK),
     "waiting_for_people_working_hours": ("number", CLOCK),
     "measurement_notes": ("rich_text", None),

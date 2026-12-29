@@ -574,12 +574,37 @@ class InOrder(Case):
                 self.run_of_test(d, joined, joined, ended, command="lint", n=2 * n + 2)
                 self.assertEqual(self.line(f"8F{n}"), said)
 
-    def test_what_else_runs_at_the_same_time_is_cut_where_it_begins_and_ends(self):
+    def test_a_step_is_not_cut_by_what_ran_beside_it(self):
         self.steps(self.d, "10:00 code started", "13:00 code ready", "13:30 code accepted")
         self.run_of_test(self.d, "10:30", "11:00", "11:20")
         self.run_of_test(self.d, "12:50", "12:50", "13:10", command="lint", n=2)
-        self.assertEqual(self.line(), "implementation 30m - implementation + waiting for the e2e resource 30m - implementation + e2e 20m - "
-                                      "implementation 1h 30m - implementation + lint 10m - lint + review 10m - review 20m")
+        self.assertEqual(self.line(), "implementation 3h (in it: waiting for the e2e resource 30m, e2e 20m, lint 10m) - review 30m (in it: lint 10m)")
+        self.assertEqual(self.hours("implementation_hours", "code_review_hours"), (3.00, 0.50))
+
+    def test_a_day_with_sixty_checks_can_still_be_read(self):
+        """The same checks beside the work, and after it: eight at once, and one after the other with minutes between them."""
+        def checks(d, first):
+            for n in range(60):
+                start = first + timedelta(minutes=n * 7 if n >= 8 else 0)
+                self.time = start
+                self.run_of_test(d, start.strftime("%H:%M"), (start + timedelta(minutes=1 + n % 3)).strftime("%H:%M"),
+                                 (start + timedelta(minutes=4 + n % 3)).strftime("%H:%M"), command=("end-to-end", "lint", "types")[n % 3], n=100 * first.hour + n)
+        self.steps(self.d, "10:00 code started")
+        checks(self.d, at("10:10"))
+        self.steps(self.d, "18:00 code ready", "18:10 code accepted")
+        self.assertEqual(self.line(), "implementation 8h (in it: waiting for the e2e resource 18m, waiting for the lint resource 36m, "
+                                      "waiting for the typecheck resource 57m, e2e 54m, lint 54m, typecheck 57m) - review 10m")
+        other = self.folder("after", "7F4")
+        self.steps(other, "09:00 code started", "10:00 code ready", "10:05 code accepted")
+        checks(other, at("10:05"))
+        self.assertEqual(self.line("7F4"), "implementation 1h - review 5m - tests and waiting 6h 59m (in it: waiting for the e2e resource 18m, "
+                                           "waiting for the lint resource 35m, waiting for the typecheck resource 55m, "
+                                           "e2e 54m, lint 54m, typecheck 57m, not measured 2h 32m)")
+        # Its control: one part less than that many is told part by part.
+        few = self.folder("few", "7F5")
+        for n in range(4):
+            self.run_of_test(few, f"1{n}:00", f"1{n}:00", f"1{n}:10", n=9000 + n)
+        self.assertEqual(self.line("7F5"), "e2e 10m - not measured 50m - e2e 10m - not measured 50m - e2e 10m - not measured 50m - e2e 10m")
 
     def test_time_that_no_step_covers_is_named(self):
         self.steps(self.d, "10:00 plan started", "10:15 plan ready", "10:20 plan accepted", "11:00 code started", "12:00 code ready",
@@ -597,8 +622,15 @@ class InOrder(Case):
         self.assertEqual(self.line(), "planning 15m - review 5m", "an accepted plan starts the code, but nobody said so")
         self.steps(self.d, "10:20 code started")
         self.run_of_test(self.d, "11:00", "11:00", "11:30")
-        self.assertEqual(self.line(), "planning 15m - review 5m - implementation 40m - implementation + e2e 30m - "
-                                      "implementation (open since 2027-01-11 10:20 UTC)")
+        self.assertEqual(self.line(), "planning 15m - review 5m - implementation (open since 2027-01-11 10:20 UTC; in it: e2e 30m)")
+
+    def test_an_open_step_stands_there_once(self):
+        self.steps(self.d, "10:00 code started", "11:00 code ready", "11:04 code received")
+        self.run_of_test(self.d, "11:10", "11:10", "11:30")
+        open_now = "implementation 1h - review (open since 2027-01-11 11:00 UTC; in it: e2e 20m)"
+        self.assertEqual(self.line(), open_now)
+        self.time = at("11:04", 20)
+        self.assertEqual(self.line(), open_now, "nine days later it says the same")
 
     def test_two_assignments_have_a_line_each_with_the_name_in_front(self):
         other = self.folder("a-second")
@@ -612,9 +644,8 @@ class InOrder(Case):
         self.run_of_test(self.d, "10:30", "11:00", None)
         self.run_of_test(self.d, "12:00", None, None, command="lint", n=2)
         self.steps(self.d, "13:00 code ready", "13:10 code accepted")
-        self.assertEqual(self.line(), "implementation 30m - implementation + waiting for the e2e resource 30m - "
-                                      "implementation + e2e (no end recorded) - implementation 1h - "
-                                      "implementation + waiting for the lint resource (no end recorded) - implementation 1h - review 10m")
+        self.assertEqual(self.line(), "implementation 3h (in it: waiting for the e2e resource 30m, e2e (no end recorded), "
+                                      "waiting for the lint resource (no end recorded)) - review 10m")
 
     def test_a_run_that_gave_up_or_was_stopped_in_the_queue_never_ran(self):
         self.run_of_test(self.d, "10:00", "11:00", "11:00")
@@ -631,8 +662,7 @@ class InOrder(Case):
         self.run_of_test(d, "10:10:00", "10:10:00", "10:12:00", command="types", n=4)
         self.run_of_test(d, "10:12:03", "10:12:03", "10:13:03", command="lint", n=5)
         self.steps(d, "10:20:03 code ready", "10:20:03 code accepted")
-        self.assertEqual(self.line("7F4"), "implementation 10m - implementation + typecheck 2m - implementation + lint 1m - "
-                                           "implementation 7m - review <1m")
+        self.assertEqual(self.line("7F4"), "implementation 20m (in it: typecheck 2m, lint 1m) - review <1m")
 
     def test_what_is_open_has_a_start_to_the_minute_and_is_not_called_unrecorded(self):
         self.steps(self.d, "10:00:42 code started")
@@ -640,10 +670,10 @@ class InOrder(Case):
         self.assertIn("Still open: implementation. Nothing recorded for: plan writing, plan review, code review, tests, questions.",
                       self.of()["measurement_notes"])
 
-    def test_two_equal_runs_side_by_side_are_two(self):
-        for n in (1, 2):
-            self.run_of_test(self.d, "10:00", "10:00", "11:00", n=n)
-        self.assertEqual(self.line(), "e2e + e2e 1h")
+    def test_runs_side_by_side_are_named_once_and_hide_the_waits_beside_them(self):
+        for n in (1, 2, 3):
+            self.run_of_test(self.d, "10:00", f"10:{n}0", "11:00", n=n)
+        self.assertEqual(self.line(), "waiting for the e2e resource 10m - e2e 50m")
 
     def test_nothing_recorded_has_no_line(self):
         self.assertIsNone(self.line())
@@ -779,7 +809,7 @@ class Questions(Case):
         self.assertEqual(ps.sent_at(address, at("10:00")), at("10:00"))
         self.assertEqual(ps.sent_at(message(at("11:00")).split(":"), at("10:00")), at("10:00"), "a message from the future")
 
-    def test_the_line_of_steps_names_who_was_asked_or_gives_the_chat_id(self):
+    def test_the_line_of_steps_has_the_wait_and_never_who_was_asked(self):
         self.steps(self.d, "10:00 code started")
         self.ask(at("11:00"), at("15:30"))
         stranger = "slack:UEXAMPLEBEN"
@@ -788,9 +818,10 @@ class Questions(Case):
         self.do("record", "question", "--in", self.d, "--person", PERSON, "--message", message(at("18:00")))
         self.steps(self.d, "20:00 code ready")
         said = self.do("show", "7F3")
-        self.assertIn("implementation 1h - implementation + waiting for Grace Example 4h 30m - implementation 30m - implementation + "
-                      f"waiting for a person ({stranger}) 1h - implementation 1h - implementation + waiting for Grace Example 2h - "
-                      "waiting for Grace Example (open since 2027-01-11 18:00 UTC) + review (open since 2027-01-11 20:00 UTC)", said)
+        self.assertIn("implementation 10h (in it: waiting for a person 5h 30m) - waiting for a person (open since 2027-01-11 18:00 UTC) + "
+                      "review (open since 2027-01-11 20:00 UTC)", said)
+        for who in ("Grace", PERSON, stranger, "UEXAMPLE"):     # everybody who reads the tracker would see how fast somebody answers
+            self.assertNotIn(who, said)
 
     def test_what_is_open_withdrawn_or_repeated(self):
         self.time = at("11:00")
@@ -981,7 +1012,7 @@ class Database(Case):
         old.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         shutil.copyfile(first, self.path)
         old.close()
-        self.assertIn("implementation 1h - ", self.do("show", "7F3").replace("implementation + waiting for a person (slack:UEXAMPLEADA) 1h - ", ""))
+        self.assertIn("implementation 2h (in it: waiting for a person 1h) - review (open since", self.do("show", "7F3"))
         self.assertEqual(everything(self.db()), before, "the new version opened it")
         self.assertEqual(indexes(self.db()), {"assignment_tickets_by_assignment", "assignment_tickets_by_ticket_code", "steps_by_assignment",
                                               "test_runs_by_assignment", "questions_by_assignment", "engagements_by_assignment"})
@@ -990,7 +1021,7 @@ class Database(Case):
         self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
         self.steps(self.folder("dark-mode"), "15:00 code declined")
         with ps.writing(db := self.db()):
-            ps.save(db, ps.worked_out(db, {}))
+            ps.save(db, ps.worked_out(db))
         after = everything(self.db())
         self.assertEqual(after["steps"][:2], before["steps"])
         self.assertEqual({t: after[t] for t in tables if t not in ("steps", "ticket_statistics")},
