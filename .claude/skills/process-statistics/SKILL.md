@@ -279,18 +279,20 @@ backup and the list:
 ```bash
 python3 "$STATISTICS" fill            # what it would write in the tracker; writes nothing there
 python3 "$STATISTICS" fill --apply
+python3 "${CLAUDE_SKILL_DIR}/database_container.py" check     # only where the numbers are in that server
 ```
 
+The agent reports what `check` finds: the server installs its security updates by itself, and nobody
+else would notice that they have stopped (`technical/database-container.md`, section 4). `fill` does this:
+
 1. **It checks the database** with the database's own check. When that fails it stops, and
-   last week's good copies stay as they are. Then it brings in the steps and test runs that
+   every good copy stays as it is. Then it brings in the steps and test runs that
    waited while the database was away. One that cannot be taken is named every night, until
    somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
    keeps its last values and is listed.
-3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
-   that agent's home: seven copies, on the same disk, each one SQLite file, whatever the
-   database is.
+3. **It backs up** the database, as `backup` does every hour (below).
 4. **It counts** the lines that are still missing, while the folder is there, and the
    tokens. A finished assignment is read once more, and after that only together with a later
    one of the same subagent.
@@ -307,6 +309,20 @@ python3 "$STATISTICS" fill --apply
    and questions open longer than `report_after_days`, new work without a ticket, and
    tickets recorded from their start that were merged with no accepted code. Work from
    before is not on it. The agent sends each line to the agent it names.
+
+**The backup**: `process_statistics.py backup` checks the database and copies all of it into one
+SQLite file, whatever the database is: `state/process-statistics/2027-01-11T09.sqlite3`, named by
+its hour in UTC, in the home of the agent that looks after the nightly run. A timer runs it every
+hour (`installation/INSTRUCTION.md`, section 5).
+
+- **What stays:** the newest 24, and the first one of each of the newest 14 days. An older one is
+  deleted when a new one is there, and no other file in that folder is touched.
+- **When the timer has stopped**, the nightly run lists `the hourly backup has stopped` once the
+  newest copy is three hours old.
+- **They lie on the same disk as the database**, so they help against a mistake and a broken
+  database, not against a broken disk.
+- **Room:** a copy of 2,300 rows has 0.6 MB (measured 2026-12-29). An install that records every
+  test run can reach 100 MB a copy after a year, 3 to 4 GB for all of them (an estimate).
 
 **What nobody notices:** a question nobody recorded, a step recorded late, and a
 merged ticket whose merge date is empty.
@@ -336,7 +352,7 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
-says so; one scheduled task.
+says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use

@@ -75,11 +75,12 @@ MEMORY=2g
 MEMORY_SWAP=6g
 PIDS=1000
 # RUN_MAX: seconds from "Running job:". A backstop above GitHub's own timeout, never the timeout itself:
-#   20 min  the longest timeout-minutes of a job on this label (ci.yml `test`)
+#   45 min  the longest timeout-minutes of a job on this label (ci.yml `test`)
 # +  5 min  the cancellation timeout during which a cancelled job still runs its `if: always()` steps
 # + 15 min  margin
-# Raising a job's timeout-minutes past 25 means raising this too, or the supervisor kills the job first.
-RUN_MAX=${FLEET_CI_RUN_MAX:-$((40 * 60))}
+# Raising a job's timeout-minutes means raising this too, or the supervisor kills the job first, without a verdict. The gate
+# tests/gates/workflow-safety.test.sh reads the next line and fails when it is less than those 20 minutes above any such job.
+RUN_MAX=${FLEET_CI_RUN_MAX:-$((65 * 60))}
 IDLE_MAX=${FLEET_CI_IDLE_MAX:-$((23 * 60 * 60))}   # seconds, while no job has been assigned
 POLL=${FLEET_CI_POLL:-10}
 BACKOFF=${FLEET_CI_BACKOFF:-30}

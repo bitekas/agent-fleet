@@ -1802,6 +1802,7 @@ class Tokens(Case):
 class Fill(Case):
     def setUp(self):
         super().setUp()
+        os.environ.pop("XDG_CONFIG_HOME", None)     # a timer of the machine's own user is not this install's
         self.server = fake.Notion()
         t = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         t.start()
@@ -2221,26 +2222,134 @@ class Fill(Case):
         self.assertIn("7F3 was not written", self.fill("--apply"))
         self.assertEqual(self.on(second, "implementation_hours"), 3.0)
 
-    def test_seven_backups_and_a_damaged_database_never_replaces_one(self):
+    def copies(self, *names):
+        """The folder of the backups, with these files in it."""
+        d = self.agents / "ada/state/process-statistics"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (d / name).write_text(name)
+        return d
+
+    def a_year(self):
+        return [f"{at('08:00') - timedelta(hours=n):%Y-%m-%dT%H}.sqlite3" for n in range(365 * 24)]
+
+    def test_of_a_year_of_hours_the_right_backups_are_left(self):
+        others = ["monday.sqlite3", "2026-05-05.sqlite3", "2026-05-05T05.sqlite3.old", "2026-05-05T05-mine.sqlite3", "notes.txt"]
+        d = self.copies(*self.a_year(), *others)
+        self.time = at("09:30")
+        self.assertIn(f"BACKED UP to {d}/2027-01-11T09.sqlite3", self.do("backup"))
+        hours = [f"2027-01-10T{h:02}" for h in range(10, 24)] + [f"2027-01-11T{h:02}" for h in range(10)]
+        days = [f"2026-12-{n}T00" for n in (29, 30, 31)] + [f"2027-01-{n:02}T00" for n in range(1, 11)]     # the 14th is among the hours
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([f"{h}.sqlite3" for h in hours + days] + others))
+
+    def test_a_day_keeps_its_first_backup_whenever_that_was(self):
+        d = self.copies("2027-01-08T17.sqlite3", "2027-01-08T18.sqlite3", "2027-01-03T23.sqlite3", *(f"2027-01-10T{h:02}.sqlite3" for h in range(24)))
+        self.do("backup")
+        self.assertEqual([p.name[8:13] for p in sorted(d.iterdir())], ["03T23", "08T17", *(f"10T{h:02}" for h in range(24)), "11T09"],
+                         "10T00 is no longer one of the newest 24, and stays as the first of its day")
+
+    def test_both_commands_make_the_same_backup_and_a_damaged_database_never_replaces_one(self):
         self.ticket("7F3")
         self.built()
-        home = self.agents / "ada/state/process-statistics"
-        for day in range(11, 19):
-            self.time = at("02:00", day)
-            self.fill("--apply")
-        self.assertEqual(sorted(p.name for p in home.iterdir()), sorted(f"{d}.sqlite3" for d in ps.DAYS))
-        good = (home / "monday.sqlite3").read_bytes()
-        self.assertEqual(sqlite3.connect(home / "monday.sqlite3").execute("SELECT count(*) FROM steps").fetchone(), (3,))
+        self.time = at("02:00", 12)
+        self.fill("--apply")
+        d = self.copies()
+        file = d / "2027-01-12T02.sqlite3"
+        self.assertEqual([p.name for p in d.iterdir()], [file.name])
+        with_fill = connect(file, "ro")
+        self.addCleanup(with_fill.close)
+        rows = {t: with_fill.all_rows(t) for t in store.TABLES}
+        self.assertEqual(len(rows["steps"]), 3)
+        file.unlink()
+        self.do("backup")
+        alone = connect(file, "ro")
+        self.addCleanup(alone.close)
+        self.assertEqual({t: alone.all_rows(t) for t in store.TABLES}, rows)
+        self.assertEqual((file.stat().st_mode & 0o777, d.stat().st_mode & 0o777), (0o600, 0o700))
+        self.copies(*self.a_year())
+        before = {p.name: p.read_bytes() for p in d.iterdir()}
         db = self.db()
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         size = os.path.getsize(self.path)
         with open(self.path, "r+b") as f:
             f.seek(4096 * 2)
             f.write(b"\xff" * (size - 4096 * 2))
-        self.time = at("02:00", 18)
+        self.assertIn("nothing was read, written or backed up", self.do("backup", code=3))
         self.fill("--apply", code=3)
-        self.assertEqual((home / "monday.sqlite3").read_bytes(), good)
+        self.assertEqual({p.name: p.read_bytes() for p in d.iterdir()}, before)
         self.assertEqual(self.server.requests, [])
+
+    def test_what_a_killed_backup_left_goes_and_one_at_work_is_let_be(self):
+        d = self.copies(".2027-01-11T05.sqlite3.77.tmp", ".2027-01-11T05.sqlite3.77.tmp-journal", ".2027-01-11T09.sqlite3.78.tmp", ".mine.tmp")
+        for name in (".2027-01-11T05.sqlite3.77.tmp", ".2027-01-11T05.sqlite3.77.tmp-journal", ".mine.tmp"):
+            os.utime(d / name, (time.time() - 3700,) * 2)
+        self.do("backup")
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [".2027-01-11T09.sqlite3.78.tmp", ".mine.tmp", "2027-01-11T09.sqlite3"])
+
+    def test_several_backups_at_once(self):
+        d = self.copies(*self.a_year())
+        running = [subprocess.Popen([sys.executable, "-B", str(HERE / "process_statistics.py"), "backup"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for _ in range(6)]
+        self.assertEqual([(p.communicate(timeout=120)[0][:13], p.returncode) for p in running], [("BACKED UP to ", 0)] * 6)
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith(".")], [])
+        for file in d.iterdir():
+            if file.read_bytes()[:6] == b"SQLite":
+                with contextlib.closing(connect(file, "ro")) as db:
+                    self.assertIsNone(db.damage())
+
+    def test_the_night_says_when_the_hourly_backup_has_stopped(self):
+        self.copies("2027-01-11T05.sqlite3")
+        self.time = at("08:00")
+        self.assertNotIn("hourly backup", self.fill(), "where nobody installed the timer, nobody misses it")
+        unit = ps.services.unit_dir() / ps.TIMER
+        unit.parent.mkdir(parents=True)
+        unit.write_text("")
+        self.assertIn("LIST the hourly backup has stopped: the newest in", self.fill("--apply"))
+        self.assertNotIn("hourly backup", self.fill(), "that run made one itself")
+        self.time = at("10:59")
+        self.assertNotIn("hourly backup", self.fill())
+        self.time = at("11:00")
+        self.assertIn("2027-01-11T08 UTC", self.fill())
+        (self.copies() / "2027-01-11T05.sqlite3").unlink()
+        (self.copies() / "2027-01-11T08.sqlite3").unlink()
+        self.assertIn("is none at all", self.fill())
+        self.copies("2027-01-11T11.sqlite3")
+        self.assertNotIn("hourly backup", self.fill())
+        (self.copies("2028-01-11T11.sqlite3", "2027-02-30T05.sqlite3") / "2027-01-11T11.sqlite3").unlink()
+        self.assertIn("is none at all", self.fill(), "a clock that was wrong once does not hide it")
+
+    def test_names_from_the_future_cost_no_backup(self):
+        """A day of a wrong clock leaves 24 of them."""
+        future = [f"2028-03-01T{h:02}.sqlite3" for h in range(24)]
+        d = self.copies(*self.a_year(), *future)
+        self.time = at("09:30")
+        self.do("backup")
+        left = sorted(p.name for p in d.iterdir())
+        self.assertEqual([n for n in left if n > "2027-01-12"], future)
+        self.assertEqual([n[:13] for n in left if n < "2027-01-12"][-24:],
+                         [f"2027-01-10T{h:02}" for h in range(10, 24)] + [f"2027-01-11T{h:02}" for h in range(10)])
+        self.assertEqual(len(left), 37 + 24)
+
+    def test_the_unit_backs_up_into_the_home_it_names(self):
+        """Its own lines, in an environment as bare as systemd's, filled in as the instruction does it."""
+        text = (HERE / "installation/process-statistics-backup.service.example").read_text()
+        for blank, value in (("<agent-home>", self.agents / "ada"), ("<fleet>", HERE.parents[2])):
+            self.assertIn(blank, (HERE / "installation/INSTRUCTION.md").read_text())
+            text = text.replace(blank, str(value))
+        lines = [x for x in text.splitlines() if not x.startswith("#")]
+        [variable] = [x.partition("=")[2] for x in lines if x.startswith("Environment=")]
+        [command] = [x.partition("=")[2] for x in lines if x.startswith("ExecStart=")]
+        bare = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": str(self.home), **dict([variable.split("=", 1)])}
+        host = self.home / ".config/agent-fleet"
+        host.mkdir(parents=True)
+        shutil.copy(os.environ["FLEET_HOST_CONFIG"], host / "host.json")
+        python, *rest = command.split()
+        self.assertEqual(python, "/usr/bin/python3")
+        self.be("ben")
+        done = subprocess.run([sys.executable, *rest], env=bare, cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout[:13]), (0, "BACKED UP to "), done.stderr)
+        self.assertEqual(len(list(self.copies().glob("*.sqlite3"))), 1)
+        self.assertTrue((HERE / f"installation/{ps.TIMER}.example").is_file())
 
     def test_the_morning_list_names_the_agent_and_what_is_missing(self):
         self.ticket("7F3", **{"Merged at": {"date": {"start": "2027-01-12"}}, "Owner": {"select": {"name": "Ada"}}})

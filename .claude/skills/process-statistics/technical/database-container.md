@@ -64,9 +64,9 @@ Space inside the 4 GiB is used again after rows are deleted, and never given bac
 python3 "$SERVER" setup
 ```
 
-It takes one to two minutes (74 seconds, measured 2026-12-29), ends with a check, and prints the
-`move` command that brings the data in. When it fails or is stopped half-way, run it again: it
-finishes what is missing.
+It takes about two minutes (115 seconds with two security updates to install, measured 2026-12-29),
+ends with a check, and prints the `move` command that brings the data in. When it fails or is
+stopped half-way, run it again: it finishes what is missing.
 
 - **The host's other containers move to other CPUs.** Whenever any container starts or stops, Incus
   places all those anew whose `limits.cpu` is a number. Their number of CPUs, their settings and
@@ -81,28 +81,35 @@ finishes what is missing.
 
 ## 4. Updates
 
-Nothing in the container updates itself. It is an ordinary guest of `/update-stack`, which updates
-it together with the host. Its entry in `machines` there, with the fleet's checkout filled in:
-
-```json
-{ "name": "fleet-statistics-db", "guest": true, "reach": "incus exec fleet-statistics-db --", "os": "linux", "root": "",
-  "before": ["incus snapshot create fleet-statistics-db before-update --reuse"], "update": ["apt"],
-  "proof": ["python3 <fleet>/.claude/skills/process-statistics/database_container.py check"],
-  "console": "incus console fleet-statistics-db" }
-```
-
-An install without that skill does it by hand, and runs `check` after it. **Name who does it every
-week before the server is in use:** nothing complains when nobody does. The server is away for some
-seconds. A step recorded in that moment waits in a file beside the data, with its right time,
-and is saved with the next one:
+**It installs Ubuntu's security updates by itself**, those alone, every night at 01:30 UTC, and
+starts the server again so that it runs with them. Nobody has to do anything. Another hour is one
+command, always at half past, and later runs of `setup` leave it as it is. Take a quiet one that is not
+the nightly run's:
 
 ```bash
-incus snapshot create fleet-statistics-db before-update --reuse </dev/null
-incus exec fleet-statistics-db --env DEBIAN_FRONTEND=noninteractive -- sh -c 'apt-get update && apt-get -y upgrade' </dev/null
+python3 "$SERVER" setup --update-hour 4
 ```
 
-**Going back** is `incus snapshot restore fleet-statistics-db before-update`, then `check`. What was
-recorded since the snapshot is lost with it.
+- **`check` says on which day every security update was in**, and complains after 14 days without
+  one, or when the timer is off. A package that is kept back, on hold or half installed counts as
+  missing, so one that can never be installed shows up too, and so does a server that no longer has
+  Ubuntu's security updates among its sources. The nightly run's agent runs `check` and reports what
+  it finds (`SKILL.md`, section 6): nobody else would notice.
+- **What stood in the way**, and trying it again at once:
+
+  ```bash
+  incus exec fleet-statistics-db -- journalctl -u security-updates -n 60 </dev/null
+  incus exec fleet-statistics-db -- systemctl start security-updates </dev/null
+  ```
+
+- **The server is away for some seconds.** A step recorded in that moment waits in a file beside
+  the data, with its right time, and is saved with the next one.
+- **The container itself is never restarted**, because that moves the host's other containers to
+  other CPUs. So its small system services keep an old library until the host's next start. `check`
+  looks each time that nothing in it listens on a TCP port.
+- **There is no snapshot to go back to.** When an update breaks the server, a new one would get the
+  same update: put the last backup back into SQLite, as section 5 says for a server that never comes
+  back.
 
 ## 5. When something is wrong
 
