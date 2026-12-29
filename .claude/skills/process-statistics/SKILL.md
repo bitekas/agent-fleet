@@ -286,7 +286,9 @@ record_test gave-up              # instead: where it says that nothing ran
 - **The result is said right after the check, and never in the trap**: there a check that
   somebody stopped reads as 0 and would count as green. A run whose script said none has no
   result, which is neither green nor red. Only the script that owns the run says it for the
-  run; one further in may make the same call, and it changes nothing.
+  run; one further in may make the same call, and it changes nothing. A script with several
+  checks says one number, after the last. 129, 130 and 143 are no result either: a check that
+  was told to stop ends with them.
 - **One `EXIT` trap.** A second `trap ... EXIT` replaces the first. In a script that
   has one, the call goes into it, **before** the place is given back and before the
   script removes what names it as the holder. While it records, its process is still

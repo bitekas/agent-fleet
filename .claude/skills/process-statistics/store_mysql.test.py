@@ -368,6 +368,8 @@ class TheProgram(OnMySql, the_program.Case):
 
     def a_day(self):
         """Every kind of record once, and what was said to each."""
+        self.be("ben")
+        self.be("ada")
         at, said, d = the_program.at, [], self.folder("a", "7F3, 7F4")
         self.log("ada", "a1b2", [("example-model-5", "max")])
 
@@ -378,13 +380,26 @@ class TheProgram(OnMySql, the_program.Case):
         do("10:00", "record", "plan-started", "--in", d)
         do("10:10", "record", "plan-ready", "--in", d)
         do("10:15", "record", "plan-accepted", "--in", d, "--engineer", "a1b2")
-        for event, when in (("joined", "10:20"), ("started", "10:25"), ("ended", "10:45")):
-            do(when, "record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", d, "--command", "probes")
+        with unittest.mock.patch.dict(os.environ, PROCESS_STATISTICS_RESULT="1"):
+            for event, when in (("joined", "10:20"), ("started", "10:25"), ("ended", "10:45")):
+                do(when, "record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", d, "--command", "probes")
         do("11:00", "record", "question", "--in", d, "--person", the_program.PERSON, "--message", self.message(at("11:00")))
         do("11:30", "record", "answer", "--question", 1, "--dropped")
         do("12:00", "record", "code-ready", "--in", d)
         do("12:01", "record", "code-ready", "--in", d)
         do("12:02", "record", "withdraw", "--step", 5, "--reason", "typed twice")
+        do("12:05", "record", "attack-started", "--in", d)
+        do("12:06", "record", "attack-started", "--in", d)
+        do("12:10", "record", "question", "--in", d, "--agent", "ben")
+        do("12:11", "record", "question", "--in", d, "--agent", "ben")
+        do("12:12", "record", "question", "--in", d, "--agent", "carl", code=2)
+        do("12:15", "record", "answer", "--question", 2)
+        do("12:20", "record", "attack-ready", "--in", d, "--findings", 0)
+        do("12:21", "record", "attack-ready", "--in", d)
+        do("12:25", "record", "code-declined", "--in", d, "--findings", 3)
+        do("12:26", "record", "tests-started", "--in", d)
+        do("12:27", "record", "tests-ready", "--in", d)
+        do("12:28", "record", "code-ready", "--in", d)
         do("12:30", "record", "code-accepted", "--in", d, "--engineer", "a1b2")
         do("12:40", "record", "code-started", "--in", self.folder("a", "9F9"), code=2)
         self.folder("a", "7F3, 7F4")
@@ -395,6 +410,9 @@ class TheProgram(OnMySql, the_program.Case):
         with_sqlite = self.a_day()
         rows = {t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}
         self.assertTrue(all(rows[t] for t in ("steps", "test_runs", "questions", "engagements", "assignment_tickets")))
+        self.assertEqual([{r[f] for r in rows[t]} for t, f in (("steps", "findings"), ("test_runs", "exit_code"), ("questions", "asked_agent"))],
+                         [{None, 0, 3}, {1}, {None, "ben"}])
+        self.assertTrue(rows["test_runs"][0]["command_fingerprint"])
         self.do("create", "--from", self.backup_of_nothing())
         self.assertIn("steps and everything else from", self.do("move", "--to", "mysql", "--connection", self.connection))
         self.assertEqual(self.a_day(), with_sqlite)
