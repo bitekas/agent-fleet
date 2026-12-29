@@ -31,7 +31,8 @@ from fleetlib import _testkit  # noqa: E402
 
 WORDS = "THE-REQUEST-IN-SOMEBODYS-OWN-WORDS"
 DAY = "2027-01-11"
-TEXTS = ["Ada", "ada", "ada ", " ada", "\u00e4da", "a\u0308da", "\U0001f600 \u4f60\u597d", "a'b\"c`d\\e%s?:x\n\t;--", "", "x" * 300_000]
+TEXTS = ["Ada", "ada", "ada ", " ada", "\u00e4da", "a\u0308da", "\U0001f600 \u4f60\u597d", "a'b\"c`d\\e%s?:x\n\t;--", "", "x" * 300_000,
+         "".join(map(chr, range(32)))]
 WORKER = """import json, os, signal, sys, time
 sys.path.insert(0, %r)
 import store

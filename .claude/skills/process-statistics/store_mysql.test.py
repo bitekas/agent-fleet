@@ -59,7 +59,8 @@ class Server:
         self.folder = Path(tempfile.mkdtemp(prefix="stats-"))       # short, because a socket's path has 107 bytes
         self.socket, self.log = str(self.folder / "s"), self.folder / "log"
         self.process = None
-        self.run("--initialize-insecure").wait(timeout=300)
+        if code := self.run("--initialize-insecure").wait(timeout=300):
+            self.no_verdict(f"was not set up (exit {code}; -9 is what a machine or a container without memory does)")
 
     def run(self, *more):
         with open(self.log, "ab") as log:
@@ -73,8 +74,11 @@ class Server:
                 return store_mysql.open_server(self.where()).close()
             except store_mysql.Unreachable:
                 if self.process.poll() is not None or time.monotonic() > until:
-                    raise SystemExit("NO VERDICT: the test's own MySQL server did not start:\n" + self.log.read_text(errors="replace")[-3000:])
+                    self.no_verdict("did not start")
                 time.sleep(0.1)
+
+    def no_verdict(self, why):
+        raise SystemExit(f"NO VERDICT: the test's own MySQL server {why}:\n" + self.log.read_text(errors="replace")[-3000:])
 
     def stop(self):
         self.process.terminate()
@@ -174,9 +178,10 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         source, copy = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "source.sqlite3")})), store.copy
         self.add("ben/restored", db=source)
 
-        def fails(*what):
-            copy(*what)
-            raise store.Trouble("no")
+        def fails(rows, target):
+            copy(rows, target)
+            if isinstance(target.database, store_mysql.Database):       # what was there is in its file already
+                raise store.Trouble("no")
         with unittest.mock.patch.object(store, "copy", fails), self.assertRaisesRegex(store.Trouble, "no"):
             store.put(self.where, source, "until-1")
         self.assertEqual((self.everything(self.other()), [p for p in sorted(self.tmp.iterdir()) if "source" not in p.name]), (before, there))
@@ -212,6 +217,9 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         with self.assertRaises(store.failures()) as caught, store.writing(self.db):
             self.db.insert_rows("tickets", [{"notion_page_id": WORDS}] * 2)
         self.assertFalse(store.is_away(caught.exception), "the control: a row that is refused will be refused again")
+        with self.assertRaises(store.failures()) as caught:
+            self.add("ada/\udcff")
+        self.assertFalse(store.is_away(caught.exception), "so will a folder's name that is no text, and it holds up no step after it")
 
     def test_no_server_no_user_and_no_database_are_told_apart(self):
         nobody = {**self.where, "user": "nobody_here"}
