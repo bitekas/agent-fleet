@@ -283,7 +283,8 @@ python3 "$STATISTICS" fill --apply
 3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
    that agent's home: seven copies, on the same disk.
 4. **It counts** the lines that are still missing, while the folder is there, and the
-   tokens. A finished assignment is read once more and then never again.
+   tokens. A finished assignment is read once more, and after that only together with a later
+   one of the same subagent.
 5. **It writes the seventeen fields**, only on tickets recorded from their start, and only
    what differs; it names the tickets that have records and no numbers. **Never an empty
    value over a value, never a smaller number over a larger one, never a model or a kind
