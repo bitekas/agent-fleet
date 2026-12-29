@@ -1831,6 +1831,61 @@ class Fill(Case):
     def on(self, row, field):
         return ps.in_notion(self.server.rows[row]["properties"][self.names[field]])
 
+    def test_what_a_later_version_has_stored_is_skipped_and_stays(self):
+        """Two works with the same steps, and in one of them steps, fields and a table that only a later version knows."""
+        later = [(0, "tests planned", "09:00"), (90, "attack started", "11:05"), (91, "code paused", "11:06"), (92, "end to end tests started", "11:07")]
+
+        def store_later(folder, *steps):
+            with contextlib.closing(connect(self.path)) as db:
+                db.executemany("INSERT INTO steps (step_id, assignment, step, happened_at, agent, findings) VALUES (?, ?, ?, ?, 'ada', 7)",
+                               [(n, folder, step, f"{at(when):%Y-%m-%d %H:%M:%S}") for n, step, when in steps])
+        for code, name in (("7F4", "without"), ("7F3", "with")):
+            self.ticket(code)
+            d = self.folder(name, code)
+            self.steps(d, "10:00 code started", "11:00 code ready")
+            if name == "with":
+                with contextlib.closing(connect(self.path)) as db:
+                    db.execute("ALTER TABLE steps ADD COLUMN findings INTEGER")
+                    db.execute("CREATE TABLE releases (name TEXT) STRICT")
+                store_later("ada/with", *later)
+            self.steps(d, "12:00 code declined", "13:00 code ready", "14:00 code accepted")
+        store_later("ada/with", (190, "attack accepted", "15:00"))
+        later.append((190, "attack accepted", "15:00"))
+        store_later("ada/only", (191, "attack accepted", "10:00"))
+        self.time = at("16:00")
+        self.answer(ENGINEER, "15:30", 1)       # a log to look for who recorded the steps
+        self.fill("--apply")
+        self.assertEqual(len(self.writes()), 2)
+        kept = store.open_store(ps.database())
+        self.addCleanup(kept.close)
+        mine, plain = ({k: v.replace("ada/without", "ada/with") if isinstance(v, str) else v
+                        for k, v in ps.statistics(kept, code).items() if k != "ticket_code"} for code in ("7F3", "7F4"))
+        self.assertEqual(mine, plain)
+        self.assertEqual((plain["code_review_rounds"], plain["implementation_hours"]), (2, 2))
+        shown = self.do("show", "7F3")
+        self.assertTrue(all(step in shown for _, step, _ in later), shown)
+        self.assertNotIn("None of this goes to the tracker", shown)
+        only = self.folder("only", "7F5")
+        self.assertIn("(7F5)", self.step("15:00", "code started", only))        # the first step that this version knows is a start
+        store_later("ada/only", (290, "code paused", "15:01"))
+        self.be("ben")
+        self.assertIn("ada started it", self.step("15:02", "code started", only))
+        self.be("ada")
+        self.do("record", "withdraw", "--step", 95, "--reason", "it was none")
+        self.assertEqual(self.rows("SELECT step_id, step, findings FROM steps WHERE findings IS NOT NULL AND assignment = 'ada/with' ORDER BY step_id"),
+                         [(n, step, 7) for n, step, _ in later])
+
+    def test_the_lines_begin_at_the_first_step_this_version_knows(self):
+        d = str(self.repository())
+        self.write("a.py", 3)
+        self.step("10:00", "code started", d)
+        with contextlib.closing(connect(self.path)) as db:
+            db.execute("INSERT INTO steps (step_id, assignment, step, happened_at, agent, git_commit, git_base_commit) "
+                       "SELECT 0, assignment, 'tests planned', '2027-01-11 09:00:00', agent, git_base_commit, git_base_commit || '' FROM steps")
+        self.write("b.py", 5)
+        self.step("11:00", "code ready", d)
+        self.assertEqual(self.rows("SELECT step_id, branch_lines_added, lines_added FROM steps ORDER BY step_id"), [(0, None, None), (1, 0, 5), (2, 5, None)])
+
     def fill(self, *argv, code=0):
         self.server.requests.clear()
         return self.do("fill", *argv, code=code)

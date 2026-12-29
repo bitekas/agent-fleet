@@ -21,6 +21,8 @@ calculated and what it does not mean. This header holds what the code must keep 
     the wrong ticket, and at the start of the work a new folder costs nothing.
   * ONE CLOCK PER SUBJECT. replay() is the only place that turns steps into hours and rounds. The plan
     and the code have a clock each, because building often starts while the plan is still in review.
+  * AN OLDER VERSION GOES ON WORKING ON WHAT A LATER ONE HAS STORED: it skips what it does not know, here with clocked(), and
+    nothing it does not know is lost.
   * THE LINE OF STEPS HAS NO SILENT GAP. in_order() cuts the time from the first record to the last at every
     change, so each moment stands in it once: under what was measured then, or as "not measured".
   * HOURS ARE ADDED UP OVER THE ASSIGNMENTS of a ticket, also when they ran side by side. Inside one
@@ -332,7 +334,7 @@ def used(db, name, other):
 
 def begun_before(db, assignment):
     """Whether the first record of this assignment is something else than a start: its work was under way already."""
-    records = [(r["happened_at"], r["step"]) for r in db.steps_of(assignment)] + [(r["joined_queue_at"], "") for r in db.test_runs_of(assignment)]
+    records = [(r["happened_at"], r["step"]) for r in clocked(db.steps_of(assignment))] + [(r["joined_queue_at"], "") for r in db.test_runs_of(assignment)]
     began = min((at for at, _ in records), default=None)
     return began is not None and not max(step for at, step in records if at == began).endswith("started")
 
@@ -481,10 +483,16 @@ class Clock:
             self.set("work" if step == "declined" else None, at, declined=step == "declined")
 
 
+def clocked(rows):
+    """Those of these steps that this version has a clock for."""
+    names = {f"{c} {s}" for c in CLOCKS for s in STEPS}
+    return [r for r in rows if r["step"] in names]
+
+
 def replay(rows):
     """{subject: its Clock} after these steps, in the order they were saved."""
     clocks = {c: Clock(c) for c in CLOCKS}
-    for r in rows:
+    for r in clocked(rows):
         subject, step = r["step"].split()
         at = moment(r["happened_at"])
         for clock in clocks.values():
@@ -657,7 +665,7 @@ def save_step(db, facts, clock=None):
             before = replay(db.steps_of(assignment))[subject]
             name = label(db, assignment)
             if step == "started" and before.state == "work" and not before.implied and not before.unbegun():
-                last = [r for r in db.steps_of(assignment) if r["step"].startswith(subject)][-1]
+                last = [r for r in clocked(db.steps_of(assignment)) if r["step"].startswith(subject)][-1]
                 line = [f"{name}: nothing to record, {where(before)}."]
                 if last["step"].endswith("started") and last["agent"] != agent:
                     line.append(f"{last['agent']} started it. If you took over, all is well. If you work beside {last['agent']}, "
@@ -853,7 +861,7 @@ def record_withdraw(args):
             for step, _ in had - {(e.step, e.last) for e in spans(left)}:
                 db.change_step(step, **dict.fromkeys(LINES))
             # The tokens are read again in the night. Until then, and when a log is gone, its own stand with the step before.
-            db.move_tokens(n, max([s["step_id"] for s in left if s["step_id"] < n], default=n))
+            db.move_tokens(n, max([s["step_id"] for s in clocked(left) if s["step_id"] < n], default=n))
             db.forget_when_tokens_were_counted(r["assignment"])
         clocks = replay(left)
         name = label(db, r["assignment"])
@@ -1180,7 +1188,7 @@ def tokens_spent(db, assignments):
 def statistics(db, code):
     """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded."""
     names = db.assignments_of_ticket(code)
-    assignments = [(name, db.steps_of(name), db.tickets_of(name)) for name in names]
+    assignments = [(name, clocked(db.steps_of(name)), db.tickets_of(name)) for name in names]
     measured, unknown, engineer_models, efforts, lines = Measured(), [], set(), set(), []
     for assignment, rows, tickets in assignments:
         prefix = f"{assignment}: " if len(names) > 1 else ""
@@ -1262,7 +1270,7 @@ def effort_rank(e):
 
 def from_the_start(db, code):
     """Whether the ticket's work was recorded from its start: its first saved step is one."""
-    rows = [r for assignment in db.assignments_of_ticket(code) for r in db.steps_of(assignment)]
+    rows = [r for assignment in db.assignments_of_ticket(code) for r in clocked(db.steps_of(assignment))]
     return bool(rows) and min(rows, key=lambda r: r["step_id"])["step"].endswith("started")
 
 
@@ -1317,7 +1325,7 @@ def name_recorders(db):
     """Save which subagent recorded each step of the last days, found by the shell call that was running then and names the
     step and its folder. No variable says it to the command itself, and its log does not yet: a call may start seconds before
     its own line is written. The main sessions' logs are asked too, and where two fit, or a main session, the field stays empty."""
-    rows = db.steps_without_recorder(stamp(now() - timedelta(days=NAMED_DAYS)))
+    rows = clocked(db.steps_without_recorder(stamp(now() - timedelta(days=NAMED_DAYS))))
     root, found = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))), {}
     for agent in {r["agent"] for r in rows}:
         mine = [r for r in rows if r["agent"] == agent]
@@ -1353,7 +1361,7 @@ def count_lines(db, assignment, root, until):
     asked with every step, because the folder is gone soon after the last one. A step whose commit is its own base says
     nothing: the branch has either nothing of its own or landed."""
     counted = config().get("lines_of_code")
-    rows = db.steps_of(assignment)
+    rows = clocked(db.steps_of(assignment))
     known = {r["step_id"]: r for r in rows if r["git_commit"] and r["git_base_commit"]}
     if not counted or not known:
         return
@@ -1516,7 +1524,7 @@ def count_tokens(db):
     """Save what each subagent used in each span. Who has a part in an assignment that is not finished and counted is read, for
     all his assignments. An answer counts once, by its id. When it falls into several assignments of one subagent, each
     gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name."""
-    every = {a: db.steps_of(a) for a in db.assignments()}
+    every = {a: rows for a in db.assignments() if (rows := clocked(db.steps_of(a)))}
     counted = db.tokens_counted_at()
     limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
     todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and not (
@@ -1803,7 +1811,9 @@ def forgotten(db, cfg):
     out = []
     done = set()
     for a in db.assignments():
-        rows = db.steps_of(a)
+        rows = clocked(db.steps_of(a))
+        if not rows:
+            continue
         clocks, agent = replay(rows), rows[-1]["agent"] or "-"
         if any(s["step"] == "code accepted" for s in rows):
             done |= {*db.tickets_of(a)}
