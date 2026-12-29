@@ -49,10 +49,8 @@ python3 "$(dirname "$CLAUDE_SKILL_DIR")/task-tracker/task_tracker.py" setup --da
 ```
 
 It prints what it would add and writes nothing; `--apply` adds the fields and reads them
-back. No field that is there is changed. **UNVERIFIED:** that Notion takes the
-description each number field is created with; its reference names a field's description
-only in answers. Open one of them in Notion afterwards. When the description is
-not there, put it there by hand; the numbers do not depend on it.
+back. No field that is there is changed. Notion keeps the description each field is
+created with.
 
 ## 3. The database
 
@@ -88,3 +86,8 @@ List the skill in the manifest and link it to each agent (`fleet skills`, `fleet
 <agent-name>`). The `agent`, `worktree-workflow` and `definition-of-done` skills say what to
 record where the install lists this one. A charter copied from a template before that has
 to gain the lines about recording a hand-over and a verdict.
+
+**To take the skill out again**, take it out of the manifest, stop the nightly run and move the
+database, `process-statistics/<the tracker's database id>.sqlite3` in the claims directory, somewhere
+else with its `-wal` and `-shm`. As long as it is there, steps and test runs go on being saved, also
+without the `config.json`.

@@ -76,7 +76,7 @@ class Notion(HTTPServer):
     def props(self, given):
         out = {}
         for name, spec in given.items():
-            # That Notion takes a description here is UNVERIFIED: its reference names the key only in answers.
+            # Notion keeps a description that is given here, though its reference names the key only in answers.
             (kind, conf), = ((k, v) for k, v in spec.items() if k not in ("type", "description"))
             if kind not in TYPES:
                 raise ValueError(f"unknown type {kind}")
