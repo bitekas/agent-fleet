@@ -13,6 +13,8 @@ a server lets a user in.
   * MYSQL'S OWN WORDS ARE NEVER PASSED ON: they quote what was to be saved. An Error has the number and its name.
   * VALUES ARE TEXTS, NUMBERS AND None. PyMySQL writes a list or a dict into the statement as one, and the ways into another
     statement that its later versions closed all went through those. So nothing else reaches it.
+  * NO LIMIT FOR A SELECT, whatever the server's own is (database_container.py sets one, for queries typed by hand): a move and a
+    backup read whole tables, and answer_secs says how long a client waits.
   * A SOCKET AND A USER are the whole way in: no host, no port and no password, so there is nothing to keep secret.
 """
 import contextlib
@@ -23,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lib"))
 from fleetlib import EnvironmentFault  # noqa: E402
 
 SESSION = ("SET SESSION sql_mode = 'ANSI_QUOTES,STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION', transaction_isolation = 'REPEATABLE-READ', "
-           "lock_wait_timeout = {0}, innodb_lock_wait_timeout = {0}")
+           "lock_wait_timeout = {0}, innodb_lock_wait_timeout = {0}, max_execution_time = 0")
 TEXTS = "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
 UNKNOWN_DATABASE = 1049
 
