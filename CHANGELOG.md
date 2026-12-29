@@ -4,8 +4,8 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
 
 ## v6.3.0
 
-- `process-statistics`: a large query no longer stops the MySQL server in the container. It sorted in `/tmp`, which is memory there, and filled the container's 1 GiB. Now it sorts on the disk, and temporary tables take 64 MB of memory at most.
-  - To act, only where that server is in use: run `database_container.py setup` once. Until then `check` complains. MySQL starts again during it, and the data stays.
+- `process-statistics`: a large query no longer stops the MySQL server in the container. It sorted in `/tmp`, which is memory there, and filled the container's 1 GiB. Now it sorts on the disk, and temporary tables take 64 MB of memory at most. The server also ends every SELECT after 30 seconds, because one goes on when its client is gone and could fill the host's disk.
+  - To act, only where that server is in use: run `database_container.py setup` once. Until then `check` complains. MySQL starts again during it, and the data stays. A query of yours that needs longer than 30 seconds starts with `SET SESSION max_execution_time = 0`; `process_statistics.py` does that by itself.
 
 ## v6.2.0
 

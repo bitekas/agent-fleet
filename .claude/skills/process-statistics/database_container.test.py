@@ -171,7 +171,8 @@ class Fake:
             says = {"skip_networking": int("skip_networking = ON" in read), "log_bin": int("disable_log_bin" not in read),
                     "innodb_file_per_table": int("innodb_file_per_table = OFF" not in read), "innodb_data_file_path": int("ibdata1:12M:autoextend:max:" in read),
                     "innodb_use_native_aio": int("innodb_use_native_aio = OFF" not in read), "tmpdir": "/var/tmp" if "tmpdir = /var/tmp" in read else "/tmp",
-                    "temptable_max_ram": 64 * 1024 ** 2 if "temptable_max_ram = 64M" in read else 2844720045}
+                    "temptable_max_ram": 64 * 1024 ** 2 if "temptable_max_ram = 64M" in read else 2844720045,
+                    "max_execution_time": 30000 if "max_execution_time = 30000" in read else 0}
             return "\t".join(str(says[asked]) for asked in re.findall(r"@@(\w+)", text)) + "\n"      # a setting nobody asks for is not in the answer
         elif text.startswith("SELECT (total_extents"):
             return f"{c['bytes']}\n"
@@ -364,6 +365,8 @@ WRONG = {
     "a server that sorts in memory": (lambda t: t.box().update(read=t.box()["read"].replace("tmpdir = /var/tmp", "")), "does not run with our settings"),
     "a server whose temporary tables have the host's limit": (lambda t: t.box().update(read=t.box()["read"].replace("temptable_max_ram = 64M", "")),
                                                               "does not run with our settings"),
+    "a server that lets a query go on for ever": (lambda t: t.box().update(read=t.box()["read"].replace("max_execution_time = 30000", "")),
+                                                  "does not run with our settings"),
     "a server that takes places from the others": (lambda t: t.box().update(read=t.box()["read"].replace("innodb_use_native_aio = OFF", "")),
                                                    "does not run with our settings"),
     "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "3317 of 4096 MB. Once they are full"),

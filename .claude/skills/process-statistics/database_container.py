@@ -90,6 +90,8 @@ innodb_use_native_aio = OFF
 # /tmp is memory here, and MySQL would take a share of the host's: one sort without an index filled the container, and the kernel stopped the server.
 tmpdir = /var/tmp
 temptable_max_ram = 64M
+# A query goes on when its client is gone, and nothing else ends what it writes on the host's disk. Who needs longer lifts it for the session.
+max_execution_time = 30000
 """,
     "/etc/systemd/journald.conf.d/process-statistics.conf": "[Journal]\nSystemMaxUse=64M\n",
     # Security updates alone. What Ubuntu released once and never changes stays open: an update can need a package from it.
@@ -243,7 +245,8 @@ class Box:
     def configured(self):
         """Whether the running server has read our file."""
         return self.sql("SELECT @@skip_networking, @@log_bin, @@innodb_file_per_table, @@innodb_data_file_path LIKE '%:max:%', "
-                        "@@innodb_use_native_aio, @@tmpdir, @@temptable_max_ram;") == [["1", "0", "0", "1", "0", "/var/tmp", str(64 * 1024 ** 2)]]
+                        "@@innodb_use_native_aio, @@tmpdir, @@temptable_max_ram, @@max_execution_time;") == [
+                            ["1", "0", "0", "1", "0", "/var/tmp", str(64 * 1024 ** 2), "30000"]]
 
     def timed(self):
         """Whether its updates come by themselves, also after its next start."""

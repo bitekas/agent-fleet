@@ -52,20 +52,24 @@ for the whole pool, which its other containers share. So the server limits itsel
 | Capped | At | Not capped |
 |---|---|---|
 | all tables together | 4 GiB; `check` complains from 80% | the undo log: MySQL shortens it after 1 GiB |
-| temporary tables | 512 MB on disk, and 64 MB in memory | the files a large query sorts in, gone when it ends |
+| a SELECT | 30 seconds | what it writes until then: the files it sorts in, and its temporary tables beyond 64 MB of memory |
+| `ibtmp1`, one shared file for undoing changes to temporary tables | 512 MB | |
 | the redo log | 64 MB; no binary log at all | MySQL's own log file, rotated by the system |
 | the system's log | 64 MB | |
 
 Space inside the 4 GiB is used again after rows are deleted, and never given back to the host.
 
-**A large query sorts in `/var/tmp`, on the disk, never in `/tmp`.** In this container `/tmp` is memory
+**A large query sorts in `/var/tmp`, on the host's disk, never in `/tmp`.** In this container `/tmp` is memory
 and counts towards the 1 GiB. With the sorting there, one query over 200,000 test runs, in an order
 it took from no index, made the kernel stop the server. On the disk it takes 7 seconds and 792 MB,
-about 4 KB for each row (both measured 2026-12-29). **Nothing limits these files**, and they are on the
-host's disk: a sort of two million rows would take about 9 GB until it ends. So a query that reads a
-large table needs an index for its order, or no order at all. A time limit on the connection
-(`SET SESSION max_execution_time`) ends the query and removes its files, but it doesn't keep them
-small: 1.4 GB were written within 3 seconds.
+about 4 KB for each row (both measured 2026-12-29).
+
+**The server ends every SELECT after 30 seconds**, with error 3024, and its files are gone at once.
+MySQL has no limit for their size, and a query goes on when its client was killed: a join typed by
+hand that doesn't fit would fill the host's disk, and stop every container on it. Within 30 seconds it
+can write about 15 GB (calculated from 1.4 GB in 3 seconds, measured 2026-12-29). Whoever means to ask
+for longer lifts the limit first, for that session alone: `SET SESSION max_execution_time = 0`. This
+program does so on each of its connections, because a move and the hourly backup read whole tables.
 
 ## 3. Setting it up
 
