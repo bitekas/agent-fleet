@@ -188,8 +188,9 @@ steps shows them there, and the notes hold what the two numbers are made of.
 - **Tokens have four kinds**: new input, written to the cache, read from it, and output. Reading
   the cache is most of them and costs least, so the sum is a size and no price.
 - **Each answer counts once**, in the step that ran when it began. What the engineer uses during a
-  review stands beside the expert's, and what it uses while it writes tests goes to that. An
-  attacker's go to the attack, and nobody else's do. The notes give the sum of each.
+  review stands beside the expert's, and what it uses while it writes tests goes to that. Tests
+  belong to whoever recorded that they began, so a tester beside an engineer takes none of its
+  tokens. An attacker's go to the attack, and nobody else's do. The notes give the sum of each.
 - **Nothing counts twice.** What falls into several assignments of one subagent is divided evenly
   among them, and an assignment's lines and tokens evenly among its tickets; the notes name the
   others. In the line of steps an assignment has its whole amounts.
@@ -291,7 +292,8 @@ record_test gave-up              # instead: where it says that nothing ran
   result, which is neither green nor red. Only the script that owns the run says it for the
   run; one further in may make the same call, and it changes nothing. A script with several
   checks says one number, after the last. 129, 130 and 143 are no result either: a check that
-  was told to stop ends with them.
+  was told to stop ends with them. 75 is saved and counts as no result too: a script ends with
+  it to say that nothing ran.
 - **One `EXIT` trap.** A second `trap ... EXIT` replaces the first. In a script that
   has one, the call goes into it, **before** the place is given back and before the
   script removes what names it as the holder. While it records, its process is still

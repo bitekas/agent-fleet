@@ -6,9 +6,12 @@
 #
 #   record_test joined "$@"     before it waits, with the command it will run
 #   record_test started         the moment it has its place
-#   record_test result "$?"     right after the check, once, with how it ended: 0 is green
+#   record_test result "$result"  right after the check, once, with how it ended: 0 is green
 #   record_test gave-up         where it gives up waiting and says that nothing ran
 #   record_test ended           in its EXIT trap, before the place is given back
+#
+# The check itself is `result=0; "$@" || result=$?`: under `set -e` a red check alone on its line ends the script there, and
+# its result is never said.
 #
 # SKILL.md, "Tests", says which script makes which call and how a script finds this file.
 #
