@@ -1,6 +1,11 @@
 """Where process_statistics.py keeps what it recorded. The program asks for steps, tickets and test runs by the names below and
 gets lists and dicts with the stored field names. No SQL, cursor or row type passes in either direction, so which database
-stands behind this is a detail: store_sqlite.py holds what only SQLite has.
+stands behind this is a detail: store_sqlite.py holds what only SQLite has, store_mysql.py what only MySQL has.
+
+WHICH ONE IT IS STANDS BESIDE THE DATA. The caller knows the path of one SQLite file. That file is the database, unless
+`<its name>.database.json` lies beside it and names a MySQL server's socket and a user. A value in some config.json would be
+one per checkout, and two agents would write into two databases. Only move() writes that file, so nobody points it at an
+empty database by hand and loses the hours measured so far.
 
 WHAT EVERY DATABASE HERE KEEPS (store.test.py checks each one, on the database itself):
 
@@ -8,20 +13,28 @@ WHAT EVERY DATABASE HERE KEEPS (store.test.py checks each one, on the database i
     waited sees what the one before it saved. The clock is the caller's, inside `writing()`: this module reads none.
   * A WRITE IS ALL OR NOTHING, also when its process is killed in the middle. It holds nobody up then.
   * A READER SEES ONE STATE inside `reading()` and holds up no writer.
-  * A WRITER WAITS BUSY_SECS AT MOST. Then one of failures() is raised and nothing of it is saved. So nothing is worked out
-    inside a write: a recorder that waits longer loses its step.
+  * AFTER ITS TURN CAME A WRITER LOOKS WHERE THE DATABASE IS NOW. While it waited, move() or put() may have put another in its
+    place, and what it saved in the old one would be lost.
+  * A WRITER WAITS BUSY_SECS AT MOST, for each of the two when it met a move. Then one of failures() is raised and nothing of it is saved. So nothing is worked out
+    inside a write.
   * ONLY make() MAKES A DATABASE. open_store() of a missing one raises NoDatabase. A database made on the way would hide that
     the old one is gone, and with it every hour measured so far.
   * A FIELD OF A LATER VERSION IS ADDED IN PLACE. No row changes, and the version before goes on writing.
   * A TEXT COMES BACK EXACTLY: capitals, accents, spaces at its end, any length. None is not "". Texts that differ in anything
     are different, and they are sorted as Python sorts them. What does not fit is refused, never cut.
   * AN ERROR'S TEXT, by said(), CARRIES NO STORED VALUE: `request_wording` holds a person's own words.
-  * A BACKUP IS ONE SQLITE FILE, and make() takes it.
+  * A BACKUP IS ONE SQLITE FILE, whatever it was made from, and put() takes it into either.
+  * A COPY HAS EVERY ROW WITH ITS NUMBER, is read back and compared, and is refused when it would lose a field.
 
 Because writers queue, "insert or change" is a look and a write inside `writing()`, the same in every database.
 """
 import contextlib
+import json
+import os
+import re
+from pathlib import Path
 
+import store_mysql
 import store_sqlite
 
 BUSY_SECS = 5
@@ -55,23 +68,88 @@ TABLES = {
                   "agent TEXT", "withdrawn_reason TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
 }
-INDEXED = ("assignment_tickets (assignment)", "assignment_tickets (ticket_code)", "steps (assignment)", "test_runs (assignment)",
-           "questions (assignment)", "engagements (assignment)", "step_tokens (step_id)", "step_tokens (subagent_id)")
+INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
+    ("assignment_tickets", "assignment"), ("assignment_tickets", "ticket_code"), ("steps", "assignment"), ("test_runs", "assignment"),
+    ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"))}
+BEHIND = {"sqlite": store_sqlite, "mysql": store_mysql}
 
 
 class NoDatabase(Exception):
     """There is none, and it is not made on the way."""
 
 
+class Trouble(Exception):
+    """What this module itself cannot do, in words."""
+
+
 def failures():
     """The errors a database raises, for an `except`."""
-    return (store_sqlite.ERROR,)
+    return store_sqlite.ERROR, store_mysql.Error, store_mysql.Unreachable, Trouble
 
 
 def said(error):
     """What went wrong, in words that carry no stored value."""
-    return f"{type(error).__name__}: {error}"
+    return f"{type(error).__name__}: {error}" if isinstance(error, store_sqlite.ERROR) else str(error)
 
+
+def is_away(error):
+    """Whether the database is not to be had now, so the same is worth trying later. If not, it was this statement."""
+    return not (isinstance(error, store_sqlite.REFUSED) or getattr(error, "refused", False))
+
+
+# ------------------------------------------------------------------ which database
+
+def choice_of(file):
+    return Path(file).with_suffix(".database.json")
+
+
+def chosen(file):
+    """The database that belongs to the SQLite file of this path, as open_store() takes it."""
+    return connection(choice_of(file), file) if os.path.lexists(choice_of(file)) else {"kind": "sqlite", "file": str(file)}
+
+
+def is_set_up(file):
+    """Whether there ever was one, without asking it."""
+    return os.path.lexists(file) or os.path.lexists(choice_of(file))
+
+
+def connection(path, file):
+    """The MySQL database for the data of `file`, on the server that the three fields in the file at `path` name. Its own name
+    comes from `file`, so two installs can share a server. Anything else in there is refused: it may be meant for later versions."""
+    try:
+        fields = json.loads(Path(path).read_text(encoding="utf-8"))
+        right = {*fields} == {"kind", "socket", "user"} and fields["kind"] == "mysql" and os.path.isabs(fields["socket"]) and re.fullmatch(r"\w+", fields["user"])
+    except (OSError, ValueError, TypeError) as e:
+        raise Trouble(f"{path} cannot be read ({type(e).__name__}), and it says which database is in use") from None
+    if not right:
+        raise Trouble(f'{path} names no database this version knows: it holds {{"kind": "mysql", "socket": "/...", "user": "..."}} and nothing else')
+    return {**fields, "database": "process_statistics_" + re.sub(r"\W+", "_", Path(file).stem, flags=re.A), "file": str(file)}
+
+
+def choose(where):
+    """From now on `where` is the one in use."""
+    if where["kind"] == "sqlite":
+        choice_of(where["file"]).unlink(missing_ok=True)
+    else:
+        write_whole(choice_of(where["file"]), json.dumps({f: where[f] for f in ("kind", "socket", "user")}))
+
+
+def write_whole(path, text):
+    """A file that is there whole or not at all, also after a power cut."""
+    tmp = Path(path).with_name(f".{Path(path).name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def in_words(where):
+    return where["file"] if where["kind"] == "sqlite" else f"{where['database']} in MySQL at {where['socket']}"
+
+
+# ------------------------------------------------------------------ opening, making and moving one
 
 def connect(path, mode="rw"):
     """A SQLite file as it is: nothing is made, added or looked at."""
@@ -79,19 +157,27 @@ def connect(path, mode="rw"):
 
 
 def is_there(where):
-    return store_sqlite.is_there(where)
+    found = BEHIND[where["kind"]].connect(where, BUSY_SECS)
+    if found is not None:
+        found.close()
+    return found is not None
 
 
 def open_store(where):
-    """The database at `where`, {"kind": "sqlite", "file": path}, with every field of this version."""
-    if not is_there(where):
+    """The database at `where`, from chosen(), with every field of this version."""
+    found = BEHIND[where["kind"]].connect(where, BUSY_SECS)
+    if found is None:
         raise NoDatabase()
-    return complete(Store(store_sqlite.connect(where, BUSY_SECS)))
+    db = complete(Store(found))
+    db.where = where
+    return db
 
 
-def make(where, source=None):
-    """A new database: empty, or with everything that is in `source`."""
-    return complete(Store(store_sqlite.make(where, BUSY_SECS, source)))
+def make(where):
+    """A new, empty database."""
+    db = complete(Store(BEHIND[where["kind"]].make(where, BUSY_SECS)))
+    db.where = where
+    return db
 
 
 def complete(db):
@@ -101,9 +187,62 @@ def complete(db):
     return db
 
 
-def set_aside(where, name):
-    """Take what is there out of use under another name, and give the new paths."""
-    return store_sqlite.set_aside(where, name)
+def aside_of(where, name):
+    """The file for what was at `where`. The kind is in its name: in one move both can put something aside."""
+    return str(Path(where["file"]).with_name(f"{Path(where['file']).stem}.{name}{'.mysql' if where['kind'] == 'mysql' else ''}.sqlite3"))
+
+
+def put(where, source, name):
+    """Everything in `source` becomes the database at `where`, or an empty one when that is None. What was there is kept in files
+    with `name` in their names. Returns the database and those files."""
+    aside = aside_of(where, name)
+    if where["kind"] == "sqlite":
+        files = store_sqlite.set_aside(where, aside)
+        db = complete(Store(store_sqlite.make(where, BUSY_SECS, source and source.backup)))
+    elif source is None:
+        files, db = [], make(where)
+    else:
+        files, db = [], complete(Store(store_mysql.make(where, BUSY_SECS)))
+        with writing(db):       # one turn for both, so no step falls between the file and the new rows
+            if any(db.count_rows(table) for table in TABLES):
+                files = [aside]
+                db.backup(aside)
+            copy(source, db)
+    db.where = where
+    return db, files
+
+
+def move(db, where, name):
+    """Everything in `db` into the other database at `where`, which is in use from then on. Writers wait and go on there. Of the
+    old one a SQLite file gets another name, so that a program that knows of no choice says it is missing and does not
+    write into it; MySQL's rows stay where they are, and nobody reads them."""
+    old = db.where
+    if where["kind"] == "mysql":
+        make(where).close()         # its tables first, because they take a server some seconds, and nobody has to wait for them
+    with writing(db):
+        new, files = put(where, db, name)
+        choose(where)
+        if old["kind"] == "sqlite":
+            files += store_sqlite.set_aside(old, aside_of(old, name))
+    return new, files
+
+
+def copy(source, target):
+    """The rows of `source` instead of those in `target`, inside a turn of `target`."""
+    fields = {table: source.database.fields(table) for table in source.database.tables()}
+    unknown = [table for table in fields if table not in TABLES] + [f"{table}.{f}" for table in fields if table in TABLES for f in fields[table] - {*names(table)}]
+    if unknown:
+        raise Trouble(f"nothing was copied, because this version does not know {', '.join(sorted(unknown))} and would lose it. A newer version of this program made it: use that one")
+    for table in TABLES:
+        there = fields.get(table)
+        rows = source.all_rows(table, [f for f in names(table) if f in there]) if there else []
+        target.replace_rows(table, rows)
+        if in_order(target.all_rows(table)) != in_order({**dict.fromkeys(names(table)), **r} for r in rows):
+            raise Trouble(f"nothing was copied: {table} did not come back as it was given")
+
+
+def in_order(rows):
+    return sorted(json.dumps(r, sort_keys=True) for r in rows)
 
 
 class writing:
@@ -113,12 +252,31 @@ class writing:
         self.db = db
 
     def __enter__(self):
-        self.db.database.begin_write()
+        while True:
+            self.db.database.begin_write()
+            self.db.busy = True
+            try:
+                if self.db.is_in_use():
+                    return
+            except failures():
+                self.give_up()
+                raise
+            self.give_up()
+            self.db.open_again()
 
     def __exit__(self, kind, *_):
-        if kind is None:
-            self.db.database.commit()
+        if kind is not None:
+            self.give_up()
             return
+        try:
+            self.db.database.commit()
+            self.db.busy = False
+        except failures():
+            self.give_up()
+            raise
+
+    def give_up(self):
+        self.db.busy = False
         with contextlib.suppress(*failures()):      # the error that is on its way says more
             self.db.database.rollback()
 
@@ -128,6 +286,7 @@ class reading(writing):
 
     def __enter__(self):
         self.db.database.begin_read()
+        self.db.busy = True
 
 
 def names(table):
@@ -152,16 +311,34 @@ class Store:
     """An open database. What changes something is called inside `writing()`."""
 
     def __init__(self, database):
-        self.database = database
-        self._execute, self.close = database.execute, database.close
+        self.database, self.where, self.busy = database, None, False       # where: None for a file that nobody else writes; busy: inside writing() or reading()
+
+    def _execute(self, statement, values=()):
+        return self.database.execute(statement, values)
+
+    def close(self):
+        self.database.close()
+
+    def is_in_use(self):
+        """Whether this is still the database that belongs to its file's path."""
+        return self.where is None or chosen(self.where["file"]) == self.where and self.database.is_current()
+
+    def open_again(self):
+        """Go on with the one that is in use now."""
+        try:
+            now = open_store(chosen(self.where["file"]))
+        except NoDatabase:
+            raise Trouble("the database was taken away while this waited for its turn") from None
+        self.close()
+        self.database, self.where = now.database, now.where
 
     THEIRS = "subagent_id = ? AND step_id IN (SELECT step_id FROM steps WHERE assignment = ?)"
 
     # ---------------------------------------------------------- the forms that nearly everything below is made of
 
-    def _read(self, table, rest="", *values):
+    def _read(self, table, rest="", *values, only=None):
         """Rows as dicts. The table's name stands before each field: SQLite takes a quoted name it does not know for a text."""
-        fields = ", ".join(f'{table}."{f}"' for f in names(table))
+        fields = ", ".join(f'{table}."{f}"' for f in only or names(table))
         return [dict(r) for r in self._execute(f"SELECT {fields} FROM {table} {rest}", values)]
 
     def _change(self, table, key, value, fields):
@@ -180,8 +357,12 @@ class Store:
         if rows:
             self.database.executemany(f"INSERT INTO {table} ({quoted(fields)}) VALUES ({places(fields)})", [[r.get(f) for f in fields] for r in rows])
 
-    def all_rows(self, table):
-        return self._read(table)
+    def all_rows(self, table, only=None):
+        return self._read(table, only=only)
+
+    def replace_rows(self, table, rows):
+        self._execute(f"DELETE FROM {table}")
+        self.insert_rows(table, rows)
 
     def count_rows(self, table):
         return self._names(f"SELECT count(*) FROM {table}")[0]
@@ -231,6 +412,10 @@ class Store:
     def step(self, number):
         """That step, also a withdrawn one, or None."""
         return next(iter(self._read("steps", "WHERE step_id = ?", number)), None)
+
+    def has_step(self, **fields):
+        """Whether a step with exactly these values is there, also a withdrawn one."""
+        return any({f: r[f] for f in fields} == fields for r in self._read("steps", "WHERE assignment = ?", fields["assignment"]))
 
     def add_step(self, **fields):
         """Its number: larger than every one before it."""
@@ -383,11 +568,19 @@ class Store:
 
     def damage(self):
         """What the database's own check finds, in words, or None."""
-        return self.database.damage()
+        return self.database.damage([*TABLES])
 
     def is_of_this_skill(self):
-        return self.database.holds("steps", "test_runs", "tickets")
+        return self.database.tables().issuperset(("steps", "test_runs", "tickets")) and not self.database.runs_by_itself()
 
     def backup(self, target):
         """Everything into one SQLite file, which a reader sees as it was or as it is now."""
-        self.database.backup(target)
+        with store_sqlite.whole_file(target) as file:
+            if isinstance(self.database, store_sqlite.Database):
+                self.database.backup(file)      # its own way, which also takes what this version does not know
+                return
+            with contextlib.nullcontext() if self.busy else reading(self):
+                new = Store(file)
+                with writing(new):
+                    file.complete(TABLES, INDEXED)
+                    copy(self, new)

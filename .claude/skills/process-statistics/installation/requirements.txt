@@ -1,0 +1,11 @@
+# Only where the numbers are in MySQL (installation/INSTRUCTION.md, section 3). With SQLite this skill
+# is standard library and needs none of this.
+#
+# On a Debian/Ubuntu system python, install `python3-pymysql` with apt instead: pip refuses that
+# python ("externally managed").
+#
+# The version Ubuntu 26.04 ships, pinned because the fleet's CI installs from this file, so that CI
+# tests what a host runs. Later versions closed ways into a statement through a list or a dict given as
+# a value; store_mysql.py passes neither. It has no dependencies of its own. To move it, run
+# store_mysql.test.py, which starts a MySQL server of its own.
+PyMySQL==1.1.1

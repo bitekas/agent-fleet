@@ -369,6 +369,17 @@ class Contract:
             self.assertEqual(reader.assignments(), ["ada/a"])
         self.assertEqual(reader.assignments(), ["ada/a", "ada/b"], "the control: outside of it every look is a new one")
 
+    def test_the_same_step_is_known_again(self):
+        self.add(step="code ready", when="11:00:00")
+        number = self.add(when="10:00:00")
+        same = dict(assignment="ada/dark-mode", step="code started", happened_at=f"{DAY} 10:00:00", agent="ada")
+        self.assertTrue(self.db.has_step(**same))
+        for other in ({"assignment": "ada/x"}, {"step": "code ready"}, {"happened_at": f"{DAY} 10:00:01"}, {"agent": None}):
+            self.assertFalse(self.db.has_step(**{**same, **other}), other)
+        with store.writing(self.db):
+            self.db.change_step(number, withdrawn_reason="wrong folder")
+        self.assertTrue(self.db.has_step(**same), "also when it was withdrawn since: it does not come back")
+
     # -------------------------------------------------------------- making, completing, copying
 
     def test_a_database_that_nobody_made_is_missed_and_not_made(self):
@@ -435,47 +446,56 @@ class Contract:
         copy = self.kept(store.open_store({"kind": "sqlite", "file": str(target)}))
         self.assertEqual(self.everything(copy), self.everything(self.db))
         self.assertIsNone(copy.damage())
+        self.assertTrue(copy.is_of_this_skill())
 
-
-    def test_a_database_made_from_a_backup_has_every_row_and_goes_on_with_the_next_number(self):
+    def test_a_backup_is_put_back_whole_and_what_was_there_is_kept(self):
         self.filled()
-        backup, where = self.tmp / "monday.sqlite3", self.place()
+        before, backup = self.everything(self.db), self.tmp / "monday.sqlite3"
         self.db.backup(backup)
-        new = self.kept(store.make(where, self.kept(store.connect(backup, "ro"))))
-        self.assertEqual(self.everything(new), self.everything(self.db))
-        with store.writing(new):
-            number = new.add_step(assignment="ben/next", step="code started", happened_at="t")
-        self.assertGreater(number, max(r["step_id"] for r in self.db.all_rows("steps")))
-        self.assertEqual(self.kept(store.open_store(where)).assignments(), ["ada/dark-mode", "ben/next"])
+        last = self.add("ben/later")
+        db, files = store.put(self.where, self.kept(store.connect(backup, "ro")), "until-now")
+        self.kept(db)
+        self.assertEqual(self.everything(db), before)
+        kept = self.kept(store.connect(next(f for f in files if ".until-now" in f and f.endswith(".sqlite3"))))
+        self.assertEqual(kept.step(last)["assignment"], "ben/later")
+        self.assertGreater(self.add("cy/next"), max(r["step_id"] for r in before["steps"]), "and it goes on with a number of its own")
+        self.assertEqual(self.db.assignments(), ["ada/dark-mode", "cy/next"], "a connection from before writes into the one that is in use now")
 
-    def test_a_backup_from_before_a_field_was_there_gets_it(self):
-        now, file = store.TABLES["steps"], self.tmp / "old.sqlite3"
-        self.addCleanup(store.TABLES.__setitem__, "steps", now)
-        store.TABLES["steps"] = now[:6]
+    def test_a_backup_from_before_a_field_or_a_table_was_there_is_taken(self):
+        now, indexed = {**store.TABLES}, {**store.INDEXED}
+
+        def as_now():
+            store.TABLES.update(now)
+            store.INDEXED.update(indexed)
+        self.addCleanup(as_now)
+        store.TABLES["steps"] = now["steps"][:6]
+        for name in ("step_tokens_by_step_id", "step_tokens_by_subagent_id"):
+            del store.INDEXED[name]
+        del store.TABLES["step_tokens"]
+        file = self.tmp / "old.sqlite3"
         old = self.kept(store.make({"kind": "sqlite", "file": str(file)}))
-        number = self.add("ada/a", db=old)
-        store.TABLES["steps"] = now
-        new = self.kept(store.make(self.place(), self.kept(store.connect(file, "ro"))))
-        self.assertEqual((new.step(number)["assignment"], new.step(number)["git_commit"]), ("ada/a", None))
+        n = self.add("ada/a", db=old)
+        as_now()
+        db, _ = store.put(self.where, self.kept(store.connect(file, "ro")), "until-now")
+        self.kept(db)
+        self.assertEqual((db.step(n)["assignment"], db.step(n)["git_commit"], db.all_rows("step_tokens")), ("ada/a", None, []))
 
-    def test_a_file_of_something_else_is_known_as_one(self):
-        self.assertTrue(self.db.is_of_this_skill())
-        other = store.connect(self.tmp / "other.sqlite3", "rwc")
-        self.addCleanup(other.close)
-        other.database.execute("CREATE TABLE steps (a TEXT)")
-        self.assertFalse(other.is_of_this_skill())
-
-    def test_what_was_set_aside_leaves_nothing_behind(self):
-        self.filled()       # and the connection stays open, so that everything a database keeps beside itself is there
-        aside = store.set_aside(self.where, "until-now")
-        self.assertFalse(store.is_there(self.where))
-        self.assertRaises(store.NoDatabase, store.open_store, self.where)
-        new = self.kept(store.make(self.where))
-        self.assertEqual({t: rows for t, rows in self.everything(new).items() if rows}, {})
-        self.add("ben/new", db=new)
-        self.assertEqual(self.kept(store.open_store(self.where)).assignments(), ["ben/new"])
-        self.db.close()
-        self.assertEqual(self.kept(store.connect(aside[0])).assignments(), ["ada/dark-mode"], "and it is whole where it is now")
+    def test_a_copy_that_would_lose_something_is_refused_and_names_it(self):
+        self.filled()
+        now = {**store.TABLES}
+        self.addCleanup(store.TABLES.update, now)
+        self.addCleanup(store.TABLES.pop, "later_table", None)
+        target = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "target.sqlite3")}))
+        for later, name in (({"steps": [*now["steps"], "later TEXT"]}, "steps.later"), ({"later_table": ["a TEXT"]}, "later_table, steps.later")):
+            store.TABLES.update(later)
+            self.other()        # the later version was here
+            store.TABLES.pop("later_table", None)
+            store.TABLES.update(now)
+            with self.assertRaisesRegex(store.Trouble, f"does not know {name} and"), store.writing(target):
+                store.copy(self.db, target)
+            self.assertEqual(target.all_rows("tickets"), [])
+        with store.writing(self.db):
+            self.assertTrue(self.db.add_step(assignment="ada/a", step="code started", happened_at="t"), "to record is no copy: the version before goes on")
 
 
 class Sqlite(Contract, _testkit.IsolatedTest):
@@ -495,11 +515,48 @@ class Sqlite(Contract, _testkit.IsolatedTest):
         self.assertTrue(db.damage())
 
 
+    def test_one_with_something_that_runs_by_itself_is_not_of_this_skill(self):
+        self.assertTrue(self.db.is_of_this_skill())
+        self.db.database.execute("CREATE TRIGGER t AFTER INSERT ON steps BEGIN DELETE FROM steps; END")
+        self.assertFalse(self.db.is_of_this_skill())
+
+
+class WhichOne(_testkit.IsolatedTest):
+    """The choice beside the data. What move() does with it is in store_mysql.test.py, because it needs both."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.tmp / "1ab-2.sqlite3"
+        self.choice = self.tmp / "1ab-2.database.json"
+
+    def test_without_a_choice_it_is_the_file(self):
+        self.assertEqual(store.chosen(self.file), {"kind": "sqlite", "file": str(self.file)})
+
+    def test_the_choice_names_a_socket_and_a_user(self):
+        self.choice.write_text('{"kind": "mysql", "socket": "/run/x.sock", "user": "someone"}')
+        self.assertEqual(store.chosen(self.file), {"kind": "mysql", "socket": "/run/x.sock", "user": "someone",
+                                                   "database": "process_statistics_1ab_2", "file": str(self.file)})
+
+    def test_every_other_choice_is_trouble_and_never_the_file(self):
+        good = {"kind": "mysql", "socket": "/run/x.sock", "user": "someone"}
+        for bad in ({**good, "host": "example"}, {**good, "password": "x"}, {**good, "kind": "sqlite"}, {**good, "socket": "x.sock"}, {**good, "socket": 3},
+                    {**good, "user": ""}, {**good, "user": "a b"}, {**good, "user": None}, {k: good[k] for k in ("kind", "socket")}, [], None, "mysql"):
+            self.choice.write_text(json.dumps(bad))
+            with self.assertRaises(store.Trouble, msg=str(bad)) as caught:
+                store.chosen(self.file)
+            self.assertTrue(store.is_away(caught.exception), "a step is kept until somebody puts it right")
+        self.choice.write_text("{")
+        self.assertRaises(store.Trouble, store.chosen, self.file)
+        self.choice.unlink()
+        self.choice.symlink_to(self.tmp / "gone")
+        self.assertRaises(store.Trouble, store.chosen, self.file)
+
+
 class TheProgram(unittest.TestCase):
     def test_the_program_knows_no_database(self):
         """What stands behind store.py is its own affair, so no SQL and no driver is found outside of it."""
         text = (HERE / "process_statistics.py").read_text(encoding="utf-8")
-        found = [w for w in ("import sqlite3", "sqlite3.", "store_sqlite", ".execute", "SELECT ", "INSERT ", "UPDATE ", "DELETE FROM", "PRAGMA") if w in text]
+        found = [w for w in ("import sqlite3", "sqlite3.", "store_sqlite", "store_mysql", "pymysql", ".execute", "SELECT ", "INSERT ", "UPDATE ", "DELETE FROM", "PRAGMA") if w in text]
         self.assertEqual(found, [])
 
 

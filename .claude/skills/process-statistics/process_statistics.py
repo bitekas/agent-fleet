@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""How long each step of a ticket took, measured as it happens. Python 3 standard library plus fleetlib.
+"""How long each step of a ticket took, measured as it happens. Python 3 standard library plus fleetlib, and PyMySQL
+where the numbers are in MySQL.
 
     process_statistics.py create [--from BACKUP]
+    process_statistics.py move (--to mysql --connection FILE | --to sqlite)
     process_statistics.py record STEP (--in FOLDER [--engineer ID ...] ... | --ticket CODE) [--received]
     process_statistics.py record question --in FOLDER --person CHAT-ID --message ADDRESS
     process_statistics.py record answer --question N (--message ADDRESS | --dropped)
@@ -28,8 +30,12 @@ calculated and what it does not mean. This header holds what the code must keep 
   * WORK THAT BEGAN BEFORE IT WAS RECORDED HAS NO NUMBERS. Half a ticket's hours look like a quick ticket. fill() writes
     only where the ticket's first saved step is a start, and attach() gives no ticket to a folder with older records.
   * WHERE IT IS SAVED IS store.py's AFFAIR, and no SQL stands here. What every database keeps is written there. For this
-    program it means: THE CLOCK IS READ INSIDE `store.writing()`, NOTHING IS WORKED OUT THERE (a recorder that waits longer
-    than store.BUSY_SECS loses its step), and only `create` makes a database.
+    program it means: THE CLOCK IS READ INSIDE `store.writing()`, NOTHING IS WORKED OUT THERE (a recorder waits no longer than
+    store.BUSY_SECS), and only `create` and `move` make a database.
+  * A STEP IS NOT LOST WITH THE DATABASE. When it cannot be had, record_step() keeps what it read in a file, and says so and
+    exits 0, or the agent would record it again. bring_in() saves it later, once, with the time it happened. A test call is kept
+    first and saved then, because nobody sees its answer and its process may be ended at any moment. Where there IS no database,
+    nothing is kept: files that wait for one that nobody makes would hide that it is gone.
   * NOTION'S OWN FIELDS ARE NEVER WRITTEN, and the statistics fields never lose: no empty value over a value,
     no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
     the ticket. An empty, new or restored database therefore cannot erase anything.
@@ -65,6 +71,7 @@ sys.path.insert(0, str(HERE.parent / "task-tracker"))
 sys.path.insert(0, str(HERE))
 import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
+import waiting  # noqa: E402
 from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, transports  # noqa: E402
 from store import BRANCH_LINES, LINES  # noqa: E402
 
@@ -208,14 +215,19 @@ def tracker_config():
     return cfg
 
 
-def database():
-    """Where it is, as the store takes it. One per install: two on one host share the folder, and both can have a ticket 7F1."""
+def data_file():
+    """The path by which the store knows this install's database, whichever it is. One per install: two on one host share the
+    folder, and both can have a ticket 7F1."""
     claim = hostrecord.claim_module()
     try:
         d = claim.require_dir(claim.configured_dir())
     except claim.Fault as e:
         raise EnvironmentFault(str(e)) from None
-    return {"kind": "sqlite", "file": str(Path(d) / SKILL / f"{tt.an_id(tracker_config()['notion']['database_id'])}.sqlite3")}
+    return str(Path(d) / SKILL / f"{tt.an_id(tracker_config()['notion']['database_id'])}.sqlite3")
+
+
+def database():
+    return store.chosen(data_file())
 
 
 def open_database():
@@ -223,7 +235,7 @@ def open_database():
     try:
         return store.open_store(where)
     except store.NoDatabase:
-        raise EnvironmentFault(f"there is no database {where['file']}, so nothing was recorded. If there was one, put the last "
+        raise EnvironmentFault(f"there is no database {store.in_words(where)}, so nothing was recorded. If there was one, put the last "
                                f"backup back: `create --from <agent home>/state/{SKILL}/<weekday>.sqlite3`. If there "
                                "never was, `create` makes it (installation/INSTRUCTION.md)") from None
 
@@ -232,7 +244,7 @@ def create(args):
     where, source = database(), None
     if args.source is None:
         if store.is_there(where):
-            raise Refused(f"{where['file']} is there already. `create --from <backup>` moves it aside and puts a backup in its place")
+            raise Refused(f"{store.in_words(where)} is there already. `create --from <backup>` moves it aside and puts a backup in its place")
     else:
         if not Path(args.source).is_file():
             raise Refused(f"no file {args.source}")
@@ -240,12 +252,30 @@ def create(args):
         bad = source.damage() or (None if source.is_of_this_skill() else "it is no database of this skill")
         if bad:
             raise Refused(f"{args.source} is not put in place: {bad}")
-    folder = hostrecord.state_dir(SKILL)
-    old = store.set_aside(where, f"until-{now():%Y%m%dT%H%M%SZ}")
+    hostrecord.state_dir(SKILL)     # makes the folder
+    db, old = store.put(where, source, until_now())
     if old:
         print("moved aside: " + ", ".join(old))
-    db = store.make(where, source)
-    print(f"CREATED {where['file']} in {folder}" + (f" from {args.source}, with {db.count_rows('steps')} steps" if source else ""))
+    print(f"CREATED {store.in_words(where)}" + (f" from {args.source}, with {db.count_rows('steps')} steps" if source else ""))
+
+
+def until_now():
+    return f"until-{now():%Y%m%dT%H%M%SZ}"
+
+
+def move(args):
+    """Go on in the other database, with everything that is in this one."""
+    if (args.connection is None) != (args.to == "sqlite"):
+        raise Refused("--to mysql needs --connection FILE, which holds the server's socket and the user; --to sqlite takes none")
+    file, now_in = data_file(), database()
+    if now_in["kind"] == args.to:
+        raise Refused(f"it is there already: {store.in_words(now_in)}")
+    to = store.connection(args.connection, file) if args.connection else {"kind": "sqlite", "file": file}
+    new, files = store.move(open_database(), to, until_now())
+    print(f"MOVED {new.count_rows('steps')} steps and everything else from {store.in_words(now_in)} to {store.in_words(to)}, which is in use from now on. "
+          + (f"What was there before is kept: {', '.join(files)}. " if files else "")
+          + ("Move back with `move --to sqlite`, also before an older version of this program runs here: it knows no MySQL." if args.connection else
+             "MySQL still has its rows, and nobody reads them."))
 
 
 # ------------------------------------------------------------------ assignments
@@ -322,35 +352,39 @@ def attach(db, assignment, wanted):
     return None
 
 
-def named(db, target, starting=False):
-    """(assignment or None for `tickets: none`, sentences to say) for one --in or --ticket of a
-    command given by hand."""
+def seen(target):
+    """What one --in or --ticket of a command given by hand says by itself, before the database is asked."""
     flag, value = target
     if flag == "ticket":
         wanted = codes(value)
         if not wanted:
             raise Refused(f"--ticket {value!r} is no ticket code")
-        name, said = wanted[0], []
         if len(wanted) > 1:
             raise Refused("--ticket takes one code; a folder with a `tickets:` line can be for several")
-    else:
-        root, text = workspace(value)
-        name = name_of(root or value)
-        if root is None and not db.count_records(name) and not db.tickets_of(name):
-            raise Refused(f"no assignment: {value} is not a worktree, and none was recorded under that name. Without a "
+        return {"flag": flag, "folder": value, "root": None, "assignment": wanted[0], "tickets_line": None, "tickets": wanted}
+    root, text = workspace(value)
+    line = TICKETS.search(text or "")
+    # A line that was taken out means no ticket; an unreadable one and a folder that is gone change nothing.
+    wanted = codes(line.group(1)) if line else None if text is None else []
+    return {"flag": flag, "folder": value, "root": root and str(root), "assignment": name_of(root or value),
+            "tickets_line": line and line.group(1), "tickets": wanted}
+
+
+def named(db, work, starting=False):
+    """(assignment or None for `tickets: none`, sentences to say) for what seen() found."""
+    name, wanted, line, said = work["assignment"], work["tickets"], work["tickets_line"], []
+    if work["flag"] == "in":
+        if not work["root"] and not db.count_records(name) and not db.tickets_of(name):
+            raise Refused(f"no assignment: {work['folder']} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
-        line = TICKETS.search(text or "")
-        wanted = codes(line.group(1)) if line else None
-        if wanted == []:
+        if wanted == [] and line is not None:
             moved = None if finished(db, name) else attach(db, name, [])
             return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
-        if text is not None and not line:       # it was taken out; an unreadable line and a folder that is gone change nothing
-            wanted = []
         if starting:
             refuse_used(db, name, wanted)
         if wanted is not None and sorted(wanted) != db.tickets_of(name) != [] and finished(db, name):
             raise used(db, name, name)          # the hours of a finished ticket never move to the next
-        said = [f"The `tickets:` line of its workspace.md cannot be read: {line.group(1)!r}."] if line and wanted is None else []
+        said = [f"The `tickets:` line of its workspace.md cannot be read: {line!r}."] if line is not None and wanted is None else []
     if wanted is not None:
         moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
@@ -552,22 +586,76 @@ def record_step(args):
             raise Refused(f"--received belongs to a hand-over ({subject}-ready), not to {args.what}")
         step = "received"
     targets = grouped(args.pairs)
+    facts = {"kind": "step", "step": f"{subject} {step}", "happened_at": None, "agent": agent_of(os.getcwd()), "work": []}
     # Before the write begins, and never for long: a step without its commit is still a step.
     until = time.monotonic() + LOOKING_SECS
-    roots = {value: workspace(value)[0] for (flag, value), _ in targets if flag == "in"}
-    git_says = {value: (snapshot(root, until), base(root, until)) for value, root in roots.items() if root}
-    db = open_database()
-    agent, said, engineers, done = agent_of(os.getcwd()), [], [], {}
+    for target, ids in targets:
+        work = seen(target)
+        root = work["root"] and Path(work["root"])
+        facts["work"].append({**work, "engineers": ids, "git_commit": root and snapshot(root, until), "git_base_commit": root and base(root, until)})
+    try:
+        db = open_database()
+        for line in bring_in(db):
+            print(line)
+        save_step(db, facts, now)
+    except store.failures() as e:
+        facts["happened_at"] = facts["happened_at"] or stamp(now())     # its turn never came
+        file = keep(facts, e)
+        print(f"KEPT: {subject} {step}, {short(moment(facts['happened_at']))} UTC, for {', '.join(w['assignment'] for w in facts['work'])}. The database cannot take it now "
+              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step or the nightly run brings it in.")
+
+
+def keep(facts, error):
+    try:
+        return waiting.keep(data_file(), facts)
+    except OSError as e:
+        raise EnvironmentFault(f"the database did not take this ({store.said(error)}), and it could not be kept in a file either "
+                               f"({type(e).__name__}). Nothing was saved: run it again") from None
+
+
+def bring_in(db):
+    """Save what was recorded while the database was away, the oldest first, each in a turn of its own. A file goes only after
+    that. One that is not taken is put out of the way and named, so it never holds up the others. Returns sentences about the
+    steps and about what was not taken."""
+    said = []
+    for file in waiting.files(data_file()):
+        try:
+            facts = waiting.facts_in(file)
+            {"step": save_step, "test run": save_test_run}[facts["kind"]](db, facts)
+            waiting.done(file)
+            said += [f"BROUGHT IN: {facts['step']}, {facts['happened_at']} UTC."] if facts["kind"] == "step" else []
+        except FileNotFoundError:
+            continue        # somebody else is bringing them in too
+        except store.failures() as e:
+            if store.is_away(e):
+                raise
+            said.append(f"NOT TAKEN: {waiting.refuse(file)}: {store.said(e)}")
+        except (FleetError, OSError, LookupError, TypeError, AttributeError, ValueError) as e:
+            said.append(f"NOT TAKEN: {waiting.refuse(file)}: {e if isinstance(e, FleetError) else type(e).__name__}")
+    return said
+
+
+def save_step(db, facts, clock=None):
+    """Save one recorded step for all its folders, or nothing of it. `clock` is asked inside the turn; without one the step has
+    waited, and its time is the one in the facts."""
+    subject, step = facts["step"].split()
+    agent, said, done, saved = facts["agent"], [], [], []
     with store.writing(db):
-        at = now()
-        for target, ids in targets:
-            assignment, extra = named(db, target, step == "started")
+        if clock:
+            facts["happened_at"] = stamp(clock())       # so that it is the same step when it has to be kept after all
+        at = moment(facts["happened_at"])
+        for work in facts["work"]:
+            if clock is None and db.has_step(assignment=work["assignment"], step=facts["step"], happened_at=facts["happened_at"], agent=agent):
+                done.append(work)       # its answer or its file's end was lost, not the step
+                saved.append(work)
+                continue
+            assignment, extra = named(db, work, step == "started")
             if assignment is None:
                 said.append(" ".join(extra))
                 continue
-            if assignment in done.values():
+            if assignment in [w["assignment"] for w in done]:
                 continue            # the same folder named twice
-            done[target] = assignment
+            done.append(work)
             before = replay(db.steps_of(assignment))[subject]
             name = label(db, assignment)
             if step == "started" and before.state == "work" and not before.implied and not before.unbegun():
@@ -578,32 +666,35 @@ def record_step(args):
                                 "take a folder of your own: only then do your hours add up.")
                 said.append(" ".join(line + extra))
                 continue
-            commit, base_commit = git_says.get(target[1], (None, None))
-            row = db.add_step(assignment=assignment, step=f"{subject} {step}", happened_at=stamp(at), agent=agent, git_commit=commit,
-                              git_base_commit=base_commit)
+            saved.append(work)
+            row = db.add_step(assignment=assignment, step=facts["step"], happened_at=facts["happened_at"], agent=agent, git_commit=work["git_commit"],
+                              git_base_commit=work["git_base_commit"])
             after = replay(db.steps_of(assignment))[subject]
             line = [f"{name}: {subject} {step}, round {after.rounds or 1}, {short(at)} UTC (step {row})."]
             line += [g[0].upper() + g[1:] + "." for g in after.gaps[len(before.gaps):]]
             if step in ("ready", "received") and len(after.handed) == 2:
                 other = "received" if step == "ready" else "ready"
                 line.append(f"The hand-over was {other} at {short(after.since)} UTC, and that time counts.")
-            if ids:
-                engineers.append((assignment, ids))
-            elif step in ("declined", "accepted") and not any(e["model"] for e in db.engagements_of(assignment)):
+            if not work["engineers"] and step in ("declined", "accepted") and not any(e["model"] for e in db.engagements_of(assignment)):
                 line.append("Its model is unknown: name the engineer with --engineer at the next verdict.")
             said.append(" ".join(line + extra))
-    print("\n".join(said), flush=True)      # the step is saved, whatever follows
-    for flag, value in done:
-        if roots.get(value):
+    if clock:
+        print("\n".join(said), flush=True)      # the step is saved, whatever follows
+    for work in done:
+        if work["root"]:
             try:
-                count_lines(db, done[flag, value], roots[value], time.monotonic() + LOOKING_SECS)
+                count_lines(db, work["assignment"], Path(work["root"]), time.monotonic() + LOOKING_SECS)
             except Exception:       # noqa: BLE001 - an error here would read as if the step were lost; fill counts again and says why
                 pass
-    for assignment, ids in engineers:
-        for i in ids:
+    for work in saved:
+        for i in work["engineers"]:
             try:
-                print(f"{assignment}: {engage(db, assignment, i)}")
+                engaged = f"{work['assignment']}: {engage(db, work['assignment'], i)}"
+                if clock:
+                    print(engaged)
             except store.failures() as e:
+                if clock is None:
+                    raise       # its file stays, and the step itself is not saved twice
                 raise EnvironmentFault(f"the step above IS saved, so do not record it again. Its engineer {i} is not ({store.said(e)}): "
                                        "name them with --engineer at the next verdict") from None
 
@@ -673,9 +764,10 @@ def record_question(args):
         raise Refused("a question belongs to one assignment: give one --in, and no --engineer")
     chat_id(args.person, "--person", "person")
     address = chat_id(args.message, "--message", "message")
+    work = seen(targets[0][0])
     db = open_database()
     with store.writing(db):
-        assignment, said = named(db, targets[0][0])
+        assignment, said = named(db, work)
         if assignment is not None:
             asked = sent_at(address, now())
             old = [q["question_id"] for q in db.questions_of(assignment) if (q["person_chat_id"], q["question_address"]) == (args.person, args.message)]
@@ -787,16 +879,37 @@ def record_test(args):
     phase = None
     if args.command:
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
-    db = open_database()
+    facts = {"kind": "test run", "happened_at": at, "agent": agent_of(args.folder), "test_run_id": args.number, "event": args.event, "phase": phase,
+             "joined_queue_at": stamp(datetime.fromtimestamp(int(m.group(1)), UTC)), "assignment": name_of(root) if text is not None else None, "tickets": wanted}
+    if not store.is_set_up(data_file()):
+        open_database()         # and says so
+    # The file comes first and goes when the database has it. Whatever hangs or ends this process in between, also its own
+    # clock, the call is not lost, and nobody has to work out how long it may still wait.
+    file = keep(facts, None)
+    try:
+        save_test_run(open_database(), facts)
+    except store.failures() as e:
+        if store.is_away(e):
+            return
+        waiting.done(file)
+        raise
+    except EnvironmentFault:
+        waiting.done(file)        # there is no database
+        raise
+    waiting.done(file)
+
+
+def save_test_run(db, facts):
+    """One call of record_test.sh. A second time it changes nothing."""
+    assignment, wanted, event = facts["assignment"], facts["tickets"], facts["event"]
     with store.writing(db):
-        assignment = name_of(root) if text is not None else None
         if wanted and not db.tickets_of(assignment):       # a test's call never moves hours: nobody sees its answer
             attach(db, assignment, wanted)
         elif assignment and wanted is not None and sorted(wanted) != db.tickets_of(assignment):
             assignment = None       # the folder is used for something else now, and the ticket it was used for keeps its hours
-        db.note_test_run(args.number, assignment=assignment, phase=phase, joined_queue_at=stamp(datetime.fromtimestamp(int(m.group(1)), UTC)),
-                         started_at=at if args.event in ("started", "gave-up") else None, ended_at=at if args.event == "ended" else None,
-                         agent=agent_of(args.folder))
+        db.note_test_run(facts["test_run_id"], assignment=assignment, phase=facts["phase"], joined_queue_at=facts["joined_queue_at"],
+                         started_at=facts["happened_at"] if event in ("started", "gave-up") else None,
+                         ended_at=facts["happened_at"] if event == "ended" else None, agent=facts["agent"])
 
 
 # ------------------------------------------------------------------ the numbers of one ticket
@@ -1604,9 +1717,11 @@ def fill(args):
     db = open_database()
     bad = db.damage()
     if bad:
-        raise EnvironmentFault(f"SQLite's own check of the database does not pass, so nothing was read, written or backed up: {bad}. "
+        raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
                                f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
+    waited = bring_in(db)
     source, rows, said = read_tracker(cfg, tracker)
+    said += waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
@@ -1721,6 +1836,10 @@ def parser():
     s = sub.add_parser("create")
     s.add_argument("--from", dest="source", metavar="BACKUP")
     s.set_defaults(run=create)
+    s = sub.add_parser("move")
+    s.add_argument("--to", choices=("sqlite", "mysql"), required=True)
+    s.add_argument("--connection", metavar="FILE")
+    s.set_defaults(run=move)
     s = sub.add_parser("show")
     s.add_argument("ticket")
     s.set_defaults(run=show)
@@ -1769,13 +1888,12 @@ def main(argv=None):
             signal.setitimer(signal.ITIMER_REAL, RECORDER_SECS)     # its default action ends this process, whatever hangs
         settle_install(getattr(args, "folder", None) or os.getcwd())
         args.run(args)
+    except store.failures() as e:       # before FleetError, because a server that is not there is one of those too
+        print(f"NO VERDICT: the database did not take this ({store.said(e)}). Nothing of this command was saved: run it again now", file=sys.stderr)
+        return EnvironmentFault.exit_code
     except FleetError as e:
         print({1: "FINDING", 2: "REFUSED"}.get(e.exit_code, "NO VERDICT") + f": {e}", file=sys.stderr)
         return e.exit_code
-    except store.failures() as e:
-        print(f"NO VERDICT: the database did not take this ({store.said(e)}). Nothing of this command was saved: "
-              "run it again now, because the time of a step is the time of the command", file=sys.stderr)
-        return EnvironmentFault.exit_code
     except (LookupError, TypeError, AttributeError, ValueError) as e:
         # Only the kind of error: its text can hold a value of a ticket, and one of them is a person's own words.
         print(f"NO VERDICT: an answer or a stored value has a shape nobody expected ({type(e).__name__})", file=sys.stderr)

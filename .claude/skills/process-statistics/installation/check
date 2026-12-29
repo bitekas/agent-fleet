@@ -9,9 +9,9 @@ Prints ONE line and exits:
        (or NO VERDICT: the line says what could not be looked at)
     2  not installed           -> do not proceed; follow INSTRUCTION.md
 
-It reads config.json, the tracker's config.json beside it, and the database: that the file is there, that SQLite's own
-check of it passes and that it holds the tables. It never creates the database and never reads the tracker, and the
-line says so: whether the tracker has the statistics fields is `installation/check --online` of task-tracker.
+It reads config.json, the tracker's config.json beside it, and the database that is in use, whichever it is: that it is
+there, that its own check of itself passes and that it holds the tables. The line names it and how many steps wait for it.
+It never creates the database and never reads the tracker, and the line says so: whether the tracker has the statistics fields is `installation/check --online` of task-tracker.
 
 THE ARTIFACT-DERIVED FORM (claude-skill section 3): no .install-state.json. config.json and the database are judged by
 the current rules.
@@ -43,15 +43,21 @@ def main(argv):
         found = ps.config_findings(ps.config(), ps.tracker_config())
         if found:
             return 1, f"NOT CURRENT (version {version}): config.json: " + "; ".join(found)
-        where = ps.database()
-        if not ps.store.is_there(where):
-            return 2, f"NOT INSTALLED: no database {where['file']}. {follow}"
-        bad = ps.open_database().damage()
+        file = ps.data_file()
+        waits, refused = len(ps.waiting.files(file)), len(ps.waiting.files(file, ps.waiting.REFUSED))
+        waits = f"{waits} recorded steps or test calls wait to be brought in" + (f", {refused} were not taken: look into {ps.waiting.folder_of(file)}" if refused else "")
+        try:
+            where = ps.database()
+            if not ps.store.is_there(where):
+                return 2, f"NOT INSTALLED: no database {ps.store.in_words(where)}. {follow}"
+            bad = ps.open_database().damage()
+        except ps.store.failures() as e:
+            return 1, f"NO VERDICT: the database cannot be asked: {ps.store.said(e)}. {waits}"
     except FleetError as e:
         return 1, f"NO VERDICT: {e}"
     if bad:
-        return 1, f"NOT CURRENT (version {version}): the database {where['file']} is damaged: {bad}"
-    return 0, f"OK: installed and current (version {version}). The tracker's own fields were NOT read"
+        return 1, f"NOT CURRENT (version {version}): the database {ps.store.in_words(where)} is damaged: {bad}"
+    return 0, f"OK: installed and current (version {version}). The database is {ps.store.in_words(where)}; {waits}. The tracker's own fields were NOT read"
 
 
 if __name__ == "__main__":

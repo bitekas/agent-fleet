@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import unittest
+import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -1840,6 +1841,19 @@ class Fill(Case):
     def built(self, code="7F3", name="a", hours=3):
         self.steps(self.folder(name, code), "10:00 code started", f"{10 + hours}:00 code ready", f"{10 + hours}:30 code accepted")
 
+    def test_what_waited_for_the_database_comes_in_first_and_what_was_not_taken_is_named_every_night(self):
+        self.ticket("7F3")
+        folder = self.path.with_suffix(".waiting")
+        with mock.patch.object(store, "BUSY_SECS", 0.1), contextlib.closing(connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.do("record", "code-started", "--in", self.folder("a"))
+            (folder / "20270111T000000.000000Z-1.json").write_text("{")
+        for n in range(2):
+            said = self.fill()
+            self.assertEqual("LIST BROUGHT IN: code started" in said, n == 0)
+            self.assertIn("20270111T000000.000000Z-1.refused waited and was not taken", said)
+        self.assertEqual(self.rows("SELECT step, happened_at FROM steps"), [("code started", "2027-01-11 09:00:00")])
+
     def test_it_counts_lines_and_tokens_which_may_shrink_and_never_vanish(self):
         row, d = self.ticket("7F3"), self.repository()
         self.addCleanup(setattr, ps, "count_lines", ps.count_lines)
@@ -2242,6 +2256,211 @@ class Install(Case):
     def test_the_example_config_is_whole(self):
         example = _testkit.read_json(HERE / "config.example.json")
         self.assertEqual(ps.config_findings(example, self.tracker), [])
+
+
+class Away(Case):
+    """The database cannot be had: a step and a test call are kept in a file, and brought in later as if nothing had been."""
+
+    def setUp(self):
+        super().setUp()
+        warnings.simplefilter("ignore", ResourceWarning)        # the program leaves closing to the end of its process, and here it has none
+        self.addCleanup(setattr, store, "BUSY_SECS", store.BUSY_SECS)
+        store.BUSY_SECS = 0.2
+        self.waiting = self.path.with_suffix(".waiting")
+        self.choice = self.path.with_suffix(".database.json")
+
+    @contextlib.contextmanager
+    def held(self):
+        """Another writer has its turn and does not end it."""
+        with contextlib.closing(connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield
+            db.execute("ROLLBACK")
+
+    @contextlib.contextmanager
+    def elsewhere(self, text='{"kind": "mysql", "socket": "/nowhere/s", "user": "ada"}'):
+        self.choice.write_text(text)
+        yield
+        self.choice.unlink()
+
+    check, log = Install.check, Assignments.log
+
+    def all_of(self, table):
+        with contextlib.closing(connect(self.path)) as db:
+            return db.all_rows(table)
+
+    def wait_files(self, kind=".json"):
+        return sorted(self.waiting.glob(f"*{kind}"))
+
+    def steps(self):
+        return [tuple(r) for r in self.rows("SELECT assignment, step, happened_at, agent FROM steps ORDER BY step_id")]
+
+    def test_a_step_is_kept_whatever_is_wrong_with_the_database(self):
+        for n, away in enumerate((self.held, self.elsewhere, lambda: self.elsewhere("{"), lambda: self.elsewhere('{"kind": "other"}'))):
+            with self.subTest(n):
+                d = self.folder(f"work-{n}", f"7F{n + 1}")
+                self.time = at(f"1{n}:00:07")
+                began = time.monotonic()
+                with away():
+                    said = self.do("record", "code-started", "--in", d)
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertIn(f"KEPT: code started, 2027-01-11 1{n}:00:07 UTC, for ada/work-{n}. ", said)
+                self.assertIn("Do not record it again", said)
+                [file] = self.wait_files()
+                self.assertIn(str(file), said)
+                self.assertEqual((file.stat().st_mode & 0o777, self.waiting.stat().st_mode & 0o777), (0o600, 0o700))
+                self.assertEqual(len(self.steps()), 2 * n)
+                self.time = at(f"1{n}:30")
+                said = self.do("record", "code-ready", "--in", d)
+                self.assertIn(f"BROUGHT IN: code started, 2027-01-11 1{n}:00:07 UTC.", said)
+                self.assertIn("round 1", said)
+                self.assertEqual(self.steps()[-2:], [(f"ada/work-{n}", "code started", f"2027-01-11 1{n}:00:07", "ada"), (f"ada/work-{n}", "code ready", f"2027-01-11 1{n}:30:00", "ada")])
+                self.assertFalse(self.waiting.exists(), "nothing waits, so there is no folder")
+                self.assertRegex(self.do("show", f"7F{n + 1}"), r"implementation hours: 0\.50\n")
+
+    def test_a_missing_driver_is_no_reason_to_lose_a_step(self):
+        import store_mysql
+        with mock.patch.dict(sys.modules, {"pymysql": None}), self.elsewhere():
+            self.assertIn("PyMySQL", self.do("record", "code-started", "--in", self.folder("a")))
+            self.assertRaises(store_mysql.Unreachable, store_mysql.driver)
+        self.assertEqual(len(self.wait_files()), 1)
+
+    def test_when_there_is_no_database_nothing_is_kept(self):
+        d = self.folder("a")
+
+        def nothing_is_kept():
+            self.assertIn("there is no database", self.do("record", "code-started", "--in", d, code=3))
+            self.assertIn("there is no database", self.do("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes", code=3))
+        shutil.rmtree(self.path.parent)
+        nothing_is_kept()
+        self.assertFalse(self.path.parent.exists(), "and nothing is made on the way")
+        self.path.parent.mkdir()
+        self.path.symlink_to("gone")
+        nothing_is_kept()
+        self.assertEqual([*self.path.parent.iterdir()], [self.path])
+
+    def test_what_a_person_can_say_again_is_not_kept(self):
+        d = self.folder("a")
+        self.do("record", "code-started", "--in", d)
+        with self.elsewhere():
+            for what in (["question", "--in", d, "--person", PERSON, "--message", message(self.time)], ["withdraw", "--step", "1", "--reason", "x"],
+                         ["answer", "--question", "1", "--dropped"]):
+                self.assertIn("run it again", self.do("record", *what, code=3))
+        self.assertFalse(self.waiting.exists())
+
+    def test_they_come_in_the_order_of_their_times_and_one_that_is_not_taken_holds_up_nobody(self):
+        self.do("record", "code-started", "--in", self.folder("used", "9F1"))
+        self.do("record", "code-accepted", "--in", self.folder("used", "9F1"))
+        with self.held():
+            for n, (what, name, code) in enumerate((("code-started", "a", "7F1"), ("code-started", "used", "9F2"), ("code-ready", "a", "7F1"))):
+                self.time = at(f"1{n}:00")
+                self.do("record", what, "--in", self.folder(name, code))
+            (self.waiting / "20270111T000000.000000Z-1.json").write_text("{")
+            (self.waiting / "20270111T000001.000000Z-1.json").write_text('{"kind": "something later"}')
+            (self.waiting / "20270111T000002.000000Z-1.json").write_text(json.dumps({      # the database itself refuses a list
+                "kind": "test run", "assignment": None, "tickets": None, "event": "joined", "test_run_id": ["1-1"], "phase": None, "joined_queue_at": "t", "happened_at": "t", "agent": None}))
+        said = self.do("record", "code-accepted", "--in", self.folder("a", "7F1"))
+        self.assertEqual([s[1:3] for s in self.steps()[2:]], [("code started", "2027-01-11 10:00:00"), ("code ready", "2027-01-11 12:00:00"), ("code accepted", "2027-01-11 12:00:00")])
+        self.assertEqual(said.count("NOT TAKEN: "), 4)
+        self.assertIn("already used for 9F1", said)
+        self.assertEqual((len(self.wait_files()), len(self.wait_files(".refused"))), (0, 4))
+        self.assertNotIn("NOT TAKEN", self.do("record", "code-started", "--in", self.folder("b", "7F2")), "it is told once by a step, and every night by fill")
+
+    def test_a_step_that_was_saved_after_all_is_not_saved_twice(self):
+        d = self.folder("a")
+        Database_ = type(store.connect(self.path).database)
+        commit = Database_.commit
+
+        def its_answer_is_lost(database):
+            commit(database)
+            if [*database.execute("SELECT 1 FROM steps")]:
+                Database_.commit = commit
+                raise sqlite3.OperationalError("the answer is lost")
+        self.addCleanup(setattr, Database_, "commit", commit)
+        Database_.commit = its_answer_is_lost
+        ticks = iter(range(60))
+        ps.now = lambda: at(f"10:00:{next(ticks):02}")
+        self.assertIn("KEPT: ", self.do("record", "code-started", "--in", d))
+        self.assertEqual(len(self.steps()), 1)
+        [file] = self.wait_files()
+        text = file.read_text()
+        self.do("record", "code-ready", "--in", d)
+        file.parent.mkdir()
+        file.write_text(text)           # it was killed before it could delete the file
+        self.do("record", "code-accepted", "--in", d)
+        self.assertEqual([s[1] for s in self.steps()], ["code started", "code ready", "code accepted"])
+        self.assertFalse(self.waiting.exists())
+
+    def test_a_step_that_waited_has_all_that_was_read_at_that_moment(self):
+        folder = self.repository()
+        self.log("ada", "a1b2", [("example-model-5", "max")])
+        self.do("record", "code-started", "--in", folder)
+        (folder / "a.py").write_text("one\ntwo\n")
+        self.time = at("10:00")
+        with self.held():
+            self.do("record", "code-ready", "--in", folder)
+            self.time = at("11:00")
+            self.do("record", "code-accepted", "--in", folder, "--engineer", "a1b2")
+        (folder / "a.py").write_text("one\n" * 50)        # and what comes after does not count for it
+        self.time = at("12:00")
+        self.assertEqual(self.do("record", "plan-started", "--in", self.folder("other", "7F9")).count("BROUGHT IN"), 2)
+        [started, ready, accepted, _] = self.all_of("steps")
+        self.assertTrue(ready["git_commit"] and ready["git_base_commit"])
+        self.assertEqual((started["lines_added"], ready["branch_lines_added"]), (2, 2))
+        self.assertEqual([tuple(r) for r in self.rows("SELECT subagent_id, model, reasoning_effort FROM engagements")], [("a1b2", "example-model-5", "max")])
+
+    def test_a_test_call_is_kept_before_anything_else_can_go_wrong(self):
+        d, number = self.folder("a"), f"{int(at('10:00').timestamp())}-77"
+
+        def call(event, when, *more):
+            return self.do("record", "test", event, "--run", number, "--at", int(at(when).timestamp()), "--in", d, *more)
+        with self.held():
+            self.assertEqual(call("joined", "10:00", "--command", "probes --token=secret-looking"), "")
+        with mock.patch.object(ps, "open_database", side_effect=SystemExit(0)):         # its own clock ends it
+            call("started", "10:05")
+        with self.elsewhere():
+            call("ended", "10:15")
+        self.assertEqual(len(self.wait_files()), 3)
+        self.assertNotIn(b"secret-looking", b"".join(f.read_bytes() for f in self.wait_files()), "the command is not kept")
+        self.assertEqual(self.rows("SELECT * FROM test_runs"), [])
+        call("ended", "10:20")
+        self.assertEqual(len(self.wait_files()), 3, "a test call brings nothing in: a check waits for it")
+        self.do("record", "code-started", "--in", d)
+        [run] = self.all_of("test_runs")
+        self.assertEqual((run["phase"], run["joined_queue_at"], run["started_at"], run["ended_at"], run["assignment"]),
+                         ("probes", "2027-01-11 10:00:00", "2027-01-11 10:05:00", "2027-01-11 10:20:00", "ada/a"))
+        self.assertFalse(self.waiting.exists())
+
+    def test_a_folder_that_was_used_up_just_now_is_made_again(self):
+        import waiting
+        real, calls = store.write_whole, iter(range(9))
+
+        def first_time_gone(path, text):
+            if next(calls) == 0:
+                self.waiting.rmdir()
+            real(path, text)
+        with mock.patch.object(store, "write_whole", first_time_gone):
+            self.assertTrue(waiting.keep(self.path, {"kind": "step"}).exists())
+
+    def test_the_check_says_which_database_it_is_and_what_waits(self):
+        with self.held():
+            self.do("record", "code-started", "--in", self.folder("a"))
+        code, line = self.check()
+        self.assertEqual(code, 0, line)
+        self.assertIn(f"The database is {self.path}; 1 recorded steps or test calls wait", line)
+        with self.elsewhere():
+            code, line = self.check()
+        self.assertEqual(code, 1, line)
+        self.assertRegex(line, "NO VERDICT: the database cannot be asked: MySQL at /nowhere/s .* 1 recorded steps")
+
+    def test_a_move_says_what_it_needs(self):
+        for what, why in ((["--to", "mysql"], "needs --connection"), (["--to", "sqlite", "--connection", "x"], "takes none"), (["--to", "sqlite"], "it is there already")):
+            self.assertIn(why, self.do("move", *what, code=2))
+        file = self.tmp / "connection.json"
+        for text in ("{", '{"kind": "mysql", "socket": "/x", "user": "ada", "host": "example"}'):
+            file.write_text(text)
+            self.do("move", "--to", "mysql", "--connection", file, code=3)
+        self.assertFalse(self.choice.exists())
 
 
 if __name__ == "__main__":

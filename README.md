@@ -238,11 +238,13 @@ it is.
 - Linux with systemd, lingering enabled for the agents' user so their user
   units run with nobody logged in; or macOS (below). tmux; git.
 - Python 3.11 or newer, standard library only; the fleet is tested on 3.14.
-  The one exception is optional: the Slack watcher's Socket Mode needs
+  There are two exceptions, both optional. The Slack watcher's Socket Mode needs
   `websockets` 15 or newer (`python3-websockets` from apt on a Debian/Ubuntu
   system python, else `slack-communication/installation/requirements.txt`),
   and without it the watcher polls; a watcher not configured for Socket Mode
-  needs nothing. Node 22 with npm, for the Node sub-packages `fleet install`
+  needs nothing. `process-statistics` needs PyMySQL (`python3-pymysql`, else its
+  `installation/requirements.txt`) where its numbers are in MySQL and not in SQLite.
+  Node 22 with npm, for the Node sub-packages `fleet install`
   installs: a skill's, and the pinned opencode in `systemd/opencode`.
 - Claude Code, on the agents' user's login PATH.
 - `gh`, signed in, for `fleet upgrade`, which reads a tag's CI result through

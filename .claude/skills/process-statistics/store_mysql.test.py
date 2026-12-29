@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""MySQL behind store.py: the whole contract of store.test.py on a real server, what only MySQL can do wrong, and the move there
+and back.
+
+THE SERVER IS THE TEST'S OWN: `mysqld` in a temporary folder, as an ordinary user, with a socket and no network, ended with the
+test. Nothing here takes the address of a server: one day it would be given the one that is in use. Without `mysqld` (Ubuntu:
+mysql-server-core) or PyMySQL (installation/requirements.txt) there is NO VERDICT, exit 3, and no "skipped": whoever
+reads "passed" must be able to believe that MySQL was asked.
+
+All names, codes and times are invented.
+
+Run: python3 .claude/skills/process-statistics/store_mysql.test.py [-k <name>]
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import warnings
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[2] / "lib"))
+import process_statistics as ps  # noqa: E402
+import store  # noqa: E402
+import store_mysql  # noqa: E402
+from fleetlib import _testkit  # noqa: E402
+
+
+
+def cases_of(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+the_contract, the_program = cases_of("the_contract", "store.test.py"), cases_of("the_program", "process_statistics.test.py")
+WORDS, DAY = the_contract.WORDS, the_contract.DAY
+MYSQLD = shutil.which("mysqld", path=os.environ.get("PATH", "") + ":/usr/sbin")
+SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--performance-schema=OFF"]
+
+
+class Server:
+    """One for all cases: a second one would cost some seconds and some hundred megabytes."""
+
+    def __init__(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="stats-"))       # short, because a socket's path has 107 bytes
+        self.socket, self.log = str(self.folder / "s"), self.folder / "log"
+        self.process = None
+        self.run("--initialize-insecure").wait(timeout=300)
+
+    def run(self, *more):
+        with open(self.log, "ab") as log:
+            return subprocess.Popen([MYSQLD, "--no-defaults", f"--datadir={self.folder / 'data'}", *SMALL, *more], stdout=log, stderr=log)
+
+    def start(self):
+        self.process = self.run(f"--socket={self.socket}", "--skip-networking", "--mysqlx=OFF", f"--pid-file={self.folder / 'pid'}")
+        until = time.monotonic() + 120
+        while True:
+            try:
+                return store_mysql.open_server(self.where()).close()
+            except store_mysql.Unreachable:
+                if self.process.poll() is not None or time.monotonic() > until:
+                    raise SystemExit("NO VERDICT: the test's own MySQL server did not start:\n" + self.log.read_text(errors="replace")[-3000:])
+                time.sleep(0.1)
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=120)
+
+    def where(self):
+        return {"kind": "mysql", "socket": self.socket, "user": "root"}
+
+
+def setUpModule():
+    global SERVER
+    SERVER = Server()
+    unittest.addModuleCleanup(shutil.rmtree, SERVER.folder, True)
+    SERVER.start()
+    unittest.addModuleCleanup(SERVER.stop)
+
+
+class OnMySql:
+    def place(self):
+        """A database of its own for each case."""
+        self.number = getattr(self, "number", 0) + 1
+        file = self.tmp / f"{self.number}.sqlite3"
+        name = f"process_statistics_{self.number}"
+        self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS {name}")
+        return {**SERVER.where(), "database": name, "file": str(file)}
+
+    def ask(self, statement, *values):
+        server = store_mysql.Database(store_mysql.open_server(SERVER.where()), None, 5)
+        try:
+            return [*server.execute(statement, values)]
+        finally:
+            server.close()
+
+
+class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        store.choose(self.where)        # so that a writer finds it in use
+
+    # -------------------------------------------------------------- what only MySQL does
+
+    def test_every_text_with_an_index_and_every_time_can_be_searched(self):
+        types = {(r["t"], r["c"]): r["k"] for r in self.ask(
+            "SELECT table_name AS t, column_name AS c, column_type AS k FROM information_schema.columns WHERE table_schema = ?", self.where["database"])}
+        self.assertEqual({k for (t, c), k in types.items() if c.endswith("_at")}, {"varchar(512)"})
+        self.assertEqual({types[place] for place in store.INDEXED.values()}, {"varchar(512)", "bigint"})
+        self.assertEqual(types["tickets", "request_wording"], "longtext")
+
+    def test_what_a_killed_one_left_half_made_is_finished(self):
+        where = self.place()
+        self.ask(f"CREATE DATABASE {where['database']} {store_mysql.TEXTS}")
+        self.ask(f"CREATE TABLE {where['database']}.steps (step_id BIGINT AUTO_INCREMENT PRIMARY KEY, assignment VARCHAR(512)) {store_mysql.TEXTS}")
+        db = self.kept(store.open_store(where))
+        self.assertFalse(db.database.lacks(store.TABLES, store.INDEXED))
+        self.assertEqual(db.all_rows("steps"), [])
+
+    def test_only_single_values_reach_the_driver(self):
+        for value in (["x"], ("x", "y"), {"a": 1}, b"x", True, {1}):
+            with self.assertRaises(TypeError, msg=str(value)), store.writing(self.db):
+                self.db.add_step(assignment="ada/a", step=value)
+            with self.assertRaises(TypeError, msg=str(value)), store.writing(self.db):
+                self.db.insert_rows("steps", [{"assignment": "ada/a"}, {"assignment": value}])
+        self.assertEqual(self.db.assignments(), [])
+
+    def test_a_rollback_that_fails_does_not_hide_the_first_error(self):
+        db = self.other()
+        with self.assertRaises(ZeroDivisionError):
+            with store.writing(db):
+                db.add_step(assignment="ada/lost", step="code started", happened_at="t")
+                [mine] = [r["Id"] for r in self.ask("SHOW PROCESSLIST") if r["db"] == self.where["database"] and self.of(db) == r["Id"]]
+                self.ask(f"KILL {mine}")
+                1 / 0
+        self.add("ada/next")
+        self.assertEqual(self.db.assignments(), ["ada/next"], "nothing of it was saved, and its turn went to the next one")
+
+    def of(self, db):
+        return db.database.server.thread_id()
+
+    def test_a_connection_that_breaks_is_an_error_worth_trying_again(self):
+        db = self.other()
+        self.ask(f"KILL {self.of(db)}")
+        with self.assertRaises(store.failures()) as caught:
+            self.add(db=db)
+        self.assertTrue(store.is_away(caught.exception))
+        with self.assertRaises(store.failures()) as caught, store.writing(self.db):
+            self.db.insert_rows("tickets", [{"notion_page_id": WORDS}] * 2)
+        self.assertFalse(store.is_away(caught.exception), "the control: a row that is refused will be refused again")
+
+    def test_no_server_no_user_and_no_database_are_told_apart(self):
+        nobody = {**self.where, "user": "nobody_here"}
+        with self.assertRaises(store_mysql.Unreachable) as caught:
+            store.open_store(nobody)
+        self.assertIn(caught.exception.number, (1045, 1698))
+        with self.assertRaises(store_mysql.Unreachable) as caught:
+            store.open_store({**self.where, "socket": str(self.tmp / "none")})
+        self.assertNotIn(caught.exception.number, (1045, 1698, 3118))
+        self.assertRaises(store.NoDatabase, store.open_store, {**self.where, "database": "process_statistics_none"})
+        self.assertEqual((store.is_there(self.where), store.is_there({**self.where, "database": "process_statistics_none"})), (True, False))
+
+    def test_a_server_that_starts_again_has_everything(self):
+        self.filled()
+        before = self.everything(self.db)
+        SERVER.stop()
+        began = time.monotonic()
+        with self.assertRaises(store.failures()):
+            store.open_store(self.where)
+        self.assertLess(time.monotonic() - began, 1, "a server that is not there is no reason to wait")
+        SERVER.start()
+        self.assertEqual(self.everything(self.other()), before)
+
+
+class TheMove(OnMySql, _testkit.IsolatedTest):
+    """From SQLite to MySQL and back."""
+    everything, filled, add, kept = (getattr(the_contract.Contract, f) for f in ("everything", "filled", "add", "kept"))
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.tmp / "1ab.sqlite3"
+        self.db = self.kept(store.make(store.chosen(self.file)))
+        connection = self.tmp / "connection.json"
+        connection.write_text(json.dumps(SERVER.where()))
+        self.mysql = store.connection(connection, self.file)
+        self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS {self.mysql['database']}")
+
+    def names(self):
+        return sorted(p.name for p in self.tmp.glob("1ab*"))
+
+    def test_there_and_back_every_row_is_the_same(self):
+        self.filled()
+        before = self.everything(self.db)
+        there, files = store.move(self.db, self.mysql, "until-1")
+        self.assertEqual(self.everything(self.kept(there)), before)
+        self.assertEqual(store.chosen(self.file), self.mysql)
+        self.assertEqual((self.file.exists(), [Path(f).name for f in files if f.endswith("3")]), (False, ["1ab.until-1.sqlite3"]), "a program that knows no choice misses the file")
+        self.assertEqual(self.everything(self.kept(store.connect(files[0]))), before, "and the old one is whole")
+        self.assertEqual((self.tmp / "1ab.database.json").stat().st_mode & 0o777, 0o600)
+        new = self.add("ben/new", db=there)
+        self.assertGreater(new, max(r["step_id"] for r in before["steps"]))
+        after = self.everything(there)
+        back, _ = store.move(there, {"kind": "sqlite", "file": str(self.file)}, "until-2")
+        self.assertEqual(self.everything(self.kept(back)), after)
+        self.assertEqual((store.chosen(self.file)["kind"], (self.tmp / "1ab.database.json").exists()), ("sqlite", False))
+        self.add("cy/newer", db=back)
+        newest = self.everything(back)
+        again, files = store.move(back, self.mysql, "until-3")
+        self.assertEqual(self.everything(self.kept(again)), newest)
+        kept = [self.everything(self.kept(store.connect(f))) for f in files if f.endswith("sqlite3")]
+        self.assertEqual((len(kept), kept.count(newest), kept.count(after)), (2, 1, 1), "MySQL's rows from the first time and the SQLite file, each in a file of its own")
+
+    def test_writers_that_wait_during_a_move_go_on_in_the_new_one(self):
+        """The control is the same without the look after the turn: those steps are in the file that was put aside."""
+        put, is_in_use = store.put, store.Store.is_in_use
+        self.addCleanup(setattr, store, "put", put)
+        self.addCleanup(setattr, store.Store, "is_in_use", is_in_use)
+        for how, look in (("with", is_in_use), ("without", lambda db: True)):
+            with self.subTest(how):
+                file = self.tmp / f"{how}.sqlite3"
+                old = self.kept(store.make(store.chosen(file)))
+                to = {**self.mysql, "database": f"process_statistics_{how}", "file": str(file)}
+                self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS {to['database']}")
+                at_work = threading.Event()
+
+                def slow(*what):
+                    at_work.set()
+                    time.sleep(0.5)
+                    return put(*what)
+
+                def write():
+                    mine = store.open_store(store.chosen(file))
+                    opened.wait()
+                    at_work.wait()
+                    self.add("ada/waited", db=mine)
+                    mine.close()
+                opened = threading.Barrier(5)
+                writers = [threading.Thread(target=write) for _ in range(4)]
+                for w in writers:
+                    w.start()
+                opened.wait()
+                store.put, store.Store.is_in_use = slow, look
+                new, _ = store.move(old, to, "until-1")
+                for w in writers:
+                    w.join()
+                store.put, store.Store.is_in_use = put, is_in_use
+                self.assertEqual(len(self.kept(new).steps_of("ada/waited")), 4 if how == "with" else 0)
+
+    def test_a_move_that_fails_changes_nothing(self):
+        self.filled()
+        before, names = self.everything(self.db), self.names()
+        in_order = store.in_order
+        self.addCleanup(setattr, store, "in_order", in_order)
+        calls = iter(range(100))
+        store.in_order = lambda rows: next(calls)       # nothing comes back as it was given
+        self.assertRaises(store.Trouble, store.move, self.db, self.mysql, "until-1")
+        store.in_order = in_order
+        self.assertEqual((self.everything(self.db), store.chosen(self.file)["kind"]), (before, "sqlite"))
+        self.assertEqual([n for n in self.names() if not n.endswith(("-wal", "-shm"))], [n for n in names if not n.endswith(("-wal", "-shm"))])
+        self.assertTrue(self.add("ada/next"), "and it goes on")
+        new, _ = store.move(self.db, self.mysql, "until-1")
+        self.assertIn("ada/next", self.kept(new).assignments())
+
+    def test_a_server_that_is_not_there_is_no_place_to_move_to(self):
+        before = self.names()
+        self.assertRaises(store_mysql.Unreachable, store.move, self.db, {**self.mysql, "socket": str(self.tmp / "none")}, "until-1")
+        self.assertEqual((self.names(), store.chosen(self.file)["kind"]), (before, "sqlite"))
+
+
+class TheProgram(OnMySql, the_program.Case):
+    """process_statistics.py by its commands, with MySQL behind it."""
+    check, log, message = the_program.Install.check, the_program.Assignments.log, staticmethod(the_program.message)
+
+    def setUp(self):
+        super().setUp()
+        warnings.simplefilter("ignore", ResourceWarning)        # the program leaves closing to the end of its process, and here it has none
+        self.connection = self.tmp / "connection.json"
+        self.connection.write_text(json.dumps(SERVER.where()))
+        self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS process_statistics_{the_program.DB_ID.replace('-', '_')}")
+
+    def a_day(self):
+        """Every kind of record once, and what was said to each."""
+        at, said, d = the_program.at, [], self.folder("a", "7F3, 7F4")
+        self.log("ada", "a1b2", [("example-model-5", "max")])
+
+        def do(when, *what, code=0):
+            self.time = at(when)
+            said.append(self.do(*what, code=code))
+        run = f"{int(at('10:20').timestamp())}-5"
+        do("10:00", "record", "plan-started", "--in", d)
+        do("10:10", "record", "plan-ready", "--in", d)
+        do("10:15", "record", "plan-accepted", "--in", d, "--engineer", "a1b2")
+        for event, when in (("joined", "10:20"), ("started", "10:25"), ("ended", "10:45")):
+            do(when, "record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", d, "--command", "probes")
+        do("11:00", "record", "question", "--in", d, "--person", the_program.PERSON, "--message", self.message(at("11:00")))
+        do("11:30", "record", "answer", "--question", 1, "--dropped")
+        do("12:00", "record", "code-ready", "--in", d)
+        do("12:01", "record", "code-ready", "--in", d)
+        do("12:02", "record", "withdraw", "--step", 5, "--reason", "typed twice")
+        do("12:30", "record", "code-accepted", "--in", d, "--engineer", "a1b2")
+        do("12:40", "record", "code-started", "--in", self.folder("a", "9F9"), code=2)
+        self.folder("a", "7F3, 7F4")
+        do("13:00", "show", "7F3")
+        return said
+
+    def test_every_command_says_and_saves_the_same(self):
+        with_sqlite = self.a_day()
+        rows = {t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}
+        self.assertTrue(all(rows[t] for t in ("steps", "test_runs", "questions", "engagements", "assignment_tickets")))
+        self.do("create", "--from", self.backup_of_nothing())
+        self.assertIn("steps and everything else from", self.do("move", "--to", "mysql", "--connection", self.connection))
+        self.assertEqual(self.a_day(), with_sqlite)
+        self.assertEqual({t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}, rows)
+        code, line = self.check()
+        self.assertEqual((code, " in MySQL at " in line), (0, True), line)
+        self.assertFalse(self.path.exists())
+        self.assertIn("it is there already", self.do("move", "--to", "mysql", "--connection", self.connection, code=2))
+        self.assertIn("is there already", self.do("create", code=2))
+        self.do("move", "--to", "sqlite")
+        self.assertEqual({t: self.kept_open().all_rows(t) for t in store.TABLES}, rows)
+        self.assertEqual(self.do("show", "7F3"), with_sqlite[-1])
+
+    def backup_of_nothing(self):
+        empty = store.make({"kind": "sqlite", "file": str(self.tmp / "empty.sqlite3")})
+        self.addCleanup(empty.close)
+        return self.tmp / "empty.sqlite3"
+
+    def kept_open(self):
+        db = store.connect(self.path)
+        self.addCleanup(db.close)
+        return db
+
+    def test_a_backup_goes_into_mysql_and_what_was_there_into_a_file(self):
+        self.do("record", "code-started", "--in", self.folder("a"))
+        backup = self.tmp / "monday.sqlite3"
+        self.kept_open().backup(backup)
+        self.do("move", "--to", "mysql", "--connection", self.connection)
+        self.do("record", "code-started", "--in", self.folder("b"))
+        said = self.do("create", "--from", backup)
+        db = store.open_store(ps.database())
+        self.addCleanup(db.close)
+        self.assertEqual(db.assignments(), ["ada/a"])
+        [kept] = [w for w in said.split() if w.endswith(".mysql.sqlite3")]
+        old = store.connect(kept)
+        self.addCleanup(old.close)
+        self.assertEqual(old.assignments(), ["ada/a", "ada/b"])
+
+    def test_a_step_while_the_server_is_down_waits_and_is_kept_at_once(self):
+        self.do("move", "--to", "mysql", "--connection", self.connection)
+        d = self.folder("a")
+        SERVER.stop()
+        try:
+            began = time.monotonic()
+            self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", d))
+            self.assertLess(time.monotonic() - began, 1)
+            code, line = self.check()
+            self.assertEqual((code, line.count("1 recorded steps or test calls wait")), (1, 1), line)
+        finally:
+            SERVER.start()
+        self.time = the_program.at("10:00")
+        self.assertIn("BROUGHT IN: code started, 2027-01-11 09:00:00 UTC.", self.do("record", "code-ready", "--in", d))
+        self.assertIn("implementation hours: 1.00\n", self.do("show", "7F3"))
+
+
+if __name__ == "__main__":
+    if MYSQLD is None:
+        sys.exit(print("NO VERDICT: no mysqld on the PATH (Ubuntu: mysql-server-core), so nothing about MySQL was checked") or 3)
+    try:
+        store_mysql.driver()
+    except store_mysql.Unreachable as e:
+        sys.exit(print(f"NO VERDICT: {e}, so nothing about MySQL was checked") or 3)
+    unittest.main()

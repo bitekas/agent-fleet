@@ -59,7 +59,27 @@ python3 "$CLAUDE_SKILL_DIR/process_statistics.py" create
 "$CLAUDE_SKILL_DIR/installation/check"
 ```
 
-`create` refuses when there is one already. It is the only command that makes a file.
+`create` refuses when there is one already. No recorded step ever makes one on the way.
+
+**It is SQLite, and that needs nothing else.** The numbers can also be in a MySQL 8.4 server on
+the same host, reached through its socket:
+
+```bash
+sudo apt-get install python3-pymysql      # the driver, for the python3 every agent runs
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" move --to mysql --connection <file>
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" move --to sqlite
+```
+
+- The file holds `{"kind": "mysql", "socket": "/...", "user": "..."}` and nothing else: no host, no
+  port and no password. The server lets that user in by the socket alone and gives it every right on
+  databases whose names begin with `process_statistics`.
+- `move` copies every row with its number, reads all of them back and compares, and only then
+  switches. Commands of other agents wait meanwhile, some tenths of a second, and go on in the new
+  database. What was there before is kept in a file beside it, whose path it prints.
+- Which one is in use stands beside the data, so all agents switch at once. **Each of them must
+  already run a version of this skill that knows `move`**, and before an older version runs here again,
+  move back to SQLite: an older one says that there is no database, and its steps are not kept.
+- While the server is away, steps and test runs wait in files (`SKILL.md` section 1).
 
 ## 4. The scripts in which tests wait
 
@@ -89,5 +109,5 @@ to gain the lines about recording a hand-over and a verdict.
 
 **To take the skill out again**, take it out of the manifest, stop the nightly run and move the
 database, `process-statistics/<the tracker's database id>.sqlite3` in the claims directory, somewhere
-else with its `-wal` and `-shm`. As long as it is there, steps and test runs go on being saved, also
-without the `config.json`.
+else with its `-wal` and `-shm`; from MySQL, `move --to sqlite` first. As long as it is there, steps and
+test runs go on being saved, also without the `config.json`.
