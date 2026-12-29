@@ -11,6 +11,7 @@ All names, codes and times are invented.
 
 Run: python3 .claude/skills/process-statistics/store_mysql.test.py [-k <name>]
 """
+import contextlib
 import importlib.util
 import itertools
 import json
@@ -224,6 +225,18 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
             self.assertIsNone(self.kept(store.open_store(self.where, store.WHOLE_SECS)).damage())
             new, _ = store.put(self.where, source, "until-1")
         self.assertEqual((self.kept(new).assignments(), done), (["ben/restored"], ["CHECK", "DELETE", "CHECK", "DELETE"]))
+
+    def test_the_limit_of_the_server_for_a_query_is_not_ours(self):
+        """A server that ends every SELECT after a millisecond, and a table that takes longer to read."""
+        with store.writing(self.db):
+            self.db.insert_rows("test_runs", [{"test_run_id": str(n), "assignment": "ada/a", "agent": "a" * 200} for n in range(5000)])
+        self.addCleanup(self.ask, "SET GLOBAL max_execution_time = 0")
+        self.ask("SET GLOBAL max_execution_time = 1")
+        with contextlib.closing(store_mysql.driver().connect(unix_socket=SERVER.socket, user="root", database=self.where["database"])) as another:
+            with self.assertRaises(store_mysql.driver().MySQLError, msg="the control: the table is read within the limit, so this case shows nothing") as ended:
+                another.cursor().execute("SELECT * FROM test_runs")
+            self.assertEqual(ended.exception.args[0], 3024)
+        self.assertEqual(len(self.other().all_rows("test_runs")), 5000)
 
     def test_a_connection_that_breaks_is_an_error_worth_trying_again(self):
         db = self.other()
