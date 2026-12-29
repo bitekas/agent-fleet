@@ -57,6 +57,9 @@ def main(argv):
         return 1, f"NO VERDICT: {e}"
     if bad:
         return 1, f"NOT CURRENT (version {version}): the database {ps.store.in_words(where)} is damaged: {bad}"
+    if where["kind"] != "sqlite" and os.path.lexists(where["file"]):
+        return 1, (f"NOT CURRENT (version {version}): the numbers are in {ps.store.in_words(where)}, and {where['file']} is there all the same. An older version "
+                   "of this program, which knows no MySQL, or a move that was killed has made it: what was recorded there is in no sum")
     return 0, f"OK: installed and current (version {version}). The database is {ps.store.in_words(where)}; {waits}. The tracker's own fields were NOT read"
 
 

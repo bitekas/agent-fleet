@@ -381,6 +381,10 @@ class TheProgram(OnMySql, the_program.Case):
         code, line = self.check()
         self.assertEqual((code, " in MySQL at " in line), (0, True), line)
         self.assertFalse(self.path.exists())
+        store.make({"kind": "sqlite", "file": str(self.path)}).close()      # as an older version's `create` does
+        code, line = self.check()
+        self.assertEqual((code, f"{self.path} is there all the same" in line), (1, True), line)
+        self.path.unlink()
         self.assertIn("it is there already", self.do("move", "--to", "mysql", "--connection", self.connection, code=2))
         self.assertIn("is there already", self.do("create", code=2))
         self.do("move", "--to", "sqlite")
