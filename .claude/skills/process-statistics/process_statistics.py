@@ -930,8 +930,8 @@ def models(log):
                 try:
                     r = json.loads(line)
                     model, effort = (r["message"]["model"], r.get("effort")) if r["type"] == "assistant" else (None, None)
-                except (ValueError, KeyError, TypeError):
-                    continue        # a line cut off or filled with zero bytes by a crash
+                except sources.ODD_LINE:
+                    continue        # also a line cut off or filled with zero bytes by a crash
                 if isinstance(model, str) and model != "<synthetic>":
                     found[model, effort if isinstance(effort, str) else None] = None
     except OSError:
@@ -1714,13 +1714,13 @@ def shell_calls(log, since=None):
         try:
             r = json.loads(line)
             when, content = datetime.fromisoformat(r["timestamp"]), r["message"]["content"]
-        except (ValueError, KeyError, TypeError):
+            for part in content if isinstance(content, list) else ():
+                if part.get("name") == "Bash":      # a brief that quotes the command is none
+                    calls[part.get("id")] = [when, None, str((part.get("input") or {}).get("command"))]
+                elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
+                    calls[part["tool_use_id"]][1] = when
+        except sources.ODD_LINE:
             continue
-        for part in content if isinstance(content, list) else ():
-            if part.get("name") == "Bash":      # a brief that quotes the command is none
-                calls[part.get("id")] = [when, None, str((part.get("input") or {}).get("command"))]
-            elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
-                calls[part["tool_use_id"]][1] = when
     return calls
 
 
@@ -1881,7 +1881,7 @@ def answers(log):
                     continue            # the harness wrote it, and nobody answered
                 found[message] = (found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()],
                                   model if isinstance(model, str) else "not in its log")       # and not None, or it is counted again every hour
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except sources.ODD_LINE:
                 continue
     return found
 
@@ -1926,7 +1926,7 @@ def with_helpers(person, folder, people, since):
             if meta.stat().st_mtime >= since.timestamp():
                 started.setdefault(json.loads(meta.read_text(encoding="utf-8")).get("parentAgentId"), []).append(
                     meta.name.removeprefix("agent-").removesuffix(".meta.json"))
-        except (OSError, ValueError, AttributeError):
+        except (OSError, *sources.ODD_LINE):
             continue
     team = [person]
     for one in team:        # it grows while it is read
@@ -2008,22 +2008,30 @@ def copy_sources(db, cfg, tracker, rows, begun):
     """Ask every source for what is new, and say of each table up to when it is complete. A source that does not answer is named
     and keeps its last values, and the others go on. What is complete is written last and at once: whoever sees it move finds the
     rows of this copy there. Returns sentences."""
+    def tried(when_it_fails, copy, *more):
+        """What it says, or None when it failed. What others write can raise anything, and it stands there again in an hour: only a database
+        that is away ends the copy."""
+        try:
+            return copy(db, *more) or []
+        except Exception as e:      # noqa: BLE001
+            of_the_database = isinstance(e, store.failures())
+            if of_the_database and store.is_away(e):
+                raise
+            said.append(f"{when_it_fails}: {store.said(e) if of_the_database else e if isinstance(e, FleetError) else type(e).__name__}")
     before = {r["copied_table"]: r["complete_until"] for r in db.copies()}
     said, complete = [], {"tickets": begun}
     for table, copy in (("tickets", copy_pages), ("releases", copy_releases), ("landed_lines", copy_landed_lines), ("account_switches", copy_switches),
                         ("standstills", copy_standstills), ("working_times", copy_working_times), ("questions", copy_questions), ("step_tokens", count_tokens)):
         at = stamp(now())
-        try:
-            some = copy(db) if copy is count_tokens else copy(db, cfg, before.get(table), tracker, rows)
-        except (FleetError, OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError) as e:
+        some = tried(f"`{table}` is not complete", copy, *(() if copy is count_tokens else (cfg, before.get(table), tracker, rows)))
+        if some is None:
             complete.pop(table, None)
-            said.append(f"`{table}` is not complete: {e if isinstance(e, FleetError) else type(e).__name__}")
-            continue
-        if some is not NOT_ASKED:
+        elif some is not NOT_ASKED:
             complete.setdefault(table, at)
-            said += some or []
-    add_working_hours(db)
-    said += save_live(db, cfg, tracker) + note_gone(db)
+            said += some
+    tried("the working hours of the waits are not known", add_working_hours)
+    tried("nobody could say which tickets went live", save_live, cfg, tracker)
+    tried("nobody could say which test runs are gone", note_gone)
     with store.writing(db):
         for table, at in complete.items():
             db.set_copied(table, at)
@@ -2092,22 +2100,25 @@ def copy_landed_lines(db, cfg, before, tracker, rows):
         with store.writing(db):
             db.add_landed_lines(some)
     limit = stamp(now() - timedelta(days=COUNTED_DAYS))
-    loose, owners, asked = db.commits_without_work(limit), {}, {}
-    # The first piece of work that has a commit keeps it: a branch that was cut from another one runs through its commits too.
+    loose, owners, without_clone = db.commits_without_work(limit), {}, {}
+    # The first piece of work that has a commit keeps it: a branch that was cut from another one runs through its commits too. Every step
+    # is asked for in its own folder: an agent can work in more than one repository.
     for step in db.steps_with_commits(limit) if loose else ():
         agent = step["assignment"].partition("/")[0]
         if agent not in loose.values():
             continue
-        if agent not in asked:
-            asked[agent] = asking(folder_of(step["assignment"]) or paths.home_project(agents_root() / agent))
         try:
-            for commit in sources.own_commits(asked[agent], step["git_commit"], step["git_base_commit"]):
+            own = asking(folder_of(step["assignment"]) or paths.home_project(agents_root() / agent))
+            for commit in sources.own_commits(own, step["git_commit"], step["git_base_commit"]):
                 if loose.get(commit) == agent:
                     owners.setdefault(commit, step["assignment"])
+        except EnvironmentFault as e:
+            without_clone[agent] = e
         except subprocess.CalledProcessError:
-            continue            # Git dropped this commit: nothing on the main branch holds it
+            continue            # Git dropped this commit, or it is of another repository: nothing on the main branch holds it
     with store.writing(db):
         db.tie_commits(owners)
+    return [f"{agent}: where its folder is gone, nobody can say in which work a commit was made: {e}" for agent, e in without_clone.items()]
 
 
 def copy_switches(db, cfg, before, tracker, rows):
@@ -2201,8 +2212,9 @@ def people():
 
 def copy_questions(db, cfg, before, tracker, rows):
     """The questions that nobody recorded, from the rows of the agents' blockers.md: a row that names a ticket and one person or agent
-    is one, and of two in one row nobody can tell which one waits. It began when the copy first saw it, or when its message was sent if that was since the last copy: the address alone may
-    be an old thread's. It ended when the row is gone, at most an hour after it was last seen. What somebody recorded always counts
+    is one, and of two in one row nobody can tell which one waits. It began when the copy first saw it, or when its message was sent if that
+    was since the last copy and at most an hour ago: the address alone may be an old thread's, and the last copy that read every list may
+    be long ago. It ended when the row is gone, at most an hour after it was last seen. What somebody recorded always counts
     more: an open question of that agent, ticket and person takes the row along, and a row that outlives its answer opens nothing."""
     at, wrong, others = now(), [], []
     in_tracker = {r["code"].upper() for r in db.tickets() if r["code"]}
@@ -2222,7 +2234,7 @@ def copy_questions(db, cfg, before, tracker, rows):
         others += [f"{agent} {len(uncounted)} ({', '.join(f'{n} with {reason}' for reason, n in sorted(why.items()))})"] if why else []
         with store.writing(db):
             every = [q for q in db.all_rows("questions") if q["agent"] == agent]
-            tickets, by_hand, seen = db.tickets_of_all_assignments(), db.assignments_with_a_ticket(), set()
+            tickets, seen = db.tickets_of_all_assignments(), set()
             for (code, person), asked in standing.items():
                 same = [q for q in every if code in tickets.get(q["assignment"], ()) and person == (
                     ("asked_agent", q["asked_agent"]) if q["asked_agent"] else same_person.get(q["person_chat_id"], ("person_chat_id", q["person_chat_id"])))]
@@ -2233,9 +2245,9 @@ def copy_questions(db, cfg, before, tracker, rows):
                     seen.add(q["question_id"])
                 if not mine:
                     # No command can give this name to work: a step recorded with `--ticket` would take the question along otherwise.
-                    name = next(n for i in itertools.count(1) if (n := f"blockers.md {code}" + f" ({i})" * (i > 1)) not in by_hand and tickets.get(n, {code}) == {code})
+                    name = f"blockers.md {code}"
                     db.add_question(**{person[0]: person[1]}, assignment=name, agent=agent, last_seen_in_blockers_at=stamp(at),
-                                    asked_at=asked if before and asked and before < asked <= stamp(at) else stamp(at))
+                                    asked_at=asked if before and asked and max(before, stamp(at - timedelta(hours=1))) < asked <= stamp(at) else stamp(at))
                     db.set_folder_tickets({name: [code]})
             for q in every:
                 if q["last_seen_in_blockers_at"] and not q["wait_ended_at"] and not q["withdrawn_reason"] and q["question_id"] not in seen:
@@ -2258,7 +2270,8 @@ def add_working_hours(db):
 
 
 def save_live(db, cfg, tracker):
-    """When each finished ticket reached people: with the first release that holds its last commit. One that changed only the server
+    """When each finished ticket reached people: with the first release that holds its last commit with implementation, because a note or a
+    test after the release would move the day. Only a ticket without any goes by its last commit. One that changed only the server
     is live with the server's release, every other one with the stores'. The version has to be the ticket's own: where nobody knows
     the day of a version, the day of the next one would be wrong. A day that nobody can know stays empty."""
     deployed, kinds, releases = cfg.get("server_releases"), (cfg.get("landed_work") or {}).get("kinds"), db.releases()
@@ -2266,36 +2279,34 @@ def save_live(db, cfg, tracker):
     todo = [t for t in db.tickets() if t["code"] and t["live_at"] is None and t["status"] in (*words["merged"], *words["released"])]
     in_stores = sorted((r for r in releases if r["stores_live_at"]), key=lambda r: r["stores_live_at"])
     if not todo or not releases:
-        return []
+        return
     ask, tickets, commits_of = asking(paths.install_root()), db.tickets_of_all_assignments(), {}
-    for r in sorted(db.all_rows("landed_lines", ("git_commit", "committed_at", "assignment", "ticket_codes")), key=lambda r: r["committed_at"]):
+    for r in sorted(db.all_rows("landed_lines", ("git_commit", "committed_at", "assignment", "ticket_codes", "kind")), key=lambda r: r["committed_at"]):
         for code in r["ticket_codes"].split(", ") if r["ticket_codes"] else tickets.get(r["assignment"], ()):
-            commits_of.setdefault(code, {})[r["git_commit"]] = None
-    try:
-        with_server = first_with(ask, sorted((r for r in releases if r["server_live_at"]), key=lambda r: r["server_live_at"]))
-        with_stores = first_with(ask, in_stores)
-        live = {}
-        for t in todo:
-            commits = [*commits_of.get(t["code"].upper(), ())]          # the last one last
-            same = [r for r in in_stores if r["version"] == t["version"]]
-            if commits:
-                if deployed and kinds is not None and only_server(ask, commits, deployed["files"], kinds):
-                    n, release = with_server.get(commits[-1], (0, None))
-                    at = release["server_live_at"] if n else None       # what the first known release holds may have been live before
-                else:
-                    _, release = with_stores.get(commits[-1], (0, None))
-                    at = release["stores_live_at"] if release and release["version"] == t["version"] else None
-            elif t["merged_at"]:
-                at = next((r["stores_live_at"] for r in same if r["stores_live_at"][:10] >= t["merged_at"][:10]), None)
+            of_this = commits_of.setdefault(code, {})       # {commit: whether it holds implementation}, the last one last
+            of_this[r["git_commit"]] = of_this.get(r["git_commit"], False) or r["kind"] == sources.KINDS[0]
+    with_server = first_with(ask, sorted((r for r in releases if r["server_live_at"]), key=lambda r: r["server_live_at"]))
+    with_stores = first_with(ask, in_stores)
+    live = {}
+    for t in todo:
+        commits = commits_of.get(t["code"].upper(), {})
+        same = [r for r in in_stores if r["version"] == t["version"]]
+        if commits:
+            last = ([c for c, implements in commits.items() if implements] or [*commits])[-1]
+            if deployed and kinds is not None and only_server(ask, commits, deployed["files"], kinds):
+                n, release = with_server.get(last, (0, None))
+                at = release["server_live_at"] if n else None       # what the first known release holds may have been live before
             else:
-                at = same[0]["stores_live_at"] if len(same) == 1 and t["status"] in words["released"] else None
-            if at:
-                live[t["notion_page_id"]] = at
-    except (OSError, subprocess.SubprocessError) as e:
-        return [f"nobody could say which tickets went live: {type(e).__name__}"]
+                _, release = with_stores.get(last, (0, None))
+                at = release["stores_live_at"] if release and release["version"] == t["version"] else None
+        elif t["merged_at"]:
+            at = next((r["stores_live_at"] for r in same if r["stores_live_at"][:10] >= t["merged_at"][:10]), None)
+        else:
+            at = same[0]["stores_live_at"] if len(same) == 1 and t["status"] in words["released"] else None
+        if at:
+            live[t["notion_page_id"]] = at
     with store.writing(db):
         db.set_live(live)
-    return []
 
 
 def first_with(ask, releases):
@@ -2338,7 +2349,6 @@ def note_gone(db):
         gone.append(run["test_run_id"])
     with store.writing(db):
         db.note_gone(gone, stamp(now()))
-    return []
 
 
 # ------------------------------------------------------------------ the nightly run
@@ -2807,7 +2817,7 @@ def forgotten(db, cfg):
     for r in db.tickets():
         if r["code"] and r["status"] in words["merged"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
             still[r["owner"] or "-"].append(r["code"])
-    out += [f"{agent}: {len(them)} tickets are live, and their status does not say so: {', '.join(sorted(them))}" for agent, them in still.items()]
+    out += [f"{agent}: live, and the status does not say so, {len(them)} in all: {', '.join(sorted(them))}" for agent, them in still.items()]
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
     for r in sorted((r for r in db.tickets() if r["code"] is not None and r["merged_at"] is not None), key=lambda r: r["code"]):
         if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):

@@ -106,6 +106,7 @@ ROWS = {
         {"assignment": "ben/tools", "ticket_code": ""},                                                  # for no ticket, on purpose
         {"assignment": "cy/new-menu", "ticket_code": "9F9"},                                             # not among the tickets yet
         {"assignment": "ada/two-bugs", "ticket_code": "7F9"},                                            # what a step saved goes before it
+        {"assignment": "blockers.md 7F3", "ticket_code": "7F3"}, {"assignment": "blockers.md 8F1", "ticket_code": "8F1"},     # questions from an agent's own list
     ],
     "steps": [
         step(1, "ada/dark-mode", "plan started", "2027-03-08 14:00:00", "ada"),
@@ -164,6 +165,9 @@ ROWS = {
                  working_time_during_wait="2027-03-12 20:00 to 22:00; 2027-03-15 13:00 to 21:00; 2027-03-16 13:00 to 17:10"),
         question(4, "ben/offline-lists", "2027-03-16 14:30:00", None, "ben", person_chat_id="chat:u1", withdrawn_reason="wrong person"),
         question(5, "ada/two-bugs", "2027-03-10 14:30:00", "2027-03-10 14:31:00", "ada", person_chat_id="chat:u1"),              # working hours not known
+        question(6, "blockers.md 7F3", "2027-03-09 13:10:00", "2027-03-09 15:10:00", "ada", person_chat_id="chat:u2", question_address=None,         # the hourly copy
+                 last_seen_in_blockers_at="2027-03-09 14:10:00", working_time_during_wait="2027-03-09 14:00 to 15:10"),                               # saw its row go
+        question(7, "blockers.md 8F1", "2027-03-16 15:10:00", None, "ben", asked_agent="cy", question_address=None, last_seen_in_blockers_at="2027-03-16 17:10:00"),   # its row stands
     ],
     "engagements": [
         {"assignment": "ada/dark-mode", "agent": "ada", "subagent_id": "a1", "model": "example-model-5", "reasoning_effort": "max"},
@@ -216,7 +220,7 @@ ROWS = {
         work("ben/offline-lists", "b1", "software-engineer", "2027-03-16 14:00:00", "2027-03-16 17:05:00"),
     ],
     "copies": [{"copied_table": t, "complete_until": STOPPED if t == "account_switches" else "2027-03-16 17:10:00"} for t in (     # one source stopped answering
-        "account_switches", "landed_lines", "releases", "standstills", "step_tokens", "tickets", "working_times")],
+        "account_switches", "landed_lines", "questions", "releases", "standstills", "step_tokens", "tickets", "working_times")],
 }
 
 

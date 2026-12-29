@@ -443,12 +443,13 @@ every hour. No agent has a part in that run, so it costs no tokens, and nothing 
 - **Work is what a log shows:** an agent worked while no more than 5 minutes passed between two lines
   of its log. A minute belongs to the folder it named last. The hours of the agent that gives out the work are in no log
   of a subagent, so they are not there.
-- **A ticket is live** with the first release that holds its last commit: with the server's when it changed
-  nothing but the server, otherwise with the stores', and only when that release has the ticket's own
-  version. Without a commit the day of the merge decides, then the only release of its version. When nobody can know the
-  day, there is none.
+- **A ticket is live** with the first release that holds its last commit with implementation: with the server's
+  when it changed nothing but the server, otherwise with the stores', and only when that release has the
+  ticket's own version. A note or a test after the release moves no day, and only a ticket without any implementation goes by
+  its last commit. Without a commit the day of the merge decides, then the only release of its version. When nobody can
+  know the day, there is none.
 - **A question from `blockers.md`** begins when the copy first saw its row, or when its message was sent
-  if that was since the last copy, and ends when the row is gone. So it is right to the hour. What somebody
+  if that was since the last copy and at most an hour ago, and ends when the row is gone. So it is right to the hour. What somebody
   recorded counts more. Such a question is in no field of a ticket.
 
 ```bash
