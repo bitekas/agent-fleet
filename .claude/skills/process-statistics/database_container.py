@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A MySQL server for the process statistics, in an Incus container of its own. Linux; Python 3 standard library plus fleetlib.
 
-    database_container.py setup
+    database_container.py setup [--update-hour H]
     database_container.py check
     database_container.py remove
 
@@ -19,6 +19,10 @@ this. technical/database-container.md says when to run what. This header holds w
     server in use. For the same reason a folder belongs to one container only.
   * SETUP IS THE REPAIR. Each step looks at what is there and brings it to what it should be, so the next run finishes one that
     was cut anywhere.
+  * IT KEEPS ITSELF UP TO DATE, because nobody else would: every night it installs Ubuntu's security updates, those alone, and
+    starts the server again, never itself (that would move the host's other containers to other CPUs). The date it writes down
+    is the last line of that run, so it says one thing: on this day every security update was in, and the server ran with it.
+    What is kept back, on hold or half installed gives no date, and check is red after LATE_DAYS without one.
   * THE DATA IS NOT THIS SCRIPT'S. process_statistics.py makes, copies and moves the databases, and remove is refused while an
     install still points here.
 
@@ -53,6 +57,7 @@ AT_START = {"security.privileged": "false", "security.nesting": "true", "securit
 # One CPU as a share of time: a second one, beside CI containers that leave the host two, is too many for `ci-ceilings`.
 SETTINGS = {**AT_START, "security.guestapi": "false", "boot.autostart": "true", "limits.memory": "1GiB",
             "limits.memory.swap": "false", "limits.cpu.allowance": "100ms/100ms", "limits.processes": "500"}
+HOUR = "user.agent-fleet.update-hour"       # kept there like the mark, so that a later setup without --update-hour leaves it alone
 DEVICE = "statistics"
 USER, UID = "process_statistics", "800"     # the account, and the operating system user of the same name in the container
 ACCOUNT = f"'{USER}'@'localhost'"
@@ -60,6 +65,11 @@ RIGHTS = {f"GRANT USAGE ON *.* TO `{USER}`@`localhost`",
           rf"GRANT ALL PRIVILEGES ON `process\_statistics%`.* TO `{USER}`@`localhost`"}
 LARGEST = 4 * 1024 ** 3
 FULL = 0.8
+UPDATES = "security-updates"        # the unit and its timer
+UPDATED = "/var/lib/security-updates.done"
+LATE_DAYS = 14
+APT = ("/usr/bin/apt-get -q -y -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any "
+       "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold")
 # One tablespace with an end, because Incus could limit the disk only by turning on quotas for a whole btrfs pool.
 FILES = {
     "/etc/mysql/mysql.conf.d/zz-process-statistics.cnf": f"""[mysqld]
@@ -73,9 +83,46 @@ innodb_redo_log_capacity = 64M
 innodb_file_per_table = OFF
 innodb_data_file_path = ibdata1:12M:autoextend:max:{LARGEST // 1024 ** 3}G
 innodb_temp_data_file_path = ibtmp1:12M:autoextend:max:512M
+# All containers of a host share the kernel's places for it, and a server that finds none left does not start.
+innodb_use_native_aio = OFF
 """,
     "/etc/systemd/journald.conf.d/process-statistics.conf": "[Journal]\nSystemMaxUse=64M\n",
+    # Security updates alone. What Ubuntu released once and never changes stays open: an update can need a package from it.
+    "/etc/apt/preferences.d/process-statistics": "Package: *\nPin: release a=*-updates\nPin-Priority: -1\n",
+    f"/etc/systemd/system/{UPDATES}.service": f"""[Unit]
+Description=Install every security update, start MySQL again, and write down the day
+
+[Service]
+Type=oneshot
+Nice=19
+# Such a unit has no time limit of its own, and one that hangs would never be started again.
+TimeoutStartSec=1h
+Environment=DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+# The first line that fails ends the run. Only this one may: a package that a killed run left half installed is not dpkg's to
+# finish, and apt installs it again only by its name. Without that, no update would ever come in again.
+ExecStart=-/usr/bin/dpkg --force-confdef --force-confold --configure -a
+ExecStart={APT} update
+ExecStart=/bin/sh -c "exec {APT} --reinstall -f install $$(dpkg-query -W -f '$${{db:Status-Eflag}} $${{binary:Package}}\\\\n' | sed -n 's/^reinstreq //p')"
+ExecStart={APT} --with-new-pkgs upgrade
+# Before the two questions: one package that cannot come in must not leave the server with the old libraries of the others.
+ExecStart=/usr/bin/systemctl restart mysql
+# Nothing is left: not kept back, not on hold, not half installed. apt has to say so, because a failure is silent too.
+ExecStart=/bin/sh -c 'said=$$(apt-get -s --ignore-hold dist-upgrade); echo "$$said"; echo "$$said" | grep -q "^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded"'
+ExecStart=/bin/sh -c 'half=$$(dpkg --audit) && echo "$$half" && test -z "$$half"'
+ExecStart=-/usr/bin/apt-get clean
+ExecStart=/usr/bin/touch {UPDATED}
+""",
 }
+# Never at another hour: a night that was missed is not made up for by day.
+TIMER = f"""[Unit]
+Description=Install the security updates once a day, at a quiet hour
+
+[Timer]
+OnCalendar=*-*-* %02d:00:00 UTC
+
+[Install]
+WantedBy=timers.target
+"""
 # Error-Mode=any: without it an update that reached no server counts as done.
 PACKAGES = """set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -126,11 +173,15 @@ class Box:
         self.name = args.name
         self.claims = claims()
         asked = os.path.realpath(os.path.expanduser(args.folder)) if args.folder else None
-        own = (self.look() or {"config": {}})["config"].get(MARK)
+        config = (self.look() or {"config": {}})["config"]
+        own = config.get(MARK)
         if own and asked not in (None, own):
             raise Refused(f"the container {self.name} has its folder at {own}: leave --folder out")
         self.folder = Path(own or asked or self.claims / "mysql")
         self.socket, self.connection = self.folder / "mysql.sock", self.folder / "connection.json"
+        hour = config.get(HOUR, "1") if args.update_hour is None else str(args.update_hour)
+        self.settings = {**SETTINGS, HOUR: hour}
+        self.files = {**FILES, f"/etc/systemd/system/{UPDATES}.timer": TIMER % int(hour)}
 
     def look(self):
         """What Incus knows of it, or None."""
@@ -185,8 +236,17 @@ class Box:
 
     def configured(self):
         """Whether the running server has read our file."""
-        return self.sql("SELECT @@skip_networking, @@log_bin, @@innodb_file_per_table, @@innodb_data_file_path LIKE '%:max:%';") \
-            == [["1", "0", "0", "1"]]
+        return self.sql("SELECT @@skip_networking, @@log_bin, @@innodb_file_per_table, @@innodb_data_file_path LIKE '%:max:%', "
+                        "@@innodb_use_native_aio;") == [["1", "0", "0", "1", "0"]]
+
+    def timed(self):
+        """Whether its updates come by themselves, also after its next start."""
+        return self.do("sh", "-c", f"systemctl is-active {UPDATES}.timer; systemctl is-enabled {UPDATES}.timer; :").split() == ["active", "enabled"]
+
+    def updated(self):
+        """When every security update was in, or None."""
+        said = self.do("sh", "-c", f"stat -c %Y {UPDATED} 2>/dev/null || :").strip()
+        return int(said) if said else None
 
     def rights(self):
         return {r[0] for r in self.sql(f"SHOW GRANTS FOR {ACCOUNT};")}
@@ -240,6 +300,7 @@ def setup(box):
         carry(box)
         if not (private(box.connection, stat.S_ISREG, 0o600) and box.connection.read_bytes() == box.how_to_connect()):
             write(box.connection, box.how_to_connect())
+        updates(box)
     code = check(box)
     if code == 0:
         print(f"To use it: process_statistics.py move --to mysql --connection {box.connection}")
@@ -249,10 +310,10 @@ def setup(box):
 def container(box, found):
     """There, with our settings, and running."""
     if not found:
-        incus("init", IMAGE, box.name, *(x for k, v in {MARK: box.folder, **SETTINGS}.items() for x in ("-c", f"{k}={v}")))
+        incus("init", IMAGE, box.name, *(x for k, v in {MARK: box.folder, **box.settings}.items() for x in ("-c", f"{k}={v}")))
         print(f"made the container {box.name}")
         found = box.look()
-    wrong = {k: v for k, v in SETTINGS.items() if found["config"].get(k) != v}
+    wrong = {k: v for k, v in box.settings.items() if found["config"].get(k) != v}
     if wrong:
         incus("config", "set", box.name, *(f"{k}={v}" for k, v in wrong.items()))
     if found["status"] == "Running" and wrong.keys() & AT_START.keys():
@@ -265,9 +326,9 @@ def container(box, found):
 
 def server(box):
     """Our settings, then the server: the size of its tablespace is fixed when it starts for the first time."""
-    changed = [path for path, text in FILES.items() if box.read(path) != text]
+    changed = [path for path, text in box.files.items() if box.read(path) != text]
     for path in changed:
-        box.do("sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path}.tmp && mv {path}.tmp {path}", text=FILES[path])
+        box.do("sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path}.tmp && mv {path}.tmp {path}", text=box.files[path])
     if box.do("sh", "-c", "dpkg-query -W -f '${Status}' mysql-server 2>/dev/null || :") != "install ok installed":
         box.wait_for(f"{box.name} did not find the package servers", "getent", "hosts", "archive.ubuntu.com")
         box.do("sh", "-c", PACKAGES, what="installing MySQL")
@@ -278,6 +339,19 @@ def server(box):
     if changed or not box.configured():     # a run that was cut left the new file and a server that never read it
         box.do("systemctl", "restart", "mysql")
         box.wait_for("the server did not answer", "mysql", "-e", "SELECT 1")
+
+
+def late(updated):
+    """A date in the future, written while the clock was wrong, would hide until then that nothing comes in any more."""
+    return updated is None or not 0 <= time.time() - updated <= LATE_DAYS * 86400
+
+
+def updates(box):
+    """The timer as its file says, and the updates at once when they were never all in, or not for long."""
+    box.do("sh", "-c", f"systemctl daemon-reload && systemctl enable -q {UPDATES}.timer && systemctl restart {UPDATES}.timer")
+    if late(box.updated()):
+        box.do("systemctl", "start", f"{UPDATES}.service", what="installing the security updates")
+        print("installed the security updates")
 
 
 def account(box):
@@ -320,8 +394,12 @@ def check(box):
     memory = box.look()["state"]["memory"]["usage"]
     print(f"OK: {box.name} runs MySQL {box.sql('SELECT VERSION();')[0][0]} with {memory // 1024 ** 2} MB of memory, file cache included; its tables take "
           f"{box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB; nothing in it listens on a network, and through {box.socket} only "
-          f"{USER} gets in")
+          f"{USER} gets in. Every security update was in on {day(box.updated())}")
     return 0
+
+
+def day(moment):
+    return time.strftime("%Y-%m-%d", time.gmtime(moment))
 
 
 def findings_of(box):
@@ -332,7 +410,7 @@ def findings_of(box):
         return [f"the container {box.name} was not made by this script"]
     if found["status"] != "Running":
         return [f"the container {box.name} is {found['status']}: `setup` starts it"]
-    out = [f"{k} is {found['config'].get(k)!r} and not {v!r}: run `setup`" for k, v in SETTINGS.items() if found["config"].get(k) != v]
+    out = [f"{k} is {found['config'].get(k)!r} and not {v!r}: run `setup`" for k, v in box.settings.items() if found["config"].get(k) != v]
     out += [f"it has a device this script did not give it: {name}" for name, d in found["expanded_devices"].items()
             if name != DEVICE and d["type"] != "nic" and d.get("path") != "/"]
     if found["devices"].get(DEVICE) != box.device():
@@ -341,7 +419,13 @@ def findings_of(box):
         where = line.split()[3]
         if not re.match(r"127\.|\[::1\]", where):
             out.append(f"something in it listens on {where}")
-    out += [f"{path} in it is not as it should be: run `setup`" for path, text in FILES.items() if box.read(path) != text]
+    out += [f"{path} in it is not as it should be: run `setup`" for path, text in box.files.items() if box.read(path) != text]
+    if not box.timed():
+        out.append("its security updates do not come by themselves, because their timer is off: run `setup`")
+    updated = box.updated()
+    if late(updated):
+        out.append((f"the last day on which every security update was in is {day(updated)}" if updated else "its security updates were never all in")
+                   + f": run `setup`. What stands in the way says `incus exec {box.name} -- journalctl -u {UPDATES} -n 60 </dev/null`")
     if box.do("sh", "-c", "systemctl is-active mysql || :").strip() != "active":
         return [*out, "the server in it does not run: run `setup`"]
     if not box.configured():
@@ -429,7 +513,11 @@ def main(argv=None):
     ap.add_argument("mode", choices=("setup", "check", "remove"))
     ap.add_argument("--name", default=NAME, help=f"the container (default: {NAME})")
     ap.add_argument("--folder", help="what the host keeps of it (default: process-statistics/mysql in the claims directory)")
+    ap.add_argument("--update-hour", type=int, choices=range(24), metavar="0..23",
+                    help="with setup: when it installs its security updates and starts the server again, in UTC (default: as it is, and 1 for a new one)")
     args = ap.parse_args(argv)
+    if args.update_hour is not None and args.mode != "setup":
+        ap.error("--update-hour goes with setup")
     try:
         return {"setup": setup, "check": check, "remove": remove}[args.mode](Box(args))
     except FleetError as e:

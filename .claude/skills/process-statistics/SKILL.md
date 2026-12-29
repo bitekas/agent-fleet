@@ -279,7 +279,11 @@ backup and the list:
 ```bash
 python3 "$STATISTICS" fill            # what it would write in the tracker; writes nothing there
 python3 "$STATISTICS" fill --apply
+python3 "${CLAUDE_SKILL_DIR}/database_container.py" check     # only where the numbers are in that server
 ```
+
+The agent reports what `check` finds: the server installs its security updates by itself, and nobody
+else would notice that they have stopped (`technical/database-container.md`, section 4). `fill` does this:
 
 1. **It checks the database** with the database's own check. When that fails it stops, and
    every good copy stays as it is. Then it brings in the steps and test runs that

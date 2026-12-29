@@ -49,7 +49,7 @@ WORDS, DAY = the_contract.WORDS, the_contract.DAY
 MYSQLD = shutil.which("mysqld", path=os.environ.get("PATH", "") + ":/usr/sbin")
 # Small, and without the folder for files that Ubuntu's build names: only the package mysql-server makes it, and where there is just
 # mysql-server-core the server does not start without it.
-SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--performance-schema=OFF", "--secure-file-priv=NULL"]
+SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--innodb-use-native-aio=OFF", "--performance-schema=OFF", "--secure-file-priv=NULL"]
 
 
 class Server:

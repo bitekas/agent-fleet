@@ -6,6 +6,8 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
 
 - `process-statistics`: `process_statistics.py backup` copies all numbers into one SQLite file, whichever database they are in, and on Linux a timer runs it every hour. The newest 24 copies stay, and the first one of each of the newest 14 days. The nightly run makes its copy in the same way, where it kept one per weekday before, and says when the timer has stopped.
   - To act, where the skill is installed: set up the timer (section 5 of its `installation/INSTRUCTION.md`), and add to the nightly task that its agent reports the line `the hourly backup has stopped`. Then delete the old copies, `monday.sqlite3` to `sunday.sqlite3` in `state/process-statistics` of that agent's home: nothing replaces or deletes them any more.
+- `process-statistics`: the MySQL server in the container installs its security updates itself, every night at 01:00 UTC or at the hour `database_container.py setup --update-hour` names, and `check` complains after 14 days without them.
+  - To act, only where that server is in use: run `database_container.py setup` once, and let the nightly task also run `database_container.py check` and report what it finds. Take the container out of whatever updated it before.
 
 ## v6.1.0
 

@@ -101,7 +101,9 @@ Choose the agent. Run `fill` by hand first, read every line, then `fill --apply`
 `fill --apply` once more: the second run writes nothing. Then schedule it in that
 agent's scheduler (`/scheduled-tasks`), at a quiet hour, with the instruction to send each
 `FORGOTTEN` line to the agent it names and to report a run that did not exit `0` or that lists
-`the hourly backup has stopped`.
+`the hourly backup has stopped`. Where the numbers are in the server of
+`technical/database-container.md`, the same task runs `database_container.py check` and reports what
+it finds.
 
 **The hourly backup**, on Linux, as the user the agents run as. The copies go to the home of the
 agent just chosen:

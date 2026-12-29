@@ -19,10 +19,13 @@ import copy
 import io
 import json
 import os
+import shlex
 import socket
 import stat
+import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -33,7 +36,9 @@ sys.path.insert(0, str(HERE))
 import database_container as dc  # noqa: E402
 from fleetlib import EnvironmentFault, _testkit  # noqa: E402
 
-MYSQL_FILE, JOURNAL_FILE = dc.FILES
+MYSQL_FILE, JOURNAL_FILE, APT_FILE, UPDATES_FILE = dc.FILES
+TIMER_FILE = "/etc/systemd/system/security-updates.timer"
+NOW = int(time.time())
 CHANGES = ("init", "config", "start", "stop", "delete")
 
 
@@ -67,6 +72,7 @@ class Fake:
         self.box[name] = {"name": name, "status": "Stopped", "config": dict(s.split("=", 1) for s in settings[1::2]), "devices": {},
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
                           "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
+                          "timer": None, "updated": None, "mirrors": True,
                           "dead": False}      # the proxy: its socket file is there and nobody answers
 
     def config(self, verb, *args):
@@ -116,6 +122,11 @@ class Fake:
         if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
             return "up"
         if program == "systemctl":
+            if args == ("start", "security-updates.service"):
+                if not c["mirrors"]:
+                    raise EnvironmentFault("Job for security-updates.service failed")
+                c["updated"] = NOW
+                self.server_starts(c)
             if args[1] == "mysql" and (args[0] == "restart" or not c["up"]):
                 self.server_starts(c)
             return ""
@@ -128,6 +139,13 @@ class Fake:
             return self.server_starts(c)
         if script.startswith("systemctl is-active mysql"):
             return "active\n" if c["up"] else "failed\n"
+        if script.startswith("systemctl is-active security-updates.timer"):
+            return "active\nenabled\n" if c["timer"] else "inactive\ndisabled\n"
+        if script.startswith("systemctl daemon-reload"):
+            c["timer"] = c["files"][TIMER_FILE]
+            return ""
+        if script.startswith("stat "):
+            return f"{c['updated']}\n" if c["updated"] else ""
         if script.startswith("dpkg-query"):
             return c["package"]
         if script.startswith("cat "):
@@ -147,7 +165,7 @@ class Fake:
         elif text.startswith("SHOW GRANTS"):
             return "".join(r + "\n" for r in sorted(c["rights"]))
         elif text.startswith("SELECT @@skip_networking"):
-            return "1\t0\t0\t1\n" if c["read"] == dc.FILES[MYSQL_FILE] else "0\t1\t1\t0\n"
+            return "1\t0\t0\t1\t0\n" if c["read"] == dc.FILES[MYSQL_FILE] else "0\t1\t1\t0\t1\n"
         elif text.startswith("SELECT (total_extents"):
             return f"{c['bytes']}\n"
         elif text.startswith("SELECT user"):
@@ -223,8 +241,9 @@ class Setup(Case):
         self.assertIn("OK: fleet-statistics-db runs MySQL 8.4.0 with 300 MB", said)
         self.assertIn(f"move --to mysql --connection {self.folder}/connection.json", said)
         c = self.box()
-        self.assertEqual(c["config"], {dc.MARK: str(self.folder), **dc.SETTINGS})
-        self.assertEqual(c["files"], dc.FILES)
+        self.assertEqual(c["config"], {dc.MARK: str(self.folder), **dc.SETTINGS, dc.HOUR: "1"})
+        self.assertEqual(c["files"], {**dc.FILES, TIMER_FILE: dc.TIMER % 1})
+        self.assertEqual((c["timer"], c["updated"]), (dc.TIMER % 1, NOW))
         self.assertEqual(c["devices"][dc.DEVICE]["security.uid"], dc.UID)
         self.assertEqual(json.loads((self.folder / "connection.json").read_text()),
                          {"kind": "mysql", "socket": f"{self.folder}/mysql.sock", "user": "process_statistics"})
@@ -243,7 +262,7 @@ class Setup(Case):
         self.do("setup")
         self.assertEqual(self.state(), before)
         self.assertEqual(self.box()["started"], 1)
-        self.assertEqual([c for c in self.fake.calls if c[0] in CHANGES or c[-2:] == ("restart", "mysql") or dc.PACKAGES in c], [])
+        self.assertEqual([c for c in self.fake.calls if c[0] in CHANGES or c[-2:] in (("restart", "mysql"), ("start", "security-updates.service")) or dc.PACKAGES in c], [])
 
     def test_the_next_one_finishes_what_was_cut_anywhere(self):
         self.do("setup")
@@ -287,6 +306,20 @@ class Setup(Case):
         self.do("setup")
         self.assertEqual([c[2] for c in self.fake.calls if c[:2] == ("config", "device")], ["remove", "add"])
 
+    def test_the_hour_of_the_updates_stays_until_somebody_names_another(self):
+        for asked, is_at in (("--update-hour", "4"), 4), ((), 4), (("--update-hour", "0"), 0), ((), 0):
+            with self.subTest(asked=asked):
+                self.do("setup", *asked)
+                self.assertEqual((self.box()["config"][dc.HOUR], self.box()["timer"]), (str(is_at), dc.TIMER % is_at))
+
+    def test_updates_that_do_not_come_in(self):
+        self.do("setup")
+        self.box().update(updated=NOW - 15 * 86400, mirrors=False)
+        self.assertIn("security-updates.service failed", self.do("setup", code=3))
+        self.do("check", code=1)
+        self.box()["mirrors"] = True
+        self.do("setup")
+
     def test_a_path_too_long_for_a_socket(self):
         room = 107 - len(f"{self.tmp}//mysql.sock")
         self.assertIn("more than 107 bytes", self.do("setup", "--folder", self.tmp / ("x" * (room + 1)), code=2))
@@ -321,6 +354,13 @@ WRONG = {
     "listens on every IPv6 address": (lambda t: t.box()["listens"].append("[::]:3306"), "listens on [::]:3306"),
     "server file": (lambda t: t.box()["files"].update({MYSQL_FILE: "[mysqld]\n"}), f"{MYSQL_FILE} in it"),
     "journal file": (lambda t: t.box()["files"].pop(JOURNAL_FILE), f"{JOURNAL_FILE} in it"),
+    "apt file": (lambda t: t.box()["files"].pop(APT_FILE), f"{APT_FILE} in it"),
+    "updates file": (lambda t: t.box()["files"].update({UPDATES_FILE: "[Service]\n"}), f"{UPDATES_FILE} in it"),
+    "a timer at another hour than its setting": (lambda t: t.box()["files"].update({TIMER_FILE: dc.TIMER % 2}), f"{TIMER_FILE} in it"),
+    "the timer is off": (lambda t: t.box().update(timer=None), "their timer is off"),
+    "no updates ever": (lambda t: t.box().update(updated=None), "its security updates were never all in: run `setup`"),
+    "too long without updates": (lambda t: t.box().update(updated=NOW - dc.LATE_DAYS * 86400 - 1), "the last day on which every security update was in is"),
+    "updates from the future": (lambda t: t.box().update(updated=NOW + 86400), "the last day on which every security update was in is"),
     "the server is down": (lambda t: t.box().update(up=False), "the server in it does not run"),
     "a server that never read its file": (lambda t: t.box().update(read="old"), "does not run with our settings"),
     "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "3317 of 4096 MB. Once they are full"),
@@ -339,10 +379,69 @@ WRONG = {
     "nobody at the socket": (lambda t: t.box().update(dead=True), "nobody answers at"),
     "our user is another one": (lambda t: t.box()["users"].update({dc.USER: "3306"}), "does not get in"),
     "the server's root is open": (lambda t: t.box()["devices"][dc.DEVICE].pop("security.uid"), "does not get in"),
-    **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in dc.SETTINGS},
+    **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in (*dc.SETTINGS, dc.HOUR)},
 }
 # setup does not undo these
 PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens on every IPv6 address", "full")
+
+
+class Updates(Case):
+    """The unit's own lines, run in order as systemd does, with programs of ours in the place of apt-get, dpkg and systemctl."""
+    ALL_IN = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+
+    def run_unit(self, **says):
+        """`says` is a shell line per program: apt_get, dpkg, systemctl. The answer: what ran, and whether the day was written down."""
+        tools, done, log = self.tmp / "tools", self.tmp / "done", self.tmp / "log"
+        tools.mkdir(exist_ok=True)
+        done.unlink(missing_ok=True)
+        log.write_text("")
+        for name in ("apt-get", "dpkg", "dpkg-query", "systemctl"):
+            (tools / name).write_text(f"#!/bin/sh\necho {name} \"$@\" >>{log}\n{says.get(name.replace('-', '_'), ':')}\n")
+            (tools / name).chmod(0o755)
+        for line in dc.FILES[UPDATES_FILE].splitlines():
+            if line.startswith("ExecStart="):
+                command = line.removeprefix("ExecStart=").replace(dc.UPDATED, str(done))
+                for tool in tools.iterdir():        # wherever it stands in the line: the machine's own one must never run
+                    command = command.replace(f"/usr/bin/{tool.name} ", f"{tool} ")
+                argv = [w.replace("$$", "$") for w in shlex.split(command.removeprefix("-"))]
+                code = subprocess.run(argv, env={"PATH": f"{tools}:/usr/bin:/bin"}, capture_output=True).returncode
+                if code and not command.startswith("-"):
+                    break
+        return log.read_text(), done.exists()
+
+    def test_the_day_is_written_down_only_when_everything_is_in(self):
+        simulated = 'case "$*" in *-s*) %s;; esac'
+        ran, done = self.run_unit(apt_get=simulated % f"echo '{self.ALL_IN}'")
+        self.assertTrue(done)
+        self.assertLess(ran.index("--with-new-pkgs upgrade"), ran.index("systemctl restart mysql"))
+        for name, says in {
+            "one is kept back": {"apt_get": simulated % "echo '0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.'"},
+            "one is on hold": {"apt_get": simulated % "echo '1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.'"},
+            "ten are left": {"apt_get": simulated % "echo '10 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.'"},
+            "apt says nothing": {},
+            "apt fails at the end": {"apt_get": simulated % "exit 100"},
+            "no package server": {"apt_get": f'case "$*" in *update) exit 100;; esac; echo "{self.ALL_IN}"'},
+            "the upgrade fails": {"apt_get": f'case "$*" in *upgrade) test "$1" = -s || exit 100;; esac; echo "{self.ALL_IN}"'},
+            "one is half installed": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit || echo "libssl3t64 is half configured"'},
+            "dpkg cannot say": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit'},
+            "the server does not start": {"apt_get": f"echo '{self.ALL_IN}'", "systemctl": "exit 1"},
+        }.items():
+            with self.subTest(name):
+                ran, done = self.run_unit(**says)
+                self.assertFalse(done)
+                # What could come in is in, and the server has it, whatever is still missing.
+                self.assertEqual("systemctl" in ran, name not in ("no package server", "the upgrade fails"), ran)
+
+    def test_a_run_that_was_killed_is_finished_by_the_next(self):
+        """dpkg cannot finish a package that is half installed, and apt does it only by name (tried in the container)."""
+        half = "echo 'ok base-files'; echo 'reinstreq libssl3t64:amd64'; echo 'reinstreq openssl'"
+        for left, named in (half, " libssl3t64:amd64 openssl"), ("echo 'ok base-files'", ""):
+            with self.subTest(named=named):
+                ran, done = self.run_unit(apt_get=f"echo '{self.ALL_IN}'", dpkg='test "$1" = --audit', dpkg_query=left)
+                self.assertTrue(done)
+                again = f"--reinstall -f install{named}\n"
+                self.assertLess(ran.index("--configure -a"), ran.index(again))
+                self.assertLess(ran.index(again), ran.index("--with-new-pkgs upgrade"))
 
 
 class Check(Case):
