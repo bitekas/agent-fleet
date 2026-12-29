@@ -1007,7 +1007,8 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `statistics_fields.waiting_for_people_working_hours` and
       `statistics_fields.measurement_notes`
 - [ ] `process-statistics` - `report_after_days`, `test_phases[].pattern`,
-      `test_phases[].phase`, and where the tracker has them
+      `test_phases[].phase`, `lines_of_code.long_lived_branches` where lines of code
+      are counted, and where the tracker has them
       `copied_fields.blocked`, `copied_fields.rank`, `copied_fields.readiness`,
       `copied_fields.product_roadmap`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
