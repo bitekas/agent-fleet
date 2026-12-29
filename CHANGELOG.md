@@ -6,7 +6,7 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
 
 - The skill `web-hierarchy-server`, a live web page of an agent's delegation tree, is removed.
   - To act, where `skills` in `.claude/fleet.json` lists it, in this order and before the upgrade:
-    1. Stop every page. The `servers` block of the skill's `config.json` in the install names each one with its port: on Linux by its systemd unit, on macOS by the label of its LaunchAgent. On Linux: `sudo systemctl disable --now <unit>`, `sudo rm /etc/systemd/system/<unit>`, `sudo systemctl daemon-reload`. On macOS: `launchctl bootout gui/$(id -u)/<label>`, then delete `~/Library/LaunchAgents/<label>.plist`. A page started by hand has no unit: end the process that listens on its port.
+    1. Stop every page of this skill. The page of `process-statistics` is another one and stays. The `servers` block of the skill's `config.json` in the install names each one with its port: on Linux by its systemd unit, on macOS by the label of its LaunchAgent. On Linux: `sudo systemctl disable --now <unit>`, `sudo rm /etc/systemd/system/<unit>`, `sudo systemctl daemon-reload`. On macOS: `launchctl bootout gui/$(id -u)/<label>`, then delete `~/Library/LaunchAgents/<label>.plist`. A page started by hand has no unit: end the process that listens on its port.
     2. Take the name out of `skills` and delete `.claude/skills/web-hierarchy-server/` in the install, and let every agent's clone pull that change.
     3. Delete each agent's link `skills/web-hierarchy-server` in its config directory, which `fleet status` names. `fleet link` does not delete it.
   - An install upgraded with the name still in its list keeps its other links, but `fleet link` refuses until the name is out.
