@@ -300,7 +300,7 @@ def check(box):
     if findings:
         return 1
     memory = box.look()["state"]["memory"]["usage"]
-    print(f"OK: {box.name} runs MySQL {box.sql('SELECT VERSION();')[0][0]} with {memory // 1024 ** 2} MB of memory; its tables take "
+    print(f"OK: {box.name} runs MySQL {box.sql('SELECT VERSION();')[0][0]} with {memory // 1024 ** 2} MB of memory, file cache included; its tables take "
           f"{box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB; nothing in it listens on a network, and through {box.socket} only "
           f"{USER} gets in")
     return 0

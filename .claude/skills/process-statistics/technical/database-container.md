@@ -24,8 +24,9 @@ refused and nothing changed, `3` no verdict or a fault of the machine.
 - **One user for all of it.** The socket belongs to the user that ran `setup`, and only that user
   gets in: the one the agents run as.
 - **The package `python3-pymysql`** on the host, for `check` and for `process_statistics.py`.
-- 1 GiB of memory at most (290 MB in use when idle) and 1.3 GB of disk to begin with (measured
-  2026-12-29).
+- 1 GiB of memory at most and 1.2 GB of disk to begin with. 290 MB of the memory are in use after a
+  start and 360 MB after some work; the rest fills with file cache, which the kernel takes back
+  (measured 2026-12-29).
 
 ## 2. What it makes
 
@@ -62,8 +63,9 @@ Space inside the 4 GiB is used again after rows are deleted, and never given bac
 python3 "$SERVER" setup
 ```
 
-It takes about a minute, ends with a check, and prints the `move` command that brings the data in.
-When it fails or is stopped half-way, run it again: it finishes what is missing.
+It takes one to two minutes (74 seconds, measured 2026-12-29), ends with a check, and prints the
+`move` command that brings the data in. When it fails or is stopped half-way, run it again: it
+finishes what is missing.
 
 - **The host's other containers move to other CPUs.** Whenever any container starts or stops, Incus
   places all those anew whose `limits.cpu` is a number. Their number of CPUs, their settings and
@@ -130,5 +132,7 @@ The first probe has to connect when something does listen, or its refusal proves
 Measured 2026-12-29 from a second container on the same bridge: MySQL's two ports refused, the
 control reached.
 
-**Not proven yet: a real restart of the host.** What was tried is a forced restart of the container
-after its proxy was killed: the server answered at the old socket path 4.5 seconds later.
+**Not proven yet: a real restart of the host.** Tried instead, while a client wrote: `kill -9` of the
+server, and a forced restart of the container. Both times writing went on after 4 seconds, no
+answered write was lost, and no row was half there (measured 2026-12-29). With the proxy killed
+first, which leaves its socket file behind like a power cut, the server answered at the old path too.
