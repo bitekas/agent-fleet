@@ -353,7 +353,8 @@ def from_the_host(box, others):
     for user in others:
         said = log_in(box, user)
         if said is True:
-            out.append(f"whoever opens {box.socket} gets in as {user!r} without a password: run `setup`")
+            out.append(f"whoever opens {box.socket} gets in as {user!r} without a password: "
+                       "`setup` did not make that account, a person did")
         elif said not in REFUSED:
             raise EnvironmentFault(f"whether {user!r} is closed could not be tried ({said})")
     return out
