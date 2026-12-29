@@ -888,13 +888,19 @@ def record_withdraw(args):
         r = db.execute(f"SELECT * FROM {table} WHERE {key} = ?", (n,)).fetchone()
         if r is None or r["withdrawn_reason"] is not None:
             raise Refused(f"there is no {table[:-1]} {n}" if r is None else f"{table[:-1]} {n} was withdrawn already")
+        had = {(e.step, e.last) for e in spans(steps_of(db, r["assignment"]))}
         db.execute(f"UPDATE {table} SET withdrawn_reason = ? WHERE {key} = ?", (args.reason.strip(), n))
         # A verdict that was never given here named an engineer who never worked here.
         if table == "steps" and not any(s["step"].endswith(("declined", "accepted")) for s in steps_of(db, r["assignment"])):
             db.execute("DELETE FROM engagements WHERE assignment = ?", (r["assignment"],))
-        if table == "steps":        # the spans are others now, so their lines and tokens are counted anew
-            db.execute(f"UPDATE steps SET {', '.join(f'{f} = NULL' for f in LINES)} WHERE assignment = ?", (r["assignment"],))
-            db.execute("DELETE FROM step_tokens WHERE step_id IN (SELECT step_id FROM steps WHERE assignment = ?)", (r["assignment"],))
+        if table == "steps":
+            left = steps_of(db, r["assignment"])
+            # Only the spans that are others now are counted anew: when the folder is gone, nobody can count the rest again.
+            for step, _ in had - {(e.step, e.last) for e in spans(left)}:
+                db.execute(f"UPDATE steps SET {', '.join(f'{f} = NULL' for f in LINES)} WHERE step_id = ?", (step,))
+            # The tokens are read again in the night. Until then, and when a log is gone, its own stand with the step before.
+            db.execute("UPDATE step_tokens SET step_id = ? WHERE step_id = ?", (max([s["step_id"] for s in left if s["step_id"] < n], default=n), n))
+            db.execute("UPDATE step_tokens SET counted_at = '' WHERE step_id IN (SELECT step_id FROM steps WHERE assignment = ?)", (r["assignment"],))
         clocks = replay(steps_of(db, r["assignment"]))
         name = label(db, r["assignment"])
     print(f"{name}: {table[:-1]} {n} no longer counts. " + "; ".join(where(c) for c in clocks.values()) + ".")
@@ -1174,7 +1180,7 @@ def lines_changed(db, assignments):
 
 def tokens_spent(db, assignments):
     """(tokens of this ticket, all four kinds, or None; sentences for the notes)."""
-    kinds_, sides, gone, unnamed, elsewhere = [0] * 4, {}, set(), 0, set()
+    sums_by_kind, sides, gone, unnamed, elsewhere = [0] * 4, {}, set(), 0, set()
     for assignment, rows, tickets in assignments:
         tokens = tokens_of(db, assignment)
         for _, subagent, role, numbers in tokens:
@@ -1182,7 +1188,7 @@ def tokens_spent(db, assignments):
                 gone.add(subagent)
                 continue
             for n, number in enumerate(numbers):
-                kinds_[n] += number / len(tickets)
+                sums_by_kind[n] += number / len(tickets)
             side = role.removesuffix("'s helper")
             sides[side] = sides.get(side, 0) + sum(numbers) / len(tickets)
             elsewhere |= {r[0] for r in db.execute("SELECT DISTINCT assignment FROM step_tokens JOIN steps USING (step_id) WHERE subagent_id = ? "
@@ -1190,7 +1196,7 @@ def tokens_spent(db, assignments):
         unnamed += sum(r["recorded_by_subagent_id"] is None for r in rows)
     notes = []
     if sides:
-        written, cached, read, output = (short_number(round(n)) for n in kinds_)
+        written, cached, read, output = (short_number(round(n)) for n in sums_by_kind)
         notes.append(f"Tokens: {written} new input, {cached} written to the cache, {read} read from it, {output} output ("
                      + ", ".join(f"{side} {short_number(round(n))}" for side, n in sorted(sides.items())) + ").")
     if gone:
@@ -1199,7 +1205,7 @@ def tokens_spent(db, assignments):
         notes.append(f"Nobody is known for {unnamed} step{'' if unnamed == 1 else 's'}, so tokens may be missing.")
     if elsewhere:
         notes.append(f"Tokens used at the same time for {', '.join(sorted(elsewhere))} are divided evenly.")
-    return round(sum(kinds_)) if sides else None, notes
+    return round(sum(sums_by_kind)) if sides else None, notes
 
 
 def statistics(db, code):
@@ -1272,11 +1278,11 @@ def notes_about(measured, assignments, unknown, others):
         notes.append(f"Model or effort unknown for {', '.join(unknown)}.")
     if measured.open:
         notes.append(f"Still open: {', '.join(dict.fromkeys(measured.open))}.")
-    empty_ = [name for what, name in [(k, k) for k in KIND.values()] + [("queue", "tests"), ("waiting", "questions")]
+    unrecorded = [name for what, name in [(k, k) for k in KIND.values()] + [("queue", "tests"), ("waiting", "questions")]
               if measured.hours(what) is None and name not in measured.open and not (what == "waiting" and "a question" in measured.open)]
-    empty_ += [name for name, number in others.items() if number is None]
-    if empty_:
-        notes.append(f"Nothing recorded for: {', '.join(empty_)}.")
+    unrecorded += [name for name, number in others.items() if number is None]
+    if unrecorded:
+        notes.append(f"Nothing recorded for: {', '.join(unrecorded)}.")
     return notes
 
 
@@ -1389,20 +1395,20 @@ def count_lines(db, assignment, root, until):
             first, last = known.get(span.step), known.get(span.last)
             if first and last and first["lines_added"] is None and last["git_commit"] != last["git_base_commit"]:
                 save(LINES, first["step_id"], lines_between(root, first["git_commit"], last, counted, until))
+        own = [r for r in known.values() if r["git_commit"] != r["git_base_commit"]]
+        if all(r["branch_lines_added"] is not None for r in own):
+            own = []        # nothing to find out, so nothing to ask Git
         # Where the work began. A first step without a commit is from before they were saved: the last one before it then.
-        begin, before = rows[0]["git_commit"], None             # `before`: the last step up to which it is known
-        begin = begin or git(root, "rev-list", "-1", "--first-parent", f"--before={rows[0]['happened_at']} +0000",
+        begin, before, kept = rows[0]["git_commit"], None, [0] * 4      # `before`: the last step, with its numbers
+        begin = begin or own and git(root, "rev-list", "-1", "--first-parent", f"--before={rows[0]['happened_at']} +0000",
                              next(iter(known.values()))["git_commit"], until=until)
-        for r in known.values():
-            if r["git_commit"] == r["git_base_commit"]:
-                continue
-            numbers = r["branch_lines_added"] is not None and [r[f] for f in BRANCH_LINES]
-            if not numbers and before and landed(root, before[0], r, until):
-                # What it had then is in the base now. The rest is what came after.
-                numbers = [a + b for a, b in zip(before[1], lines_between(root, before[0]["git_commit"], r, counted, until))]
-            if not numbers:
-                numbers = lines_between(root, begin or r["git_base_commit"], r, counted, until)
-            if r["branch_lines_added"] is None:
+        for r in own:
+            if before and landed(root, before[0], r, until):
+                # What it had then is in the base now, so this and every later step count from there, on top of it.
+                begin, kept = before[0]["git_commit"], before[1]
+            numbers = [r[f] for f in BRANCH_LINES]
+            if None in numbers:
+                numbers = [a + b for a, b in zip(kept, lines_between(root, begin, r, counted, until))]
                 save(BRANCH_LINES, r["step_id"], numbers)
             before = r, numbers
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -1417,11 +1423,23 @@ def contains(root, commit, other, until):
     return git(root, "merge-base", commit, other, until=until) == other
 
 
-def landed(root, before, now_, until):
-    """Whether the commits that the branch had at the step `before` are part of what it has in common with a long-lived one."""
+def landed(root, before, later_step, until):
+    """Whether what the branch had at the step `before` is on a long-lived branch by now: its commits are, or, when they
+    were squashed, rebased or only made after that step, merging that step there would change nothing."""
+    base_commit = later_step["git_base_commit"]
+    if base_commit == before["git_base_commit"]:
+        return False
     name, parents = git(root, "log", "-1", "--format=%cn%x09%P", before["git_commit"], until=until).split("\t")
     head = parents.split()[0] if name == SKILL else before["git_commit"]
-    return head != before["git_base_commit"] and contains(root, now_["git_base_commit"], head, until)
+    if head != before["git_base_commit"] and contains(root, base_commit, head, until):
+        return True
+    try:
+        tree = git(root, "merge-tree", "--write-tree", "--no-messages", base_commit, before["git_commit"], until=until)
+    except subprocess.CalledProcessError as e:
+        if e.returncode != 1:
+            raise
+        return False        # both changed the same lines
+    return tree == git(root, "rev-parse", base_commit + "^{tree}", until=until)
 
 
 def merged(root, start, other, until, *since):
@@ -1439,14 +1457,14 @@ def lines_between(root, start, last, counted, until):
     """What the branch itself changed from the commit `start` to the step `last`, as LINES. What came in from elsewhere is
     merged into the start first, so the difference does not hold it: the long-lived branch, however it came in, and of
     every other branch that was merged what it brought. Lines that both had changed are the branch's own as it left them."""
-    base_, end = last["git_base_commit"], last["git_commit"]
+    base_commit, end = last["git_base_commit"], last["git_commit"]
     for line in git(root, "rev-list", "--reverse", "--first-parent", "--merges", "--parents", f"{start}..{end}", until=until).splitlines():
         _, own, *others = line.split()
         for other in others:
-            if not contains(root, base_, other, until) and not contains(root, start, other, until):
+            if not contains(root, base_commit, other, until) and not contains(root, start, other, until):
                 start = merged(root, start, other, until, f"--merge-base={git(root, 'merge-base', own, other, until=until)}")
-    if not contains(root, start, base_, until):
-        start = merged(root, start, base_, until)
+    if not contains(root, start, base_commit, until):
+        start = merged(root, start, base_commit, until)
     numbers, parts = [0] * 4, iter(git(root, "diff", "--numstat", "-z", "-M", start, end, until=until).split("\0"))
     for part in parts:
         if not part:
@@ -1524,9 +1542,9 @@ def span_at(when, rows, entries, side):
 
 
 def count_tokens(db):
-    """Save what each subagent used in each span, for every assignment that is not finished and counted. An answer counts
-    once, by its id. When it falls into several assignments of one subagent, each gets an even part. Whose log is gone
-    keeps what was read before, or gets a row without numbers, which the notes name."""
+    """Save what each subagent used in each span. Who has a part in an assignment that is not finished and counted is read, for
+    all his assignments. An answer counts once, by its id. When it falls into several assignments of one subagent, each
+    gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name."""
     every = {r[0]: steps_of(db, r[0]) for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL").fetchall()}
     counted = {r[0]: r[1] for r in db.execute("SELECT assignment, MIN(counted_at) FROM step_tokens JOIN steps USING (step_id) GROUP BY 1")}
     limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
@@ -1535,7 +1553,7 @@ def count_tokens(db):
     people = people_of(db, every)
     logs = {log.stem.removeprefix("agent-"): log for log in Path(os.path.realpath(os.path.expanduser(
         paths.host()["agents_root"]))).glob("*/.claude/projects/*/*/subagents/agent-*.jsonl")}
-    entries, seen, used_, gone = {a: spans(rows) for a, rows in every.items()}, set(), {}, []
+    entries, seen, used_per_step, gone = {a: spans(rows) for a, rows in every.items()}, set(), {}, []
     for person, sides in people.items():
         if not todo.intersection(sides):
             continue
@@ -1544,23 +1562,23 @@ def count_tokens(db):
         for subagent, log, helper in team:
             role = {a: side + "'s helper" * helper for a, side in sides.items()}
             if log is None:
-                gone += [(a, subagent, role[a]) for a in todo.intersection(sides)]
+                gone += [(a, subagent, role[a]) for a in sides]
                 continue
-            for a in todo.intersection(sides):
-                used_[a, subagent, role[a]] = {}
+            for a in sides:         # the finished ones too: their part gets smaller when a new one had some of it
+                used_per_step[a, subagent, role[a]] = {}
             for message, (when, numbers) in answers(log).items():
                 if message in seen:
                     continue            # a copy of a conversation holds the answers it began with
                 seen.add(message)
                 places = {a: step for a, side in sides.items() if (step := span_at(when, every[a], entries[a], side))}
-                for a in todo.intersection(places):
-                    sums = used_[a, subagent, role[a]].setdefault(places[a], [0] * len(TOKENS))
+                for a, step in places.items():
+                    sums = used_per_step[a, subagent, role[a]].setdefault(step, [0] * len(TOKENS))
                     for n, number in enumerate(numbers):
                         sums[n] += number / len(places)
     insert = f"INSERT INTO step_tokens (step_id, subagent_id, role, {', '.join(TOKENS)}, counted_at) VALUES ({', '.join('?' * (4 + len(TOKENS)))})"
     mine = "subagent_id = ? AND step_id IN (SELECT step_id FROM steps WHERE assignment = ?)"
     with writing(db):
-        for (a, subagent, role), sums in used_.items():
+        for (a, subagent, role), sums in used_per_step.items():
             db.execute(f"DELETE FROM step_tokens WHERE {mine}", (subagent, a))
             db.executemany(insert, [(step, subagent, role, *map(round, numbers), at) for step, numbers in sums.items()])
         for a, subagent, role in gone:

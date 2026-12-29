@@ -1393,17 +1393,84 @@ class Lines(Case):
         self.assertEqual(self.hours("lines_of_code_changed"), (100,))
         self.write("a.py", 90)
         self.steps(self.d, "13:00 code ready")
-        self.assertEqual((self.spans()[3], self.branch()[-1]), ((0, 10, 0, 0), (100, 10, 0, 0)))
+        self.steps(self.d, "13:10 code declined")
+        self.write("a.py", 95)
+        self.steps(self.d, "13:20 code started", "14:00 code ready")
+        self.assertEqual((self.spans()[3], self.branch()[4:]), ((0, 10, 0, 0), [(100, 10, 0, 0)] * 2 + [(100, 5, 0, 0)] * 2),
+                         "every later step keeps what had landed, and not only the first")
 
-    def test_work_that_nobody_has_committed_yet_has_not_landed(self):
-        self.git(self.d, "reset", "-q", "--hard", "main")
+    def test_two_landings_add_up_however_they_came(self):
+        for way in ("merged", "squashed", "rebased"):
+            for committed in (True, False):
+                name = f"{way}-{committed}"
+                with self.subTest(name):
+                    d = self.worktree(name)
+                    self.git(d, "reset", "-q", "--hard", "origin/main")
+                    self.steps(d, "10:00 code started")
+                    for n, lines in enumerate((20, 7), 1):
+                        self.write(f"{name}-{n}.py", lines, d, commit=committed)
+                        self.steps(d, f"1{n}:00 code ready", f"1{n}:10 code accepted")
+                        self.land(d, way)
+                        self.steps(d, f"1{n}:20 code started")
+                    self.write(f"{name}-1.py", 15, d)                       # five of the first twenty go again
+                    self.steps(d, "13:00 code ready", "13:10 code declined", "13:20 code started")
+                    numbers = self.rows("SELECT branch_lines_added, branch_lines_removed FROM steps WHERE assignment = ? ORDER BY step_id", f"ada/{name}")
+                    self.assertEqual(numbers[1:3] + numbers[4:6] + numbers[7:], [(20, 0)] * 2 + [(27, 0)] * 2 + [(27, 5)] * 3)
+
+    def land(self, folder, way):
+        """Put everything the branch has on main, beside somebody else's work, and the branch on top of it."""
+        self.git(folder, "add", "-A", ":!workspace.md")
+        self.git(folder, "commit", "-q", "--allow-empty", "-m", "all of it")
+        self.elsewhere(f"theirs-{time.monotonic_ns()}.py", 50)
+        if way == "rebased":
+            self.git(folder, "rebase", "-q", "main")
+            self.git(self.main, "merge", "-q", "--ff-only", folder.name)
+        else:
+            self.git(self.main, "merge", "-q", *(["--squash"] if way == "squashed" else ["--no-edit"]), folder.name)
+            if way == "squashed":
+                self.git(self.main, "commit", "-qm", "squashed")
+        self.origin("main")
+        self.git(folder, "merge", "-q", "--no-edit", "main")
+
+    def test_a_merge_of_main_is_no_landing(self):
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                d = self.worktree(f"a-{committed}")
+                self.git(d, "reset", "-q", "--hard", "origin/main")
+                self.steps(d, "10:00 code started")
+                self.write("a.py", 10, d, commit=committed)
+                self.steps(d, "11:00 code ready")
+                self.git(d, "add", "a.py")
+                self.git(d, "commit", "-q", "--allow-empty", "-m", "a")
+                self.elsewhere(f"theirs-{committed}.py", 50)
+                self.git(d, "merge", "-q", "--no-edit", "origin/main")
+                self.write("a.py", 4, d)
+                self.steps(d, "12:00 code declined")
+                self.assertEqual(self.branch()[-1], (4, 0, 0, 0))
+
+    def test_what_was_not_in_the_landing_counts_as_taken_out(self):
         self.steps(self.d, "10:00 code started")
-        self.write("a.py", 10, commit=False)
+        self.write("a.py", 10)
+        self.write("b.py", 3, commit=False)
         self.steps(self.d, "11:00 code ready")
-        (self.d / "a.py").unlink()
-        self.write("b.py", 3)
-        self.steps(self.d, "12:00 code declined")
-        self.assertEqual(self.branch()[1:], [(10, 0, 0, 0), (3, 0, 0, 0)])
+        (self.d / "b.py").unlink()
+        self.git(self.main, "merge", "-q", "--no-edit", "dark-mode")
+        self.origin("main")
+        self.elsewhere("theirs.py", 50)
+        self.git(self.d, "merge", "-q", "origin/main")
+        self.write("c.py", 2)
+        self.steps(self.d, "12:00 code started")
+        self.assertEqual(self.branch()[-1], (12 + 3, 3, 0, 0))
+
+    def test_what_is_known_is_not_asked_again(self):
+        self.steps(self.d, "10:00 code started")
+        for name in ("a.py", "b.py"):
+            self.write(name, 10)
+            self.steps(self.d, "11:00 code ready")
+            self.elsewhere(f"their-{name}", 50)
+            self.git(self.d, "merge", "-q", "--no-edit", "origin/main")
+        with mock.patch.object(ps, "git", side_effect=AssertionError("Git was asked")), contextlib.closing(ps.connect(self.path)) as db:
+            ps.count_lines(db, "ada/dark-mode", self.d, time.monotonic() + 10)
 
     def test_a_step_said_only_after_the_landing_is_not_known(self):
         self.steps(self.d, "10:00 code started")
@@ -1428,6 +1495,9 @@ class Lines(Case):
         self.git(self.d, "commit", "-qam", "merged")
         self.steps(self.d, "12:00 code declined")
         self.assertEqual((self.spans()[1], self.branch()[-1]), ((0, 0, 0, 0), (1, 1, 0, 0)), "the merge changed nothing of ours")
+        (self.d / "kept.py").write_text("final\ntwo\n")
+        self.steps(self.d, "13:00 code started")
+        self.assertEqual(self.branch()[-1], (1, 1, 0, 0), "and it was no landing either")
 
     def test_a_file_that_one_side_deleted_does_not_stop_the_count(self):
         self.steps(self.d, "10:00 code started")
@@ -1494,6 +1564,21 @@ class Lines(Case):
         self.do("record", "withdraw", "--step", 2, "--reason", "too early")
         self.steps(self.d, "13:00 code accepted")
         self.assertEqual(self.rows("SELECT lines_added FROM steps WHERE withdrawn_reason IS NULL"), [(15,), (0,), (None,)])
+
+    def test_a_step_withdrawn_when_the_folder_is_gone_costs_only_its_own_lines(self):
+        self.steps(self.d, "10:00 code started")
+        self.write("a.py", 10)
+        self.steps(self.d, "11:00 code ready", "11:05 code declined")
+        self.write("b.py", 5)
+        self.steps(self.d, "12:00 code ready", "12:01 plan ready", "12:10 code ready", "12:30 code accepted")
+        had = self.spans()
+        self.assertEqual([r[0] for r in had], [10, 0, 5, None, None, 0, None])
+        self.git(self.main, "worktree", "remove", "--force", str(self.d))
+        self.do("record", "withdraw", "--step", 5, "--reason", "the plan was not meant")
+        self.assertEqual(self.spans(), had)
+        self.do("record", "withdraw", "--step", 6, "--reason", "said twice")
+        self.assertEqual([r[0] for r in self.spans()], [10, 0, 5, None, None, None, None])
+        self.assertEqual(self.hours("lines_of_code_changed"), (15,))
 
     def test_assignments_add_up_and_tickets_share(self):
         for n, lines in enumerate((30, 12)):
@@ -1591,10 +1676,24 @@ class Tokens(Case):
         self.assertEqual([self.hours("tokens_used", code=c)[0] for c in ("7F3", "7F4", "7F5")], [4444, 5555, 5555])
         self.assertIn("Tokens used at the same time for ada/b are divided evenly.", self.of()["measurement_notes"])
         self.assertIn("Lines and tokens are divided evenly with 7F5.", self.of("7F4")["measurement_notes"])
-        # The next night a is finished and stays what it is, and b still knows that a had its part.
+        # The next night a is finished, and what is used then for both is still divided.
         self.answer(ENGINEER, "11:45", 6)
         self.count("21:00")
-        self.assertEqual((self.output("ada/a")["code started", ENGINEER, "engineer"], self.output("ada/b")["code started", ENGINEER, "engineer"]), (4, 13))
+        self.assertEqual((self.output("ada/a")["code started", ENGINEER, "engineer"], self.output("ada/b")["code started", ENGINEER, "engineer"]), (7, 13))
+
+    def test_a_finished_assignment_gives_its_part_to_one_that_is_known_later(self):
+        a, b = self.folder("a"), self.folder("b", "7F4")
+        self.recorded(a, ("10:00 code started", ENGINEER))
+        self.recorded(b, ("10:30 code started", None))
+        self.recorded(a, ("11:00 code ready", ENGINEER), ("11:10 code accepted", None))
+        for when in ("10:10", "10:40"):
+            self.answer(ENGINEER, when, 4)
+        self.count()
+        self.assertEqual([self.hours("tokens_used", code=c)[0] for c in ("7F3", "7F4")], [8888, None])
+        self.recorded(b, ("12:00 code ready", None))        # only now does anybody say who built it
+        self.db().execute("INSERT INTO engagements VALUES ('ada/b', 'ada', ?, 'example-model', 'high')", (ENGINEER,))
+        self.count("21:00")
+        self.assertEqual([self.hours("tokens_used", code=c)[0] for c in ("7F3", "7F4")], [6666, 2222])
 
     def test_a_log_that_is_gone_is_named_and_never_nothing(self):
         d = self.folder("dark-mode")
@@ -1655,6 +1754,23 @@ class Tokens(Case):
         self.count()
         self.assertEqual([r[0] for r in self.rows("SELECT step_id FROM step_tokens WHERE output_tokens IS NOT NULL")], [2])
         self.assertEqual(self.hours("tokens_used"), (3333,))
+        for log in self.agents.rglob("agent-*.jsonl"):
+            log.unlink()
+        self.do("record", "withdraw", "--step", 2, "--reason", "wrong folder")
+        self.assertEqual(self.hours("tokens_used"), (3333,), "what was read is not lost with the log")
+        self.count("21:00")
+        self.assertEqual(self.hours("tokens_used"), (3333,))
+
+    def test_a_withdrawal_makes_a_finished_assignment_be_read_again(self):
+        self.recorded(self.folder("dark-mode"), ("10:00 code started", ENGINEER), ("11:00 code ready", ENGINEER),
+                      ("11:10 code accepted", self.EXPERT), ("12:00 code accepted", self.EXPERT))
+        self.answer(self.EXPERT, "11:05", 3)
+        self.answer(self.EXPERT, "11:40", 5)
+        self.count()
+        self.assertEqual(self.hours("tokens_used"), (8888,))
+        self.do("record", "withdraw", "--step", 4, "--reason", "said twice")
+        self.count("21:00")
+        self.assertEqual(self.hours("tokens_used"), (3333,), "what came after the true end is not the ticket's")
 
     def test_a_copied_conversation_counts_only_what_is_new_in_it(self):
         self.recorded(self.folder("dark-mode"), ("10:00 code started", ENGINEER))
