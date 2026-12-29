@@ -2553,7 +2553,7 @@ class Away(Case):
         with self.elsewhere():
             code, line = self.check()
         self.assertEqual(code, 1, line)
-        self.assertRegex(line, "NO VERDICT: the database cannot be asked: MySQL at /nowhere/s .* 1 recorded steps")
+        self.assertRegex(line, "NO VERDICT: the database cannot be asked: (MySQL at /nowhere/s|PyMySQL, the driver for MySQL,) .* 1 recorded steps")
 
     def test_a_move_says_what_it_needs(self):
         for what, why in ((["--to", "mysql"], "needs --connection"), (["--to", "sqlite", "--connection", "x"], "takes none"), (["--to", "sqlite"], "it is there already")):
