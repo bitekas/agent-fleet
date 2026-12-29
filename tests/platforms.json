@@ -37,6 +37,11 @@
       "path": ".claude/skills/process-statistics/store_mysql.test.py",
       "only": "linux",
       "reason": "starts mysqld from Ubuntu's mysql-server-core; a macOS runner has no MySQL server, and no Mac keeps these numbers in one"
+    },
+    {
+      "path": ".claude/skills/process-statistics/database_container.test.py",
+      "only": "linux",
+      "reason": "the script it tests sets up an Incus container, which there is on Linux only, and it refuses a socket path over Linux's 107 bytes, which a macOS temporary folder already has"
     }
   ]
 }
