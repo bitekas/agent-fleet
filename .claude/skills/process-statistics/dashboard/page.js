@@ -305,7 +305,8 @@ function fixedTexts() {
         : 'It is the state right now.',
     olderBugs = 'Older bugs only name the finder where the ticket says it.',
     wholeDays = "Tickets asked for on a day without a time show whole days. Tickets without a day aren't in the list.",
-    readBefore = 'Text it had read before in the same work.';
+    readBefore = 'Text it had read before in the same work.',
+    questionsSince = DATA.numbers.numbers.in_progress?.questions_since;
   return Object.assign(FIXED_INFO, {
     s1: [
       'What was finished in the chosen days: tasks, bugs, how long tickets took, and releases.',
@@ -318,7 +319,7 @@ function fixedTexts() {
       ['For which days', 'The state right now, whatever dates are chosen above. All numbers of a ticket are those of its whole life until now.'],
       [
         'The numbers',
-        'Agentic time counts every agent by itself, so two agents make twice the time. Tests counts each minute once, however many ran in it. Blocked counts only the minutes in which nothing else of the ticket went on. New lines are the lines on its branch when its last step was saved.'
+        'Agentic time counts every agent by itself, so two agents make twice the time. Tests counts each minute once, however many ran in it. Blocked counts only the minutes in which nothing else of the ticket went on. New lines are the lines on its branch when its last step was saved. Several branches are added up, and where two went on with the same work, the lines they share count in both.'
       ],
       ['Work on several tickets', '"Together with" names the others. Such work counts in full at each of them.'],
       ['With an agent chosen', "Every ticket that agent worked on, whoever it belongs to. Its numbers are still those of the whole ticket, so other agents' work is in them."],
@@ -329,7 +330,7 @@ function fixedTexts() {
       [
         'Recorded since',
         DATA.start.recorded_from
-          ? `${dateAndTime(DATA.start.recorded_from)}.${DATA.start.first_days.questions ? ` Questions to people: ${longDate(dayNumber(DATA.start.first_days.questions))}.` : ''}`
+          ? `${dateAndTime(DATA.start.recorded_from)}.${questionsSince ? ` Questions to people: ${dateAndTime(questionsSince)}.` : ''}`
           : 'Not recorded yet.'
       ]
     ],
@@ -3427,7 +3428,11 @@ function makeTicketInfo(ticket) {
     ['Recorded since', sinceText]
   ];
   DRAWN_INFO['tv-size'] = [
-    ['What it counts', 'All lines of the commits that name this ticket, and all tokens agents used on it.'],
+    [
+      'What it counts',
+      'All lines of the commits that name this ticket, and all tokens agents used on it.' +
+        (ticket.finished ? '' : ' The lines on its branch are counted up to its last step. Several branches are added up, and where two went on with the same work, the lines they share count in both.')
+    ],
     ['For which days', 'All days, also those outside of the chosen ones.'],
     ["What isn't in it", 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'],
     ['Recorded since', `Lines: ${FIXED_INFO.s2[3].toLowerCase()} Tokens: ${sinceText}${wholeDays}`]

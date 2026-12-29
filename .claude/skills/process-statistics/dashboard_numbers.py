@@ -723,7 +723,7 @@ class Numbers:
         fits = self.fits(chosen)
         rows = [row for keys, row in self.in_progress if any(fits[k] for k in keys)]
         bugs = sum(self.tickets[row["code"]]["bug"] for row in rows)
-        return {"tasks": len(rows) - bugs, "bugs": bugs, "not_worked_out": len(self.not_worked_out), "list": rows}
+        return {"tasks": len(rows) - bugs, "bugs": bugs, "not_worked_out": len(self.not_worked_out), "questions_since": self.first_time["questions"], "list": rows}
 
     def _counted(self, name, lo, hi, chosen, part=...):
         fits = self.fits(chosen)
@@ -1017,7 +1017,9 @@ class Numbers:
                 for k, f, kinds in (("lines", "lines_added", LINES_OF_CODE), ("documents", "lines_added", (DOCUMENTS,)), ("deleted", "lines_removed", LINES_OF_CODE))}
         tokens = [[x[f] for f in store.TOKENS] for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is not None]
         size |= {"new": sum((a or 0) + (b or 0) + (d or 0) for a, b, _, d in tokens), "read": sum(c or 0 for _, _, c, _ in tokens)} if tokens else {"new": None, "read": None}
-        on_branches = [[x for x in own if x["branch_lines_added"] is not None][-1:] for own in steps.values()]     # a step knows all lines of its branch up to it
+        # A step knows what its branch changed since the first step of its folder. Two folders that went on with the same branch know the same
+        # lines, and nothing here can tell which ones, so the page says that they count in both.
+        on_branches = [[x for x in own if x["branch_lines_added"] is not None][-1:] for own in steps.values()]
         size["branch_lines"] = sum(x["branch_lines_added"] + (x["branch_test_lines_added"] or 0) for own in on_branches for x in own) if any(on_branches) else None
         size["lost_logs"] = sum(1 for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is None)
         yes = {subject: max((ps.replay(own)[subject].rounds for own in steps.values() if any(x["step"] == f"{subject} accepted" for x in own)), default=None)

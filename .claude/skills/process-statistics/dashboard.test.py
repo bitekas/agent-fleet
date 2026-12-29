@@ -463,6 +463,7 @@ class ThePage(Case):
             self.assertIn(words, text)
         b.key("Escape")
         self.assertEqual(b.run("return [document.activeElement.dataset.tk,!!document.activeElement.closest('#fl-now')]"), ["9F2", True])
+        self.assertIn("Questions to people: Mar 8, 12:30 pm.", b.run("return document.querySelector('#i-now').textContent"))
         # other days change nothing, a filter does
         self.choose('[data-p="today"]')
         self.assertEqual(self.value("now-tasks"), "12")
@@ -908,6 +909,7 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none'", "'none'", "test_a_no_without_its_number_of_mistakes"),
     ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded", "found.without_a_number", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
     ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "quietDays >= 1 ?", "quietDays >= 3 ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "list.slice(SHOWN_AT_ONCE)", "list.slice(SHOWN_AT_ONCE + 1)", "test_what_is_in_progress"),
     ("dashboard/page.js", "ticket.start_recorded === false ? 'First recorded' :", "", "test_what_is_in_progress"),
