@@ -66,7 +66,7 @@ class Fake:
         assert name not in self.box and image == dc.IMAGE
         self.box[name] = {"name": name, "status": "Stopped", "config": dict(s.split("=", 1) for s in settings[1::2]), "devices": {},
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
-                          "listens": ["127.0.0.54:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
+                          "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
                           "dead": False}      # the proxy: its socket file is there and nobody answers
 
     def config(self, verb, *args):
@@ -311,11 +311,12 @@ WRONG = {
     "our device": (lambda t: t.box()["devices"][dc.DEVICE].update(mode="0666"), "its device statistics is not"),
     "listens": (lambda t: t.box()["listens"].append("*:3306"), "listens on *:3306"),
     "listens on its address": (lambda t: t.box()["listens"].__setitem__(0, "192.0.2.7:33060"), "listens on 192.0.2.7:33060"),
+    "listens on every IPv6 address": (lambda t: t.box()["listens"].append("[::]:3306"), "listens on [::]:3306"),
     "server file": (lambda t: t.box()["files"].update({MYSQL_FILE: "[mysqld]\n"}), f"{MYSQL_FILE} in it"),
     "journal file": (lambda t: t.box()["files"].pop(JOURNAL_FILE), f"{JOURNAL_FILE} in it"),
     "the server is down": (lambda t: t.box().update(up=False), "the server in it does not run"),
     "a server that never read its file": (lambda t: t.box().update(read="old"), "does not run with our settings"),
-    "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "a full server saves nothing"),
+    "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "3317 of 4096 MB. Once they are full"),
     "no account": (lambda t: t.box()["accounts"].pop(dc.USER), "the account process_statistics is not"),
     "an account with a password": (lambda t: t.box()["accounts"].update({dc.USER: (dc.USER, "localhost", "caching_sha2_password", "N")}),
                                    "the account process_statistics is not"),
@@ -333,7 +334,8 @@ WRONG = {
     "the server's root is open": (lambda t: t.box()["devices"][dc.DEVICE].pop("security.uid"), "does not get in"),
     **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in dc.SETTINGS if k != dc.MARK},
 }
-PERSONS = ("not ours", "a device", "listens", "listens on its address", "full")      # setup does not undo these
+# setup does not undo these
+PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens on every IPv6 address", "full")
 
 
 class Check(Case):

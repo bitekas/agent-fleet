@@ -89,15 +89,16 @@ it together with the host. Its entry in `machines` there, with the fleet's check
 ```
 
 An install without that skill does it by hand, and runs `check` after it. The server is away for
-some seconds, and a step recorded in that moment is not saved:
+some seconds. A step recorded in that moment waits in a file beside the data, with its right time,
+and is saved with the next one:
 
 ```bash
 incus snapshot create fleet-statistics-db before-update --reuse </dev/null
 incus exec fleet-statistics-db --env DEBIAN_FRONTEND=noninteractive -- sh -c 'apt-get update && apt-get -y upgrade' </dev/null
 ```
 
-**Going back** is `incus snapshot restore fleet-statistics-db before-update`. What was recorded since
-the snapshot is lost with it.
+**Going back** is `incus snapshot restore fleet-statistics-db before-update`, then `check`. What was
+recorded since the snapshot is lost with it.
 
 ## 5. When something is wrong
 
@@ -105,7 +106,7 @@ the snapshot is lost with it.
 |---|---|
 | `check` says ``run `setup` `` | that repairs it, and the data stays |
 | the container is gone or beyond repair | delete it if it is still there (`incus delete --force fleet-statistics-db`), run `setup`, then put the last backup back with `process_statistics.py create --from <backup>` |
-| the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup` |
+| the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup`. Once they are full, steps wait in files and come in when there is room again |
 | something in it listens on a network | nobody of ours starts it: look at it with `incus exec fleet-statistics-db -- ss -ltnp </dev/null` before you stop it |
 
 **To take it away**, first move every install's data to SQLite (`process_statistics.py move --to

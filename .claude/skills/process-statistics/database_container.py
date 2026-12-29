@@ -329,7 +329,8 @@ def findings_of(box):
     if not box.configured():
         out.append("the server does not run with our settings: run `setup`")
     if box.tables() > FULL * LARGEST:
-        out.append(f"the tables take {box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB, and a full server saves nothing")
+        out.append(f"the tables take {box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB. Once they are full, what is recorded "
+                   "waits in files and comes in when there is room again")
     accounts = {tuple(r) for r in box.sql("SELECT user, host, plugin, account_locked FROM mysql.user;")}
     if (USER, "localhost", "auth_socket", "N") not in accounts:
         out.append(f"the account {USER} is not as it should be: run `setup`")
