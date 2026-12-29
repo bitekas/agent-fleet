@@ -1837,8 +1837,8 @@ class Fill(Case):
 
         def store_later(folder, *steps):
             with contextlib.closing(connect(self.path)) as db:
-                db.executemany("INSERT INTO steps (step_id, assignment, step, happened_at, agent, findings) VALUES (?, ?, ?, ?, 'ada', 7)",
-                               [(n, folder, step, f"{at(when):%Y-%m-%d %H:%M:%S}") for n, step, when in steps])
+                db.executemany("INSERT INTO steps (step_id, assignment, step, happened_at, agent, findings, recorded_by_subagent_id) VALUES (?, ?, ?, ?, 'ada', 7, ?)",
+                               [(n, folder, step, f"{at(when):%Y-%m-%d %H:%M:%S}", ENGINEER if n else None) for n, step, when in steps])
         for code, name in (("7F4", "without"), ("7F3", "with")):
             self.ticket(code)
             d = self.folder(name, code)
@@ -1856,7 +1856,7 @@ class Fill(Case):
         later.append((190, "attack accepted", "15:00"))
         store_later("ada/only", (191, "attack accepted", "10:00"))
         self.time = at("16:00")
-        self.answer(ENGINEER, "15:30", 1)       # a log to look for who recorded the steps
+        self.answer(ENGINEER, "11:06", 1)       # who recorded only what this version does not know has no part in it
         self.fill("--apply")
         self.assertEqual(len(self.writes()), 2)
         kept = store.open_store(ps.database())
@@ -1876,7 +1876,10 @@ class Fill(Case):
         self.be("ben")
         self.assertIn("ada started it", self.step("15:02", "code started", only))
         self.be("ada")
-        self.do("record", "withdraw", "--step", 95, "--reason", "it was none")
+        with store.writing(kept):
+            kept.set_tokens("ada/with", SECOND, "expert", {93: [1, 2, 3, 4]}, "2027-01-11 16:00:00")
+        self.do("record", "withdraw", "--step", 93, "--reason", "it was none")
+        self.assertEqual(self.rows("SELECT step_id FROM step_tokens"), [(7,)], "its tokens stand with the last step that this version knows")
         self.assertEqual(self.rows("SELECT step_id, step, findings FROM steps WHERE findings IS NOT NULL AND assignment = 'ada/with' ORDER BY step_id"),
                          [(n, step, 7) for n, step, _ in later])
 
@@ -2415,6 +2418,9 @@ class Away(Case):
         said = self.do("record", "code-started", "--in", self.folder("a"))
         self.assertEqual((said.count("NOT TAKEN: "), len(self.wait_files(".refused")), self.wait_files()), (len(texts), len(texts), []))
         self.assertEqual([s[1] for s in self.steps()], ["code started"])
+        gone = self.waiting / "20270111T000000.000000Z-1.json"
+        with mock.patch.object(ps.waiting, "files", return_value=[gone]):
+            self.assertEqual(ps.bring_in(None), [], "somebody else took it in just now, and nothing is wrong")
 
     def test_when_the_database_is_gone_that_should_be_there_everything_is_kept(self):
         """A server that was made anew answers and has no database yet; the same for a link to a file that is gone."""
