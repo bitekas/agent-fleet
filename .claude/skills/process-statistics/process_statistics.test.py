@@ -230,7 +230,7 @@ class Clocks(Case):
                 d = self.folder(f"p{n}", f"8F{n}")
                 self.step("10:00", first, d)
                 self.step("11:00", second, d)
-                repeat = second.endswith("started") and first.split()[0] == second.split()[0] and first.endswith(("started", "declined"))
+                repeat = second.endswith("started") and first == second
                 self.assertEqual(self.rows("SELECT step FROM steps WHERE assignment = ? ORDER BY step_id", f"p{n}"),
                                  [(first,)] if repeat else [(first,), (second,)])
 
@@ -244,6 +244,18 @@ class Clocks(Case):
         self.assertIn("take a folder of your own", self.steps(d, "13:00 code started"))
         self.steps(d, "14:00 code ready")
         self.assertEqual(self.hours("implementation_hours"), (4.00,))
+
+    def test_the_start_of_the_changes_is_saved_once_and_changes_no_hours(self):
+        for n, subject in enumerate(ps.CLOCKS):
+            with self.subTest(subject):
+                d = self.folder(f"a{n}", f"7F{n}")
+                self.steps(d, f"10:00 {subject} started", f"11:00 {subject} ready", f"11:30 {subject} declined")
+                self.assertIn(f"{subject} started, round 1, 2027-01-11 11:40 UTC", self.steps(d, f"11:40 {subject} started"))
+                self.assertIn("nothing to record", self.steps(d, f"11:50 {subject} started"))
+                self.steps(d, f"12:30 {subject} ready", f"12:45 {subject} accepted")
+                self.assertEqual(self.rows("SELECT happened_at FROM steps WHERE assignment = ? AND step = ?", f"a{n}", f"{subject} started"),
+                                 [("2027-01-11 10:00:00",), ("2027-01-11 11:40:00",)])
+                self.assertEqual(self.hours(*(self.PLAN, self.BUILD)[n], code=f"7F{n}"), (2.00, 0.75, 2))
 
     def test_a_clock_set_back_is_not_counted_and_is_named(self):
         self.steps(self.folder("a"), "10:00 code started", "09:00 code ready", "10:00 code accepted")

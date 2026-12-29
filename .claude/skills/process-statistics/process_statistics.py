@@ -403,6 +403,7 @@ class Clock:
     def __init__(self, subject):
         self.subject, self.state, self.since, self.implied = subject, None, None, False
         self.handed, self.rounds, self.stretches, self.gaps = set(), 0, [], []
+        self.declined, self.begun = False, None     # sent back; when the changes began
 
     def close(self, at):
         kind = KIND[self.subject, self.state]
@@ -411,12 +412,18 @@ class Clock:
         else:
             self.stretches.append((kind, self.since, at))
 
-    def set(self, state, at, implied=False):
+    def set(self, state, at, implied=False, declined=False):
         self.state, self.since, self.implied, self.handed = state, at, implied, set()
+        self.declined, self.begun = declined, None
+
+    def unbegun(self):
+        return self.declined and self.begun is None
 
     def move(self, step, at):
         if step == "started":
             if self.state == "work" and not self.implied:
+                if self.unbegun():      # the work counts from the verdict on; this parts the feedback from the changes
+                    self.begun = max(at, self.since)
                 return
             if self.state == "review":
                 self.gaps.append(f"the verdict of round {self.rounds} is missing")
@@ -440,7 +447,7 @@ class Clock:
             else:
                 self.rounds += 1            # a verdict without a hand-over is a round too
                 self.gaps.append(f"the hand-over of round {self.rounds} is missing")
-            self.set("work" if step == "declined" else None, at)
+            self.set("work" if step == "declined" else None, at, declined=step == "declined")
 
 
 def replay(rows):
@@ -520,7 +527,7 @@ def record_step(args):
             done.add(assignment)
             before = replay(steps_of(db, assignment))[subject]
             name = label(db, assignment)
-            if step == "started" and before.state == "work" and not before.implied:
+            if step == "started" and before.state == "work" and not before.implied and not before.unbegun():
                 last = [r for r in steps_of(db, assignment) if r["step"].startswith(subject)][-1]
                 line = [f"{name}: nothing to record, {where(before)}."]
                 if last["step"].endswith("started") and last["agent"] != agent:

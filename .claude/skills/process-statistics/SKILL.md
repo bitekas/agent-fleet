@@ -31,7 +31,7 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 | Who | When | Command |
 |---|---|---|
 | whoever makes the worktree | then | the line `tickets: 7F3` in its `workspace.md` (section 2) |
-| the engineer | it starts the plan, it starts the code | `record plan-started`, `record code-started` |
+| the engineer | it starts the plan, it starts the code, and after a declined verdict it starts the changes | `record plan-started`, `record code-started` |
 | the engineer | each time it hands over, **before** it sends the message | `record plan-ready`, `record code-ready` |
 | the expert | a hand-over arrives, **before** it reads it | the same with `--received` |
 | the expert | each verdict, **before** it sends it, naming the engineer | `record plan-accepted`, `plan-declined`, `code-accepted`, `code-declined`, each with `--engineer <id>` |
@@ -51,7 +51,8 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   once: `dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
   missing.` Of a hand-over that both sides recorded it gives the earlier time.
 - **Every step is saved**, whatever came before it. Only a second "started" while
-  that work is running changes nothing.
+  that work is running changes nothing. The first one after a declined verdict is
+  not a second one: it parts the time for reading the verdict from the changes.
 - **A step recorded by mistake** is taken back: `record withdraw --step 118
   --reason "wrong folder"`, or `--question 17`. The number is in the answer of
   the command.
