@@ -92,8 +92,9 @@ python3 "$SERVER" setup --update-hour 4
 
 - **`check` says on which day every security update was in**, and complains after 14 days without
   one, or when the timer is off. A package that is kept back, on hold or half installed counts as
-  missing, so one that can never be installed shows up too. The nightly run's agent runs `check`
-  and reports what it finds (`SKILL.md`, section 6): nobody else would notice.
+  missing, so one that can never be installed shows up too, and so does a server that no longer has
+  Ubuntu's security updates among its sources. The nightly run's agent runs `check` and reports what
+  it finds (`SKILL.md`, section 6): nobody else would notice.
 - **What stood in the way**, and trying it again at once:
 
   ```bash

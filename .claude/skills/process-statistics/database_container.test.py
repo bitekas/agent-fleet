@@ -142,7 +142,8 @@ class Fake:
                 self.server_starts(c)
             return ""
         if script.startswith("systemctl daemon-reload"):
-            c["timer"] = c["files"][TIMER_FILE]
+            if "enable -q security-updates.timer" in script and "restart security-updates.timer" in script:
+                c["timer"] = c["files"][TIMER_FILE]
             return ""
         if script.startswith("stat "):
             return f"{c['updated']}\n" if c["updated"] else ""
@@ -165,7 +166,8 @@ class Fake:
         elif text.startswith("SHOW GRANTS"):
             return "".join(r + "\n" for r in sorted(c["rights"]))
         elif text.startswith("SELECT @@skip_networking"):
-            return "1\t0\t0\t1\t0\n" if c["read"] == dc.FILES[MYSQL_FILE] else "0\t1\t1\t0\t1\n"
+            read = c["read"] or ""
+            return ("1\t0\t0\t1" if "skip_networking = ON" in read else "0\t1\t1\t0") + f"\t{int('native_aio = OFF' not in read)}\n"
         elif text.startswith("SELECT (total_extents"):
             return f"{c['bytes']}\n"
         elif text.startswith("SELECT user"):
@@ -354,6 +356,8 @@ WRONG = {
     "updates from the future": (lambda t: t.box().update(updated=NOW + 86400), "the last day on which every security update was in is"),
     "the server is down": (lambda t: t.box().update(up=False), "the server in it does not run"),
     "a server that never read its file": (lambda t: t.box().update(read="old"), "does not run with our settings"),
+    "a server that takes places from the others": (lambda t: t.box().update(read=t.box()["read"].replace("innodb_use_native_aio = OFF", "")),
+                                                   "does not run with our settings"),
     "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "3317 of 4096 MB. Once they are full"),
     "no account": (lambda t: t.box()["accounts"].pop(dc.USER), "the account process_statistics is not"),
     "an account with a password": (lambda t: t.box()["accounts"].update({dc.USER: (dc.USER, "localhost", "caching_sha2_password", "N")}),
@@ -379,14 +383,16 @@ PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens
 class Updates(Case):
     """The unit's own lines, run in order as systemd does, with programs of ours in the place of apt-get, dpkg and systemctl."""
     ALL_IN = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+    POCKET = "echo ' 500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages'"
 
     def run_unit(self, **says):
-        """`says` is a shell line per program: apt_get, dpkg, systemctl. The answer: what ran, and whether the day was written down."""
+        """`says` is a shell line per program: apt_get, apt_cache, dpkg, dpkg_query, systemctl. The answer: what ran, and whether the day was written down."""
         tools, done, log = self.tmp / "tools", self.tmp / "done", self.tmp / "log"
         tools.mkdir(exist_ok=True)
         done.unlink(missing_ok=True)
         log.write_text("")
-        for name in ("apt-get", "dpkg", "dpkg-query", "systemctl"):
+        says = {"apt_cache": self.POCKET, **says}
+        for name in ("apt-get", "apt-cache", "dpkg", "dpkg-query", "systemctl"):
             (tools / name).write_text(f"#!/bin/sh\necho {name} \"$@\" >>{log}\n{says.get(name.replace('-', '_'), ':')}\n")
             (tools / name).chmod(0o755)
         for line in dc.FILES[UPDATES_FILE].splitlines():
@@ -414,6 +420,8 @@ class Updates(Case):
             "no package server": {"apt_get": f'case "$*" in *update) exit 100;; esac; echo "{self.ALL_IN}"'},
             "the upgrade fails": {"apt_get": 'case "$*" in *upgrade) test "$1" = -s || exit 100;; esac; '
                                              'echo "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."'},
+            "the security pocket is shut out": {"apt_get": f"echo '{self.ALL_IN}'", "apt_cache": self.POCKET.replace(" 500 ", " -1 ")},
+            "there is no security pocket": {"apt_get": f"echo '{self.ALL_IN}'", "apt_cache": self.POCKET.replace("resolute-security", "resolute")},
             "one is half installed": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit || echo "libssl3t64 is half configured"'},
             "dpkg cannot say": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit'},
             "the server does not start": {"apt_get": f"echo '{self.ALL_IN}'", "systemctl": "exit 1"},
@@ -434,6 +442,11 @@ class Updates(Case):
                 again = f"--reinstall -f install{named}\n"
                 self.assertLess(ran.index("--configure -a"), ran.index(again))
                 self.assertLess(ran.index(again), ran.index("--with-new-pkgs upgrade"))
+
+    def test_installing_again_may_fail_when_everything_is_in_afterwards(self):
+        ran, done = self.run_unit(apt_get=f'case "$*" in *--reinstall*) exit 100;; esac; echo "{self.ALL_IN}"')
+        self.assertIn("--with-new-pkgs upgrade", ran)
+        self.assertTrue(done)
 
 
 class Check(Case):

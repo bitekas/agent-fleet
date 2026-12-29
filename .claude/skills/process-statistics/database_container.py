@@ -107,6 +107,8 @@ ExecStart={APT} update
 ExecStart=-/bin/sh -c "exec {APT} --reinstall -f install $$(dpkg-query -W -f '$${{db:Status-Eflag}} $${{binary:Package}}\\\\n' | sed -n 's/^reinstreq //p')"
 ExecStart=-{APT} --with-new-pkgs upgrade
 ExecStart=/usr/bin/systemctl restart mysql
+# Security updates can come in at all: with that pocket shut out, or missing from the sources, apt says that nothing is left, too.
+ExecStart=/bin/sh -c "apt-cache policy | grep -q '^ *500 .*-security/main '"
 # Nothing is left: not kept back, not on hold, not half installed. apt has to say so, because a failure is silent too.
 ExecStart=/bin/sh -c 'said=$$(apt-get -s --ignore-hold dist-upgrade); echo "$$said"; echo "$$said" | grep -q "^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded"'
 ExecStart=/bin/sh -c 'half=$$(dpkg --audit) && echo "$$half" && test -z "$$half"'
