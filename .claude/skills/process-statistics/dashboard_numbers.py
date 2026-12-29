@@ -886,7 +886,7 @@ class Numbers:
 
     def ticket(self, db, code):
         """Everything about one ticket, of all its days. The only answer that holds what somebody wrote."""
-        rows = db.tickets_with_code(code)
+        rows = db.tickets_with_code(code.upper())
         if not rows:
             return None
         r, t, s = rows[0], self.tickets.get(code) or {}, self.settings

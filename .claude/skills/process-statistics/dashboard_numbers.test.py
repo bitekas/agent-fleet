@@ -206,7 +206,7 @@ class OneTicket(Case):
 
     def test_each_minute_counts_once(self):
         for code in self.of.tickets:
-            h = (self.ticket(code) or {}).get("history")
+            h = self.ticket(code)["history"]
             for day in (h or {"days": []})["days"]:
                 with self.subTest(f"{code} {day['day']}"):
                     self.assertEqual(sum(day["sums"]), day["to"] - day["from"])
@@ -227,6 +227,11 @@ class OneTicket(Case):
         self.assertTrue(h["since_before"])
         self.assertEqual([d["sums"][7] for d in h["days"][:3]], [0, 0, 0])      # idle on March 5, 6 and 7
         self.assertEqual(h["days"][1]["sums"][8], 24 * 60)
+
+    def test_a_code_that_is_words(self):
+        """The tracker lets people write anything there, also small letters."""
+        t = self.with_rows(tickets=[example.ticket(99, "Copy of 7F3: Dark mode", "Dark mode", "Idea", "1.2", "Ada", "2027-03-01 15:00:00")])
+        self.assertEqual((self.ticket("Copy of 7F3: Dark mode", t) or {}).get("name"), "Dark mode")
 
     def test_one_that_goes_on(self):
         t = self.ticket("8F1")
@@ -322,6 +327,7 @@ PLANTED = [
     ('min(q["wait_ended_at"] or self.until, self.until)', 'min(q["wait_ended_at"] or q["asked_at"], self.until)', "ByHand.test_the_month"),
     ('return max(filter', 'return min(filter', "OneTicket.test_before_it_was_recorded"),
     ('8 if a < recorded else', '', "OneTicket.test_before_it_was_recorded"),
+    ('tickets_with_code(code.upper())', 'tickets_with_code(code)', "OneTicket.test_a_code_that_is_words"),
     ('min(kinds, default=7)', 'max(kinds, default=7)', "OneTicket.test_whose_minutes"),
     ('and m["seen"][2] > old[2]:', 'and m["seen"][2] != old[2]:', "Machines.test_what_a_look_says"),
     ('if r["not_measured_because"]:', 'if False:', "Machines.test_what_a_look_says"),
