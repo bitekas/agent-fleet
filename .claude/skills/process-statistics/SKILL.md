@@ -48,7 +48,7 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   it for `--in`. `--engineer` is the engineer's subagent id; its model and its
   effort are read from its log at that moment, because old logs get packed away.
 - **Read the answer.** It says where the clock stands and names a missing step at
-  once: `dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
+  once: `ada/dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
   missing.` Of a hand-over that both sides recorded it gives the earlier time.
 - **Every step is saved**, whatever came before it. Only a second "started" while
   that work is running changes nothing. The first one after a declined verdict is
@@ -67,7 +67,7 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
 ## 2. The assignment, and its tickets
 
 **An assignment is what one engineer builds and one expert accepts.** Its name is
-the name of the worktree's folder. Its `workspace.md` (the `workspace` convention) says
+the agent whose home the worktree lies in and the worktree's folder, `ada/dark-mode`. Its `workspace.md` (the `workspace` convention) says
 which tickets it is for, on a line of its own:
 
 ```
@@ -88,10 +88,13 @@ tickets: 7F3, 7B12
 - **A wrong line** is corrected in `workspace.md`, taken out, or made `tickets: none`.
   The next command by hand in that folder moves everything recorded there, or takes
   it off the ticket, and says so. A test run never moves anything, and a line that
-  cannot be read or a folder that is gone changes nothing.
-- **A folder used again for other work**: the first command says
-  `--new-assignment`. It starts `dark-mode 2`, and the old hours stay where they
-  are.
+  cannot be read or a folder that is gone changes nothing. **Once the code was
+  accepted, nothing moves any more**: a ticket code changed in the tracker is the
+  one exception, and the nightly run sees to it.
+- **A folder used again for other work** is a new assignment, `ada/dark-mode 2`, and
+  the old hours stay where they are. That happens by itself when the code was accepted
+  and the line names other tickets; before that, the first command says
+  `--new-assignment`.
 - **No worktree**: `--ticket 7F3` instead of `--in`.
 
 ## 3. The numbers

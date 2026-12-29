@@ -232,7 +232,7 @@ class Clocks(Case):
                 self.step("10:00", first, d)
                 self.step("11:00", second, d)
                 repeat = second.endswith("started") and first == second
-                self.assertEqual(self.rows("SELECT step FROM steps WHERE assignment = ? ORDER BY step_id", f"p{n}"),
+                self.assertEqual(self.rows("SELECT step FROM steps WHERE assignment = ? ORDER BY step_id", f"ada/p{n}"),
                                  [(first,)] if repeat else [(first,), (second,)])
 
     def test_a_repeated_start_changes_nothing_and_says_since_when(self):
@@ -254,7 +254,7 @@ class Clocks(Case):
                 self.assertIn(f"{subject} started, round 1, 2027-01-11 11:40 UTC", self.steps(d, f"11:40 {subject} started"))
                 self.assertIn("nothing to record", self.steps(d, f"11:50 {subject} started"))
                 self.steps(d, f"12:30 {subject} ready", f"12:45 {subject} accepted")
-                self.assertEqual(self.rows("SELECT happened_at FROM steps WHERE assignment = ? AND step = ?", f"a{n}", f"{subject} started"),
+                self.assertEqual(self.rows("SELECT happened_at FROM steps WHERE assignment = ? AND step = ?", f"ada/a{n}", f"{subject} started"),
                                  [("2027-01-11 10:00:00",), ("2027-01-11 11:40:00",)])
                 self.assertEqual(self.hours(*(self.PLAN, self.BUILD)[n], code=f"7F{n}"), (2.00, 0.75, 2))
 
@@ -324,13 +324,13 @@ class Assignments(Case):
         self.log("ada", ENGINEER, [("example-model-5", "max")])
         self.log("ada", SECOND, [("example-model-4", "low")])
         said = self.do("record", "code-accepted", "--in", a, "--in", b, "--engineer", ENGINEER, "--engineer", SECOND, "--in", c)
-        self.assertEqual(self.rows("SELECT assignment FROM steps ORDER BY 1"), [("a",), ("b",), ("c",)])
+        self.assertEqual(self.rows("SELECT assignment FROM steps ORDER BY 1"), [("ada/a",), ("ada/b",), ("ada/c",)])
         self.assertEqual(self.rows("SELECT assignment, subagent_id FROM engagements ORDER BY 1, 2"),
-                         [("a", ENGINEER), ("a", SECOND), ("b", ENGINEER), ("b", SECOND)])
-        line = next(x for x in said.splitlines() if x.startswith("c (7B12)"))
+                         [("ada/a", ENGINEER), ("ada/a", SECOND), ("ada/b", ENGINEER), ("ada/b", SECOND)])
+        line = next(x for x in said.splitlines() if x.startswith("ada/c (7B12)"))
         self.assertIn("model is unknown", line)
-        self.assertNotIn("model is unknown", next(x for x in said.splitlines() if x.startswith("a (7F3)")))
-        self.assertIn("Model or effort unknown for c", self.of("7B12")["measurement_notes"])
+        self.assertNotIn("model is unknown", next(x for x in said.splitlines() if x.startswith("ada/a (7F3)")))
+        self.assertIn("Model or effort unknown for ada/c", self.of("7B12")["measurement_notes"])
 
     def log(self, agent, engineer, pairs, junk=()):
         d = self.agents / agent / ".claude/projects/p/s/subagents"
@@ -350,14 +350,14 @@ class Assignments(Case):
         self.run_of_test(d, "10:00", "10:30", "11:00")
         self.folder("a", "7B12")
         self.run_of_test(d, "11:00", "11:30", "12:00")      # nobody sees a test's answer, so it moves nothing
-        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("a", "7F3")])
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F3")])
         said = self.steps(d, "13:00 code accepted")
         self.assertIn("4 steps, runs and questions moved from 7F3 to 7B12", said)
         self.assertIsNone(self.of("7F3")["measurement_notes"])
         self.assertEqual(self.hours("implementation_hours", "test_queue_hours", code="7B12"), (2.00, 1.00))
         shutil.rmtree(d)
         self.steps(d, "14:00 code started")
-        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("a", "7B12")], "the folder is gone, the ticket stays")
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7B12")], "the folder is gone, the ticket stays")
 
     def test_a_line_added_to_a_folder_with_older_records_gives_no_ticket(self):
         d = self.folder("before", tickets=None)
@@ -371,7 +371,7 @@ class Assignments(Case):
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [])
         self.assertNotIn("add `tickets:`", "".join(ps.forgotten(self.db(), self.cfg)))
         self.step("11:00", "code started", d, "--new-assignment")
-        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("before 2", "7F3")], "new work in the same folder counts")
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/before 2", "7F3")], "new work in the same folder counts")
         # The control: the same line, late, in a folder whose first record is a start.
         d = self.folder("new", tickets=None)
         self.steps(d, "10:00 code started")
@@ -393,6 +393,48 @@ class Assignments(Case):
         self.assertEqual(self.hours("implementation_hours", "test_queue_hours"), (2.00, None))
         self.assertEqual(self.hours("implementation_hours", "test_queue_hours", code="7B12"), (1.00, 0.25))
 
+    def test_two_agents_with_folders_of_one_name_have_an_assignment_each(self):
+        ada, ben = self.folder("tests", "7F1"), self.folder("tests", "7F2", agent="ben")
+        self.steps(ada, "10:00 code started")
+        self.be("ben")
+        self.assertIn("ben/tests (7F2): code started", self.steps(ben, "10:30 code started"))
+        self.be("ada")      # the expert of both works for ada: the folder says whose work it is, not who records
+        self.steps(ben, "11:00 code received")
+        self.steps(ada, "12:00 code ready")
+        self.run_of_test(ben, "11:00", "11:00", "11:15")
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets ORDER BY 1"), [("ada/tests", "7F1"), ("ben/tests", "7F2")])
+        self.assertEqual((self.hours("implementation_hours", "test_running_hours", code="7F1"), self.hours("implementation_hours", "test_running_hours", code="7F2")),
+                         ((2.00, None), (0.50, 0.25)))
+        shutil.rmtree(ben)
+        self.assertIn("ben/tests (7F2): code accepted", self.steps(ben, "13:00 code accepted"), "a folder that is gone is still its agent's")
+
+    def test_a_finished_ticket_keeps_its_hours_when_the_folder_goes_on_with_another(self):
+        d = self.folder("a")
+        self.steps(d, "10:00 code started", "12:00 code ready", "12:30 code accepted")
+        self.assertIn("ada/a (7F3): code ready, round 2", self.steps(d, "12:40 code ready"), "the same line is the same work")
+        self.folder("a", "7B12")
+        self.run_of_test(d, "13:00", "13:00", "13:15")      # a test comes first, and nobody sees its answer
+        said = self.steps(d, "13:00 code started")
+        self.assertIn("ada/a 2 (7B12)", said)
+        self.assertNotIn("moved", said)
+        self.steps(d, "14:00 code ready", "14:30 code accepted")
+        both = [("ada/a", "7F3"), ("ada/a 2", "7B12")]
+        self.folder("a", "none")
+        self.assertNotIn("moved", self.steps(d, "14:40 code ready"))
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets ORDER BY 1"), both)
+        self.folder("a", None)
+        self.steps(d, "15:00 code started")
+        self.db().execute("DELETE FROM steps WHERE assignment = 'ada/a 3'")
+        self.run_of_test(d, "15:10", "15:10", "15:20", n=2)
+        self.assertEqual(self.rows("SELECT assignment FROM test_runs ORDER BY joined_queue_at"), [("ada/a 2",), ("ada/a 3",)])
+        self.db().execute("DELETE FROM test_runs WHERE assignment = 'ada/a 3'")
+        said = self.steps(d, "15:30 code started")
+        self.assertIn("ada/a 3 (no ticket)", said)
+        self.assertIn("The code of ada/a 2 (7B12) was accepted, so what is recorded there stays, and this is new work.", said)
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets ORDER BY 1"), both)
+        self.assertEqual(self.hours("implementation_hours", "test_running_hours"), (2.00, None))
+        self.assertEqual(self.hours("implementation_hours", "test_running_hours", code="7B12"), (1.00, 0.25))
+
     def test_none_records_nothing_and_an_unread_line_loses_nothing(self):
         d = self.folder("a", "none")
         self.assertIn("nothing was recorded", self.steps(d, "10:00 code started"))
@@ -402,7 +444,7 @@ class Assignments(Case):
         said = self.steps(d, "10:00 code started")
         self.assertIn("cannot be read", said)
         self.assertIn("It is for no ticket. If its work is new", said)
-        self.assertEqual(self.rows("SELECT assignment, step FROM steps"), [("b", "code started")])
+        self.assertEqual(self.rows("SELECT assignment, step FROM steps"), [("ada/b", "code started")])
 
     def test_a_wrong_line_can_be_taken_back(self):
         for n, (now, answer) in enumerate((("none", "nothing was recorded. 2 steps, runs and questions moved from 7F3 to no ticket"),
@@ -440,7 +482,7 @@ class Assignments(Case):
         d = self.folder("a")
         (Path(d) / "deep" / "er").mkdir(parents=True)
         self.steps(d + "/deep/er", "10:00 code started")
-        self.assertEqual(self.rows("SELECT assignment FROM steps"), [("a",)])
+        self.assertEqual(self.rows("SELECT assignment FROM steps"), [("ada/a",)])
 
 
 class Engagements(Assignments):
@@ -452,8 +494,8 @@ class Engagements(Assignments):
                  junk=["\0" * 40, '{"type": "assistant", "message": "cut o'])
         said = self.step("10:00", "code accepted", d, "--engineer", ENGINEER)
         self.assertNotIn("private talk", said)
-        self.assertEqual(self.rows("SELECT * FROM engagements"), [("a", "ben", ENGINEER, "example-model-5", "max"),
-                                                                  ("a", "ben", ENGINEER, "example-model-5", "high")])
+        self.assertEqual(self.rows("SELECT * FROM engagements"), [("ada/a", "ben", ENGINEER, "example-model-5", "max"),
+                                                                  ("ada/a", "ben", ENGINEER, "example-model-5", "high")])
         s = self.of()
         self.assertEqual((s["engineer_models"], s["engineer_reasoning_effort"]), (["example-model-5"], ["high", "max"]))
         # Read again later, when the log is packed away: what is known stays.
@@ -467,9 +509,9 @@ class Engagements(Assignments):
         self.assertIn("no log with a model", self.step("10:00", "code accepted", d, "--engineer", ENGINEER))
         self.assertIn("effort not in its log", self.step("11:00", "code accepted", self.folder("b"), "--engineer", SECOND))
         self.assertEqual(self.rows("SELECT step FROM steps"), [("code accepted",)] * 2)
-        self.assertEqual(self.rows("SELECT * FROM engagements"), [("a", None, ENGINEER, None, None),
-                                                                  ("b", "ada", SECOND, "example-model-5", None)])
-        self.assertIn("Model or effort unknown for a, b.", self.of()["measurement_notes"])
+        self.assertEqual(self.rows("SELECT * FROM engagements"), [("ada/a", None, ENGINEER, None, None),
+                                                                  ("ada/b", "ada", SECOND, "example-model-5", None)])
+        self.assertIn("Model or effort unknown for ada/a, ada/b.", self.of()["measurement_notes"])
 
     def test_the_verdict_is_saved_before_the_log_is_read(self):
         def broken(log):
@@ -562,7 +604,7 @@ class InOrder(Case):
         other = self.folder("a-second")
         self.steps(self.d, "10:00 code started", "12:00 code ready", "12:10 code accepted")
         self.steps(other, "10:30 code started", "11:30 code ready", "12:10 code accepted")
-        self.assertEqual(self.line(), "dark-mode: implementation 2h - review 10m\na-second: implementation 1h - review 40m")
+        self.assertEqual(self.line(), "ada/dark-mode: implementation 2h - review 10m\nada/a-second: implementation 1h - review 40m")
         self.assertEqual(self.hours("implementation_hours", "code_review_hours"), (3.00, 0.83), "the hours are added up as before")
 
     def test_a_run_without_an_end_covers_no_time(self):
@@ -614,7 +656,7 @@ class Tests(Case):
         d = self.folder("a")
         run = f"{int(at('15:00').timestamp())}-4242"
         calls = [("joined", "15:00"), ("started", "15:05"), ("started", "15:20"), ("ended", "16:05")]
-        want = [("a", "end-to-end", "2027-01-11 15:00:00", "2027-01-11 15:20:00", "2027-01-11 16:05:00", "ada")]
+        want = [("ada/a", "end-to-end", "2027-01-11 15:00:00", "2027-01-11 15:20:00", "2027-01-11 16:05:00", "ada")]
         for order in itertools.permutations(calls):
             self.db().execute("DELETE FROM test_runs")
             for event, when in order:
@@ -662,14 +704,14 @@ class Tests(Case):
         d = self.folder("a", agent="ada")
         del os.environ["CLAUDE_CONFIG_DIR"], os.environ["FLEET_CONTEXT_ROOT"]
         self.run_of_test(d, "10:00", "10:20", "11:05")
-        self.assertEqual(self.rows("SELECT assignment, agent FROM test_runs"), [("a", "ada")])
+        self.assertEqual(self.rows("SELECT assignment, agent FROM test_runs"), [("ada/a", "ada")])
 
     def test_a_run_outside_every_worktree_is_kept_without_an_assignment(self):
         self.run_of_test(str(self.tmp), "10:00", "10:20", "11:05")
         self.assertEqual(self.rows("SELECT assignment, agent FROM test_runs"), [(None, "ada")])
         # The next script further in runs in the worktree: from there on the run has one.
         self.call("started", self.rows("SELECT test_run_id FROM test_runs")[0][0], "10:25", self.folder("a"))
-        self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [("a",)])
+        self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [("ada/a",)])
 
 
 class Questions(Case):
@@ -914,12 +956,12 @@ class Database(Case):
             asked_at TEXT, wait_ended_at TEXT, working_time_during_wait TEXT, agent TEXT, withdrawn_reason TEXT) STRICT;
         CREATE TABLE engagements (assignment TEXT, agent TEXT, subagent_id TEXT, model TEXT, reasoning_effort TEXT) STRICT;
         INSERT INTO tickets (notion_page_id, code, name) VALUES ('p1', '7F3', 'Dark mode');
-        INSERT INTO assignment_tickets VALUES ('dark-mode', '7F3');
+        INSERT INTO assignment_tickets VALUES ('ada/dark-mode', '7F3');
         INSERT INTO ticket_statistics VALUES ('7F3', NULL, NULL, NULL, 2.0, NULL, 1, 0.5, 2.0, 'kinds', 1.0, 0.5, 'notes');
-        INSERT INTO steps VALUES (1, 'dark-mode', 'code started', '2027-01-11 10:00:00', 'ada', NULL), (2, 'dark-mode', 'code ready', '2027-01-11 12:00:00', 'ada', NULL);
-        INSERT INTO test_runs VALUES ('1799668800-1', 'dark-mode', 'probes', '2027-01-11 12:00:00', '2027-01-11 12:30:00', '2027-01-11 14:30:00', 'ada');
-        INSERT INTO questions VALUES (1, 'dark-mode', 'slack:UEXAMPLEADA', 'q', 'a', '2027-01-11 10:00:00', '2027-01-11 11:00:00', 'none', 'ada', NULL);
-        INSERT INTO engagements VALUES ('dark-mode', 'ada', 'a0000000000000001', 'example-model-5', 'max');"""
+        INSERT INTO steps VALUES (1, 'ada/dark-mode', 'code started', '2027-01-11 10:00:00', 'ada', NULL), (2, 'ada/dark-mode', 'code ready', '2027-01-11 12:00:00', 'ada', NULL);
+        INSERT INTO test_runs VALUES ('1799668800-1', 'ada/dark-mode', 'probes', '2027-01-11 12:00:00', '2027-01-11 12:30:00', '2027-01-11 14:30:00', 'ada');
+        INSERT INTO questions VALUES (1, 'ada/dark-mode', 'slack:UEXAMPLEADA', 'q', 'a', '2027-01-11 10:00:00', '2027-01-11 11:00:00', 'none', 'ada', NULL);
+        INSERT INTO engagements VALUES ('ada/dark-mode', 'ada', 'a0000000000000001', 'example-model-5', 'max');"""
 
     def test_a_database_of_the_first_version_keeps_every_row(self):
         """The two versions also write into one file by turns while a host changes over."""
@@ -956,8 +998,8 @@ class Database(Case):
         self.assertEqual(self.rows("SELECT ticket_code, code_review_rounds, waiting_for_people_working_hours, steps_in_order FROM ticket_statistics"),
                          [("7F3", 1, 0.0, self.of()["steps_in_order"])])
         # The first version's own INSERT of a step, now that the field is there.
-        self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
-        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
+        self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('ada/dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
+        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
     def test_the_stored_fields_are_the_65_of_the_design(self):
@@ -1138,7 +1180,7 @@ class Fill(Case):
                 self.assertEqual(ps.loss(have, want), said)
         row = self.ticket("7F3")
         self.built()
-        self.db().executemany("INSERT INTO engagements VALUES ('a', 'ada', ?, ?, 'high')", [(ENGINEER, "example-model-5"), (SECOND, "example-model-4")])
+        self.db().executemany("INSERT INTO engagements VALUES ('ada/a', 'ada', ?, ?, 'high')", [(ENGINEER, "example-model-5"), (SECOND, "example-model-4")])
         self.fill("--apply")
         self.assertEqual(self.on(row, "engineer_models"), ["example-model-4", "example-model-5"])
         self.db().execute("DELETE FROM engagements WHERE subagent_id = ?", (SECOND,))
@@ -1166,7 +1208,7 @@ class Fill(Case):
 
     def test_a_ticket_whose_work_moved_away_can_be_let_go(self):
         old, new = self.ticket("7F3"), self.ticket("7B12")
-        self.built()
+        self.steps(self.folder("a"), "10:00 code started", "13:00 code ready")
         self.fill("--apply")
         self.steps(self.folder("a", "7B12"), "15:00 code started")
         self.assertIn("7F3 was left alone", self.fill("--apply"))
@@ -1323,11 +1365,11 @@ class Fill(Case):
         self.run_of_test(self.folder("other", None), "20:00", "20:10", "20:20", n=2)
         early = self.fill()
         self.assertNotIn("open since", early, "the control: two days are not three")
-        self.assertIn("FORGOTTEN ada: b has steps and no ticket: if its work is new, add `tickets:`", early)
+        self.assertIn("FORGOTTEN ada: ada/b has steps and no ticket: if its work is new, add `tickets:`", early)
         self.time = at("12:00", 15)
         out = self.fill()
-        for line in ("ada: a (7F3): implementation open since 2027-01-11 10:00 UTC", "ada: b (no ticket): plan writing open since",
-                     "ada: question 1 (a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
+        for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:00 UTC", "ada: ada/b (no ticket): plan writing open since",
+                     "ada: question 1 (ada/a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
             self.assertIn(f"FORGOTTEN {line}", out)
         self.assertNotIn("b has steps and no ticket", out, "nobody is asked about it for ever")
         for said in (early, out):       # nothing asks anybody to put work from before on a ticket

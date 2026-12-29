@@ -123,16 +123,21 @@ def short(t, day=True):
 
 # ------------------------------------------------------------------ the install and its database
 
+def owner(folder):
+    """The home of the agent in whose home the folder lies, or None."""
+    root = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
+    here = Path(os.path.realpath(os.path.expanduser(folder)))
+    return root / here.relative_to(root).parts[0] if root in here.parents else None
+
+
 def home_of(folder):
     """The home of the agent that runs this, or of the one whose folder it is: a check started
     as a service unit has no CLAUDE_CONFIG_DIR."""
     try:
         return paths.agent_home()
     except EnvironmentFault:
-        root = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
-        here = Path(os.path.realpath(folder))
-        if root in here.parents:
-            return root / here.relative_to(root).parts[0]
+        if owner(folder):
+            return owner(folder)
         raise
 
 
@@ -342,9 +347,17 @@ def workspace(folder):
     return None, None
 
 
-def newest(db, name, fresh=False):
+def name_of(folder):
+    """What the work in a folder is called: `ada/dark-mode`. Two agents may each have a folder `tests`. The agent is
+    the one the folder lies with and never the one who records, because an expert works in other agents' folders."""
+    home = owner(folder)
+    return (f"{home.name}/" if home else "") + Path(os.path.realpath(os.path.expanduser(folder))).name
+
+
+def newest(db, name, fresh=False, wanted=None):
     """(the assignment a folder of this name stands for now, whether it is known). A folder used again
-    for other work is `dark-mode 2`; `fresh` gives the next one."""
+    for other work is `ada/dark-mode 2`. `fresh` gives the next one, and so does a line that names other tickets
+    (`wanted`) once the code was accepted: the hours of a finished ticket never move to the next."""
     own = re.compile(re.escape(name) + r"(?: (\d+))?")
     numbers = [0]
     for table in ("assignment_tickets", "steps", "test_runs", "questions"):
@@ -352,9 +365,13 @@ def newest(db, name, fresh=False):
             m = own.fullmatch(r[0])
             if m:
                 numbers.append(int(m.group(1) or 1))
+    called = lambda n: name if n <= 1 else f"{name} {n}"  # noqa: E731
     n = max(numbers)
-    n = n + 1 if fresh else max(n, 1)
-    return name if n == 1 else f"{name} {n}", max(numbers) > 0
+    have = tickets_of(db, called(n))
+    if fresh or have and wanted is not None and sorted(wanted) != have and db.execute(
+            "SELECT 1 FROM steps WHERE assignment = ? AND step = 'code accepted' AND withdrawn_reason IS NULL", (called(n),)).fetchone():
+        n += 1
+    return called(n), max(numbers) > 0
 
 
 def tickets_of(db, assignment):
@@ -399,19 +416,21 @@ def named(db, target, fresh=False):
             raise Refused("--ticket takes one code; a folder with a `tickets:` line can be for several")
     else:
         root, text = workspace(value)
-        name = (root or Path(os.path.realpath(os.path.expanduser(value)))).name
+        name = name_of(root or value)
         if root is None and not newest(db, name)[1]:
             raise Refused(f"no assignment: {value} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
         line = TICKETS.search(text or "")
         wanted = codes(line.group(1)) if line else None
         if wanted == []:
-            moved = attach(db, newest(db, name, fresh)[0], [])
+            moved = attach(db, newest(db, name, fresh, [])[0], [])
             return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
         if text is not None and not line:       # it was taken out; an unreadable line and a folder that is gone change nothing
             wanted = []
         said = [f"The `tickets:` line of its workspace.md cannot be read: {line.group(1)!r}."] if line and wanted is None else []
-    assignment, _ = newest(db, name, fresh)
+    assignment, _ = newest(db, name, fresh, wanted)
+    if not fresh and assignment != newest(db, name)[0]:
+        said.append(f"The code of {label(db, newest(db, name)[0])} was accepted, so what is recorded there stays, and this is new work.")
     if wanted is not None:
         moved = attach(db, assignment, wanted)
         said += [moved + "."] if moved else []
@@ -789,6 +808,8 @@ def record_test(args):
     wanted = codes(line.group(1)) if line else None
     if wanted == []:
         return
+    if text is not None and not line:
+        wanted = []
     phase = None
     if args.command:
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
@@ -796,7 +817,7 @@ def record_test(args):
     with writing(db):
         assignment = None
         if text is not None:
-            assignment, _ = newest(db, root.name)
+            assignment, _ = newest(db, name_of(root), wanted=wanted)
             if wanted and not tickets_of(db, assignment):   # a test's call never moves hours: nobody sees its answer
                 attach(db, assignment, wanted)
         db.execute("INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (test_run_id) DO UPDATE SET "

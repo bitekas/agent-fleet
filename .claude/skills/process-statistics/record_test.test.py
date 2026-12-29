@@ -134,7 +134,7 @@ class Runs(Case):
         self.hold(self.tmp / "place", 2.5)
         out = self.run_it(lane, self.tmp / "place", "bash", "-c", "sleep 1.2; echo probe; exit 3", code=3)
         self.assertEqual(out, "probe\ncleaned\n", "it prints nothing of its own, and the script's own cleanup still happens")
-        self.settled([("dark-mode", "ada", "probes", 1, 1)], "assignment, agent, phase, started_at IS NOT NULL, ended_at IS NOT NULL")
+        self.settled([("ada/dark-mode", "ada", "probes", 1, 1)], "assignment, agent, phase, started_at IS NOT NULL, ended_at IS NOT NULL")
         twice = self.script("twice.sh", LANE.replace("record_test joined", "trap 'record_test ended' EXIT\nrecord_test joined"))
         self.assertNotIn("cleaned", self.run_it(twice, self.tmp / "other", "true"), "the control: a second trap replaces the script's own")
         (queue, running) = self.seconds()[0]
@@ -144,7 +144,7 @@ class Runs(Case):
     def test_a_check_for_another_folder_belongs_to_that_one(self):
         other = self.folder("other", tickets="7F9")
         self.run_it(self.script("lane.sh"), self.tmp / "place", "env", "-C", other, "true", "probe")
-        self.settled([("other", 1, 1)], "assignment, started_at IS NOT NULL, ended_at IS NOT NULL")
+        self.settled([("ada/other", 1, 1)], "assignment, started_at IS NOT NULL, ended_at IS NOT NULL")
 
     def test_the_last_start_of_the_scripts_inside_counts(self):
         outer, inner = self.script("outer.sh"), self.script("inner.sh")
