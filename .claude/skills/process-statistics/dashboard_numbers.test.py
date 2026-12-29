@@ -143,8 +143,8 @@ class ByHand(Case):
         self.assertEqual([(t["code"], t["seconds"]) for t in x["live"]["tickets"]],
                          [("7B12", 8 * D + 3 * H), ("7F3", 10 * D + 3 * H), ("7F20", 14 * D), ("7B6", 19 * D), ("7B5", 22 * D)])
         self.assertEqual(x["live"]["left_out"], [{"why": "without a day", "count": 1}])         # 7F9
-        # March 9: 4 hours, one of them with two agents. March 10: 6 hours with 9. March 12: one. March 16: 4
-        self.assertEqual(x["together"]["now"], {"sum": 5 + 9 + 1 + 4, "of": 15, "most": 2})
+        # In minutes. March 9: a1 30, a4 135 with a7 beside it for 10. March 10: a5 135 with b2 beside it for 50, then 30, 20, 10, 30. March 12: 20. March 16: 185
+        self.assertEqual(x["together"]["now"], {"sum": 175 + 275 + 20 + 185, "of": 165 + 225 + 20 + 185, "most": 2})
         self.assertEqual([(r["name"], r["what"], r["day"], r["codes"]) for r in x["releases"]["list"]],
                          [("1.2", "both", "2027-03-11", ["7F3"]), ("1.2.40", "server", "2027-03-10", ["7B12"]), ("1.1", "both", "2027-02-24", ["7F20", "7B5", "7B6"])])
         self.assertEqual({v["name"]: v["days"] for v in x["versions"]}, {"1.1": 6, "1.2": 4, "1.3": 7})
@@ -197,6 +197,41 @@ class ByHand(Case):
                          {"planning": 2 * H, "implementation": 2 * H, "repairs": 1800})
 
 
+class AtTheSameTime(Case):
+    """Agents that work in the same minute, and not in the same hour. The sum of these minutes is the agentic time."""
+
+    def those(self, day, *stretches):
+        """What the page says of a day on which these worked, given as minutes since its midnight."""
+        night = datetime.fromisoformat(self.of.midnights[(day - self.of.days[0]).days])
+        at = lambda m: (night + timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M:%S")      # noqa: E731
+        of = self.with_rows(sql=["DELETE FROM working_times"], working_times=[example.work("ben/tools", f"x{n}", "software-engineer", at(a), at(b)) for n, (a, b) in enumerate([(-3000, -2990), *stretches])])
+        return self.numbers((day, day), of), of.behind("together", None, day, day, self.program.Chosen())
+
+    def test_one_after_the_other_in_the_same_hour(self):
+        x, behind = self.those(date(2027, 3, 11), (600, 610), (610, 625), (640, 655))
+        self.assertEqual(x["together"]["now"], {"sum": 40, "of": 40, "most": 1})
+        self.assertEqual((behind["minutes"], behind["most"], behind["spread"], behind["busiest"]), (40, 1, [(1, 40)], ["2027-03-11 15:00:00"]))
+
+    def test_beside_each_other(self):
+        x, behind = self.those(date(2027, 3, 11), (600, 660), (630, 690), (640, 650), (700, 700.4))
+        self.assertEqual(x["together"]["now"], {"sum": 130, "of": 90, "most": 3})
+        self.assertEqual((behind["spread"], behind["busiest"], behind["more"]), ([(3, 10), (2, 20), (1, 60)], ["2027-03-11 15:00:00"], 0))
+
+    def test_the_sum_is_the_agentic_time(self):
+        for span in (MONTH, WEEK, (MARCH_16, MARCH_16)):
+            for chosen in ({}, {"agents": ["ben"]}, {"tickets": ["7F3"]}):
+                x = self.numbers(span, **chosen)
+                self.assertEqual(x["together"]["now"]["sum"] * 60, x["time"]["total"], f"{span} {chosen}")
+
+    def test_over_midnight_and_a_step_and_the_night_the_clocks_change(self):
+        """March 14 has 23 hours in Toronto. a5's stretch of March 10 is cut where the tests began, at a second that is no full minute."""
+        x, _ = self.those(date(2027, 3, 14), (-30, 23 * 60 + 30))
+        self.assertEqual((x["together"]["now"], x["time"]["total"]), ({"sum": 23 * 60, "of": 23 * 60, "most": 1}, 23 * H))
+        for second in ("00", "20", "30", "50"):
+            of = self.with_rows(steps=[example.step(60, "ada/two-bugs", "code started", f"2027-03-10 14:50:{second}", "ada")])
+            self.assertEqual(self.numbers(of=of)["together"]["now"]["most"], 2, "a5 and b2, and a5 not twice")
+
+
 class OneTicket(Case):
     def test_whose_minutes(self):
         t = self.ticket("7F3")
@@ -208,8 +243,9 @@ class OneTicket(Case):
         self.assertEqual(h["days"][1]["sums"][11], 13 * 60)         # merged at 16:00 UTC, 11 in the morning
         self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana", "Eli"], [180, 0], True, False))
         self.assertEqual((t["rounds"], t["found"]), ({"plan": 2, "code": 1}, {"expert": 3, "attack": 2, "tests": 1, "without_a_number": 0}))
+        self.assertEqual((t["size"]["lost_logs"], h["results_recorded"], h["results_since"]), (1, True, None), "the log of the attack was gone")
         self.assertEqual((t["words"], t["asked_by"]), ("could it be dark at night please", "Dana"))
-        self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0})
+        self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0, "lost_logs": 1})
         self.assertEqual(t["size"]["read"], 300_000 + 100_000 + 4_000_000 + 10_000)         # of all days, March 8 too
 
     def test_each_minute_counts_once(self):
@@ -480,6 +516,20 @@ class WhatNobodyKnows(Case):
         self.assertEqual(asked("2027-03-10", "8F1"), (True, None), "it began later")
         self.assertEqual(asked("2027-04-01", "8F1"), (False, None), "and here nobody ever recorded one")
 
+    def test_mistakes_that_tests_found_only_since_results_were_recorded(self):
+        def results(sql, code="7F3"):
+            h = self.ticket(code, self.with_rows(sql=[sql]))["history"]
+            return h["results_recorded"], h["results_since"]
+        self.assertEqual(results("UPDATE test_runs SET exit_code = NULL"), (False, None))
+        self.assertEqual(results("UPDATE test_runs SET exit_code = NULL WHERE joined_queue_at < '2027-03-10'"), (False, None), "7F3 had ended by then")
+        self.assertEqual(results("UPDATE test_runs SET exit_code = NULL WHERE joined_queue_at < '2027-03-10'", "8F1"), (True, None))
+        first = min(r["joined_queue_at"] for r in example.ROWS["test_runs"] if r["exit_code"] is not None and r["joined_queue_at"] > "2027-03-08 15")
+        self.assertEqual(results("UPDATE test_runs SET exit_code = NULL WHERE joined_queue_at < '2027-03-08 15'"), (True, first), "it was under way")
+
+    def test_since_when_versions_in_the_stores_are_recorded(self):
+        for sql, first in (("UPDATE releases SET stores_live_at = NULL", None), ("UPDATE releases SET stores_live_at = NULL WHERE version = '1.1'", "2027-03-11"), ("SELECT 1", "2027-02-24")):
+            self.assertEqual(self.numbers(of=self.with_rows(sql=[sql]))["releases"]["stores_first"], first)
+
     def test_dropped_tickets(self):
         """They keep the status they had, so without the rule they are open, or finished without a day, for ever."""
         rows = [("Idea", None, None), ("In progress", None, None), ("Merged", None, None), ("Released", "2027-03-11 15:00:00", "2027-03-12 15:00:00")]
@@ -592,14 +642,20 @@ PLANTED = [
     ('elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):', 'elif False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('if name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('for x in lines if x["kind"] == LINES_OF_CODE[0]] or', 'for x in lines] or', "TheEnd.test_a_document_or_a_test_that_came_later"),
+    ('+ 30) // 60', ') // 3600', "AtTheSameTime.test_one_after_the_other_in_the_same_hour"),
+    ('change[x >> 24 & 0x7FF] -= 1', 'change[min(x >> 24 & 0x7FF, len(change) - 2) + 1] -= 1', "AtTheSameTime.test_the_sum_is_the_agentic_time"),
+    ('if end == night:\n                        self.together', 'if True:\n                        self.together', "AtTheSameTime.test_over_midnight_and_a_step_and_the_night_the_clocks_change"),
+    ('here.count(n)', '1', "AtTheSameTime.test_beside_each_other"),
     ('last.append(merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged)))', 'pass', "TheEnd.test_the_wait_for_the_merge"),
     ('over = max(last, default=None)', 'over = merged if merged and len(merged) == 19 else max(last, default=None)', "TheEnd.test_a_repair_after_the_merge"),
     ('if step in ps.FINDINGS and findings != 0:', 'if step in ps.FINDINGS and findings:', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", lambda a, b: []), ("found_after", unnamed)):', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", unnumbered), ("found_after", lambda a, b: [])):', "WhatNobodyKnows.test_bugs_without_a_finder_in_the_days_before"),
     ('by["without_a_number" if x["findings"] is None else "attack"', 'by["expert" if x["findings"] is None else "attack"', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
-    ('asking is not None and asking < end', 'True', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
-    ('max(start, recorded) < asking < end', 'False', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
+    ('first is not None and minute(first) < end', 'True', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
+    ('and max(start, recorded) < minute(first) else', 'and False else', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
+    ('("results", self.first_time["test_results"])', '("results", self.first_time["test_runs"])', "WhatNobodyKnows.test_mistakes_that_tests_found_only_since_results_were_recorded"),
+    ('"releases", "store_releases",', '"releases",', "WhatNobodyKnows.test_since_when_versions_in_the_stores_are_recorded"),
     ('if not dropped.search(t["name"] or "")', '', "WhatNobodyKnows.test_dropped_tickets"),
     ('if code not in self.counted:', 'if False:', "WhatNobodyKnows.test_dropped_tickets"),
     ('for code, t in self.counted.items() if asked_by(n, t) and', 'for code, t in self.tickets.items() if asked_by(n, t) and', "WhatNobodyKnows.test_dropped_tickets"),

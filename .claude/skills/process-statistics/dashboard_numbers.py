@@ -26,6 +26,7 @@ import re
 from array import array
 from bisect import bisect_left, bisect_right
 from datetime import UTC, date, datetime, timedelta
+from itertools import accumulate
 from operator import add
 from zoneinfo import ZoneInfo
 
@@ -49,7 +50,7 @@ MINUTES = ("e2e", "unit", "other", "building", "reviewing", "waiting for a place
 RUNS_TESTS, WORKS = (0, 1, 2), (3, 4)
 # What was filled in from the past counts from the day of its first row. Everything else began in the middle of a day, which was not
 # recorded whole, so it counts from the next one.
-FILLED_IN = {"tickets", "landed_lines", "releases", "account_switches", "logs"}
+FILLED_IN = {"tickets", "landed_lines", "releases", "store_releases", "account_switches", "logs"}
 RUN = 12                # numbers in one entry of a day's test runs; their places:
 KEY, PHASE, RUNS, WAITED, RAN, FIRST, GREEN, REPEATS, SAVED, GONE, STOPPED, UNKNOWN = range(RUN)
 
@@ -349,22 +350,22 @@ class Numbers:
 
     def _working_times(self, db):
         """Who worked comes first, the step second. Cut at midnight."""
-        s, names, mids = self.settings, self.names, self.midnights
+        s, mids = self.settings, self.midnights
         review, attack, unknown = (KINDS_OF_WORK.index(k) for k in ("review", "attack", "not recorded"))
-        reviewing, attacking, sums, together, first = set(s["reviewing_agent_kinds"]), set(s["attacking_agent_kinds"]), {}, {}, {}
+        reviewing, attacking, sums, first = set(s["reviewing_agent_kinds"]), set(s["attacking_agent_kinds"]), {}, {}
+        self.together = {}      # {day: each stretch of work as its first minute, its last one and whose it is}
         for work, who, kind, a, b in db.every("working_times", "assignment", "subagent_id", "agent_kind", "began_at", "ended_at"):
             b = min(b, self.until)
             if a >= b:
                 continue
             if work and a < first.get(work, "~"):
                 first[work] = a
-            key, who = self.of_work(work), names(who)
-            turns = None if kind in reviewing or kind in attacking else self._turns(work)
+            key, turns = self.of_work(work), None if kind in reviewing or kind in attacking else self._turns(work)
             step, then = review if kind in reviewing else attack if kind in attacking else unknown, 0
             if turns:       # hours before the first step count as that step, and a step that begins in the middle takes what comes after it
                 then = max(1, bisect_right(turns[0], a))
                 step = turns[1][then - 1]
-            day = bisect_right(mids, a) - 1
+            day, began = bisect_right(mids, a) - 1, a
             while True:
                 night = end = min(b, self.end_of(day))
                 if turns and then < len(turns[0]) and turns[0][then] < night:
@@ -372,9 +373,8 @@ class Numbers:
                 if day >= 0:
                     k = day << 40 | key << 8 | step
                     sums[k] = sums.get(k, 0) + seconds(a, end)
-                    here = together.setdefault(day, array("q"))
-                    for h in range(seconds(mids[day], a) // 3600, (seconds(mids[day], end) - 1) // 3600 + 1):
-                        here.append(h << 48 | who << 24 | key)
+                    if end == night:
+                        self.together.setdefault(day, array("q")).append(self.minute_of(day, began) << 35 | self.minute_of(day, end) << 24 | key)
                 if b <= end:
                     break
                 a = end
@@ -387,13 +387,10 @@ class Numbers:
             if KINDS_OF_WORK[k & 0xFF] == "writing tests":
                 self._begun("writing tests", k >> 40)
             self.times.setdefault(k >> 40, array("i")).extend((k >> 8 & 0xFFFFFFFF, k & 0xFF, n))
-        self.together, self.at_work = {}, {}
-        while together:         # one day after the other, because a set takes ten times the room of a list
-            day, here = together.popitem()
-            here, count = set(here), {}
-            for hour in {x >> 24 for x in here}:
-                count[hour >> 24] = count.get(hour >> 24, 0) + 1
-            self.together[day], self.at_work[day] = array("q", here), array("i", count.values())
+
+    def minute_of(self, day, at):
+        """The nearest full minute since midnight, and 0 for one before it. Where one stretch ends and the next begins it is the same for both, so nobody counts twice."""
+        return (seconds(self.midnights[day], at) + 30) // 60
 
     def _turns(self, work):
         """The steps of its folder, or of the other folders of its ticket when it has none. What was worked out here stays apart from what
@@ -765,7 +762,8 @@ class Numbers:
         first, last = self.first["releases"], self.last_day("releases")
         there, n = first is not None and first <= hi and lo <= last, hi - lo + 1
         return {"total": len(those(lo, hi)) if there else None, "before": len(those(lo - n, lo - 1)) if first is not None and first <= lo - n and lo - 1 <= last else None,
-                "list": those(lo, hi), "first": self.days[first].isoformat() if first is not None else None}
+                "list": those(lo, hi), "first": self.days[first].isoformat() if first is not None else None,
+                "stores_first": None if self.first["store_releases"] is None else self.days[self.first["store_releases"]].isoformat()}
 
     def versions(self):
         """Each version with the days from the first work on it to its last release, or to today while a ticket of it is not finished."""
@@ -814,23 +812,24 @@ class Numbers:
         return {which: ({**those(lo, hi, subject), "before": those(lo - n, lo - 1, subject) if before else None} if there else None)
                 for which, subject in (("all", None), ("plan", "plan"), ("code", "code"))} | {"first": self.days[first].isoformat() if first is not None and first < len(self.days) else None}
 
-    def hours_with_work(self, lo, hi, fits):
-        """{(day, hour of the day): who worked in it}"""
-        found, (first, last) = {}, self.recorded("time")
+    def at_work(self, lo, hi, fits):
+        """(day, how many worked in each of its minutes), of the days that were recorded."""
+        first, last = self.recorded("time")
         for day in range(max(lo, first), min(hi, last) + 1) if first is not None else ():
+            change = [0] * (self.minute_of(day, self.end_of(day)) + 1)
             for x in self.together.get(day, ()):
                 if fits[x & 0xFFFFFF]:
-                    found.setdefault((day, x >> 48), set()).add(x >> 24 & 0xFFFFFF)
-        return found
+                    change[x >> 35] += 1
+                    change[x >> 24 & 0x7FF] -= 1
+            yield day, [*accumulate(change)]
 
     def at_once(self, lo, hi, chosen):
         fits, n = self.fits(chosen), hi - lo + 1
         first, last = self.recorded("time")
 
         def those(a, b):
-            a, b = max(a, first), min(b, last)
-            hours = [len(who) for who in self.hours_with_work(a, b, fits).values()] if chosen.any else [n for d in range(a, b + 1) for n in self.at_work.get(d, ())]
-            return {"sum": sum(hours), "of": len(hours), "most": max(hours, default=0)}
+            days = [(sum(here), len(here) - here.count(0), max(here)) for _, here in self.at_work(a, b, fits)]
+            return {"sum": sum(d[0] for d in days), "of": sum(d[1] for d in days), "most": max((d[2] for d in days), default=0)}      # in minutes
         there = first is not None and first <= hi and lo <= last
         return {"now": those(lo, hi) if there else None, "before": those(lo - n, lo - 1) if there and first <= lo - n else None,
                 "first": self.days[first].isoformat() if first is not None and first < len(self.days) else None}
@@ -937,15 +936,16 @@ class Numbers:
         return self._listed(name, rows.values())
 
     def _behind_hours(self, lo, hi, chosen):
-        hours, fits = {}, self.fits(chosen)
-        for (day, hour), who in self.hours_with_work(lo, hi, fits).items():
-            hours[day, hour] = len(who)
-        most, spread = max(hours.values(), default=0), {}
-        for n in hours.values():
-            spread[n] = spread.get(n, 0) + 1
+        """The hours in which most were at work at the same time, and for how many minutes how many were."""
+        hours, spread = {}, {}
+        for day, here in self.at_work(lo, hi, self.fits(chosen)):
+            for n in set(here) - {0}:
+                spread[n] = spread.get(n, 0) + here.count(n)
+            hours |= {(day, m // 60): max(here[m:m + 60]) for m in range(0, len(here), 60)}
+        most = max(spread, default=0)
         begin = lambda day, hour: (datetime.fromisoformat(self.midnights[day]) + timedelta(hours=hour)).strftime(ps.STAMP)      # noqa: E731
-        busiest = sorted((begin(*at) for at, n in hours.items() if n == most), reverse=True)
-        return {"hours": len(hours), "most": most, "busiest": busiest[:60], "more": max(0, len(busiest) - 60), "spread": sorted(spread.items(), reverse=True)}
+        busiest = sorted((begin(*at) for at, n in hours.items() if most and n == most), reverse=True)
+        return {"minutes": sum(spread.values()), "most": most, "busiest": busiest[:60], "more": max(0, len(busiest) - 60), "spread": sorted(spread.items(), reverse=True)}
 
     def message_link(self, address):
         """The link to a message, from the address of the chat transport: <transport>:channel:<channel>:<seconds>.<micros>."""
@@ -973,6 +973,7 @@ class Numbers:
                 for k, f, kinds in (("lines", "lines_added", LINES_OF_CODE), ("documents", "lines_added", (DOCUMENTS,)), ("deleted", "lines_removed", LINES_OF_CODE))}
         tokens = [[x[f] for f in store.TOKENS] for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is not None]
         size |= {"new": sum((a or 0) + (b or 0) + (d or 0) for a, b, _, d in tokens), "read": sum(c or 0 for _, _, c, _ in tokens)} if tokens else {"new": None, "read": None}
+        size["lost_logs"] = sum(1 for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is None)
         yes = {subject: max((ps.replay(own)[subject].rounds for own in steps.values() if any(x["step"] == f"{subject} accepted" for x in own)), default=None)
                for subject in ("plan", "code")}
         by = {"expert": 0, "attack": 0, "without_a_number": 0}
@@ -1018,7 +1019,11 @@ class Numbers:
         start, end = minute(begun), min(now, max(minute(over), minute(begun) + 1)) if finished and over else now
         if end <= recorded:
             return None
-        asking = minute(self.first_time["questions"]) if self.first_time["questions"] else None
+        # Questions and the results of tests can have been recorded later than the rest. Then "none" is known only from there on
+        known = {}
+        for what, first in (("questions", self.first_time["questions"]), ("results", self.first_time["test_results"])):
+            known[f"{what}_recorded"] = first is not None and minute(first) < end
+            known[f"{what}_since"] = first if known[f"{what}_recorded"] and max(start, recorded) < minute(first) else None
         found, s = [], self.settings
         phases = {p: kind for kind, of in s["kinds_of_tests"].items() for p in of}
         for x in times:
@@ -1079,9 +1084,7 @@ class Numbers:
             else:
                 joined.append([what, who, a, b])
         return {"days": [{"day": d.isoformat(), "from": a, "to": b, **added(a, b)} for d, a, b in zip(days, edges, edges[1:])], "pieces": joined, "all": added(edges[0], edges[-1]),
-                "people": names, "finished": finished, "since_before": start < recorded,
-                # Questions can have been recorded later than the rest. Then "nobody was asked" is known only from there on
-                "questions_recorded": asking is not None and asking < end, "questions_since": self.first_time["questions"] if asking is not None and max(start, recorded) < asking < end else None}
+                "people": names, "finished": finished, "since_before": start < recorded, **known}
 
     # ---------------------------------------------------------------- the machines
 

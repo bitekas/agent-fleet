@@ -471,18 +471,18 @@ function texts() {
     'at-writing tests': ['Writing the tests that check the new part from now on.', W, 'Running the tests. That is under Tests.', QW],
     'at-not recorded': ['Hours of work where nobody wrote down which step it was.', W, 'Hours whose step is known. They are in the lines above.', QW],
     ag: [
-      'How many agents worked in the same hour. Every agent counts, helpers too.',
-      'Every hour of the chosen days in which at least one agent worked.',
-      'Hours in which nobody worked. The version and ticket filters count here too.',
+      'How many agents worked in the same minute. Every agent counts, helpers too.',
+      'Every minute of the chosen days in which at least one agent worked.',
+      'Minutes in which nobody worked. The version and ticket filters count here too.',
       QW
     ],
     'ag-avg': [
-      'For every hour, count the agents that worked. This is the average over these hours.',
-      'Every hour with work in the chosen days.',
-      'Hours in which nobody worked.',
+      'For every minute, count the agents that worked. This is the average over these minutes.',
+      'Every minute with work in the chosen days.',
+      'Minutes in which nobody worked.',
       QW
     ],
-    'ag-max': ['The hour with the most agents at work.', 'Every hour of the chosen days.', 'Agents that only waited in this hour.', QW],
+    'ag-max': ['The most agents that worked in the same minute.', 'Every minute of the chosen days.', 'Agents that only waited then.', QW],
     s5: [
       'Test runs of the agents: how long they waited in the queue, and how long they ran.',
       T,
@@ -1719,6 +1719,9 @@ function sTasks() {
       }
     )
   );
+  const SF = N.releases.stores_first;
+  if (!R.nr && (SF == null || dnum(SF) > V.a))
+    h.push(html`<p class="note un">Since when a version is in the stores isn't recorded ${SF == null ? 'yet' : 'before ' + fD(dnum(SF))}.</p>`);
   const vd = N.versions;
   if (vd.length) {
     const vn = (id, v) => num(id, v.days + ' d', {type: 'vdays', ver: v, title: label(v.name) + ', days'});
@@ -1950,7 +1953,7 @@ function sTime() {
       id: 'k-ag',
       info: 'ag',
       vs: p ? vsT(hv(n), hv(p)) : noT(y),
-      kids: [row('On average, in hours with work', [cell(a('')), ca()], {info: 'ag-avg'}), row('At most', [cell(m('')), cm()], {info: 'ag-max'})]
+      kids: [row('On average, while somebody worked', [cell(a('')), ca()], {info: 'ag-avg'}), row('At most', [cell(m('')), cm()], {info: 'ag-max'})]
     });
   }
   return sec(
@@ -2701,13 +2704,13 @@ function panelBody(r, x) {
     ];
   if (T === 'agmax')
     return [
-      `The busiest ${plural(x.busiest.length + x.more, 'hour')}: ${x.busiest.length + x.more} with ${x.most} ${plural(x.most, 'agent')}`,
+      `The busiest ${plural(x.busiest.length + x.more, 'hour')}: ${x.busiest.length + x.more} with ${x.most} ${plural(x.most, 'agent')} at the same time`,
       html`${x.busiest.map(h => li2(`${fD(day(wall(h)))}, ${fHr(wall(h))} to ${fHr(wh(real(h) + 1))}`, x.most + ' ' + plural(x.most, 'agent')))}${x.more ? html`<li class="none">and ${x.more} more hours</li>` : NONE}`
     ];
   if (T === 'agavg')
     return [
-      `${th(x.hours)} hours in which at least one agent worked`,
-      html`${x.spread.map(([n, k]) => li2(`${n} ${plural(n, 'agent')} at the same time`, k + ' h'))}`
+      `${fMin(x.minutes)} in which at least one agent worked`,
+      html`${x.spread.map(([n, k]) => li2(`${n} ${plural(n, 'agent')} at the same time`, fMin(k)))}`
     ];
   if (T === 'mach')
     return [
@@ -3073,6 +3076,7 @@ function ticketHtml(t) {
   const f = t.found,
     n = f ? f.expert + f.attack + f.tests : 0,
     nn = f ? f.without_a_number : 0,
+    tr = !!H && H.results_recorded,
     mb = f
       ? [
           ['expert', 'by the expert'],
@@ -3081,14 +3085,17 @@ function ticketHtml(t) {
         ]
           .filter(([k]) => f[k])
           .map(([k, l]) => f[k] + ' ' + l)
-          .concat(nn ? `${nn} ${plural(nn, "review doesn't", "reviews don't")} say how many` : [])
+          .concat(
+            nn ? `${nn} ${plural(nn, "review doesn't", "reviews don't")} say how many` : [],
+            tr ? (H.results_since ? 'tests recorded since ' + stamp(H.results_since) : []) : 'tests not recorded'
+          )
       : [],
     s = t.size,
     ln = v => (v == null ? (over ? NR : NYT) : th(v));
   const re = kv([
     ['Reviews of the plan', rd('plan')],
     ['Reviews of the code', rd('code')],
-    ['Mistakes found before the merge', !f ? (over ? NR : NYT) : !n && nn ? NR : n ? sub(n, mb.join(', ') + (part ? ', ' + SI : '')) : part ? sub('none', SI) : 'none']
+    ['Mistakes found before the merge', !f ? (over ? NR : NYT) : !n && (nn || !tr) ? NR : mb.length || part ? sub(n || 'none', [...mb, part ? SI : ''].filter(Boolean).join(', ')) : 'none']
   ]);
   const si = kv([
       ['New lines of code', ln(s.lines)],
@@ -3100,7 +3107,7 @@ function ticketHtml(t) {
           ? B || over
             ? NR
             : NYT
-          : sub(as(s.new + s.read, 'tokens'), `${as(s.new, 'tokens')} new, ${as(s.read, 'tokens')} read again from the cache${part ? ', ' + SI : ''}`)
+          : sub(as(s.new + s.read, 'tokens'), `${as(s.new, 'tokens')} new, ${as(s.read, 'tokens')} read again from the cache${s.lost_logs ? `, the logs of ${s.lost_logs} ${plural(s.lost_logs, 'step')} are gone` : ''}${part ? ', ' + SI : ''}`)
       ]
     ]),
     only1 = V.tickets.size === 1 && V.tickets.has(t.code);

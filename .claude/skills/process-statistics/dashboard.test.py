@@ -567,6 +567,20 @@ class ThePage(Case):
         self.assertRegex(said, r"Blocked on a person\s+not recorded")
         self.assertEqual(b.errors, [])
 
+    def test_what_tests_found_and_the_stores_before_anybody_recorded_it(self):
+        b = self.open(change=[("UPDATE test_runs SET exit_code = NULL",), ("UPDATE releases SET stores_live_at = NULL",)])
+        b.click("#all")
+        self.assertIn("Since when a version is in the stores isn't recorded yet.", b.text("#sec-s1"))
+        seen = {}
+        for code in ("7F3", "7B12"):
+            b.run(f"await openTicket('{code}')")
+            b.until(f"document.querySelector('#tv').dataset.c==='{code}'")
+            seen[code] = b.text("#panel")
+        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the attack, tests not recorded")
+        self.assertRegex(seen["7F3"], r"read again from the cache, the logs of \d+ steps? are gone")
+        self.assertRegex(seen["7B12"], r"Mistakes found before the merge\s+not recorded")
+        self.assertEqual(b.errors, [])
+
     def test_some_mistakes_without_a_number(self):
         b = self.open(change=[("UPDATE steps SET findings = NULL WHERE step = 'plan declined'",),
                               ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (50, 'ada/dark-mode', 'code declined', '2027-03-11 15:00:00', 'ben')",)])
@@ -743,7 +757,8 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "  $(ret)?.focus({preventScroll: true});\n", "", "test_keys"),
     ("dashboard/page.js", "if (lacks.includes(lack[b]))", "if (false)", "test_some_mistakes_without_a_number"),
     ("dashboard/page.js", "!H.questions_recorded ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "!n && nn ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "!n && (nn || !tr) ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "(nn || !tr)", "nn", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
 ]
 
 
