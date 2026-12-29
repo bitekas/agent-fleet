@@ -34,13 +34,15 @@ calculated and what it does not mean. This header holds what the code must keep 
     BUSY_SECS at most: its step would be lost.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
-    of an engineer's log only `model` and `effort` are read.
+    of an agent's log nothing is kept but the model, the effort and the id of who ran a recorded step. To
+    find that one, the shell commands in the log and their times are read.
 
 Exit codes: 0 done; 1 a finding, which the line names; 2 refused, nothing written; 3 no verdict or an
 environment fault.
 """
 
 import argparse
+import functools
 import itertools
 import json
 import os
@@ -96,7 +98,7 @@ TABLES = {
                           "tests_by_phase TEXT", "steps_in_order TEXT", "waiting_for_people_hours REAL",
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
-              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT"],
+              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
                   "started_at TEXT", "ended_at TEXT", "agent TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
@@ -197,6 +199,9 @@ def config_findings(cfg, tracker):
                 raise ValueError
         except (TypeError, KeyError, AttributeError, ValueError, re.error):
             found.append(f"test_phases entry {n} is not {{\"pattern\": a regular expression, \"phase\": a name}}")
+    branches = (cfg.get("lines_of_code") or {"long_lived_branches": ["-"]})["long_lived_branches"]
+    if not isinstance(branches, list) or not branches or not all(isinstance(b, str) and b.strip() for b in branches):
+        found.append("lines_of_code.long_lived_branches is not a list of names like origin/main")
     own = [n for f, n in (cfg.get("copied_fields") or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
         found.append("copied_fields gives a name that is neither a text nor null")
@@ -592,32 +597,44 @@ def grouped(pairs):
     return out
 
 
-def snapshot(folder, until):
+def git(root, *argv, until, given=None, **env):
+    """What Git says in the worktree `root`. It has until then, takes no lock and writes under no person's name."""
+    names = {f"GIT_{who}_{what}": SKILL for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+    return os.fsdecode(subprocess.run(["git", "-C", str(root), *argv], input=given, capture_output=True, check=True,
+                                      env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **names, **env},
+                                      timeout=until - time.monotonic()).stdout).strip()
+
+
+def snapshot(root, until):
     """The commit that holds the worktree as it is now, with what nobody has committed or added yet; None when Git
     cannot say. It is built in an index of its own and no branch names it: nothing in the worktree changes, no push
     carries it, and Git drops it after two weeks. The lines of a step are the difference between two of these, and
     later nobody can tell what a worktree looked like. Of the files Git does not know it takes only code, up to LARGEST."""
-    root = workspace(folder)[0]
-    if root is None:
-        return None
     with tempfile.TemporaryDirectory() as t:
-        env = {**os.environ, "GIT_INDEX_FILE": f"{t}/index", "GIT_OPTIONAL_LOCKS": "0", **{
-            f"GIT_{who}_{what}": SKILL for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
-
-        def git(*argv, given=None):
-            return os.fsdecode(subprocess.run(["git", "-C", str(root), *argv], input=given, env=env, capture_output=True,
-                                              timeout=until - time.monotonic(), check=True).stdout).strip()
+        ask = functools.partial(git, root, until=until, GIT_INDEX_FILE=f"{t}/index")
         try:
-            head, tree, folder = git("rev-parse", "HEAD", "HEAD^{tree}", "--absolute-git-dir").split("\n")
+            head, tree, folder = ask("rev-parse", "HEAD", "HEAD^{tree}", "--absolute-git-dir").split("\n")
             shutil.copy(f"{folder}/index", f"{t}/index")
-            git("add", "--update", "--", ":/")
-            new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+            ask("add", "--update", "--", ":/")
+            new = [f for f in ask("ls-files", "--others", "--exclude-standard", "-z").split("\0")
                    if Path(f).suffix.lower() in SOURCE_ENDINGS and (root / f).is_file() and (root / f).stat().st_size <= LARGEST]
-            git("update-index", "--add", "-z", "--stdin", given=b"".join(os.fsencode(f) + b"\0" for f in new))
-            now_there = git("write-tree")
-            return head if now_there == tree else git("commit-tree", now_there, "-p", head, "-m", "the worktree at a recorded step")
+            ask("update-index", "--add", "-z", "--stdin", given=b"".join(os.fsencode(f) + b"\0" for f in new))
+            now_there = ask("write-tree")
+            return head if now_there == tree else ask("commit-tree", now_there, "-p", head, "-m", "the worktree at a recorded step")
         except (OSError, subprocess.SubprocessError):
             return None
+
+
+def base(root, until):
+    """The newest commit that the worktree's branch has in common with a long-lived branch of config.json; None when Git
+    cannot say. What the branch itself changed is the difference from here. Once it has landed, everything it changed is
+    in common, so this is saved with the step."""
+    try:
+        branches = (config().get("lines_of_code") or {}).get("long_lived_branches") or []
+        known = branches and git(root, "for-each-ref", "--format=%(refname)", *(f"refs/remotes/{b}" for b in branches), until=until).split()
+        return git(root, "merge-base", "HEAD", *known, until=until) if known else None
+    except (OSError, subprocess.SubprocessError, FleetError):
+        return None
 
 
 def record_step(args):
@@ -629,7 +646,8 @@ def record_step(args):
     targets = grouped(args.pairs)
     # Before the write begins, and never for long: a step without its commit is still a step.
     until = time.monotonic() + LOOKING_SECS
-    commits = {value: snapshot(value, until) for (flag, value), _ in targets if flag == "in"}
+    roots = {value: workspace(value)[0] for (flag, value), _ in targets if flag == "in"}
+    git_says = {value: (snapshot(root, until), base(root, until)) for value, root in roots.items() if root}
     db = open_database()
     agent, said, engineers, done = agent_of(os.getcwd()), [], [], set()
     with writing(db):
@@ -652,8 +670,8 @@ def record_step(args):
                                 "take a folder of your own: only then do your hours add up.")
                 said.append(" ".join(line + extra))
                 continue
-            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, git_commit) "
-                             "VALUES (?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, commits.get(target[1]))).lastrowid
+            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, git_commit, git_base_commit) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, *git_says.get(target[1], (None, None)))).lastrowid
             after = replay(steps_of(db, assignment))[subject]
             line = [f"{name}: {subject} {step}, round {after.rounds or 1}, {short(at)} UTC (step {row})."]
             line += [g[0].upper() + g[1:] + "." for g in after.gaps[len(before.gaps):]]
@@ -1140,9 +1158,9 @@ def shell_calls(log):
 
 
 def name_recorders(db):
-    """Save which subagent recorded each step of the last days, found by the shell call that was running then. No variable
-    says it to the command itself, and its log does not yet: a call may start seconds before its own line is written. The
-    main sessions' logs are asked too, and where two calls fit, or a main session's, the field stays empty."""
+    """Save which subagent recorded each step of the last days, found by the shell call that was running then and names the
+    step and its folder. No variable says it to the command itself, and its log does not yet: a call may start seconds before
+    its own line is written. The main sessions' logs are asked too, and where two fit, or a main session, the field stays empty."""
     rows = db.execute("SELECT * FROM steps WHERE recorded_by_subagent_id IS NULL AND agent IS NOT NULL AND happened_at > ?",
                       (stamp(now() - timedelta(days=NAMED_DAYS)),)).fetchall()
     root, found = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))), {}
@@ -1156,17 +1174,14 @@ def name_recorders(db):
                 continue
             for r in mine:
                 at, (subject, step) = moment(r["happened_at"]), r["step"].split()
-                words = [f"{subject}-ready", "--received"] if step == "received" else [f"{subject}-{step}"]
+                words = [r["assignment"].split("/")[-1], *([f"{subject}-ready", "--received"] if step == "received" else [f"{subject}-{step}"])]
                 for begun, ended, command in calls:
                     if begun < at + timedelta(seconds=1) and (ended or begun + timedelta(seconds=CALL_SECS)) >= at and all(w in command for w in words):
-                        found.setdefault(r["step_id"], []).append((r["assignment"].split("/")[-1] in command, log))
-    who = {}
-    for step, logs in found.items():
-        logs = {log for named, log in logs if named} or {log for _, log in logs}
-        if len(logs) == 1 and (log := logs.pop()).parent.name == "subagents":
-            who[step] = log.stem.removeprefix("agent-")
+                        found.setdefault(r["step_id"], set()).add(log)
     with writing(db):
-        db.executemany("UPDATE steps SET recorded_by_subagent_id = ? WHERE step_id = ?", [(i, s) for s, i in who.items()])
+        db.executemany("UPDATE steps SET recorded_by_subagent_id = ? WHERE step_id = ?", [
+            (log.stem.removeprefix("agent-"), step) for step, logs in found.items() if len(logs) == 1 for log in logs
+            if log.parent.name == "subagents"])
 
 
 # ------------------------------------------------------------------ the nightly run

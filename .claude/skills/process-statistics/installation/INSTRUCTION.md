@@ -27,6 +27,9 @@ has no database id to name this database by, and `create` says so and stops), an
   `readiness` (how near it is to shipping) and `product_roadmap` (a link to its roadmap
   entry, of which the title is stored). `null` for one the tracker does not have;
   leave the block out when it has none of them.
+- `lines_of_code`: `long_lived_branches` are the branches work is cut from or lands on. Each
+  step saves which commit the folder has in common with the nearest of them, and nobody
+  can find that out once the work has landed. Leave the block out and nothing is saved.
 - `test_phases`: the kinds of tests, in the order they are tried. `pattern` is a regular
   expression searched in the command a queue script was given, `phase` the name on the
   ticket. A command no pattern fits is `other`.

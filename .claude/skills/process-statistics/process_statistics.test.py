@@ -1076,10 +1076,10 @@ class Database(Case):
         self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_67_of_the_design(self):
+    def test_the_stored_fields_are_the_68_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in ps.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 14, "steps": 8, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 14, "steps": 9, "test_runs": 7, "questions": 10, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(ps.TABLES))
 
@@ -1089,7 +1089,7 @@ class WhoAndWhere(Case):
 
     def saved(self):
         with contextlib.closing(self.db()) as db:
-            return [(r["recorded_by_subagent_id"], r["git_commit"]) for r in db.execute("SELECT * FROM steps ORDER BY step_id")]
+            return [(r["recorded_by_subagent_id"], r["git_commit"], r["git_base_commit"]) for r in db.execute("SELECT * FROM steps ORDER BY step_id")]
 
     def test_a_step_saves_the_folder_with_everything_uncommitted_and_changes_nothing_in_it(self):
         d = self.worktree()
@@ -1115,11 +1115,43 @@ class WhoAndWhere(Case):
     def test_a_clean_folder_saves_its_own_commit(self):
         d = self.worktree()
         self.step("10:00", "code started", str(d))
-        self.assertEqual(self.saved(), [(None, self.git(d, "rev-parse", "HEAD"))])
+        self.assertEqual(self.saved(), [(None, self.git(d, "rev-parse", "HEAD"), None)])     # no branch named, no base
+
+    def test_a_step_saves_where_its_branch_left_the_nearest_long_lived_one(self):
+        d, main = self.worktree(), self.agents / "ada" / "main"
+        self.cfg["lines_of_code"] = {"long_lived_branches": ["origin/main", "origin/release"]}
+        self.save()
+
+        def there(branch, commit):
+            self.git(main, "update-ref", f"refs/remotes/origin/{branch}", commit)
+        first = self.git(main, "rev-parse", "HEAD")
+        there("main", first)
+        self.step("10:00", "code started", str(d))
+        # The branch takes in a release candidate, which main does not have: that one is nearer now.
+        self.git(main, "commit", "-q", "--allow-empty", "-m", "a fix for the release")
+        release = self.git(main, "rev-parse", "HEAD")
+        there("release/rc-1", release)
+        self.git(d, "merge", "-q", "--no-edit", release)
+        self.step("10:01", "code ready", str(d))
+        # It lands, and what was saved before stays what it was.
+        there("main", self.git(d, "rev-parse", "HEAD"))
+        self.step("10:02", "code accepted", str(d))
+        self.assertEqual([b for _, _, b in self.saved()], [first, release, self.git(d, "rev-parse", "HEAD")])
+
+    def test_a_base_that_git_cannot_say_does_not_cost_the_commit(self):
+        d = self.worktree()
+        self.cfg["lines_of_code"] = {"long_lived_branches": ["origin/main"]}
+        self.save()
+        other = self.git(d, "commit-tree", self.git(d, "rev-parse", "HEAD^{tree}"), "-m", "another history")
+        self.git(d, "update-ref", "refs/remotes/origin/main", other)
+        self.step("10:00", "code started", str(d))
+        (self.install / ".claude/skills/process-statistics/config.json").write_text("{")
+        self.step("10:01", "code ready", str(d))
+        self.assertEqual(self.saved(), [(None, self.git(d, "rev-parse", "HEAD"), None)] * 2)
 
     def test_a_folder_git_cannot_read_still_gets_its_step(self):
         self.step("10:00", "code started", self.folder("dark-mode"))
-        self.assertEqual(self.saved(), [(None, None)])
+        self.assertEqual(self.saved(), [(None, None, None)])
 
     def test_a_step_gets_the_subagent_whose_shell_call_ran_then(self):
         call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "step.sh record code-started --in x/dark-mode"}}
@@ -1128,12 +1160,12 @@ class WhoAndWhere(Case):
         THIRD, FOURTH = "a0000000000000003", "a0000000000000004"
         d = self.folder("dark-mode")
         self.steps(d, "10:00 code started", "11:00 code ready", "11:05 code received", "12:00 code declined", "12:30 code started",
-                   "13:00 code ready")
+                   "13:00 code ready", "14:00 code received", "15:00 code declined")
         self.log_of(ENGINEER, call, when=at("10:00:00.300")); self.log_of(ENGINEER, done, when=at("10:00:02"))
         self.log_of(SECOND, call, when=at("09:00")); self.log_of(SECOND, done, when=at("09:01"))        # the same, an hour before
         self.log_of(THIRD, {**call, "name": "Agent"}, when=at("09:59"))                                 # its brief quotes it
         self.log_of(FOURTH, call, when=at("09:40"))                                                     # died in it
-        # 11:00: another one only names the step; the folder tells them apart. 11:05: the other half of the hand-over.
+        # 11:00 and 14:00: another one names the step but not the folder. 11:05: the other half of the hand-over.
         self.log_of(ENGINEER, ready, when=at("10:59:58"))
         self.log_of(THIRD, {**ready, "input": {"command": "grep -r code-ready ."}}, when=at("10:59:00"))
         self.log_of(SECOND, {**ready, "id": "t2", "input": {"command": "step.sh record code-ready --received --in x/dark-mode"}}, when=at("11:04:59"))
@@ -1143,15 +1175,17 @@ class WhoAndWhere(Case):
         for i in (ENGINEER, SECOND):
             self.log_of(i, {**call, "id": "t3"}, when=at("12:30"))
         self.log_of(None, {**ready, "id": "t5"}, when=at("13:00"))
+        self.log_of(THIRD, {**ready, "id": "t6", "input": {"command": "grep -r 'code-ready --received' ."}}, when=at("14:00"))
+        self.log_of(THIRD, {**ready, "id": "t7", "input": {"command": "step.sh record code-declined --in y/other"}}, when=at("15:00"))
         with contextlib.closing(ps.connect(self.path)) as db:
             ps.name_recorders(db)
-        self.assertEqual([who for who, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, None, None, None])
+        self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, *[None] * 5])
 
     def test_a_step_never_waits_long_for_its_commit(self):
         self.addCleanup(setattr, ps, "LOOKING_SECS", ps.LOOKING_SECS)
         ps.LOOKING_SECS = 0
         self.step("10:00", "code started", str(self.worktree()))
-        self.assertEqual(self.saved(), [(None, None)])
+        self.assertEqual(self.saved(), [(None, None, None)])
 
 
 class Fill(Case):
@@ -1555,6 +1589,7 @@ class Install(Case):
         for change, says in ((lambda c: c.update(report_after_days=0), "report_after_days"),
                              (lambda c: c["test_phases"].append({"pattern": "(", "phase": "x"}), "test_phases entry 3"),
                              (lambda c: c["copied_fields"].update(rank="Measurement notes"), "written over"),
+                             (lambda c: c.update(lines_of_code={"long_lived_branches": []}), "lines_of_code.long_lived_branches"),
                              (lambda c: c.pop("test_phases"), "test_phases is missing")):
             was = json.loads(json.dumps(self.cfg))
             change(self.cfg)
