@@ -167,13 +167,15 @@ class Case(_testkit.IsolatedTest):
         return subprocess.run(["git", "-c", "user.name=ada", "-c", "user.email=ada@example.com", "-C", str(folder), *argv],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def log_of(self, subagent, *parts, session="session-1"):
-        """A subagent's log with these pieces of messages, each as the harness writes it."""
-        log = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "p" / session / "subagents" / f"agent-{subagent}.jsonl"
+    def log_of(self, subagent, *parts, when, session="session-1"):
+        """A subagent's log, or without one the main session's, with these pieces of messages, each as the harness writes it."""
+        p = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "p"
+        log = p / session / "subagents" / f"agent-{subagent}.jsonl" if subagent else p / f"{session}.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a") as f:
             for n, part in enumerate(parts):
-                f.write(json.dumps({"type": "assistant", "message": {"content": [part]}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "timestamp": f"{when:%Y-%m-%dT%H:%M:%S}.{when.microsecond // 1000:03}Z", "message": {"content": [part]}}) + "\n")
+        os.utime(log, (when.timestamp(),) * 2)
         return log
 
     def db(self):
@@ -542,6 +544,17 @@ class Engagements(Assignments):
         self.assertEqual(self.rows("SELECT * FROM engagements"), [("ada/a", None, ENGINEER, None, None),
                                                                   ("ada/b", "ada", SECOND, "example-model-5", None)])
         self.assertIn("Model or effort unknown for ada/a, ada/b.", self.of()["measurement_notes"])
+
+    def test_an_engineer_that_cannot_be_saved_does_not_make_the_verdict_a_lost_one(self):
+        d = self.folder("dark-mode")
+        self.steps(d, "10:00 code started", "11:00 code ready")
+        with contextlib.closing(self.db()) as db:
+            db.execute("CREATE TRIGGER full BEFORE INSERT ON engagements BEGIN SELECT RAISE(ABORT, 'no room'); END")
+        self.time = at("11:10")
+        said = self.do("record", "code-accepted", "--in", d, "--engineer", ENGINEER, code=3)
+        self.assertIn("the step above IS saved, so do not record it again", said)
+        self.assertNotIn("Nothing of this command was saved", said)
+        self.assertEqual(self.rows("SELECT step FROM steps"), [("code started",), ("code ready",), ("code accepted",)])
 
     def test_the_verdict_is_saved_before_the_log_is_read(self):
         def broken(log):
@@ -1086,7 +1099,9 @@ class WhoAndWhere(Case):
         (d / "staged.py").write_text("staged\nand more\n")
         (d / "new file.py").write_text("new\n")                    # unknown to Git
         (d / "secret.txt").write_text("ignored\n")
-        (d / "recording.bin").write_bytes(b"0" * (ps.LARGEST + 1))
+        (d / "key.pem").write_text("a key somebody left here\n")
+        (d / "notes").write_text("and a note\n")
+        (d / "recorded.js").write_bytes(b"0" * (ps.LARGEST + 1))
         before = [self.git(d, *q) for q in (("status", "--porcelain"), ("diff", "--cached"), ("rev-parse", "HEAD"), ("stash", "list"))]
         self.step("10:00", "code started", str(d))
         self.assertEqual([self.git(d, *q) for q in (("status", "--porcelain"), ("diff", "--cached"), ("rev-parse", "HEAD"), ("stash", "list"))], before)
@@ -1106,24 +1121,37 @@ class WhoAndWhere(Case):
         self.step("10:00", "code started", self.folder("dark-mode"))
         self.assertEqual(self.saved(), [(None, None)])
 
-    def test_a_step_saves_the_subagent_whose_shell_call_is_still_running(self):
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
-        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+    def test_a_step_gets_the_subagent_whose_shell_call_ran_then(self):
         call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "step.sh record code-started --in x/dark-mode"}}
-        self.log_of(ENGINEER, {**call, "id": "t0"}, {"type": "tool_result", "tool_use_id": "t0"}, call)
-        self.log_of(SECOND, call, {"type": "tool_result", "tool_use_id": "t1"})                 # ran the same, is done
-        self.log_of("a0000000000000003", {**call, "name": "Agent"})                             # its brief quotes the command
-        self.log_of("a0000000000000004", call, session="session-2")
-        self.step("10:00", "code started", self.folder("dark-mode"))
-        # Two at the same moment: the folder tells them apart. In the same folder nobody can.
-        ready = {**call, "id": "t2", "input": {"command": "step.sh record code-ready --in x/dark-mode"}}
-        self.log_of(SECOND, ready)
-        self.log_of(ENGINEER, {**ready, "input": {"command": "step.sh record code-ready --in x/other"}})
-        self.step("10:01", "code ready", self.folder("dark-mode"))
-        self.log_of(ENGINEER, {**ready, "id": "t3"})
-        self.step("10:02", "code accepted", self.folder("dark-mode"))
-        self.step("10:03", "code ready", self.folder("dark-mode"))
-        self.assertEqual([who for who, _ in self.saved()], [ENGINEER, SECOND, None, None])
+        done = {"type": "tool_result", "tool_use_id": "t1"}
+        ready = {**call, "id": "t9", "input": {"command": "step.sh record code-ready --in x/dark-mode"}}
+        THIRD, FOURTH = "a0000000000000003", "a0000000000000004"
+        d = self.folder("dark-mode")
+        self.steps(d, "10:00 code started", "11:00 code ready", "11:05 code received", "12:00 code declined", "12:30 code started",
+                   "13:00 code ready")
+        self.log_of(ENGINEER, call, when=at("10:00:00.300")); self.log_of(ENGINEER, done, when=at("10:00:02"))
+        self.log_of(SECOND, call, when=at("09:00")); self.log_of(SECOND, done, when=at("09:01"))        # the same, an hour before
+        self.log_of(THIRD, {**call, "name": "Agent"}, when=at("09:59"))                                 # its brief quotes it
+        self.log_of(FOURTH, call, when=at("09:40"))                                                     # died in it
+        # 11:00: another one only names the step; the folder tells them apart. 11:05: the other half of the hand-over.
+        self.log_of(ENGINEER, ready, when=at("10:59:58"))
+        self.log_of(THIRD, {**ready, "input": {"command": "grep -r code-ready ."}}, when=at("10:59:00"))
+        self.log_of(SECOND, {**ready, "id": "t2", "input": {"command": "step.sh record code-ready --received --in x/dark-mode"}}, when=at("11:04:59"))
+        # 12:00: a main session, while another one names the step. 12:30: two that nobody can tell apart. 13:00: a main session alone.
+        self.log_of(None, {**call, "input": {"command": "step.sh record code-declined --in x/dark-mode"}}, when=at("12:00"))
+        self.log_of(FOURTH, {**call, "id": "t4", "input": {"command": "grep code-declined x/dark-mode"}}, when=at("12:00"))
+        for i in (ENGINEER, SECOND):
+            self.log_of(i, {**call, "id": "t3"}, when=at("12:30"))
+        self.log_of(None, {**ready, "id": "t5"}, when=at("13:00"))
+        with contextlib.closing(ps.connect(self.path)) as db:
+            ps.name_recorders(db)
+        self.assertEqual([who for who, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, None, None, None])
+
+    def test_a_step_never_waits_long_for_its_commit(self):
+        self.addCleanup(setattr, ps, "LOOKING_SECS", ps.LOOKING_SECS)
+        ps.LOOKING_SECS = 0
+        self.step("10:00", "code started", str(self.worktree()))
+        self.assertEqual(self.saved(), [(None, None)])
 
 
 class Fill(Case):
@@ -1167,6 +1195,12 @@ class Fill(Case):
 
     def built(self, code="7F3", name="a", hours=3):
         self.steps(self.folder(name, code), "10:00 code started", f"{10 + hours}:00 code ready", f"{10 + hours}:30 code accepted")
+
+    def test_the_nightly_run_finds_out_who_recorded(self):
+        self.built()
+        self.log_of(ENGINEER, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "step.sh record code-started --in a"}}, when=at("10:00"))
+        self.fill()
+        self.assertEqual(self.rows("SELECT recorded_by_subagent_id FROM steps"), [(ENGINEER,), (None,), (None,)])
 
     def test_the_copy_holds_what_the_ticket_says(self):
         self.ticket("7F3", **{

@@ -66,8 +66,14 @@ SKILL = "process-statistics"
 AVAILABILITY = HERE.parent / "availability" / "availability.py"
 BUSY_SECS = 5
 RECORDER_SECS = 5       # a call from a test's script stops itself after this
-TAIL = 512 * 1024       # bytes at the end of a log in which a call that is still running stands
+LOOKING_SECS = 10       # for the folder's commit; a step is saved without it after that
+CALL_SECS = 600         # a call without a result ran no longer than this: its subagent died in it
+NAMED_DAYS = 3          # so long fill looks in the logs for the subagent that recorded a step
 LARGEST = 1024 * 1024   # a new file over this is no source file
+# What counts as code. A new file with any other ending never goes into Git here: it may be a key or a note.
+SOURCE_ENDINGS = frozenset(".astro .bash .c .cc .cjs .clj .cpp .cs .css .dart .ex .exs .go .gradle .graphql .h .hpp .html .java .js .jsx .kt "
+                 ".kts .less .lua .m .mjs .mm .php .pl .proto .ps1 .py .r .rb .rs .rules .sass .scala .scss .sh .sql .svelte .swift .tf "
+                 ".ts .tsx .vue .zsh".split())
 UTC = timezone.utc
 STAMP = "%Y-%m-%d %H:%M:%S"
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -405,7 +411,7 @@ def attach(db, assignment, wanted):
     rows = sum(db.execute(f"SELECT count(*) FROM {t} WHERE assignment = ?", (assignment,)).fetchone()[0]
                for t in ("steps", "test_runs", "questions"))
     db.execute("DELETE FROM assignment_tickets WHERE assignment = ?", (assignment,))
-    db.executemany("INSERT INTO assignment_tickets VALUES (?, ?)", [(assignment, c) for c in wanted])
+    db.executemany("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", [(assignment, c) for c in wanted])
     if have and rows:
         return f"{rows} steps, runs and questions moved from {', '.join(have)} to {', '.join(wanted) or 'no ticket'}"
     return None
@@ -586,12 +592,11 @@ def grouped(pairs):
     return out
 
 
-def snapshot(folder):
+def snapshot(folder, until):
     """The commit that holds the worktree as it is now, with what nobody has committed or added yet; None when Git
     cannot say. It is built in an index of its own and no branch names it: nothing in the worktree changes, no push
     carries it, and Git drops it after two weeks. The lines of a step are the difference between two of these, and
-    later nobody can tell what a worktree looked like. A new file over LARGEST bytes is left out, a recording
-    for example, because each step would copy it into Git."""
+    later nobody can tell what a worktree looked like. Of the files Git does not know it takes only code, up to LARGEST."""
     root = workspace(folder)[0]
     if root is None:
         return None
@@ -601,50 +606,18 @@ def snapshot(folder):
 
         def git(*argv, given=None):
             return os.fsdecode(subprocess.run(["git", "-C", str(root), *argv], input=given, env=env, capture_output=True,
-                                              timeout=30, check=True).stdout).strip()
+                                              timeout=until - time.monotonic(), check=True).stdout).strip()
         try:
             head, tree, folder = git("rev-parse", "HEAD", "HEAD^{tree}", "--absolute-git-dir").split("\n")
             shutil.copy(f"{folder}/index", f"{t}/index")
             git("add", "--update", "--", ":/")
             new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-                   if (root / f).is_file() and (root / f).stat().st_size <= LARGEST]
+                   if Path(f).suffix.lower() in SOURCE_ENDINGS and (root / f).is_file() and (root / f).stat().st_size <= LARGEST]
             git("update-index", "--add", "-z", "--stdin", given=b"".join(os.fsencode(f) + b"\0" for f in new))
             now_there = git("write-tree")
             return head if now_there == tree else git("commit-tree", now_there, "-p", head, "-m", "the worktree at a recorded step")
         except (OSError, subprocess.SubprocessError):
             return None
-
-
-def caller(*words):
-    """The id of the subagent that runs this command; None for a main session, or when two could be meant. No variable
-    says it, but its log does: a shell call that names all `words` and has no result yet. No text of a log is kept."""
-    home, session = os.environ.get("CLAUDE_CONFIG_DIR"), os.environ.get("CLAUDE_CODE_SESSION_ID")
-    found = []
-    for log in Path(home).glob(f"projects/*/{session}/subagents/agent-*.jsonl") if home and session else ():
-        try:
-            if time.time() - log.stat().st_mtime > 86400:
-                continue
-            with log.open("rb") as f:
-                f.seek(max(0, f.seek(0, os.SEEK_END) - TAIL))
-                lines = f.read().split(b"\n")
-        except OSError:
-            continue
-        waiting = set()
-        for line in lines:
-            if b'"tool_use"' in line or b'"tool_result"' in line:
-                try:
-                    content = json.loads(line)["message"]["content"]
-                except (ValueError, KeyError, TypeError):
-                    continue        # the first line of the piece is cut
-                for part in content if isinstance(content, list) else ():
-                    # only the shell: a brief that quotes the command waits for its answer too
-                    if part.get("name") == "Bash" and all(w in json.dumps(part.get("input"), ensure_ascii=False) for w in words):
-                        waiting.add(part.get("id"))
-                    elif part.get("type") == "tool_result":
-                        waiting.discard(part.get("tool_use_id"))
-        if waiting:
-            found.append(log.stem.removeprefix("agent-"))
-    return found[0] if len(found) == 1 else None
 
 
 def record_step(args):
@@ -654,9 +627,9 @@ def record_step(args):
             raise Refused(f"--received belongs to a hand-over ({subject}-ready), not to {args.what}")
         step = "received"
     targets = grouped(args.pairs)
-    # Both before the write begins: Git can take a second, and a step without them is still a step.
-    commits = {value: snapshot(value) for (flag, value), _ in targets if flag == "in"}
-    who = caller(args.what) or caller(args.what, *(Path(value).name for value in commits))
+    # Before the write begins, and never for long: a step without its commit is still a step.
+    until = time.monotonic() + LOOKING_SECS
+    commits = {value: snapshot(value, until) for (flag, value), _ in targets if flag == "in"}
     db = open_database()
     agent, said, engineers, done = agent_of(os.getcwd()), [], [], set()
     with writing(db):
@@ -679,8 +652,8 @@ def record_step(args):
                                 "take a folder of your own: only then do your hours add up.")
                 said.append(" ".join(line + extra))
                 continue
-            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, recorded_by_subagent_id, git_commit) "
-                             "VALUES (?, ?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, who, commits.get(target[1]))).lastrowid
+            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, git_commit) "
+                             "VALUES (?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, commits.get(target[1]))).lastrowid
             after = replay(steps_of(db, assignment))[subject]
             line = [f"{name}: {subject} {step}, round {after.rounds or 1}, {short(at)} UTC (step {row})."]
             line += [g[0].upper() + g[1:] + "." for g in after.gaps[len(before.gaps):]]
@@ -696,7 +669,11 @@ def record_step(args):
     print("\n".join(said))      # the step is saved, whatever the log below says
     for assignment, ids in engineers:
         for i in ids:
-            print(f"{assignment}: {engage(db, assignment, i)}")
+            try:
+                print(f"{assignment}: {engage(db, assignment, i)}")
+            except sqlite3.Error as e:
+                raise EnvironmentFault(f"the step above IS saved, so do not record it again. Its engineer {i} is not ({type(e).__name__}: "
+                                       f"{e}): name them with --engineer at the next verdict") from None
 
 
 def engage(db, assignment, engineer):
@@ -711,7 +688,7 @@ def engage(db, assignment, engineer):
                            (assignment, engineer)).fetchall()
         if found or not known:
             db.execute("DELETE FROM engagements WHERE assignment = ? AND subagent_id = ?", (assignment, engineer))
-            db.executemany("INSERT INTO engagements VALUES (?, ?, ?, ?, ?)",
+            db.executemany("INSERT INTO engagements (assignment, agent, subagent_id, model, reasoning_effort) VALUES (?, ?, ?, ?, ?)",
                            [(assignment, home, engineer, model, effort) for home, model, effort in found]
                            or [(assignment, None, engineer, None, None)])
     if found:
@@ -882,7 +859,8 @@ def record_test(args):
             assignment, _ = newest(db, name_of(root), wanted=wanted)
             if wanted and not tickets_of(db, assignment):   # a test's call never moves hours: nobody sees its answer
                 attach(db, assignment, wanted)
-        db.execute("INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (test_run_id) DO UPDATE SET "
+        db.execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (test_run_id) DO UPDATE SET "
                    "assignment = COALESCE(assignment, excluded.assignment), phase = COALESCE(phase, excluded.phase), "
                    "agent = COALESCE(agent, excluded.agent), ended_at = COALESCE(ended_at, excluded.ended_at), "
                    # The last start counts: a run waits in a lane first, and may wait again for the next lock.
@@ -1141,6 +1119,56 @@ def show(args):
             print(f"  question {q['question_id']}  {q['asked_at']}  until {q['wait_ended_at'] or 'open'}  {q['agent'] or '-'}")
 
 
+def shell_calls(log):
+    """{id: [when, until when, the command]} of every shell call in one log, None as long as it has no result."""
+    calls = {}
+    with log.open("rb") as f:
+        for line in f:
+            if b'"tool_use"' not in line and b'"tool_result"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+                when, content = datetime.fromisoformat(r["timestamp"]), r["message"]["content"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            for part in content if isinstance(content, list) else ():
+                if part.get("name") == "Bash":      # a brief that quotes the command is none
+                    calls[part.get("id")] = [when, None, str((part.get("input") or {}).get("command"))]
+                elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
+                    calls[part["tool_use_id"]][1] = when
+    return calls
+
+
+def name_recorders(db):
+    """Save which subagent recorded each step of the last days, found by the shell call that was running then. No variable
+    says it to the command itself, and its log does not yet: a call may start seconds before its own line is written. The
+    main sessions' logs are asked too, and where two calls fit, or a main session's, the field stays empty."""
+    rows = db.execute("SELECT * FROM steps WHERE recorded_by_subagent_id IS NULL AND agent IS NOT NULL AND happened_at > ?",
+                      (stamp(now() - timedelta(days=NAMED_DAYS)),)).fetchall()
+    root, found = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))), {}
+    for agent in {r["agent"] for r in rows}:
+        mine = [r for r in rows if r["agent"] == agent]
+        first = min(moment(r["happened_at"]) for r in mine).timestamp()
+        for log in root.glob(f"{agent}/.claude/projects/*/**/*.jsonl"):
+            try:
+                calls = shell_calls(log).values() if log.stat().st_mtime >= first else ()
+            except OSError:
+                continue
+            for r in mine:
+                at, (subject, step) = moment(r["happened_at"]), r["step"].split()
+                words = [f"{subject}-ready", "--received"] if step == "received" else [f"{subject}-{step}"]
+                for begun, ended, command in calls:
+                    if begun < at + timedelta(seconds=1) and (ended or begun + timedelta(seconds=CALL_SECS)) >= at and all(w in command for w in words):
+                        found.setdefault(r["step_id"], []).append((r["assignment"].split("/")[-1] in command, log))
+    who = {}
+    for step, logs in found.items():
+        logs = {log for named, log in logs if named} or {log for _, log in logs}
+        if len(logs) == 1 and (log := logs.pop()).parent.name == "subagents":
+            who[step] = log.stem.removeprefix("agent-")
+    with writing(db):
+        db.executemany("UPDATE steps SET recorded_by_subagent_id = ? WHERE step_id = ?", [(i, s) for s, i in who.items()])
+
+
 # ------------------------------------------------------------------ the nightly run
 
 def plain(prop, titles):
@@ -1320,6 +1348,7 @@ def fill(args):
     source, rows, said = read_tracker(cfg, tracker)
     with writing(db):
         said += copy_tickets(db, rows)
+    name_recorders(db)
     recorded = summed(db)
     with writing(db):
         save(db, recorded)

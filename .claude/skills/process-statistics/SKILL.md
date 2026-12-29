@@ -97,11 +97,11 @@ tickets: 7F3, 7B12
   `--new-assignment`.
 - **No worktree**: `--ticket 7F3` instead of `--in`.
 
-**What a step saves besides its time.** The subagent that ran the command, found in the
-session's logs by the call itself, and a commit of the folder as it was, with what
-nobody had committed yet. Both are read by the command, nobody types them, and a step
-without them counts all the same. The commit is on no branch and changes nothing in the
-worktree; new files over 1 MB are left out of it.
+**What a step saves besides its time**, without anybody typing it: a commit of the folder as
+it was, with what nobody had committed yet, and, at the next nightly run, the subagent
+that ran the command, found in the logs by that very call. A step without them counts all
+the same. The commit is on no branch and changes nothing in the worktree. Of the files
+Git does not know it takes only source code up to 1 MB, never a key or a note.
 
 ## 3. The numbers
 
