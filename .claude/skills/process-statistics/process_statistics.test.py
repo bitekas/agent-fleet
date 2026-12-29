@@ -3793,6 +3793,9 @@ class Copies(WithTracker):
 
     def test_a_deleted_folder_keeps_its_hours_when_the_list_comes_before_the_first_copy(self):
         given = self.deleted_folders()
+        with mock.patch.object(ps, "copy_sources", return_value=[]):        # the nightly run of a release that had no hourly copy: it knows the tickets alone
+            self.fill()
+        self.assertEqual((self.hours(), self.complete()), ([], {}))
         names = ("3 of these names have no folder any more and nothing recorded under them. A typing mistake looks the same, so read them:\n"
                  "  ada/deleted: 7F4\n  ada/tidy: for no ticket\n  ada/odd: still open, so its hours will count for the folder named before it. [] keeps them apart\n")
         self.assertEqual(self.filled_in(given, "--dry-run"), f"WOULD SAVE: 1 folders with tickets, 1 for no ticket. 1 are still open\n{names}")
