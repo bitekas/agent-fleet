@@ -203,8 +203,7 @@ it is.
 - **Fleet health:** `agent-health` (the usage sweep and the account handover),
   `agent-revive` (triaging a stuck agent and signing it back in).
 - **Integrations:** `google-spreadsheet`, `notion-workspace`,
-  `figma-workspace`, `web-hierarchy-server` (a live web page of an agent's
-  delegation tree), `rate-graphic` (a model's pre-flight check on a generated
+  `figma-workspace`, `rate-graphic` (a model's pre-flight check on a generated
   image).
 - **Software development** (optional, taken as one unit; the group is defined
   in `templates/skill-groups.json`, and its skills fill the conventions keys

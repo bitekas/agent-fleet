@@ -1027,12 +1027,6 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `figma.pages.incoming`, `figma.pages.scratchpad`,
       `repo.landing_branch`, `paths.oracle_dir`, `paths.screen_configs_dir`,
       `paths.dependency_root`, `paths.frame_registry`
-- [ ] `web-hierarchy-server` - `server.host`, `server.cap_kb`,
-      `server.preferred_ip_prefix`, `transcripts.config_dir`,
-      `transcripts.projects_subdir`, `identities.file`, `packages.repo_root`,
-      `packages.dir_pattern`, `labels.root_owner`,
-      `fleet.by_config_dir.<config-dir-key>`, `servers.<unit-name>.config_dir`,
-      `servers.<unit-name>.port`
 - [ ] `worktree-workflow` - `repo.landing_branch`, `repo.install_command`,
       `repo.dev_stack_command`, `environments.dev_machine`,
       `environments.shared_dev`, `environments.live`, `environments.live_copy`
@@ -1092,20 +1086,6 @@ by `/adding-an-agent` section 5 step 7, through the skill's `installation/render
 - [ ] `<rendered>`, `<uid>` stay: they are only in the opening comment's
       commands, which the rendered file does not keep
 
-**Each agent's web-hierarchy-server unit**, from `.claude/skills/web-hierarchy-server/installation/web-hierarchy-server.service.example`,
-by the `sed` in its `installation/INSTRUCTION.md` step 3:
-
-- [ ] `YOUR_USER`, `AGENTS_ROOT`, `YOUR_AGENT`, `PORT`,
-      `/path/to/your/install-checkout`, `/path/to/your/fleet`, `agent N`
-
-**On macOS, each agent's web-hierarchy-server job**, from `.claude/skills/web-hierarchy-server/installation/web-hierarchy-server.plist.example`,
-by the `sed` in its `installation/INSTRUCTION.md` step 3:
-
-- [ ] `<launchd-prefix>`, `<n>`, `<agents-root>`, `<agent>`,
-      `<install-checkout>`, `<fleet>`, `<port>`
-- [ ] `<rendered>` stays: it is only in the opening comment's install
-      commands, which the `sed` does not fill
-
 **The proof that none is left**, with a check that is first seen to find one:
 
 ```bash
@@ -1116,10 +1096,8 @@ command grep -nE '<[A-Za-z][A-Za-z0-9-]*>' .claude/agents/*.md                  
 If the first line prints nothing the pattern is blind, and the silence of the
 second means nothing: fix the pattern before trusting it. Run the second line
 over each filled unit file the same way - for the stall-watchdog unit with
-`'<[A-Za-z][A-Za-z0-9 -]*>'`, whose `<state dir>` holds a space, and for the
-web-hierarchy-server unit by grepping for each of its tokens above, which carry
-no angle brackets. A filled plist is proved by `plutil -lint <file>` instead,
-which refuses a placeholder left outside a comment, an unclosed tag to the XML
+`'<[A-Za-z][A-Za-z0-9 -]*>'`, whose `<state dir>` holds a space. A
+filled plist is proved by `plutil -lint <file>` instead, which refuses a placeholder left outside a comment, an unclosed tag to the XML
 parser (the render steps named above run it); its first check is the same
 command over the unfilled example, which must fail. Then read each
 `config.json` against its example: a placeholder

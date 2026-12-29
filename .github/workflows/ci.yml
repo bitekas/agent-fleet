@@ -71,8 +71,8 @@ jobs:
         # (tmux_triage.test.sh, watchdog_live.test.py, agent-session.test.py),
         # systemd-analyze (units.test.py), git (a checkout without it has no .git),
         # curl (install-gitleaks.sh), jq (tmux_triage.sh, which token_switch.py and
-        # agent-revive's installation check run), lsof (web-hierarchy-server's
-        # installation check), mysqld (process-statistics' store_mysql.test.py), and a
+        # agent-revive's installation check run), lsof (agent-daemons.test.py's
+        # macOS branch, NOT RUN without it), mysqld (process-statistics' store_mysql.test.py), and a
         # `locale -a` that runs and lists en_US.UTF-8, under which bash with
         # globasciiranges off puts B inside [a-z] (adding-an-agent's units.test.py,
         # check L). Without one, its tests fail or exit NO VERDICT, both of which

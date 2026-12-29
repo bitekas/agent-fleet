@@ -38,8 +38,7 @@ WHAT EACH CASE HOLDS (the supervisor's LOAD-BEARING PROPERTIES, plus the plists)
              fits in 104 bytes, and its interpreter (the job's and the boot
              message's) and PATH are the rendered <python> and <path>, never
              Homebrew's; the stall watchdog's is services' watchdog label, a
-             LaunchDaemon running as the session's user; the web hierarchy
-             server's is a LaunchAgent running serve.mjs through a login shell
+             LaunchDaemon running as the session's user
   boot       the boot message of templates/claude-agent.service.example and of
              templates/claude-agent.plist.example claims nothing that is false on
              an agent's FIRST start (no "just restarted", no "previous
@@ -80,7 +79,6 @@ VALUES = {
     "agent": "ada", "user": "ada", "checkout": "/tmp/fleet-fixture/agents/ada/work",
     "state dir": "/tmp/fleet-fixture/agents/ada/state/stall-watchdog",
     "tmux-dir": "/tmp/fleet-fixture/agents/run/claude-tmux-ada",
-    "install-checkout": "/tmp/fleet-fixture/agents/ada/work", "n": "1", "port": "8091",
     "python": "/tmp/fleet-fixture/bin/python3", "path": "/tmp/fleet-fixture/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 }
 BOOT = "You are Ada, just restarted & briefed: arm <both> followers."
@@ -385,16 +383,6 @@ def watchdog_plist(d):
           d["ProgramArguments"][0] == VALUES["python"] and env.get("PATH") == VALUES["path"], repr(d))
 
 
-def web_hierarchy_plist(d):
-    argv = d["ProgramArguments"]
-    check("web-hierarchy-server plist: a LaunchAgent (no UserName) running serve.mjs on its port "
-          "through a login shell, for one agent's config dir",
-          d["Label"] == "com.agent-fleet-test.web-hierarchy.1" and "UserName" not in d
-          and argv[:2] == ["/bin/bash", "-lc"] and argv[2].endswith("/serve.mjs --port=8091")
-          and d["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] == "/tmp/fleet-fixture/agents/ada/.claude"
-          and d["KeepAlive"] is True, repr(d))
-
-
 def boot_texts():
     """The boot message of each session template, as written (placeholders kept)."""
     import html
@@ -424,8 +412,6 @@ def main():
             session_plist(d, mod)
         elif name == "agent-stall-watchdog":
             watchdog_plist(d)
-        elif name == "web-hierarchy-server":
-            web_hierarchy_plist(d)
     check("plists CONTROL: discovery found the session and the stall-watchdog examples",
           {"claude-agent", "agent-stall-watchdog"} <= set(seen), repr(seen))
     tmux = shutil.which("tmux")
