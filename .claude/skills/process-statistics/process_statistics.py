@@ -27,15 +27,12 @@ calculated and what it does not mean. This header holds what the code must keep 
     branch, a log that is gone) is empty and named, never 0. Lines are counted with the step, because the folder is gone soon.
   * WORK THAT BEGAN BEFORE IT WAS RECORDED HAS NO NUMBERS. Half a ticket's hours look like a quick ticket. fill() writes
     only where the ticket's first saved step is a start, and attach() gives no ticket to a folder with older records.
-  * THE CLOCK IS READ INSIDE `BEGIN IMMEDIATE`, so the order of the rows is the order of the times. With an
-    ordinary BEGIN, SQLite refuses some of several writers and their steps are lost.
-  * ONLY `create` MAKES A DATABASE. Everything else opens it with mode=rw. A database made on the way would
-    hide that the old one is gone, and with it every hour measured so far.
+  * WHERE IT IS SAVED IS store.py's AFFAIR, and no SQL stands here. What every database keeps is written there. For this
+    program it means: THE CLOCK IS READ INSIDE `store.writing()`, NOTHING IS WORKED OUT THERE (a recorder that waits longer
+    than store.BUSY_SECS loses its step), and only `create` makes a database.
   * NOTION'S OWN FIELDS ARE NEVER WRITTEN, and the statistics fields never lose: no empty value over a value,
     no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
     the ticket. An empty, new or restored database therefore cannot erase anything.
-  * NOTHING IS WORKED OUT INSIDE A WRITE. The sums take seconds in a grown database, and a recorder waits
-    BUSY_SECS at most: its step would be lost.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
     of an agent's log nothing is kept but the model, the effort, the numbers of tokens and the id of who ran a
@@ -54,7 +51,6 @@ import os
 import re
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -66,12 +62,14 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.dont_write_bytecode = True      # the fleet checkout stays as it was checked out
 sys.path.insert(0, str(HERE.parent / "task-tracker"))
+sys.path.insert(0, str(HERE))
+import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
 from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, transports  # noqa: E402
+from store import BRANCH_LINES, LINES  # noqa: E402
 
 SKILL = "process-statistics"
 AVAILABILITY = HERE.parent / "availability" / "availability.py"
-BUSY_SECS = 5
 RECORDER_SECS = 5       # a call from a test's script stops itself after this
 LOOKING_SECS = 10       # for the folder's commit; a step is saved without it after that
 CALL_SECS = 600         # a call without a result ran no longer than this: its subagent died in it
@@ -91,38 +89,8 @@ STEPS = ("started", "ready", "received", "declined", "accepted")
 KIND = {("plan", "work"): "plan writing", ("plan", "review"): "plan review",
         ("code", "work"): "implementation", ("code", "review"): "code review"}
 
-# What the branch changed from a step to the next one of its clock, and from the first step to this one.
-LINES = ("lines_added", "lines_removed", "test_lines_added", "test_lines_removed")
-BRANCH_LINES = tuple(f"branch_{f}" for f in LINES)
-TOKENS = {"new_input_tokens": "input_tokens", "cache_written_tokens": "cache_creation_input_tokens",
-          "cache_read_tokens": "cache_read_input_tokens", "output_tokens": "output_tokens"}   # ours -> the log's name
+TOKENS = dict(zip(store.TOKENS, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")))   # ours -> the log's name
 
-# Every stored field. A field that is new in a later version is added in place by complete().
-TABLES = {
-    "tickets": ["notion_page_id TEXT PRIMARY KEY", "code TEXT", "name TEXT", "status TEXT", "version TEXT", "owner TEXT",
-                "blocked TEXT", "rank REAL", "readiness TEXT", "complexity TEXT", "effort TEXT", "impact TEXT",
-                "requested_by TEXT", "approved_by TEXT", "acceptance_tester TEXT", "request_wording TEXT",
-                "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT"],
-    "assignment_tickets": ["assignment TEXT", "ticket_code TEXT"],
-    "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
-                          "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
-                          "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
-                          "tests_by_phase TEXT", "steps_in_order TEXT", "lines_of_code_changed INTEGER",
-                          "tokens_used INTEGER", "waiting_for_people_hours REAL",
-                          "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
-    "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
-              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT",
-              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES))],
-    "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT"],
-    "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
-                  "started_at TEXT", "ended_at TEXT", "agent TEXT"],
-    "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
-                  "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
-                  "agent TEXT", "withdrawn_reason TEXT"],
-    "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
-}
-INDEXED = ("assignment_tickets (assignment)", "assignment_tickets (ticket_code)", "steps (assignment)", "test_runs (assignment)",
-           "questions (assignment)", "engagements (assignment)", "step_tokens (step_id)", "step_tokens (subagent_id)")
 # column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in copied_fields.
 COPIED = {"code": "code", "name": "short_description", "status": "status", "version": "target_version", "owner": "owner",
           "complexity": "complexity", "effort": "effort", "impact": "impact", "requested_by": "requested_by",
@@ -240,126 +208,44 @@ def tracker_config():
     return cfg
 
 
-def database_path():
-    """One file per install: two installs on one host share the folder, and both can have a ticket 7F1."""
+def database():
+    """Where it is, as the store takes it. One per install: two on one host share the folder, and both can have a ticket 7F1."""
     claim = hostrecord.claim_module()
     try:
         d = claim.require_dir(claim.configured_dir())
     except claim.Fault as e:
         raise EnvironmentFault(str(e)) from None
-    return Path(d) / SKILL / f"{tt.an_id(tracker_config()['notion']['database_id'])}.sqlite3"
-
-
-def connect(path, mode="rw"):
-    db = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode={mode}", uri=True, timeout=BUSY_SECS,
-                         isolation_level=None)
-    db.row_factory = sqlite3.Row
-    return db
-
-
-def complete(db):
-    """The tables, and in a database of an earlier version every field it lacks."""
-    for table, fields in TABLES.items():
-        db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(fields)}) STRICT")
-        have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
-        for f in fields:
-            if f.split()[0] not in have:
-                db.execute(f"ALTER TABLE {table} ADD COLUMN {f}")
-    for what in INDEXED:
-        db.execute(f"CREATE INDEX IF NOT EXISTS {index(what)} ON {what}")
-
-
-def index(what):
-    return re.sub(r"(\w+) \((\w+)\)", r"\1_by_\2", what)
-
-
-def lacking(db):
-    return {index(w) for w in INDEXED} - {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")} or any({f.split()[0] for f in fields} - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
-               for table, fields in TABLES.items())
+    return {"kind": "sqlite", "file": str(Path(d) / SKILL / f"{tt.an_id(tracker_config()['notion']['database_id'])}.sqlite3")}
 
 
 def open_database():
-    path = database_path()
-    if not path.exists():
-        raise EnvironmentFault(f"there is no database {path}, so nothing was recorded. If there was one, put the last "
+    where = database()
+    try:
+        return store.open_store(where)
+    except store.NoDatabase:
+        raise EnvironmentFault(f"there is no database {where['file']}, so nothing was recorded. If there was one, put the last "
                                f"backup back: `create --from <agent home>/state/{SKILL}/<weekday>.sqlite3`. If there "
-                               "never was, `create` makes it (installation/INSTRUCTION.md)")
-    db = connect(path)
-    db.execute("PRAGMA synchronous=NORMAL")
-    if lacking(db):
-        with writing(db):
-            complete(db)
-    return db
-
-
-class writing:
-    """`BEGIN IMMEDIATE` ... COMMIT: the writers queue at BEGIN, before any of them has read the clock."""
-
-    def __init__(self, db):
-        self.db = db
-
-    def __enter__(self):
-        self.db.execute("BEGIN IMMEDIATE")
-
-    def __exit__(self, kind, *_):
-        self.db.execute("COMMIT" if kind is None else "ROLLBACK")
-
-
-def sound(db):
-    """Why SQLite's own check does not pass, or None."""
-    try:
-        said = [r[0] for r in db.execute("PRAGMA integrity_check(3)")]
-    except sqlite3.DatabaseError as e:
-        said = [str(e)]
-    return None if said == ["ok"] else "; ".join(said)
-
-
-def copy_database(db, target):
-    """`db` whole into `target`, which a reader sees as it was or as it is now."""
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.unlink(missing_ok=True)
-    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    out = connect(tmp)
-    try:
-        db.backup(out)
-        out.execute("PRAGMA journal_mode=DELETE")       # so that a backup is one file
-    finally:
-        out.close()
-    os.replace(tmp, target)
+                               "never was, `create` makes it (installation/INSTRUCTION.md)") from None
 
 
 def create(args):
-    path = database_path()
+    where, source = database(), None
     if args.source is None:
-        if path.exists():
-            raise Refused(f"{path} is there already. `create --from <backup>` moves it aside and puts a backup in its place")
-        source = None
+        if store.is_there(where):
+            raise Refused(f"{where['file']} is there already. `create --from <backup>` moves it aside and puts a backup in its place")
     else:
         if not Path(args.source).is_file():
             raise Refused(f"no file {args.source}")
-        source = connect(os.path.realpath(args.source), "ro")
-        bad = sound(source) or ("it is no database of this skill" if source.execute(
-            "SELECT count(*) FROM sqlite_master WHERE name IN ('steps', 'test_runs', 'tickets')").fetchone()[0] != 3 else None)
+        source = store.connect(os.path.realpath(args.source), "ro")
+        bad = source.damage() or (None if source.is_of_this_skill() else "it is no database of this skill")
         if bad:
             raise Refused(f"{args.source} is not put in place: {bad}")
     folder = hostrecord.state_dir(SKILL)
-    # Each of the three by itself: a -wal that lost its database would be read into whatever file comes to lie beside it.
-    aside = path.with_name(f"{path.stem}.until-{now():%Y%m%dT%H%M%SZ}.sqlite3")
-    old = [end for end in ("", "-wal", "-shm") if os.path.lexists(f"{path}{end}")]
-    for end in old:
-        os.rename(f"{path}{end}", f"{aside}{end}")
+    old = store.set_aside(where, f"until-{now():%Y%m%dT%H%M%SZ}")
     if old:
-        print("moved aside: " + ", ".join(f"{aside}{end}" for end in old))
-    if source is not None:
-        copy_database(source, path)
-    else:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    db = connect(path)
-    db.execute("PRAGMA journal_mode=WAL")
-    with writing(db):
-        complete(db)
-    steps = db.execute("SELECT count(*) FROM steps").fetchone()[0]
-    print(f"CREATED {path} in {folder}" + (f" from {args.source}, with {steps} steps" if source else ""))
+        print("moved aside: " + ", ".join(old))
+    db = store.make(where, source)
+    print(f"CREATED {where['file']} in {folder}" + (f" from {args.source}, with {len(db.all_rows('steps'))} steps" if source else ""))
 
 
 # ------------------------------------------------------------------ assignments
@@ -395,52 +281,42 @@ def name_of(folder):
 
 
 def finished(db, assignment):
-    return db.execute("SELECT 1 FROM steps WHERE assignment = ? AND step = 'code accepted' AND withdrawn_reason IS NULL",
-                      (assignment,)).fetchone() is not None
+    return any(r["step"] == "code accepted" for r in db.steps_of(assignment))
 
 
 def refuse_used(db, name, wanted):
     """Stop the start of a ticket in a folder whose name was used before, whichever agent it was: one name is one work.
     Going on with the same work is not a start. A folder with test runs and no ticket was not used yet."""
-    have = tickets_of(db, name)
-    if steps_of(db, name) and (wanted is None or sorted(wanted) == have or not have and not finished(db, name)):
+    have = db.tickets_of(name)
+    if db.steps_of(name) and (wanted is None or sorted(wanted) == have or not have and not finished(db, name)):
         return
-    folder = name.split("/")[-1]
-    for table in ("steps WHERE withdrawn_reason IS NULL", "questions WHERE withdrawn_reason IS NULL", "assignment_tickets"):
-        for other in [r[0] for r in db.execute(f"SELECT DISTINCT assignment FROM {table} ORDER BY 1") if r[0].split("/")[-1] == folder]:
-            if other != name or wanted is not None and sorted(wanted) != have:
-                raise used(db, name, other)
+    for other in db.assignments_in_folders_named(name.split("/")[-1]):
+        if other != name or wanted is not None and sorted(wanted) != have:
+            raise used(db, name, other)
 
 
 def used(db, name, other):
-    return Refused(f"{name}: This folder name was already used for {', '.join(tickets_of(db, other)) or 'other work'}. "
+    return Refused(f"{name}: This folder name was already used for {', '.join(db.tickets_of(other)) or 'other work'}. "
                    "Please make a new folder.")
-
-
-def tickets_of(db, assignment):
-    return [r[0] for r in db.execute("SELECT DISTINCT ticket_code FROM assignment_tickets WHERE assignment = ? ORDER BY 1",
-                                     (assignment,))]
 
 
 def begun_before(db, assignment):
     """Whether the first record of this assignment is something else than a start: its work was under way already."""
-    first = db.execute("SELECT step FROM (SELECT step, happened_at AS t FROM steps WHERE assignment = :a AND withdrawn_reason IS NULL UNION ALL "
-                       "SELECT '', joined_queue_at FROM test_runs WHERE assignment = :a) ORDER BY t, step DESC LIMIT 1", {"a": assignment}).fetchone()
-    return first is not None and not first[0].endswith("started")
+    records = [(r["happened_at"], r["step"]) for r in db.steps_of(assignment)] + [(r["joined_queue_at"], "") for r in db.test_runs_of(assignment)]
+    began = min((at for at, _ in records), default=None)
+    return began is not None and not max(step for at, step in records if at == began).endswith("started")
 
 
 def attach(db, assignment, wanted):
     """Save which tickets the assignment is for; what that moved or why it was not done, in words, or None."""
-    have = tickets_of(db, assignment)
+    have = db.tickets_of(assignment)
     if sorted(wanted) == have:
         return None
     if not have and begun_before(db, assignment):
         return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins, "
                 "make a new folder for it")
-    rows = sum(db.execute(f"SELECT count(*) FROM {t} WHERE assignment = ?", (assignment,)).fetchone()[0]
-               for t in ("steps", "test_runs", "questions"))
-    db.execute("DELETE FROM assignment_tickets WHERE assignment = ?", (assignment,))
-    db.executemany("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", [(assignment, c) for c in wanted])
+    rows = db.count_records(assignment)
+    db.set_tickets(assignment, wanted)
     if have and rows:
         return f"{rows} steps, runs and questions moved from {', '.join(have)} to {', '.join(wanted) or 'no ticket'}"
     return None
@@ -460,8 +336,7 @@ def named(db, target, starting=False):
     else:
         root, text = workspace(value)
         name = name_of(root or value)
-        if root is None and not any(db.execute(f"SELECT 1 FROM {table} WHERE assignment = ?", (name,)).fetchone()
-                                    for table in ("steps", "test_runs", "questions", "assignment_tickets")):
+        if root is None and not db.count_records(name) and not db.tickets_of(name):
             raise Refused(f"no assignment: {value} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
         line = TICKETS.search(text or "")
@@ -473,20 +348,20 @@ def named(db, target, starting=False):
             wanted = []
         if starting:
             refuse_used(db, name, wanted)
-        if wanted is not None and sorted(wanted) != tickets_of(db, name) != [] and finished(db, name):
+        if wanted is not None and sorted(wanted) != db.tickets_of(name) != [] and finished(db, name):
             raise used(db, name, name)          # the hours of a finished ticket never move to the next
         said = [f"The `tickets:` line of its workspace.md cannot be read: {line.group(1)!r}."] if line and wanted is None else []
     if wanted is not None:
         moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
-    if not wanted and not tickets_of(db, name):
+    if not wanted and not db.tickets_of(name):
         said.append("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
                     "Work that had begun before it was recorded counts for none: `tickets: none`.")
     return name, said
 
 
 def label(db, assignment):
-    return f"{assignment} ({', '.join(tickets_of(db, assignment)) or 'no ticket'})"
+    return f"{assignment} ({', '.join(db.tickets_of(assignment)) or 'no ticket'})"
 
 
 # ------------------------------------------------------------------ the two clocks
@@ -594,11 +469,6 @@ def spans(rows):
     return [e for c in replay(rows).values() for e in c.entries + (c.running() if c.state and not c.implied else [])]
 
 
-def steps_of(db, assignment):
-    return db.execute("SELECT * FROM steps WHERE assignment = ? AND withdrawn_reason IS NULL ORDER BY step_id",
-                      (assignment,)).fetchall()
-
-
 def where(clock):
     """Where a clock stands, in words."""
     if clock.state is None:
@@ -688,7 +558,7 @@ def record_step(args):
     git_says = {value: (snapshot(root, until), base(root, until)) for value, root in roots.items() if root}
     db = open_database()
     agent, said, engineers, done = agent_of(os.getcwd()), [], [], {}
-    with writing(db):
+    with store.writing(db):
         at = now()
         for target, ids in targets:
             assignment, extra = named(db, target, step == "started")
@@ -698,19 +568,20 @@ def record_step(args):
             if assignment in done.values():
                 continue            # the same folder named twice
             done[target] = assignment
-            before = replay(steps_of(db, assignment))[subject]
+            before = replay(db.steps_of(assignment))[subject]
             name = label(db, assignment)
             if step == "started" and before.state == "work" and not before.implied and not before.unbegun():
-                last = [r for r in steps_of(db, assignment) if r["step"].startswith(subject)][-1]
+                last = [r for r in db.steps_of(assignment) if r["step"].startswith(subject)][-1]
                 line = [f"{name}: nothing to record, {where(before)}."]
                 if last["step"].endswith("started") and last["agent"] != agent:
                     line.append(f"{last['agent']} started it. If you took over, all is well. If you work beside {last['agent']}, "
                                 "take a folder of your own: only then do your hours add up.")
                 said.append(" ".join(line + extra))
                 continue
-            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, git_commit, git_base_commit) "
-                             "VALUES (?, ?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, *git_says.get(target[1], (None, None)))).lastrowid
-            after = replay(steps_of(db, assignment))[subject]
+            commit, base_commit = git_says.get(target[1], (None, None))
+            row = db.add_step(assignment=assignment, step=f"{subject} {step}", happened_at=stamp(at), agent=agent, git_commit=commit,
+                              git_base_commit=base_commit)
+            after = replay(db.steps_of(assignment))[subject]
             line = [f"{name}: {subject} {step}, round {after.rounds or 1}, {short(at)} UTC (step {row})."]
             line += [g[0].upper() + g[1:] + "." for g in after.gaps[len(before.gaps):]]
             if step in ("ready", "received") and len(after.handed) == 2:
@@ -718,8 +589,7 @@ def record_step(args):
                 line.append(f"The hand-over was {other} at {short(after.since)} UTC, and that time counts.")
             if ids:
                 engineers.append((assignment, ids))
-            elif step in ("declined", "accepted") and not db.execute(
-                    "SELECT 1 FROM engagements WHERE assignment = ? AND model IS NOT NULL", (assignment,)).fetchone():
+            elif step in ("declined", "accepted") and not any(e["model"] for e in db.engagements_of(assignment)):
                 line.append("Its model is unknown: name the engineer with --engineer at the next verdict.")
             said.append(" ".join(line + extra))
     print("\n".join(said), flush=True)      # the step is saved, whatever follows
@@ -733,9 +603,9 @@ def record_step(args):
         for i in ids:
             try:
                 print(f"{assignment}: {engage(db, assignment, i)}")
-            except sqlite3.Error as e:
-                raise EnvironmentFault(f"the step above IS saved, so do not record it again. Its engineer {i} is not ({type(e).__name__}: "
-                                       f"{e}): name them with --engineer at the next verdict") from None
+            except store.failures() as e:
+                raise EnvironmentFault(f"the step above IS saved, so do not record it again. Its engineer {i} is not ({store.said(e)}): "
+                                       "name them with --engineer at the next verdict") from None
 
 
 def engage(db, assignment, engineer):
@@ -745,14 +615,10 @@ def engage(db, assignment, engineer):
     for log in sorted(root.glob(f"*/.claude/projects/*/*/subagents/agent-{engineer}.jsonl")):
         for pair in models(log):
             found[(log.relative_to(root).parts[0], *pair)] = None
-    with writing(db):
-        known = db.execute("SELECT * FROM engagements WHERE assignment = ? AND subagent_id = ? AND model IS NOT NULL",
-                           (assignment, engineer)).fetchall()
+    with store.writing(db):
+        known = [e for e in db.engagements_of(assignment) if e["subagent_id"] == engineer and e["model"]]
         if found or not known:
-            db.execute("DELETE FROM engagements WHERE assignment = ? AND subagent_id = ?", (assignment, engineer))
-            db.executemany("INSERT INTO engagements (assignment, agent, subagent_id, model, reasoning_effort) VALUES (?, ?, ?, ?, ?)",
-                           [(assignment, home, engineer, model, effort) for home, model, effort in found]
-                           or [(assignment, None, engineer, None, None)])
+            db.set_engagements(assignment, engineer, [*found] or [(None, None, None)])
     if found:
         return f"engineer {engineer}: " + "; ".join(f"{m}, effort {e or 'not in its log'}" for _, m, e in found)
     if known:
@@ -808,15 +674,13 @@ def record_question(args):
     chat_id(args.person, "--person", "person")
     address = chat_id(args.message, "--message", "message")
     db = open_database()
-    with writing(db):
+    with store.writing(db):
         assignment, said = named(db, targets[0][0])
         if assignment is not None:
             asked = sent_at(address, now())
-            old = db.execute("SELECT question_id FROM questions WHERE assignment = ? AND person_chat_id = ? AND "
-                             "question_address = ? AND withdrawn_reason IS NULL", (assignment, args.person, args.message)).fetchone()
-            number = old[0] if old else db.execute(
-                "INSERT INTO questions (assignment, person_chat_id, question_address, asked_at, agent) VALUES (?, ?, ?, ?, ?)",
-                (assignment, args.person, args.message, stamp(asked), agent_of(os.getcwd()))).lastrowid
+            old = [q["question_id"] for q in db.questions_of(assignment) if (q["person_chat_id"], q["question_address"]) == (args.person, args.message)]
+            number = old[0] if old else db.add_question(assignment=assignment, person_chat_id=args.person, question_address=args.message,
+                                                        asked_at=stamp(asked), agent=agent_of(os.getcwd()))
             said.insert(0, f"{label(db, assignment)}: question {number}, asked {short(asked)} UTC"
                         + (", is there already." if old else ".") + f" The answer: `record answer --question {number}`.")
     print(" ".join(said))
@@ -825,22 +689,21 @@ def record_question(args):
 def record_answer(args):
     address = None if args.dropped else chat_id(args.message, "--message", "message")
     db = open_database()
-    with writing(db):
-        q = db.execute("SELECT * FROM questions WHERE question_id = ? AND withdrawn_reason IS NULL", (args.question,)).fetchone()
-        if q is None:
+    with store.writing(db):
+        q = db.question(args.question)
+        if q is None or q["withdrawn_reason"] is not None:
             raise Refused(f"there is no question {args.question}, or it was withdrawn")
         first = q["wait_ended_at"] is None
         if first:
             ended = now() if address is None else sent_at(address, now())
-            db.execute("UPDATE questions SET answer_address = ?, wait_ended_at = ? WHERE question_id = ?",
-                       (args.message, stamp(ended), args.question))
+            db.change_question(args.question, answer_address=args.message, wait_ended_at=stamp(ended))
     if not first and q["working_time_during_wait"] is not None:
         print(f"question {args.question} ended at {q['wait_ended_at']} UTC already; nothing was changed")
         return
     ended = ended if first else moment(q["wait_ended_at"])
     worked, why = working_time(q["person_chat_id"], moment(q["asked_at"]), ended)
-    with writing(db):
-        db.execute("UPDATE questions SET working_time_during_wait = ? WHERE question_id = ?", (worked, args.question))
+    with store.writing(db):
+        db.change_question(args.question, working_time_during_wait=worked)
     print(f"{label(db, q['assignment'])}: question {args.question} was open from {short(moment(q['asked_at']))} to "
           f"{short(ended)} UTC. In that person's working hours: {worked if worked is not None else 'not known, ' + why}")
 
@@ -882,28 +745,29 @@ def spans_of(text):
 def record_withdraw(args):
     if not args.reason.strip():
         raise Refused("--reason is empty: say in a few words why the row does not count")
-    table, key, n = ("steps", "step_id", args.step) if args.step is not None else ("questions", "question_id", args.question)
     db = open_database()
-    with writing(db):
-        r = db.execute(f"SELECT * FROM {table} WHERE {key} = ?", (n,)).fetchone()
+    kind, n, look, change = ("step", args.step, db.step, db.change_step) if args.step is not None else (
+        "question", args.question, db.question, db.change_question)
+    with store.writing(db):
+        r = look(n)
         if r is None or r["withdrawn_reason"] is not None:
-            raise Refused(f"there is no {table[:-1]} {n}" if r is None else f"{table[:-1]} {n} was withdrawn already")
-        had = {(e.step, e.last) for e in spans(steps_of(db, r["assignment"]))}
-        db.execute(f"UPDATE {table} SET withdrawn_reason = ? WHERE {key} = ?", (args.reason.strip(), n))
-        # A verdict that was never given here named an engineer who never worked here.
-        if table == "steps" and not any(s["step"].endswith(("declined", "accepted")) for s in steps_of(db, r["assignment"])):
-            db.execute("DELETE FROM engagements WHERE assignment = ?", (r["assignment"],))
-        if table == "steps":
-            left = steps_of(db, r["assignment"])
+            raise Refused(f"there is no {kind} {n}" if r is None else f"{kind} {n} was withdrawn already")
+        had = {(e.step, e.last) for e in spans(db.steps_of(r["assignment"]))}
+        change(n, withdrawn_reason=args.reason.strip())
+        left = db.steps_of(r["assignment"])
+        if kind == "step":
+            # A verdict that was never given here named an engineer who never worked here.
+            if not any(s["step"].endswith(("declined", "accepted")) for s in left):
+                db.drop_engagements(r["assignment"])
             # Only the spans that are others now are counted anew: when the folder is gone, nobody can count the rest again.
             for step, _ in had - {(e.step, e.last) for e in spans(left)}:
-                db.execute(f"UPDATE steps SET {', '.join(f'{f} = NULL' for f in LINES)} WHERE step_id = ?", (step,))
+                db.change_step(step, **dict.fromkeys(LINES))
             # The tokens are read again in the night. Until then, and when a log is gone, its own stand with the step before.
-            db.execute("UPDATE step_tokens SET step_id = ? WHERE step_id = ?", (max([s["step_id"] for s in left if s["step_id"] < n], default=n), n))
-            db.execute("UPDATE step_tokens SET counted_at = '' WHERE step_id IN (SELECT step_id FROM steps WHERE assignment = ?)", (r["assignment"],))
-        clocks = replay(steps_of(db, r["assignment"]))
+            db.move_tokens(n, max([s["step_id"] for s in left if s["step_id"] < n], default=n))
+            db.forget_when_tokens_were_counted(r["assignment"])
+        clocks = replay(left)
         name = label(db, r["assignment"])
-    print(f"{name}: {table[:-1]} {n} no longer counts. " + "; ".join(where(c) for c in clocks.values()) + ".")
+    print(f"{name}: {kind} {n} no longer counts. " + "; ".join(where(c) for c in clocks.values()) + ".")
 
 
 def record_test(args):
@@ -924,21 +788,15 @@ def record_test(args):
     if args.command:
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
     db = open_database()
-    with writing(db):
+    with store.writing(db):
         assignment = name_of(root) if text is not None else None
-        if wanted and not tickets_of(db, assignment):       # a test's call never moves hours: nobody sees its answer
+        if wanted and not db.tickets_of(assignment):       # a test's call never moves hours: nobody sees its answer
             attach(db, assignment, wanted)
-        elif assignment and wanted is not None and sorted(wanted) != tickets_of(db, assignment):
+        elif assignment and wanted is not None and sorted(wanted) != db.tickets_of(assignment):
             assignment = None       # the folder is used for something else now, and the ticket it was used for keeps its hours
-        db.execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (test_run_id) DO UPDATE SET "
-                   "assignment = COALESCE(assignment, excluded.assignment), phase = COALESCE(phase, excluded.phase), "
-                   "agent = COALESCE(agent, excluded.agent), ended_at = COALESCE(ended_at, excluded.ended_at), "
-                   # The last start counts: a run waits in a lane first, and may wait again for the next lock.
-                   "started_at = COALESCE(MAX(started_at, excluded.started_at), started_at, excluded.started_at)",
-                   (args.number, assignment, phase, stamp(datetime.fromtimestamp(int(m.group(1)), UTC)),
-                    at if args.event in ("started", "gave-up") else None, at if args.event == "ended" else None,
-                    agent_of(args.folder)))
+        db.note_test_run(args.number, assignment=assignment, phase=phase, joined_queue_at=stamp(datetime.fromtimestamp(int(m.group(1)), UTC)),
+                         started_at=at if args.event in ("started", "gave-up") else None, ended_at=at if args.event == "ended" else None,
+                         agent=agent_of(args.folder))
 
 
 # ------------------------------------------------------------------ the numbers of one ticket
@@ -1124,8 +982,7 @@ def add_questions(measured, assignment, questions):
 
 def tokens_of(db, assignment):
     """[(step, subagent, role, its four numbers)] of an assignment; the numbers are None when the log is gone."""
-    return [(r["step_id"], r["subagent_id"], r["role"], None if r["output_tokens"] is None else [r[f] for f in TOKENS]) for r in db.execute(
-        "SELECT step_tokens.* FROM step_tokens JOIN steps USING (step_id) WHERE assignment = ? AND withdrawn_reason IS NULL", (assignment,))]
+    return [(r["step_id"], r["subagent_id"], r["role"], None if r["output_tokens"] is None else [r[f] for f in TOKENS]) for r in db.tokens_of(assignment)]
 
 
 def amounts(entries, rows, tokens):
@@ -1191,8 +1048,7 @@ def tokens_spent(db, assignments):
                 sums_by_kind[n] += number / len(tickets)
             side = role.removesuffix("'s helper")
             sides[side] = sides.get(side, 0) + sum(numbers) / len(tickets)
-            elsewhere |= {r[0] for r in db.execute("SELECT DISTINCT assignment FROM step_tokens JOIN steps USING (step_id) WHERE subagent_id = ? "
-                                                   "AND assignment <> ?", (subagent, assignment))}
+            elsewhere |= {*db.assignments_of_subagent(subagent)} - {assignment}
         unnamed += sum(r["recorded_by_subagent_id"] is None for r in rows)
     notes = []
     if sides:
@@ -1210,16 +1066,16 @@ def tokens_spent(db, assignments):
 
 def statistics(db, code):
     """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded."""
-    names = [r[0] for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (code,))]
-    assignments = [(name, steps_of(db, name), tickets_of(db, name)) for name in names]
+    names = db.assignments_of_ticket(code)
+    assignments = [(name, db.steps_of(name), db.tickets_of(name)) for name in names]
     measured, unknown, engineer_models, efforts, lines = Measured(), [], set(), set(), []
     for assignment, rows, tickets in assignments:
         prefix = f"{assignment}: " if len(names) > 1 else ""
         measured.entries = []
         add_clocks(measured, assignment, rows, prefix)
-        add_test_runs(measured, assignment, db.execute("SELECT * FROM test_runs WHERE assignment = ? ORDER BY test_run_id", (assignment,)), tickets)
-        add_questions(measured, assignment, db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (assignment,)))
-        engaged = db.execute("SELECT * FROM engagements WHERE assignment = ?", (assignment,)).fetchall()
+        add_test_runs(measured, assignment, db.test_runs_of(assignment), tickets)
+        add_questions(measured, assignment, db.questions_of(assignment))
+        engaged = db.engagements_of(assignment)
         engineer_models |= {e["model"] for e in engaged if e["model"]}
         efforts |= {e["reasoning_effort"] for e in engaged if e["reasoning_effort"]}
         if any(s["step"].endswith(("declined", "accepted")) for s in rows) and (
@@ -1233,7 +1089,7 @@ def statistics(db, code):
     by_phase = [f"{phase}: {measured.hours(f'queue of {phase}'):.2f} h in queue, {measured.hours(f'running of {phase}'):.2f} h running"
                 + (f", shared with {', '.join(sorted(tickets - {code}))}" if tickets - {code} else "")
                 for phase, tickets in sorted(measured.shared.items())]
-    merged = [r[0] for r in db.execute("SELECT merged_at FROM tickets WHERE upper(code) = ? AND merged_at IS NOT NULL", (code,))]
+    merged = [r["merged_at"] for r in db.tickets_with_code(code) if r["merged_at"] is not None]
     changed, about_lines = lines_changed(db, assignments)
     spent, about_tokens = tokens_spent(db, assignments)
     divided = sorted({ticket for _, _, tickets in assignments for ticket in tickets} - {code})
@@ -1293,9 +1149,8 @@ def effort_rank(e):
 
 def from_the_start(db, code):
     """Whether the ticket's work was recorded from its start: its first saved step is one."""
-    first = db.execute("SELECT step FROM steps WHERE withdrawn_reason IS NULL AND assignment IN (SELECT assignment FROM assignment_tickets "
-                       "WHERE ticket_code = ?) ORDER BY step_id LIMIT 1", (code,)).fetchone()
-    return first is not None and first[0].endswith("started")
+    rows = [r for assignment in db.assignments_of_ticket(code) for r in db.steps_of(assignment)]
+    return bool(rows) and min(rows, key=lambda r: r["step_id"])["step"].endswith("started")
 
 
 def show(args):
@@ -1303,21 +1158,25 @@ def show(args):
     if not wanted or len(wanted) > 1:
         raise Refused(f"{args.ticket!r} is no ticket code")
     db = open_database()
-    db.execute("BEGIN")
-    s = statistics(db, wanted[0])
+    with store.reading(db):
+        show_ticket(db, wanted[0])
+
+
+def show_ticket(db, code):
+    s = statistics(db, code)
     if s["measurement_notes"] is None:
-        print(f"{wanted[0]}: nothing recorded")
+        print(f"{code}: nothing recorded")
         return
     for f in tt.STATISTICS:
         v = ", ".join(s[f]) if isinstance(s[f], list) else f"{s[f]:.2f}" if isinstance(s[f], float) else s[f]
         print(f"{f.replace('_', ' ')}: {'-' if v in (None, '') else v}".replace("\n", "\n    "))
-    if not from_the_start(db, wanted[0]):
+    if not from_the_start(db, code):
         print("\nNone of this goes to the tracker: the first saved step is not the start of a plan or of code.")
-    for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (wanted[0],)):
-        print(f"\n{label(db, r[0])}")
-        for x in steps_of(db, r[0]):
+    for assignment in db.assignments_of_ticket(code):
+        print(f"\n{label(db, assignment)}")
+        for x in db.steps_of(assignment):
             print(f"  step {x['step_id']}  {x['happened_at']}  {x['step']}  {x['agent'] or '-'}")
-        for q in db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (r[0],)):
+        for q in db.questions_of(assignment):
             print(f"  question {q['question_id']}  {q['asked_at']}  until {q['wait_ended_at'] or 'open'}  {q['agent'] or '-'}")
 
 
@@ -1345,8 +1204,7 @@ def name_recorders(db):
     """Save which subagent recorded each step of the last days, found by the shell call that was running then and names the
     step and its folder. No variable says it to the command itself, and its log does not yet: a call may start seconds before
     its own line is written. The main sessions' logs are asked too, and where two fit, or a main session, the field stays empty."""
-    rows = db.execute("SELECT * FROM steps WHERE recorded_by_subagent_id IS NULL AND agent IS NOT NULL AND happened_at > ?",
-                      (stamp(now() - timedelta(days=NAMED_DAYS)),)).fetchall()
+    rows = db.steps_without_recorder(stamp(now() - timedelta(days=NAMED_DAYS)))
     root, found = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))), {}
     for agent in {r["agent"] for r in rows}:
         mine = [r for r in rows if r["agent"] == agent]
@@ -1362,10 +1220,10 @@ def name_recorders(db):
                 for begun, ended, command in calls:
                     if begun < at + timedelta(seconds=1) and (ended or begun + timedelta(seconds=CALL_SECS)) >= at and all(w in command for w in words):
                         found.setdefault(r["step_id"], set()).add(log)
-    with writing(db):
-        db.executemany("UPDATE steps SET recorded_by_subagent_id = ? WHERE step_id = ?", [
-            (log.stem.removeprefix("agent-"), step) for step, logs in found.items() if len(logs) == 1 for log in logs
-            if log.parent.name == "subagents"])
+    with store.writing(db):
+        for step, logs in found.items():
+            if len(logs) == 1 and [*logs][0].parent.name == "subagents":
+                db.change_step(step, recorded_by_subagent_id=[*logs][0].stem.removeprefix("agent-"))
 
 
 # ------------------------------------------------------------------ lines of code
@@ -1382,14 +1240,14 @@ def count_lines(db, assignment, root, until):
     asked with every step, because the folder is gone soon after the last one. A step whose commit is its own base says
     nothing: the branch has either nothing of its own or landed."""
     counted = config().get("lines_of_code")
-    rows = steps_of(db, assignment)
+    rows = db.steps_of(assignment)
     known = {r["step_id"]: r for r in rows if r["git_commit"] and r["git_base_commit"]}
     if not counted or not known:
         return
     found = []
 
     def save(names, step, numbers):
-        found.append((f"UPDATE steps SET {', '.join(f'{f} = ?' for f in names)} WHERE step_id = ?", (*numbers, step)))
+        found.append((step, dict(zip(names, numbers))))
     try:
         for span in spans(rows):
             first, last = known.get(span.step), known.get(span.last)
@@ -1414,9 +1272,9 @@ def count_lines(db, assignment, root, until):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass        # what is missing is asked for again with the next step and in the night
     if found:
-        with writing(db):
-            for statement, values in found:
-                db.execute(statement, values)
+        with store.writing(db):
+            for step, numbers in found:
+                db.change_step(step, **numbers)
 
 
 def contains(root, commit, other, until):
@@ -1503,8 +1361,8 @@ def people_of(db, every):
     """{subagent: {assignment: "engineer" or "expert"}}, from who recorded which step and who was named as the engineer."""
     people = {}
     for assignment, rows in every.items():
-        for r in db.execute("SELECT DISTINCT subagent_id FROM engagements WHERE assignment = ?", (assignment,)):
-            people.setdefault(r[0], {})[assignment] = "engineer"
+        for e in db.engagements_of(assignment):
+            people.setdefault(e["subagent_id"], {})[assignment] = "engineer"
         for r in rows:
             if r["recorded_by_subagent_id"]:
                 people.setdefault(r["recorded_by_subagent_id"], {}).setdefault(
@@ -1545,8 +1403,8 @@ def count_tokens(db):
     """Save what each subagent used in each span. Who has a part in an assignment that is not finished and counted is read, for
     all his assignments. An answer counts once, by its id. When it falls into several assignments of one subagent, each
     gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name."""
-    every = {r[0]: steps_of(db, r[0]) for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL").fetchall()}
-    counted = {r[0]: r[1] for r in db.execute("SELECT assignment, MIN(counted_at) FROM step_tokens JOIN steps USING (step_id) GROUP BY 1")}
+    every = {a: db.steps_of(a) for a in db.assignments()}
+    counted = db.tokens_counted_at()
     limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
     todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and not (
         all(c.state is None for c in replay(rows).values()) and counted.get(a, "") > rows[-1]["happened_at"])}
@@ -1575,15 +1433,11 @@ def count_tokens(db):
                     sums = used_per_step[a, subagent, role[a]].setdefault(step, [0] * len(TOKENS))
                     for n, number in enumerate(numbers):
                         sums[n] += number / len(places)
-    insert = f"INSERT INTO step_tokens (step_id, subagent_id, role, {', '.join(TOKENS)}, counted_at) VALUES ({', '.join('?' * (4 + len(TOKENS)))})"
-    mine = "subagent_id = ? AND step_id IN (SELECT step_id FROM steps WHERE assignment = ?)"
-    with writing(db):
+    with store.writing(db):
         for (a, subagent, role), sums in used_per_step.items():
-            db.execute(f"DELETE FROM step_tokens WHERE {mine}", (subagent, a))
-            db.executemany(insert, [(step, subagent, role, *map(round, numbers), at) for step, numbers in sums.items()])
+            db.set_tokens(a, subagent, role, {step: [*map(round, numbers)] for step, numbers in sums.items()}, at)
         for a, subagent, role in gone:
-            if not db.execute(f"UPDATE step_tokens SET counted_at = ? WHERE {mine}", (at, subagent, a)).rowcount:
-                db.execute(insert, (every[a][0]["step_id"], subagent, role, *[None] * len(TOKENS), at))
+            db.keep_tokens_of_a_lost_log(a, subagent, role, every[a][0]["step_id"], at)
 
 
 # ------------------------------------------------------------------ the nightly run
@@ -1659,31 +1513,24 @@ def read_tracker(cfg, tracker):
 def copy_tickets(db, rows):
     """Write the copy, and let the measured rows follow a code that was changed in the tracker."""
     said, at = [], stamp(now())
-    known = {r["notion_page_id"]: r["code"] for r in db.execute("SELECT notion_page_id, code FROM tickets")}
+    known = {r["notion_page_id"]: r["code"] for r in db.tickets()}
     live = {page["id"] for page, _ in rows}
     by_code = {(c or "").upper(): p for p, c in known.items() if c and p not in live}   # gone, or made anew under another id
-    changed = {}
+    changed, copies = {}, {}
     for page, got in rows:
         if page["id"] not in known:
             old = by_code.pop((got.get("code") or "").upper(), None)
             if old:
-                db.execute("UPDATE tickets SET notion_page_id = ? WHERE notion_page_id = ?", (page["id"], old))
+                db.ticket_has_new_page(old, page["id"])
                 known[page["id"]] = known.pop(old)
         before, after = (known.get(page["id"]) or "").upper(), (got.get("code") or "").upper()
         if before and after and before != after:
             changed[before] = after
-        got = {**got, "copied_at": at}
-        db.execute(f"INSERT INTO tickets (notion_page_id, {', '.join(got)}) VALUES (?{', ?' * len(got)}) "
-                   f"ON CONFLICT (notion_page_id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in got)}",
-                   (page["id"], *(float(v) if c == "rank" and v is not None else v for c, v in got.items())))
+        copies[page["id"]] = {**{c: float(v) if c == "rank" and v is not None else v for c, v in got.items()}, "copied_at": at}
+    db.save_tickets(copies)
     if changed:
         said += [f"{a} is now {b}: what was recorded for it moved along" for a, b in changed.items()]
-        for table in ("assignment_tickets", "ticket_statistics"):
-            # In one statement, so that two codes that were swapped do not end up as one.
-            db.execute(f"UPDATE {table} SET ticket_code = '=' || ticket_code WHERE ticket_code IN ({', '.join('?' * len(changed))})",
-                       list(changed))
-            db.executemany(f"UPDATE OR REPLACE {table} SET ticket_code = ? WHERE ticket_code = '=' || ?",
-                           [(b, a) for a, b in changed.items()])
+        db.rename_codes(changed)
     said += [f"{c or 'a ticket without a code'} is no longer in the tracker: its last values stay"
              for p, c in known.items() if p not in live]
     return said
@@ -1692,26 +1539,20 @@ def copy_tickets(db, rows):
 def summed(db):
     """{code: its statistics} for every ticket with something recorded. All are empty where the work began before it was
     recorded. It reads one state of the database and holds up no writer: with many runs this takes seconds."""
-    db.execute("BEGIN")
-    try:
+    with store.reading(db):
         return worked_out(db)
-    finally:
-        db.execute("COMMIT")
 
 
 def worked_out(db):
-    every = {r[0] for r in db.execute("SELECT ticket_code FROM assignment_tickets UNION SELECT ticket_code FROM ticket_statistics")}
     recorded = {}
-    for code in sorted(every):
+    for code in db.ticket_codes():
         recorded[code] = {**(statistics(db, code) if from_the_start(db, code) else dict.fromkeys(tt.STATISTICS)), "ticket_code": code}
     return recorded
 
 
 def save(db, recorded):
-    # By name: a field that complete() added later stands last in the file, wherever TABLES has it.
-    names = [f.split()[0] for f in TABLES["ticket_statistics"]]
-    db.executemany(f"INSERT OR REPLACE INTO ticket_statistics ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
-                   [[s[f] for f in names] for s in recorded.values()])
+    """All but the engineers' models and efforts: these have rows of their own (engage())."""
+    db.save_statistics({f: v for f, v in s.items() if f not in ("engineer_models", "engineer_reasoning_effort")} for s in recorded.values())
 
 
 def in_notion(prop):
@@ -1761,21 +1602,21 @@ def fill(args):
         raise Refused("config.json: " + "; ".join(wrong))
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
     db = open_database()
-    bad = sound(db)
+    bad = db.damage()
     if bad:
         raise EnvironmentFault(f"SQLite's own check of the database does not pass, so nothing was read, written or backed up: {bad}. "
                                f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
     source, rows, said = read_tracker(cfg, tracker)
-    with writing(db):
+    with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
-    for assignment in [r[0] for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL")]:
+    for assignment in db.assignments():
         folder = folder_of(assignment)
         if folder:
             count_lines(db, assignment, folder, time.monotonic() + LOOKING_SECS)
     count_tokens(db)
     recorded = summed(db)
-    with writing(db):
+    with store.writing(db):
         save(db, recorded)
     late = [code for code, s in recorded.items() if s["measurement_notes"] is None]
     print(f"COPIED {len(rows)} tickets. {len(recorded) - len(late)} tickets have numbers"
@@ -1783,7 +1624,7 @@ def fill(args):
     if args.apply:
         backup = paths.agent_home() / "state" / SKILL / f"{DAYS[now().weekday()]}.sqlite3"
         backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        copy_database(db, backup)
+        db.backup(backup)
         print(f"BACKED UP to {backup}")
     names = tt.statistics_names(tracker)
     if names:
@@ -1834,9 +1675,8 @@ def write_back(db, apply, names, rows, recorded, accepted):
             continue
         print(f"WROTE {code}: {', '.join(change)}")
     if apply:   # a ticket whose rows moved away and whose numbers were let go is done
-        with writing(db):
-            db.executemany("DELETE FROM ticket_statistics WHERE ticket_code = ? AND measurement_notes IS NULL",
-                           [(c,) for c in accepted])
+        with store.writing(db):
+            db.drop_empty_statistics(accepted)
     print(f"{wrote} tickets {'written' if apply else 'would be written'}"
           + ("" if apply else ". NOTHING WAS WRITTEN in the tracker. Run it again with --apply to do this."))
     return said
@@ -1847,21 +1687,20 @@ def forgotten(db, cfg):
     limit = now() - timedelta(days=cfg["report_after_days"])
     out = []
     done = set()
-    for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL ORDER BY 1").fetchall():
-        a, rows = r[0], steps_of(db, r[0])
+    for a in db.assignments():
+        rows = db.steps_of(a)
         clocks, agent = replay(rows), rows[-1]["agent"] or "-"
         if any(s["step"] == "code accepted" for s in rows):
-            done |= set(tickets_of(db, a))
+            done |= {*db.tickets_of(a)}
         for c in clocks.values():
             if c.state and not c.implied and c.since < limit:
                 out.append(f"{agent}: {label(db, a)}: {KIND[c.subject, c.state]} open since {short(c.since)} UTC")
-        if not tickets_of(db, a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
+        if not db.tickets_of(a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
             out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
-    for q in db.execute("SELECT * FROM questions WHERE wait_ended_at IS NULL AND withdrawn_reason IS NULL AND asked_at < ?",
-                        (stamp(limit),)):
+    for q in db.open_questions(stamp(limit)):
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
-    for r in db.execute("SELECT code, owner, merged_at FROM tickets WHERE code IS NOT NULL AND merged_at IS NOT NULL ORDER BY 1").fetchall():
+    for r in sorted((r for r in db.tickets() if r["code"] is not None and r["merged_at"] is not None), key=lambda r: r["code"]):
         if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):
             out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at']} with no accepted code recorded")
     return sorted(out)
@@ -1933,8 +1772,8 @@ def main(argv=None):
     except FleetError as e:
         print({1: "FINDING", 2: "REFUSED"}.get(e.exit_code, "NO VERDICT") + f": {e}", file=sys.stderr)
         return e.exit_code
-    except sqlite3.Error as e:
-        print(f"NO VERDICT: the database did not take this ({type(e).__name__}: {e}). Nothing of this command was saved: "
+    except store.failures() as e:
+        print(f"NO VERDICT: the database did not take this ({store.said(e)}). Nothing of this command was saved: "
               "run it again now, because the time of a step is the time of the command", file=sys.stderr)
         return EnvironmentFault.exit_code
     except (LookupError, TypeError, AttributeError, ValueError) as e:

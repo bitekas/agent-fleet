@@ -38,6 +38,7 @@ sys.dont_write_bytecode = True
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import process_statistics as ps  # noqa: E402
+import store  # noqa: E402
 import task_tracker as tt  # noqa: E402
 from fleetlib import _testkit  # noqa: E402
 
@@ -61,6 +62,14 @@ spec.loader.exec_module(m)
 m.clock = lambda: datetime.fromisoformat(%r)
 sys.exit(m.main())
 """
+
+
+def connect(path, mode="rw"):
+    """The store on this file, with SQL for the cases that look into it by themselves."""
+    db = store.connect(path, mode)
+    raw = db.database.db
+    db.execute, db.executemany, db.executescript = raw.execute, raw.executemany, raw.executescript
+    return db
 
 
 def at(text, day=11):
@@ -217,7 +226,7 @@ class Case(_testkit.IsolatedTest):
         return log
 
     def db(self):
-        db = ps.connect(self.path)
+        db = connect(self.path)
         self.addCleanup(db.close)
         return db
 
@@ -454,11 +463,11 @@ class Assignments(Case):
 
     def refused(self, when, step, folder, *tickets):
         """The step is an error that names these tickets, and nothing at all was saved."""
-        before = [self.rows(f"SELECT * FROM {table}") for table in ps.TABLES]
+        before = [self.rows(f"SELECT * FROM {table}") for table in store.TABLES]
         self.time = at(when)
         said = self.do("record", step, "--in", folder, code=2)
         self.assertIn(self.USED.format(", ".join(tickets) or "other work"), said)
-        self.assertEqual([self.rows(f"SELECT * FROM {table}") for table in ps.TABLES], before)
+        self.assertEqual([self.rows(f"SELECT * FROM {table}") for table in store.TABLES], before)
 
     def test_a_folder_name_is_for_one_work_whichever_agent_used_it(self):
         ada, ben = self.folder("dark-mode", "7F1"), self.folder("dark-mode", "7F2", agent="ben")
@@ -989,8 +998,8 @@ class Database(Case):
     WORKER = ("import sys, time\nsys.path.insert(0, %r)\nimport process_statistics as ps\n"
               "real = ps.now\nps.now = lambda: (time.sleep(0.002), real())[1]\n"
               "if sys.argv[2] == 'plain':\n"
-              "    def enter(self):\n        self.db.execute('BEGIN')\n        self.db.execute('SELECT count(*) FROM steps').fetchone()\n"
-              "    ps.writing.__enter__ = enter\n"
+              "    def enter(self):\n        self.db.database.execute('BEGIN')\n        self.db.database.execute('SELECT count(*) FROM steps').fetchone()\n"
+              "    ps.store.writing.__enter__ = enter\n"
               "lost = sum(ps.main(['record', 'code-ready', '--in', sys.argv[1]]) != 0 for _ in range(50))\n"
               "sys.exit(0 if lost == 0 else 9)\n") % str(HERE)
 
@@ -1024,7 +1033,7 @@ class Database(Case):
 
     def test_only_create_makes_a_file(self):
         with self.assertRaises(sqlite3.OperationalError):       # the second guard, for a file that goes after the first looked
-            ps.connect(self.tmp / "none.sqlite3").execute("SELECT 1 FROM steps")
+            connect(self.tmp / "none.sqlite3").execute("SELECT 1 FROM steps")
         self.assertFalse((self.tmp / "none.sqlite3").exists())
         self.path.unlink()
         said = self.do("record", "code-started", "--ticket", "7F3", code=3)
@@ -1054,7 +1063,7 @@ class Database(Case):
     def test_a_restore_beside_an_old_wal_is_exactly_the_backup(self):
         self.do("record", "code-started", "--ticket", "7F3")
         backup = self.tmp / "monday.sqlite3"
-        ps.copy_database(self.db(), backup)
+        self.db().backup(backup)
         holder = self.db()      # keeps the -wal in place, as a crash would
         holder.execute("SELECT count(*) FROM steps").fetchone()
         for _ in range(30):
@@ -1068,7 +1077,7 @@ class Database(Case):
     def test_a_wal_that_lost_its_database_is_moved_aside_too(self):
         self.do("record", "code-started", "--ticket", "7F3")
         backup = self.tmp / "monday.sqlite3"
-        ps.copy_database(self.db(), backup)
+        self.db().backup(backup)
         for how, steps in ((["--from", backup], 1), ([], 0)):
             with self.subTest(how):
                 holder = self.db()
@@ -1086,11 +1095,11 @@ class Database(Case):
         """A plain copy of the backup over the file, with the old -wal left beside it, shows other rows."""
         here = self.tmp / "plain"
         here.mkdir()
-        db = ps.connect(here / "x.sqlite3", "rwc")
+        db = connect(here / "x.sqlite3", "rwc")
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("CREATE TABLE steps (n)")
         db.execute("INSERT INTO steps VALUES (1)")
-        ps.copy_database(db, here / "backup.sqlite3")
+        db.backup(here / "backup.sqlite3")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         db.executemany("INSERT INTO steps VALUES (?)", [(n,) for n in range(30)])
         shutil.copy(here / "x.sqlite3-wal", here / "kept")
@@ -1098,7 +1107,7 @@ class Database(Case):
         shutil.copy(here / "backup.sqlite3", here / "x.sqlite3")
         shutil.copy(here / "kept", here / "x.sqlite3-wal")
         try:
-            rows = ps.connect(here / "x.sqlite3").execute("SELECT count(*) FROM steps").fetchone()[0]
+            rows = connect(here / "x.sqlite3").execute("SELECT count(*) FROM steps").fetchone()[0]
         except sqlite3.DatabaseError:
             rows = "damaged"
         self.assertNotEqual(rows, 1)
@@ -1114,8 +1123,8 @@ class Database(Case):
 
     def test_a_field_of_a_later_version_is_added_in_place(self):
         self.do("record", "code-started", "--ticket", "7F3")
-        self.addCleanup(ps.TABLES.__setitem__, "steps", ps.TABLES["steps"])
-        ps.TABLES["steps"] = [*ps.TABLES["steps"], "later TEXT"]
+        self.addCleanup(store.TABLES.__setitem__, "steps", store.TABLES["steps"])
+        store.TABLES["steps"] = [*store.TABLES["steps"], "later TEXT"]
         self.do("record", "code-ready", "--ticket", "7F3")
         self.assertEqual(self.rows("SELECT step, later FROM steps"), [("code started", None), ("code ready", None)])
 
@@ -1148,7 +1157,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*ps.TABLES} - {*tables}, {"step_tokens"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1169,7 +1178,7 @@ class Database(Case):
         self.do("show", "7F3")
         self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
         self.steps(self.folder("dark-mode"), "15:00 code declined")
-        with ps.writing(db := self.db()):
+        with store.writing(db := self.db()):
             ps.save(db, ps.worked_out(db))
         after = everything(self.db())
         self.assertEqual(after["steps"][:2], before["steps"])
@@ -1183,11 +1192,11 @@ class Database(Case):
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
     def test_the_stored_fields_are_the_86_of_the_design(self):
-        have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in ps.TABLES}
+        have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
             "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
-                         sorted(ps.TABLES))
+                         sorted(store.TABLES))
 
 
 class WhoAndWhere(Case):
@@ -1283,7 +1292,7 @@ class WhoAndWhere(Case):
         self.log_of(None, {**ready, "id": "t5"}, when=at("13:00"))
         self.log_of(THIRD, {**ready, "id": "t6", "input": {"command": "grep -r 'code-ready --received' ."}}, when=at("14:00"))
         self.log_of(THIRD, {**ready, "id": "t7", "input": {"command": "step.sh record code-declined --in y/other"}}, when=at("15:00"))
-        with contextlib.closing(ps.connect(self.path)) as db:
+        with contextlib.closing(connect(self.path)) as db:
             ps.name_recorders(db)
         self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, *[None] * 5])
 
@@ -1469,7 +1478,7 @@ class Lines(Case):
             self.steps(self.d, "11:00 code ready")
             self.elsewhere(f"their-{name}", 50)
             self.git(self.d, "merge", "-q", "--no-edit", "origin/main")
-        with mock.patch.object(ps, "git", side_effect=AssertionError("Git was asked")), contextlib.closing(ps.connect(self.path)) as db:
+        with mock.patch.object(ps, "git", side_effect=AssertionError("Git was asked")), contextlib.closing(connect(self.path)) as db:
             ps.count_lines(db, "ada/dark-mode", self.d, time.monotonic() + 10)
 
     def test_a_step_said_only_after_the_landing_is_not_known(self):
@@ -1547,7 +1556,7 @@ class Lines(Case):
         self.assertIn("code ready", self.steps(self.d, "11:00 code ready"), "whatever fails there, the step is saved and its answer is a yes")
         self.assertEqual(self.branch(), [(None,) * 4] * 2)
         ps.count_lines = count
-        with contextlib.closing(ps.connect(self.path)) as db:
+        with contextlib.closing(connect(self.path)) as db:
             count(db, "ada/dark-mode", ps.folder_of("ada/dark-mode"), time.monotonic() + 10)
         self.assertEqual((self.spans()[0], self.branch()[1]), ((10, 0, 0, 0),) * 2)
         self.git(self.main, "worktree", "remove", "--force", str(self.d))
@@ -1609,7 +1618,7 @@ class Tokens(Case):
 
     def count(self, when="20:00"):
         self.time = at(when)
-        with contextlib.closing(ps.connect(self.path)) as db:
+        with contextlib.closing(connect(self.path)) as db:
             ps.count_tokens(db)
 
     def output(self, assignment=None):
@@ -2000,9 +2009,9 @@ class Fill(Case):
         was, tried = ps.statistics, []
 
         def meanwhile(*a):
-            other = ps.connect(self.path)
+            other = connect(self.path)
             other.execute("PRAGMA busy_timeout = 50")
-            with ps.writing(other):
+            with store.writing(other):
                 other.execute("INSERT INTO steps (assignment, step, happened_at) VALUES ('b', 'code started', '2027-01-11 15:00:00')")
             other.close()
             tried.append(1)

@@ -43,14 +43,14 @@ def main(argv):
         found = ps.config_findings(ps.config(), ps.tracker_config())
         if found:
             return 1, f"NOT CURRENT (version {version}): config.json: " + "; ".join(found)
-        path = ps.database_path()
-        if not path.exists():
-            return 2, f"NOT INSTALLED: no database {path}. {follow}"
-        bad = ps.sound(ps.open_database())
+        where = ps.database()
+        if not ps.store.is_there(where):
+            return 2, f"NOT INSTALLED: no database {where['file']}. {follow}"
+        bad = ps.open_database().damage()
     except FleetError as e:
         return 1, f"NO VERDICT: {e}"
     if bad:
-        return 1, f"NOT CURRENT (version {version}): the database {path} is damaged: {bad}"
+        return 1, f"NOT CURRENT (version {version}): the database {where['file']} is damaged: {bad}"
     return 0, f"OK: installed and current (version {version}). The tracker's own fields were NOT read"
 
 
