@@ -36,10 +36,13 @@ def keep(file, facts):
         except FileNotFoundError:       # done() of somebody else took the empty folder away just now
             if not left:
                 raise
+        except OSError:
+            done(path)
+            raise
 
 
 def done(path):
-    """It is saved in the database."""
+    """It does not wait any more."""
     path.unlink(missing_ok=True)
     with contextlib.suppress(OSError):      # others still wait
         path.parent.rmdir()

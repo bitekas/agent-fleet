@@ -17,8 +17,8 @@ WHAT EVERY DATABASE HERE KEEPS (store.test.py checks each one, on the database i
     place, and what it saved in the old one would be lost.
   * A WRITER WAITS BUSY_SECS AT MOST, for each of the two when it met a move. Then one of failures() is raised and nothing of it is saved. So nothing is worked out
     inside a write.
-  * ONLY make() MAKES A DATABASE. open_store() of a missing one raises NoDatabase. A database made on the way would hide that
-    the old one is gone, and with it every hour measured so far.
+  * ONLY make() MAKES A DATABASE. open_store() of a missing one raises NoDatabase, or Trouble where something still says
+    that there was one. A database made on the way would hide that the old one is gone, and with it every hour measured so far.
   * A FIELD OF A LATER VERSION IS ADDED IN PLACE. No row changes, and the version before goes on writing.
   * A TEXT COMES BACK EXACTLY: capitals, accents, spaces at its end, any length. None is not "". Texts that differ in anything
     are different, and they are sorted as Python sorts them. What does not fit is refused, never cut.
@@ -38,6 +38,7 @@ import store_mysql
 import store_sqlite
 
 BUSY_SECS = 5
+WHOLE_SECS = 600        # for the answer to a statement about a whole table, which can have a million rows
 
 # What the branch changed from a step to the next one of its clock, and from the first step to this one.
 LINES = ("lines_added", "lines_removed", "test_lines_added", "test_lines_removed")
@@ -119,7 +120,7 @@ def connection(path, file):
     try:
         fields = json.loads(Path(path).read_text(encoding="utf-8"))
         right = {*fields} == {"kind", "socket", "user"} and fields["kind"] == "mysql" and os.path.isabs(fields["socket"]) and re.fullmatch(r"\w+", fields["user"])
-    except (OSError, ValueError, TypeError) as e:
+    except (OSError, ValueError, TypeError, RecursionError) as e:
         raise Trouble(f"{path} cannot be read ({type(e).__name__}), and it says which database is in use") from None
     if not right:
         raise Trouble(f'{path} names no database this version knows: it holds {{"kind": "mysql", "socket": "/...", "user": "..."}} and nothing else')
@@ -138,11 +139,14 @@ def write_whole(path, text):
     """A file that is there whole or not at all, also after a power cut."""
     tmp = Path(path).with_name(f".{Path(path).name}.{os.getpid()}.tmp")
     tmp.unlink(missing_ok=True)
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)     # there only when it failed
 
 
 def in_words(where):
@@ -163,19 +167,22 @@ def is_there(where):
     return found is not None
 
 
-def open_store(where):
-    """The database at `where`, from chosen(), with every field of this version."""
-    found = BEHIND[where["kind"]].connect(where, BUSY_SECS)
+def open_store(where, answer_secs=None):
+    """The database at `where`, from chosen(), with every field of this version. Work on whole tables gives WHOLE_SECS, and a
+    recorder nothing: then a server that hangs is given up soon."""
+    found = BEHIND[where["kind"]].connect(where, BUSY_SECS, answer_secs)
     if found is None:
+        if is_set_up(where["file"]):
+            raise Trouble(f"there is no database {in_words(where)} any more: put its last backup back with `create --from`")
         raise NoDatabase()
     db = complete(Store(found))
-    db.where = where
+    db.where, db.answer_secs = where, answer_secs
     return db
 
 
 def make(where):
     """A new, empty database."""
-    db = complete(Store(BEHIND[where["kind"]].make(where, BUSY_SECS)))
+    db = complete(Store(BEHIND[where["kind"]].make(where, BUSY_SECS, WHOLE_SECS)))
     db.where = where
     return db
 
@@ -194,21 +201,27 @@ def aside_of(where, name):
 
 def put(where, source, name):
     """Everything in `source` becomes the database at `where`, or an empty one when that is None. What was there is kept in files
-    with `name` in their names. Returns the database and those files."""
-    aside = aside_of(where, name)
+    with `name` in their names. Returns the database and those files. If the copy fails, what was there is in use as before."""
+    aside, files = aside_of(where, name), []
     if where["kind"] == "sqlite":
-        files = store_sqlite.set_aside(where, aside)
-        db = complete(Store(store_sqlite.make(where, BUSY_SECS, source and source.backup)))
-    elif source is None:
-        files, db = [], make(where)
-    else:
-        files, db = [], complete(Store(store_mysql.make(where, BUSY_SECS)))
+        with store_sqlite.whole_file(where["file"], "WAL", lambda: files.extend(store_sqlite.set_aside(where, aside))) as new:
+            if source is not None:
+                source.write_into(new)
+            complete(Store(new))
+        db = Store(store_sqlite.connect(where, BUSY_SECS))
+        db.where = where
+        return db, files
+    db = make(where)
+    if source is not None:
+        db.where = None         # so that a write goes there although it may not be the one in use yet
         with writing(db):       # one turn for both, so no step falls between the file and the new rows
             if any(db.count_rows(table) for table in TABLES):
                 files = [aside]
-                db.backup(aside)
-            copy(source, db)
-    db.where = where
+            with store_sqlite.whole_file(aside) if files else contextlib.nullcontext() as old:
+                if files:
+                    db.write_into(old)
+                copy(source, db)        # inside, so that a copy that fails leaves no file
+        db.where = where
     return db, files
 
 
@@ -312,6 +325,7 @@ class Store:
 
     def __init__(self, database):
         self.database, self.where, self.busy = database, None, False       # where: None for a file that nobody else writes; busy: inside writing() or reading()
+        self.answer_secs = None
 
     def _execute(self, statement, values=()):
         return self.database.execute(statement, values)
@@ -326,7 +340,7 @@ class Store:
     def open_again(self):
         """Go on with the one that is in use now."""
         try:
-            now = open_store(chosen(self.where["file"]))
+            now = open_store(chosen(self.where["file"]), self.answer_secs)
         except NoDatabase:
             raise Trouble("the database was taken away while this waited for its turn") from None
         self.close()
@@ -576,11 +590,14 @@ class Store:
     def backup(self, target):
         """Everything into one SQLite file, which a reader sees as it was or as it is now."""
         with store_sqlite.whole_file(target) as file:
-            if isinstance(self.database, store_sqlite.Database):
-                self.database.backup(file)      # its own way, which also takes what this version does not know
-                return
-            with contextlib.nullcontext() if self.busy else reading(self):
-                new = Store(file)
-                with writing(new):
-                    file.complete(TABLES, INDEXED)
-                    copy(self, new)
+            self.write_into(file)
+
+    def write_into(self, file):
+        if isinstance(self.database, store_sqlite.Database):
+            self.database.backup(file)      # its own way, which also takes what this version does not know
+            return
+        with contextlib.nullcontext() if self.busy else reading(self):
+            new = Store(file)
+            with writing(new):
+                file.complete(TABLES, INDEXED)
+                copy(self, new)

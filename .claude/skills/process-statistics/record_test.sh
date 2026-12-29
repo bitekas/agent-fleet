@@ -28,6 +28,9 @@
 #     hours of a check started from somewhere else would count on another ticket, or on none.
 #   * "ended" COMES BEFORE THE PLACE IS GIVEN BACK. Saving takes a moment, and in it the script is still there: a queue
 #     that also looks at running processes would see a free place beside a check that runs, and let the wrong one start.
+#   * THE RECORDER IGNORES SIGNALS, or a run whose service is stopped has no end: systemd sends SIGTERM to all of it, and once
+#     more to whatever is left as soon as its first process is gone. By then "ended" is only starting. It ends by its own clock,
+#     after 5 seconds at the most. The check itself takes every signal as before: this runs in a subshell.
 #   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
 #     end with the same code.
 #
@@ -40,6 +43,7 @@ record_test_command=""
 record_test_folder=""
 
 record_test_send() {
+  trap '' HUP INT TERM
   local fd
   for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     eval "exec $fd>&-"

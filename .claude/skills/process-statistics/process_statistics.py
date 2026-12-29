@@ -34,8 +34,8 @@ calculated and what it does not mean. This header holds what the code must keep 
     store.BUSY_SECS), and only `create` and `move` make a database.
   * A STEP IS NOT LOST WITH THE DATABASE. When it cannot be had, record_step() keeps what it read in a file, and says so and
     exits 0, or the agent would record it again. bring_in() saves it later, once, with the time it happened. A test call is kept
-    first and saved then, because nobody sees its answer and its process may be ended at any moment. Where there IS no database,
-    nothing is kept: files that wait for one that nobody makes would hide that it is gone.
+    first and saved then, because nobody sees its answer and its process may be ended at any moment. Where nobody ever
+    made a database, nothing is kept: files that wait for one would hide that there is none.
   * NOTION'S OWN FIELDS ARE NEVER WRITTEN, and the statistics fields never lose: no empty value over a value,
     no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
     the ticket. An empty, new or restored database therefore cannot erase anything.
@@ -230,10 +230,10 @@ def database():
     return store.chosen(data_file())
 
 
-def open_database():
+def open_database(answer_secs=None):
     where = database()
     try:
-        return store.open_store(where)
+        return store.open_store(where, answer_secs)
     except store.NoDatabase:
         raise EnvironmentFault(f"there is no database {store.in_words(where)}, so nothing was recorded. If there was one, put the last "
                                f"backup back: `create --from <agent home>/state/{SKILL}/<weekday>.sqlite3`. If there "
@@ -271,7 +271,7 @@ def move(args):
     if now_in["kind"] == args.to:
         raise Refused(f"it is there already: {store.in_words(now_in)}")
     to = store.connection(args.connection, file) if args.connection else {"kind": "sqlite", "file": file}
-    new, files = store.move(open_database(), to, until_now())
+    new, files = store.move(open_database(store.WHOLE_SECS), to, until_now())
     print(f"MOVED {new.count_rows('steps')} steps and everything else from {store.in_words(now_in)} to {store.in_words(to)}, which is in use from now on. "
           + (f"What was there before is kept: {', '.join(files)}. " if files else "")
           + ("Move back with `move --to sqlite`, also before an older version of this program runs here: it knows no MySQL." if args.connection else
@@ -624,14 +624,12 @@ def bring_in(db):
             {"step": save_step, "test run": save_test_run}[facts["kind"]](db, facts)
             waiting.done(file)
             said += [f"BROUGHT IN: {facts['step']}, {facts['happened_at']} UTC."] if facts["kind"] == "step" else []
-        except FileNotFoundError:
-            continue        # somebody else is bringing them in too
-        except store.failures() as e:
-            if store.is_away(e):
+        except Exception as e:      # noqa: BLE001 - whatever a file holds, it stops no recorder
+            failed = isinstance(e, store.failures())
+            if failed and store.is_away(e):
                 raise
-            said.append(f"NOT TAKEN: {waiting.refuse(file)}: {store.said(e)}")
-        except (FleetError, OSError, LookupError, TypeError, AttributeError, ValueError) as e:
-            said.append(f"NOT TAKEN: {waiting.refuse(file)}: {e if isinstance(e, FleetError) else type(e).__name__}")
+            if file.exists():       # otherwise somebody else is bringing them in too
+                said.append(f"NOT TAKEN: {waiting.refuse(file)}: {store.said(e) if failed else e if isinstance(e, FleetError) else type(e).__name__}")
     return said
 
 
@@ -885,18 +883,20 @@ def record_test(args):
         open_database()         # and says so
     # The file comes first and goes when the database has it. Whatever hangs or ends this process in between, also its own
     # clock, the call is not lost, and nobody has to work out how long it may still wait.
-    file = keep(facts, None)
+    try:
+        file = waiting.keep(data_file(), facts)
+    except OSError:
+        file = None         # a full disk, and the database can be on another one
     try:
         save_test_run(open_database(), facts)
     except store.failures() as e:
-        if store.is_away(e):
+        if file and store.is_away(e):
             return
+        if file:
+            waiting.done(file)
+        raise
+    if file:
         waiting.done(file)
-        raise
-    except EnvironmentFault:
-        waiting.done(file)        # there is no database
-        raise
-    waiting.done(file)
 
 
 def save_test_run(db, facts):
@@ -1714,7 +1714,7 @@ def fill(args):
     if wrong:
         raise Refused("config.json: " + "; ".join(wrong))
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
-    db = open_database()
+    db = open_database(store.WHOLE_SECS)
     bad = db.damage()
     if bad:
         raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "

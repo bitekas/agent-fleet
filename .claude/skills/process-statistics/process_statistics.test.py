@@ -2296,7 +2296,7 @@ class Away(Case):
         return [tuple(r) for r in self.rows("SELECT assignment, step, happened_at, agent FROM steps ORDER BY step_id")]
 
     def test_a_step_is_kept_whatever_is_wrong_with_the_database(self):
-        for n, away in enumerate((self.held, self.elsewhere, lambda: self.elsewhere("{"), lambda: self.elsewhere('{"kind": "other"}'))):
+        for n, away in enumerate((self.held, self.elsewhere, lambda: self.elsewhere("{"), lambda: self.elsewhere("[" * 200_000), lambda: self.elsewhere('{"kind": "other"}'))):
             with self.subTest(n):
                 d = self.folder(f"work-{n}", f"7F{n + 1}")
                 self.time = at(f"1{n}:00:07")
@@ -2334,10 +2334,46 @@ class Away(Case):
         shutil.rmtree(self.path.parent)
         nothing_is_kept()
         self.assertFalse(self.path.parent.exists(), "and nothing is made on the way")
-        self.path.parent.mkdir()
+
+    def test_a_test_call_that_cannot_be_kept_is_saved_at_once(self):
+        """The disk of this machine is full, and that of the database is not."""
+        run = ("--run", "1800000000-1", "--at", "1800000000", "--in", self.folder("a"), "--command", "probes")
+        with mock.patch.object(os, "fsync", side_effect=OSError(28, "full")):
+            self.assertEqual(self.do("record", "test", "joined", *run), "")
+            self.assertEqual((self.rows("SELECT test_run_id FROM test_runs"), self.waiting.exists()), ([("1800000000-1",)], False))
+            with self.elsewhere():
+                self.assertIn("Nothing of this command was saved", self.do("record", "test", "started", *run, code=3))
+        self.assertFalse(self.waiting.exists(), "and nothing half written is left")
+
+    def test_no_file_that_waits_can_stop_a_recorder(self):
+        self.waiting.mkdir(mode=0o700)
+        call = {"kind": "test run", "assignment": None, "tickets": None, "event": "joined", "test_run_id": "1-1", "phase": None, "joined_queue_at": "t", "happened_at": "t", "agent": None}
+        step = {"kind": "step", "step": "code started", "happened_at": "2027-01-11 08:00:00", "agent": None, "work": [{"assignment": "x"}]}
+        texts = ["", "[" * 200_000, "[]", "{}", '{"kind": []}', "\x00", json.dumps({**call, "joined_queue_at": 2**70}), json.dumps(step), json.dumps({**step, "step": 1})]
+        for n, text in enumerate(texts):
+            (self.waiting / f"20270111T0000{n:02}.000000Z-1.json").write_text(text)
+        said = self.do("record", "code-started", "--in", self.folder("a"))
+        self.assertEqual((said.count("NOT TAKEN: "), len(self.wait_files(".refused")), self.wait_files()), (len(texts), len(texts), []))
+        self.assertEqual([s[1] for s in self.steps()], ["code started"])
+
+    def test_when_the_database_is_gone_that_should_be_there_everything_is_kept(self):
+        """A server that was made anew answers and has no database yet; the same for a link to a file that is gone."""
+        d = self.folder("a")
+        run = ("--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes")
+
+        def is_kept():
+            self.assertIn("any more: put its last backup back with `create --from`", self.do("record", "code-started", "--in", d))
+            self.do("record", "test", "joined", *run)
+            self.assertEqual(len(self.wait_files()), 2)
+            for f in self.wait_files():
+                f.unlink()
+        with self.elsewhere(), mock.patch.object(store.store_mysql, "connect", return_value=None):
+            is_kept()
+            code, line = Install.check(self)
+            self.assertEqual((code, "any more: put its last backup back" in line), (1, True), line)
+        self.path.unlink()
         self.path.symlink_to("gone")
-        nothing_is_kept()
-        self.assertEqual([*self.path.parent.iterdir()], [self.path])
+        is_kept()
 
     def test_what_a_person_can_say_again_is_not_kept(self):
         d = self.folder("a")

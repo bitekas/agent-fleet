@@ -68,12 +68,14 @@ def plain_errors(pymysql):
         raise Error(named(e)[1], isinstance(e, (pymysql.DataError, pymysql.IntegrityError, pymysql.ProgrammingError))) from None
 
 
-def open_server(where, wait=5):
-    """An open connection to the server at {"socket": path, "user": name}, with no database chosen."""
+def open_server(where, wait=5, answer_secs=None):
+    """An open connection to the server at {"socket": path, "user": name}, with no database chosen. `wait` is for its turn, and
+    `answer_secs` for the answer to one statement: a server that hangs is given up after that."""
+    answer_secs = answer_secs or 2 * wait
     pymysql = driver()
     try:
         return pymysql.connect(unix_socket=where["socket"], user=where["user"], charset="utf8mb4", autocommit=True, init_command=SESSION.format(wait),
-                               connect_timeout=wait, read_timeout=2 * wait, write_timeout=2 * wait, cursorclass=pymysql.cursors.DictCursor)
+                               connect_timeout=wait, read_timeout=answer_secs, write_timeout=answer_secs, cursorclass=pymysql.cursors.DictCursor)
     except pymysql.MySQLError as e:
         number, name = named(e)
         raise Unreachable(f"MySQL at {where['socket']} does not let {where['user']} in: {name}", number) from None
@@ -167,16 +169,13 @@ class Database:
         return False        # nobody but this module makes one
 
     def damage(self, tables):
-        try:
-            said = [r["Msg_text"] for r in self.execute(f"CHECK TABLE {', '.join(tables)}")]
-        except Error as e:
-            said = [str(e)]
+        said = [r["Msg_text"] for r in self.execute(f"CHECK TABLE {', '.join(tables)}")]
         return "; ".join(s for s in said if s != "OK") or None
 
 
-def connect(where, wait):
+def connect(where, wait, answer_secs=None):
     """The database at {"socket", "user", "database"}, or None when the server has none of that name."""
-    server = open_server(where, wait)
+    server = open_server(where, wait, answer_secs)
     try:
         server.select_db(where["database"])
     except driver().MySQLError as e:
@@ -188,9 +187,9 @@ def connect(where, wait):
     return Database(server, where["database"], wait)
 
 
-def make(where, wait):
+def make(where, wait, answer_secs):
     """An empty one, or the one that is there."""
-    server = Database(open_server(where, wait), None, wait)
+    server = Database(open_server(where, wait, answer_secs), None, wait)
     server.execute(f"CREATE DATABASE IF NOT EXISTS {where['database']} {TEXTS}")
     server.close()
-    return connect(where, wait)
+    return connect(where, wait, answer_secs)
