@@ -204,6 +204,10 @@ class Runs(Case):
 
 
 class Stopped(Case):
+    def test_a_script_that_ends_before_it_ever_waited_ends_as_without_us(self):
+        self.run_it(self.script("early.sh", "#!/usr/bin/env bash\nset -euo pipefail\n. \"{record}\"\ntrap 'record_test ended' EXIT\nexit 3\n"), code=3)
+        self.assertEqual(self.rows("SELECT * FROM test_runs"), [])
+
     def test_giving_up_is_all_queue(self):
         self.hold(self.tmp / "place", 20)
         out = self.run_it(self.script("lane.sh"), self.tmp / "place", "probe", code=75, TRIES="15")
@@ -277,28 +281,48 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
     def test_the_end_is_there_when_a_service_is_stopped(self):
-        """SIGTERM to all of it, and again to what is left once its first process is gone, here while the recorder of the end starts."""
-        for name in ("waits", "runs"):
-            for how, change in (("with", ()), ("without", (("  trap '' HUP INT TERM\n", ""),))):
+        """SIGTERM to all of it, and again to what is left once its first process is gone. Here that is while "ended" runs its
+        first child, a slow `date`: whatever it starts has to be past the signals already."""
+        slow = self.tmp / "slow"
+        slow.mkdir()
+        date = subprocess.run(["bash", "-c", "command -v date"], capture_output=True, text=True).stdout.strip()
+        (slow / "date").write_text(f'#!/bin/sh\necho >> "$CALLS"\nsleep 0.5\nexec {date} "$@"\n')
+        (slow / "date").chmod(0o755)
+        for name, before in (("waits", 1), ("runs", 2)):        # the calls of `date` before the end
+            for how, change in (("with", ()), ("without", (("|| trap '' HUP INT TERM", "|| :"),))):
                 with self.subTest(name, line=how):
                     self.db().execute("DELETE FROM test_runs")
-                    place, record = self.tmp / f"place-{name}-{how}", self.without(*change, program=self.SLOW)
+                    place, record, calls = self.tmp / f"place-{name}-{how}", self.without(*change), self.tmp / f"calls-{name}-{how}"
                     if name == "waits":
                         self.hold(place, 20)
-                    p = self.start("-c", 'bash "$@"; exit 1', "gate", self.script("lane.sh", LANE, record), place, "bash", "-c", "sleep 15", "probe")
+                    p = self.start("-c", 'bash "$@"; exit 1', "gate", self.script("lane.sh", LANE, record), place, "bash", "-c", "sleep 15", "probe",
+                                   PATH=f"{slow}:{os.environ['PATH']}", CALLS=str(calls))
                     self.settled([("probes", int(name == "runs"), 0)])
                     os.killpg(p.pid, signal.SIGTERM)
                     p.wait(timeout=20)
-                    began, until = record.parent / "process_statistics.py.began-ended", time.monotonic() + 15
-                    while not began.exists():
-                        self.assertLess(time.monotonic(), until, "NO VERDICT: the recorder of the end never began")
-                        time.sleep(0.01)
+                    self.until(lambda: len(calls.read_text()) > before, "the end never began")
                     os.killpg(p.pid, signal.SIGTERM)
                     if how == "with":
                         self.settled([("probes", int(name == "runs"), 1)])
                     else:
                         time.sleep(2.5)
-                        self.assertEqual(self.rows("SELECT ended_at FROM test_runs"), [(None,)], "the control: the second signal ends the recorder")
+                        self.assertEqual(self.rows("SELECT ended_at FROM test_runs"), [(None,)], "the control: the second signal ends the script")
+
+    def until(self, true, what):
+        until = time.monotonic() + 15
+        while not true():
+            self.assertLess(time.monotonic(), until, f"NO VERDICT: {what}")
+            time.sleep(0.01)
+
+    def test_a_start_is_saved_when_the_service_is_stopped_just_then(self):
+        for how, change in (("with", ()), ("without", (("  trap '' HUP INT TERM\n  local fd", "  local fd"),))):
+            with self.subTest(line=how):
+                self.db().execute("DELETE FROM test_runs")
+                record = self.without(*change, program=self.SLOW)
+                p = self.start(self.script("lane.sh", LANE, record), self.tmp / "place", "bash", "-c", "sleep 15", "probe")
+                self.until((record.parent / "process_statistics.py.began-started").exists, "the recorder of the start never began")
+                os.killpg(p.pid, signal.SIGTERM)
+                self.settled([("probes", 1, 1)] if how == "with" else [("probes", 0, 1)])
 
     EXEC = """#!/usr/bin/env bash
 set -eu

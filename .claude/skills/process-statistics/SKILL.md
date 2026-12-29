@@ -252,6 +252,8 @@ record_test gave-up              # instead: where it says that nothing ran
   has one, the call goes into it, **before** the place is given back and before the
   script removes what names it as the holder. While it records, its process is still
   there, and a queue that looks at processes too would start the wrong check.
+- **`ended` is the last thing in the cleanup that may take time.** From it on the script and
+  whatever it starts ignore HUP, INT and TERM, or a run whose service is stopped would have no end.
 - **Several checks one after the other under one place** are one run, and its last start
   counts: the time of the earlier ones is saved as waiting. Such a script gives each
   check a place of its own, or calls `started` only for the first.

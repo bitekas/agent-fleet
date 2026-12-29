@@ -28,9 +28,12 @@
 #     hours of a check started from somewhere else would count on another ticket, or on none.
 #   * "ended" COMES BEFORE THE PLACE IS GIVEN BACK. Saving takes a moment, and in it the script is still there: a queue
 #     that also looks at running processes would see a free place beside a check that runs, and let the wrong one start.
-#   * THE RECORDER IGNORES SIGNALS, or a run whose service is stopped has no end: systemd sends SIGTERM to all of it, and once
-#     more to whatever is left as soon as its first process is gone. By then "ended" is only starting. It ends by its own clock,
-#     after 5 seconds at the most. The check itself takes every signal as before: this runs in a subshell.
+#   * FROM "ended" ON THE SCRIPT IGNORES SIGNALS, or a run whose service is stopped has no end: systemd sends SIGTERM to all of
+#     it, and once more to whatever is left as soon as its first process is gone. That is a millisecond later, so this comes
+#     before "ended" starts any child. In the first half millisecond nothing can protect it: a run stopped just then has no
+#     end, and the notes name it. What the script's cleanup does after "ended" ignores the signals too, so "ended" is the last
+#     thing in it that may take time; it ends by its own clock, after 5 seconds at the most. The check itself takes every
+#     signal as before. The recorders in the background ignore them as well.
 #   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
 #     end with the same code.
 #
@@ -54,7 +57,8 @@ record_test_send() {
 
 record_test() {
   [ "${PROCESS_STATISTICS_OFF:-}" != 1 ] || return 0
-  local event="${1:-}" at
+  local event="${1:-}" run="${PROCESS_STATISTICS_RUN:-}" at
+  [ "$event" != ended ] || [ "${run##*-}" != "$$" ] || trap '' HUP INT TERM
   [ "$#" -eq 0 ] || shift
   at="$(date +%s)"
   case "$event" in
@@ -69,7 +73,7 @@ record_test() {
       export PROCESS_STATISTICS_STARTED="$$"
       ;;
     ended)
-      [ "${PROCESS_STATISTICS_RUN:-}" != "" ] && [ "${PROCESS_STATISTICS_RUN##*-}" = "$$" ] || return 0
+      [ "${run##*-}" = "$$" ] || return 0
       # The braces take the shell's own line about a child that a signal ended.
       { ( record_test_send ended "$at" ); } </dev/null >/dev/null 2>&1 || :
       return 0
