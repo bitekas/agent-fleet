@@ -245,7 +245,7 @@ def create(args):
     if old:
         print("moved aside: " + ", ".join(old))
     db = store.make(where, source)
-    print(f"CREATED {where['file']} in {folder}" + (f" from {args.source}, with {len(db.all_rows('steps'))} steps" if source else ""))
+    print(f"CREATED {where['file']} in {folder}" + (f" from {args.source}, with {db.count_rows('steps')} steps" if source else ""))
 
 
 # ------------------------------------------------------------------ assignments

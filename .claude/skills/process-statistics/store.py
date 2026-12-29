@@ -183,6 +183,9 @@ class Store:
     def all_rows(self, table):
         return self._read(table)
 
+    def count_rows(self, table):
+        return self._names(f"SELECT count(*) FROM {table}")[0]
+
     def _names(self, statement, *values):
         """The first field of every row."""
         return [next(iter(dict(r).values())) for r in self._execute(statement, values)]

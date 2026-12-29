@@ -116,6 +116,37 @@ class Contract:
         self.assertEqual([len(self.db.steps_of(name)) for name in names], [1] * len(names))
         self.assertEqual(self.db.assignments(), sorted(names), "and the order is the one Python has")
 
+    def test_a_space_at_the_end_makes_another_text(self):
+        """In every key and in every search: some databases compare as if it were not there."""
+        pair = ("x", "x ")
+        with store.writing(self.db):
+            for n, x in enumerate(pair):
+                step = self.db.add_step(assignment=x, step="code started", happened_at=str(n), agent="ada")
+                self.db.set_tickets(x, [f"7F3{x}"])
+                self.db.save_tickets({x: {"code": x.upper(), "name": str(n)}})
+                self.db.save_statistics([{"ticket_code": x, "tests_by_phase": str(n)}])
+                self.db.note_test_run(x, assignment=x, joined_queue_at=str(n))
+                self.db.add_question(assignment=x, person_chat_id="u", question_address=str(n), asked_at=str(n), agent="ada")
+                self.db.set_engagements(x, "a1", [("ada", str(n), None)])
+                self.db.set_tokens(x, f"a{x}", "engineer", {step: [n] * 4}, str(n))
+        db = self.other()
+        for n, x in enumerate(pair):
+            self.assertEqual([r["happened_at"] for r in db.steps_of(x)], [str(n)])
+            self.assertEqual((db.tickets_of(x), db.assignments_of_ticket(f"7F3{x}")), ([f"7F3{x}"], [x]))
+            self.assertEqual([r["name"] for r in db.tickets_with_code(x.upper())], [str(n)])
+            self.assertEqual([(r["test_run_id"], r["joined_queue_at"]) for r in db.test_runs_of(x)], [(x, str(n))])
+            self.assertEqual([q["asked_at"] for q in db.questions_of(x)], [str(n)])
+            self.assertEqual([e["model"] for e in db.engagements_of(x)], [str(n)])
+            self.assertEqual(([r["output_tokens"] for r in db.tokens_of(x)], db.assignments_of_subagent(f"a{x}")), ([n], [x]))
+        self.assertEqual(db.assignments(), [*pair])
+        self.assertEqual({r["ticket_code"]: r["tests_by_phase"] for r in db.all_rows("ticket_statistics")}, {"x": "0", "x ": "1"})
+        with store.writing(self.db):
+            self.db.rename_codes({"x ": "y"})
+            self.db.ticket_has_new_page("x ", "z")
+            self.db.drop_engagements("x ")
+        self.assertEqual(({r["ticket_code"] for r in db.all_rows("ticket_statistics")}, {r["notion_page_id"] for r in db.tickets()}, len(db.engagements_of("x"))),
+                         ({"x", "y"}, {"x", "z"}, 1))
+
     def test_a_number_comes_back_exactly(self):
         for rank in (0.1, 1 / 3, 1e-9, 123456789.123456789, -0.5, None):
             with store.writing(self.db):
@@ -157,7 +188,10 @@ class Contract:
         self.assertIsNone(self.db.step(10_000))
         self.assertEqual(self.db.assignments(), ["ada/dark-mode", "ben/other"])
         third = self.add("cy/late", when="23:00:00")
-        self.assertEqual([r["step_id"] for r in self.db.steps_without_recorder(f"{DAY} 12:00:00")], [third])
+        with store.writing(self.db):
+            self.db.add_step(assignment="nobody/late", step="code started", happened_at=f"{DAY} 23:00:00", agent=None)
+        self.assertEqual([r["step_id"] for r in self.db.steps_without_recorder(f"{DAY} 12:00:00")], [third], "without an agent there is no log to look in")
+        self.assertEqual(self.db.count_rows("steps"), 5)
 
     def test_work_and_its_tickets(self):
         self.assertEqual((self.db.tickets_of("ada/a"), self.db.count_records("ada/a"), self.db.ticket_codes()), ([], 0, []))
@@ -270,22 +304,22 @@ class Contract:
                 if how == "early":
                     db.assignments()
                     looked.set()
-                    saved.wait()
+                    saved.wait(60)
                 seen[how] = db.assignments()
             db.close()
         looked, saved = threading.Event(), threading.Event()
-        early = threading.Thread(target=look, args=("early", store.reading))
+        early = threading.Thread(target=look, args=("early", store.reading), daemon=True)      # so that a red case ends too
         early.start()
-        looked.wait()
+        looked.wait(60)
         with store.writing(self.db):
-            waits = threading.Thread(target=look, args=("in its turn", store.writing))
+            waits = threading.Thread(target=look, args=("in its turn", store.writing), daemon=True)
             waits.start()
             time.sleep(0.5)
             self.assertNotIn("in its turn", seen, "it waits")
             self.db.add_step(assignment="ada/first", step="code started", happened_at="t")
         saved.set()
-        waits.join()
-        early.join()
+        waits.join(60)
+        early.join(60)
         self.assertEqual(seen, {"in its turn": ["ada/first"], "early": []}, "the control: who looked before the turn goes on without it")
 
     def test_a_write_that_fails_leaves_nothing(self):
@@ -401,6 +435,47 @@ class Contract:
         copy = self.kept(store.open_store({"kind": "sqlite", "file": str(target)}))
         self.assertEqual(self.everything(copy), self.everything(self.db))
         self.assertIsNone(copy.damage())
+
+
+    def test_a_database_made_from_a_backup_has_every_row_and_goes_on_with_the_next_number(self):
+        self.filled()
+        backup, where = self.tmp / "monday.sqlite3", self.place()
+        self.db.backup(backup)
+        new = self.kept(store.make(where, self.kept(store.connect(backup, "ro"))))
+        self.assertEqual(self.everything(new), self.everything(self.db))
+        with store.writing(new):
+            number = new.add_step(assignment="ben/next", step="code started", happened_at="t")
+        self.assertGreater(number, max(r["step_id"] for r in self.db.all_rows("steps")))
+        self.assertEqual(self.kept(store.open_store(where)).assignments(), ["ada/dark-mode", "ben/next"])
+
+    def test_a_backup_from_before_a_field_was_there_gets_it(self):
+        now, file = store.TABLES["steps"], self.tmp / "old.sqlite3"
+        self.addCleanup(store.TABLES.__setitem__, "steps", now)
+        store.TABLES["steps"] = now[:6]
+        old = self.kept(store.make({"kind": "sqlite", "file": str(file)}))
+        number = self.add("ada/a", db=old)
+        store.TABLES["steps"] = now
+        new = self.kept(store.make(self.place(), self.kept(store.connect(file, "ro"))))
+        self.assertEqual((new.step(number)["assignment"], new.step(number)["git_commit"]), ("ada/a", None))
+
+    def test_a_file_of_something_else_is_known_as_one(self):
+        self.assertTrue(self.db.is_of_this_skill())
+        other = store.connect(self.tmp / "other.sqlite3", "rwc")
+        self.addCleanup(other.close)
+        other.database.execute("CREATE TABLE steps (a TEXT)")
+        self.assertFalse(other.is_of_this_skill())
+
+    def test_what_was_set_aside_leaves_nothing_behind(self):
+        self.filled()       # and the connection stays open, so that everything a database keeps beside itself is there
+        aside = store.set_aside(self.where, "until-now")
+        self.assertFalse(store.is_there(self.where))
+        self.assertRaises(store.NoDatabase, store.open_store, self.where)
+        new = self.kept(store.make(self.where))
+        self.assertEqual({t: rows for t, rows in self.everything(new).items() if rows}, {})
+        self.add("ben/new", db=new)
+        self.assertEqual(self.kept(store.open_store(self.where)).assignments(), ["ben/new"])
+        self.db.close()
+        self.assertEqual(self.kept(store.connect(aside[0])).assignments(), ["ada/dark-mode"], "and it is whole where it is now")
 
 
 class Sqlite(Contract, _testkit.IsolatedTest):
