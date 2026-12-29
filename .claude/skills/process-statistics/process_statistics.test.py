@@ -3262,6 +3262,30 @@ class Copies(WithTracker):
         self.copied()
         self.assertEqual(len(self.table_of(*hours, table="working_times")), 2)
 
+    def test_a_log_that_cannot_be_read_is_named_until_it_can_be_and_one_that_is_gone_is_not(self):
+        self.steps(self.folder("a"), "10:00 code started")
+        closed, there = self.worked("a1", "ada/a", "10:01", "10:04"), {"a1": 1, "a2": 1}
+        self.worked("a2", "ada/a", "10:00", "10:03")
+        logs = self.agents / "ben/.claude/projects/p/s/subagents"
+        logs.mkdir(parents=True)
+        (logs / "agent-gone.jsonl").symlink_to(self.tmp / "packed-away.jsonl")
+        for n in range(1, 5):
+            (logs / f"agent-b{n}.jsonl").symlink_to(f"agent-b{n}.jsonl")        # nobody can look at these, not even root
+        may_read = os.geteuid() == 0                                    # root reads the other one in spite of its mode
+        closed.chmod(0)
+        for hour in ("11:00", "12:00", "13:00"):
+            self.time = at(hour)
+            said = [line for line in self.copied().splitlines() if "cannot be read" in line]
+            of_ada = [] if may_read else ["LIST ada: 1 logs of its subagents cannot be read, so their hours are missing: a1. `touch` each of them when it can be read again"]
+            self.assertEqual(said, [*of_ada, "LIST ben: 4 logs of its subagents cannot be read, so their hours are missing: b1, b2, b3 and others. `touch` each of them when it can be read again"], hour)
+            self.assertEqual(dict(self.rows("SELECT subagent_id, COUNT(*) FROM working_times GROUP BY 1")), there if may_read else {"a2": 1})
+            self.assertEqual(self.complete()["working_times"], f"2027-01-11 {hour}:00", "one log does not hold the others up")
+        closed.chmod(0o600)
+        os.utime(closed, (at("13:30").timestamp(),) * 2)
+        self.time = at("14:00")
+        self.assertNotIn("LIST ada", self.copied())
+        self.assertEqual(dict(self.rows("SELECT subagent_id, COUNT(*) FROM working_times GROUP BY 1")), there)
+
     def test_the_tickets_of_a_folder_without_a_step_follow_its_line(self):
         for code in ("7F3", "7F4", "7F5"):
             self.ticket(code)
@@ -3738,9 +3762,9 @@ class Copies(WithTracker):
         self.assertIn("WOULD SAVE: 4 folders with tickets, 1 for no ticket. 1 are still open", self.filled_in(good, "--dry-run"))
         had = self.db().folder_tickets()
         self.assertEqual(had, {"ada/said-none": []} if "ada/said-none" in had else {})
-        wrong = {"ada/nowhere": [], "ada/x": ["9F9"], "ada/y": "7F3", "ada/a": ["7F3"], "ada/line": [], "ada/z": ["7F3"]}
+        wrong = {"nobody/nowhere": [], "ada/x": ["9F9"], "ada/y": "7F3", "ada/a": ["7F3"], "ada/line": [], "ada/z": ["7F3"]}
         said = self.filled_in(wrong, code=1)
-        for line in ("5 mistakes in ", "ada/nowhere: nothing was ever recorded under that name", "ada/x: the tracker has no ticket 9F9", "ada/y: neither a list of ticket codes",
+        for line in ("5 mistakes in ", "nobody/nowhere: that is no `<agent>/<folder>` of an agent with a home here", "ada/x: the tracker has no ticket 9F9", "ada/y: neither a list of ticket codes",
                      "ada/a: the file says 7F3, but a step or a test was recorded for 7F4", "ada/line: the file says no ticket, but its workspace.md says 7F4"):
             self.assertIn(line, said)
         self.assertEqual(self.db().folder_tickets(), had)
@@ -3750,6 +3774,55 @@ class Copies(WithTracker):
         self.assertIn("SAVED: 4 folders with tickets", self.filled_in(good))
         self.assertEqual({a: c for a, c in self.db().tickets_of_all_assignments().items()}, {"ada/x": ["7F3", "7F4"], "ada/y": [], "ada/said-none": ["7F3"], "ada/a": ["7F4"], "ada/line": ["7F4"]})
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F4")])
+
+    def deleted_folders(self):
+        """An engineer works for 7F3, then in a folder for 7F4, in one for no ticket and in one that nobody can say anything of. Those three are cleaned up at once."""
+        for code in ("7F3", "7F4"):
+            self.ticket(code)
+        self.steps(self.folder("first", "7F3"), "10:00 code started")
+        for n, name in enumerate(("first", "deleted", "tidy", "odd")):
+            self.folder(name, "7F3" if name == "first" else None)
+            self.worked("a1", f"ada/{name}", *(f"10:{m:02d}" for m in range(10 * n, 10 * n + 10, 3)))
+        for name in ("deleted", "tidy", "odd"):
+            shutil.rmtree(self.agents / "ada/workspaces" / name)
+        self.time = at("11:00")
+        return {"ada/deleted": ["7F4"], "ada/tidy": [], "ada/odd": None}
+
+    def hours(self):
+        return [(folder, began[11:16], ended[11:16]) for folder, began, ended in self.table_of("assignment", "began_at", "ended_at", table="working_times", order="2")]
+
+    def test_a_deleted_folder_keeps_its_hours_when_the_list_comes_before_the_first_copy(self):
+        given = self.deleted_folders()
+        with mock.patch.object(ps, "copy_sources", return_value=[]):        # the nightly run of a release that had no hourly copy: it knows the tickets alone
+            self.fill()
+        self.assertEqual((self.hours(), self.complete()), ([], {}))
+        names = ("3 of these names have no folder any more and nothing recorded under them. A typing mistake looks the same, so read them:\n"
+                 "  ada/deleted: 7F4\n  ada/tidy: for no ticket\n  ada/odd: still open, so its hours will count for the folder named before it. [] keeps them apart\n")
+        self.assertEqual(self.filled_in(given, "--dry-run"), f"WOULD SAVE: 1 folders with tickets, 1 for no ticket. 1 are still open\n{names}")
+        self.assertEqual(self.db().folder_tickets(), {})
+        self.assertEqual(self.filled_in(given), f"SAVED: 1 folders with tickets, 1 for no ticket. 1 are still open\n{names}")
+        self.copied()
+        self.assertEqual(self.hours(), [("ada/first", "10:00", "10:10"), ("ada/deleted", "10:10", "10:20"), ("ada/tidy", "10:20", "10:39")])
+        self.assertEqual(self.db().tickets_of_all_assignments(), {"ada/first": ["7F3"], "ada/deleted": ["7F4"], "ada/tidy": []})
+
+    def test_a_list_that_comes_after_the_first_copy_says_that_it_moves_no_hours(self):
+        given = self.deleted_folders()
+        self.copied()
+        said = self.filled_in(given)
+        self.assertIn("The hours were copied before, last at 2027-01-11 11:00:00 UTC. A log that has not grown since is not read again, so its hours stay where they are", said)
+        self.time = at("12:00")
+        self.copied()
+        self.assertEqual(self.hours(), [("ada/first", "10:00", "10:39")])
+        self.assertIn("SAVED: 1 folders with tickets, 1 for no ticket. 1 are still open\n1 of these names have", self.filled_in(given), "a name that was saved is no new one")
+
+    def test_a_name_that_no_folder_of_an_agent_can_have_is_refused(self):
+        (self.agents / "ada/workspaces/plain").mkdir(parents=True)
+        (self.agents / "no-agent/workspaces").mkdir(parents=True)
+        self.assertEqual(self.filled_in({"ada/plain": []}), "SAVED: 0 folders with tickets, 1 for no ticket. 0 are still open\n", "a folder that is there and no worktree is no typing mistake")
+        names = ("ada", "/x", "ada/", "ada/a/b", "ada/..", "ada/x.", "ada/-x", "ada/x y", "ada/x\n", "nobody/x", "no-agent/x", "Ada/x", "../x", "")
+        said = self.filled_in(dict.fromkeys(names, []), code=1)
+        self.assertEqual(said.count(": that is no `<agent>/<folder>` of an agent with a home here"), len(names), said)
+        self.assertEqual(self.db().folder_tickets(), {"ada/plain": []})
 
     def test_settings_that_cannot_work_are_named(self):
         work = {"branch": "origin/main", "agent_in_first_line": None, "kinds": self.KINDS}

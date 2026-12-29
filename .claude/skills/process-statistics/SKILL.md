@@ -465,7 +465,9 @@ know it. The same version once more corrects it.
 
 **`record folder-tickets`** is for work from before anybody wrote `tickets:` into its folder. The file is
 `{"ada/dark-mode": ["7F3"], "ada/tidy-up": []}`; `[]` means for no ticket, on purpose. It is saved as a whole
-or, with one mistake in it, not at all. Only a page uses it: a ticket's fields in the tracker keep counting
+or, with one mistake in it, not at all. It takes the name of a deleted folder too, and prints those, because a typing
+mistake looks the same. Such a folder has its hours only when its name was saved before the first copy
+(`installation/INSTRUCTION.md` section 7). Only a page uses it: a ticket's fields in the tracker keep counting
 only what was recorded from its start.
 
 **The page has no way to the database.** Where its folder is there, `<the id>.page` beside the database, each
