@@ -2,6 +2,11 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.3.0
+
+- `process-statistics`: a large query no longer stops the MySQL server in the container. It sorted in `/tmp`, which is memory there, and filled the container's 1 GiB. Now it sorts on the disk, and temporary tables take 64 MB of memory at most.
+  - To act, only where that server is in use: run `database_container.py setup` once. Until then `check` complains. MySQL starts again during it, and the data stays.
+
 ## v6.2.0
 
 - `process-statistics`: `process_statistics.py backup` copies all numbers into one SQLite file, whichever database they are in, and on Linux a timer runs it every hour. The newest 24 copies stay, and the first one of each of the newest 14 days. The nightly run makes its copy in the same way, where it kept one per weekday before, and says when the timer has stopped.

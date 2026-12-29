@@ -87,6 +87,9 @@ innodb_data_file_path = ibdata1:12M:autoextend:max:{LARGEST // 1024 ** 3}G
 innodb_temp_data_file_path = ibtmp1:12M:autoextend:max:512M
 # All containers of a host share the kernel's places for it, and a server that finds none left does not start.
 innodb_use_native_aio = OFF
+# /tmp is memory here, and MySQL would take a share of the host's: one sort without an index filled the container, and the kernel stopped the server.
+tmpdir = /var/tmp
+temptable_max_ram = 64M
 """,
     "/etc/systemd/journald.conf.d/process-statistics.conf": "[Journal]\nSystemMaxUse=64M\n",
     # Security updates alone. What Ubuntu released once and never changes stays open: an update can need a package from it.
@@ -240,7 +243,7 @@ class Box:
     def configured(self):
         """Whether the running server has read our file."""
         return self.sql("SELECT @@skip_networking, @@log_bin, @@innodb_file_per_table, @@innodb_data_file_path LIKE '%:max:%', "
-                        "@@innodb_use_native_aio;") == [["1", "0", "0", "1", "0"]]
+                        "@@innodb_use_native_aio, @@tmpdir, @@temptable_max_ram;") == [["1", "0", "0", "1", "0", "/var/tmp", str(64 * 1024 ** 2)]]
 
     def timed(self):
         """Whether its updates come by themselves, also after its next start."""
