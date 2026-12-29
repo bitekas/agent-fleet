@@ -10,7 +10,7 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - To act, only where a page is wanted: add `landed_work`, `server_releases`, `finder_of_a_bug` and `page` to the skill's `config.json` and set up the timer, by section 7 of its `installation/INSTRUCTION.md`. An install that wants no page does nothing.
   - The nightly list has two new lines for each agent: its hours in folders that name no ticket, and tickets that are live though their status does not say so.
 - `process-statistics`: a page that shows the statistics in a browser, over any span of days: tasks, lines, tokens, hours of agents, tests, waiting for people, quality and the machines, each compared with as many days before, with the tickets behind every number and the history of each ticket. What was not recorded says so and is never 0. `database_container.py page` puts it into the container of the MySQL server, where it reads only the file of the last hourly backup and reaches neither the database nor a network. People reach it through Tailscale, and only those whose name and device `config.json` lists.
-  - To act, only where a page is wanted: `technical/dashboard.md` of the skill, section 2. After each later upgrade run `database_container.py setup` or `page` once: until then `check` says that the page's program is another one.
+  - To act, only where a page is wanted: `technical/dashboard.md` of the skill, section 2. After each later upgrade follow the end of its section 5: until then `check` says that the page's program is another one.
 
 ## v6.3.0
 
