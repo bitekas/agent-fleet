@@ -592,6 +592,12 @@ class InOrder(Case):
         self.assertEqual(self.line("7F4"), "implementation 10m - implementation + typecheck 2m - implementation + lint 1m - "
                                            "implementation 7m - review <1m")
 
+    def test_what_is_open_has_a_start_to_the_minute_and_is_not_called_unrecorded(self):
+        self.steps(self.d, "10:00:42 code started")
+        self.assertEqual(self.line(), "implementation (open since 2027-01-11 10:00 UTC)")
+        self.assertIn("Still open: implementation. Nothing recorded for: plan writing, plan review, code review, tests, questions.",
+                      self.of()["measurement_notes"])
+
     def test_two_equal_runs_side_by_side_are_two(self):
         for n in (1, 2):
             self.run_of_test(self.d, "10:00", "10:00", "11:00", n=n)
@@ -750,6 +756,7 @@ class Questions(Case):
         self.do(*ask)
         self.assertIn("is there already", self.do(*ask))
         self.assertIn("Still open: a question.", self.of()["measurement_notes"])
+        self.assertNotIn("questions", self.of()["measurement_notes"], "what is open was recorded")
         self.do("record", "withdraw", "--question", 1, "--reason", "wrong assignment")
         self.assertNotIn("question.", self.of()["measurement_notes"])
         self.do("record", "answer", "--question", 1, "--dropped", code=2)

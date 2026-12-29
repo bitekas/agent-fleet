@@ -868,7 +868,7 @@ def in_order(entries, marks):
         listed.update(here)
         no_length = a == b and any(e.words.endswith(NO_END) for e in here)
         out.append((" + ".join(e.words for e in here) or "not measured") + ("" if no_length else f" {length(b - a)}"))
-    still = " + ".join(f"{e.words} (open since {short(e.start)} UTC)" for e in entries if e.end is None)
+    still = " + ".join(f"{e.words} (open since {e.start:%Y-%m-%d %H:%M} UTC)" for e in entries if e.end is None)
     return " - ".join(out + [still] * bool(still))
 
 
@@ -976,7 +976,7 @@ def statistics(db, code, people=None):
     if still:
         notes.append(f"Still open: {', '.join(dict.fromkeys(still))}.")
     empty = [name for what, name in [(k, k) for k in KIND.values()] + [("queue", "tests"), ("waiting", "questions")]
-             if h(what) is None]
+             if h(what) is None and name not in still and not (what == "waiting" and "a question" in still)]
     if empty:
         notes.append(f"Nothing recorded for: {', '.join(empty)}.")
     out["measurement_notes"] = " ".join(notes) if mine else None
