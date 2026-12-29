@@ -64,9 +64,9 @@ Space inside the 4 GiB is used again after rows are deleted, and never given bac
 python3 "$SERVER" setup
 ```
 
-It takes about two minutes (115 seconds with two security updates to install,
-measured 2026-12-29), ends with a check, and prints the `move` command that brings the data in. When it fails or is stopped half-way, run it again: it
-finishes what is missing.
+It takes about two minutes (115 seconds with two security updates to install, measured 2026-12-29),
+ends with a check, and prints the `move` command that brings the data in. When it fails or is
+stopped half-way, run it again: it finishes what is missing.
 
 - **The host's other containers move to other CPUs.** Whenever any container starts or stops, Incus
   places all those anew whose `limits.cpu` is a number. Their number of CPUs, their settings and
