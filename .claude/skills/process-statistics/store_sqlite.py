@@ -14,6 +14,7 @@ from pathlib import Path
 
 ERROR = sqlite3.Error
 REFUSED = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError, sqlite3.InterfaceError)     # this statement; the next may be taken
+DAMAGED = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
 def which(path):

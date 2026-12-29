@@ -8,8 +8,9 @@ description: >
   they happened, with the lines of code each step changed and the tokens it used,
   and the engineer's model and effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
-  its runs, and the nightly run that copies the tickets from Notion and fills
-  seventeen fields there. Load before starting or handing over a plan or code on
+  its runs, the nightly run that copies the tickets from Notion and fills
+  seventeen fields there, and how the processor, memory and storage of the
+  install's machines are measured every 5 minutes. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before asking a person something
   about a ticket's work, and before changing a script in which tests queue.
 requires_install: true
@@ -282,8 +283,8 @@ python3 "$STATISTICS" fill --apply
 ```
 
 1. **It checks the database** with the database's own check. When that fails it stops, and
-   every good copy stays as it is. Then it brings in the steps and test runs that
-   waited while the database was away. One that cannot be taken is named every night, until
+   every good copy stays as it is. Then it brings in the steps, test runs and looks at a machine
+   that waited while the database was away. One that cannot be taken is named every night, until
    somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
@@ -333,6 +334,38 @@ hand: SQLite would mix the old `-wal` into it. In MySQL the rows that are there 
 file first, and the backup's take their place. After it, run `fill` without `--apply`
 and read what it leaves alone.
 
+## 7. The machines
+
+Where `config.json` names `machines`, a timer runs `process_statistics.py measure` every 5 minutes. It
+looks at all of them at the same time and saves one row for each in `machine_measurements`, with
+the time of the look in UTC. This host is read directly, every other one through ssh. Nothing is
+installed or written there.
+
+| | Linux | macOS |
+|---|---|---|
+| Processor | every kind of time in `/proc/stat` but idle and waiting for a disk, over all cores. Time the host took from a virtual machine ("steal") counts as busy | user, system and nice time of the kernel's own counters, over all cores |
+| Memory used | `MemTotal` minus `MemAvailable` | anonymous minus purgeable, plus wired, plus what the compressor occupies. Every page that caches a file counts as free, and pressure doesn't show |
+| Storage used | size of the disk minus what a program could still write | the same for the whole APFS container, which all volumes share: more than `df` calls used, which is one volume |
+
+- **No percent is stored.** `machines.machine_use(rows, start, seconds_per_point)` makes the points of a
+  graph out of the rows of `store.measurements(start, end)`, for any length of time and any step.
+- **The processor's percent is the average since the look before**, normally of 5 minutes. After a
+  restart it counts from the start of the machine. There is none at the first look, over more than 11
+  minutes, and over less than one.
+- **A machine that did not answer has a row** with the reason (`unreachable`, `timed_out`,
+  `unreadable_answer`) and no numbers. When nobody looked there is no row. Both are a gap in a graph,
+  never a 0. A Mac that sleeps does not answer.
+- **A virtual machine shows what it was given**, not the computer below it.
+- **While the database is away** the rows wait in files, as steps do (section 1).
+- **When the timer has stopped**, `installation/check` is not green after 11 minutes, and the nightly
+  run lists `measuring the machines has stopped`. It also lists each machine that has no numbers of
+  the last day.
+- **Room and time:** 14 MB a year for each machine, in every backup too, and nothing is thinned out.
+  The points of two machines take 2 seconds for a whole year and a tenth of one for 30 days (SQLite,
+  measured 2026-12-29 with invented rows).
+
+`measure --dry-run` prints what it sees and saves nothing.
+
 ---
 
 ## Install
@@ -348,11 +381,12 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
-says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup.
+says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup; where
+machines are measured, one more timer, or on macOS one LaunchAgent.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use
-and how many steps wait for it.
+and how much waits for it. Where machines are measured, it also judges how old the newest look is.
 
 **SQLite or MySQL:** SQLite is what `create` makes, and it needs nothing else. `move` takes all
 numbers into a MySQL server on the same host and back, whenever the install likes

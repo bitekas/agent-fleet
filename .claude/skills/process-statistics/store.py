@@ -68,10 +68,14 @@ TABLES = {
                   "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
                   "agent TEXT", "withdrawn_reason TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
+    "machine_measurements": ["machine TEXT", "measured_at TEXT", "not_measured_because TEXT", "seconds_since_start INTEGER",
+                             "processor_core_count INTEGER", "processor_busy_seconds_counter REAL", "processor_total_seconds_counter REAL",
+                             "memory_total_bytes INTEGER", "memory_used_bytes INTEGER", "storage_total_bytes INTEGER", "storage_used_bytes INTEGER"],
 }
 INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
     ("assignment_tickets", "assignment"), ("assignment_tickets", "ticket_code"), ("steps", "assignment"), ("test_runs", "assignment"),
-    ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"))}
+    ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"),
+    ("machine_measurements", "measured_at"))}
 BEHIND = {"sqlite": store_sqlite, "mysql": store_mysql}
 
 
@@ -96,6 +100,11 @@ def said(error):
 def is_away(error):
     """Whether the database is not to be had now, so the same is worth trying later. If not, it was this statement."""
     return not (isinstance(error, store_sqlite.REFUSED) or getattr(error, "refused", False))
+
+
+def is_damaged(error):
+    """Whether it says that the file itself is broken, so that trying again changes nothing."""
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF in store_sqlite.DAMAGED
 
 
 # ------------------------------------------------------------------ which database
@@ -577,6 +586,22 @@ class Store:
         """Those of these tickets for which nothing is recorded any more."""
         for code in codes:
             self._execute("DELETE FROM ticket_statistics WHERE ticket_code = ? AND measurement_notes IS NULL", (code,))
+
+    # ---------------------------------------------------------- the machines
+
+    def add_measurements(self, rows):
+        """Those of these rows that are not there yet, and how many they were: a machine has one row for each time."""
+        new = {(r["machine"], r["measured_at"]): r for r in rows}
+        if new:
+            times = [at for _, at in new]
+            for r in self._read("machine_measurements", "WHERE measured_at BETWEEN ? AND ?", min(times), max(times), only=("machine", "measured_at")):
+                new.pop((r["machine"], r["measured_at"]), None)
+        self.insert_rows("machine_measurements", new.values())
+        return len(new)
+
+    def measurements(self, start, end):
+        """From `start` on and before `end`, the oldest first. machines.py makes a graph of them."""
+        return self._read("machine_measurements", "WHERE measured_at >= ? AND measured_at < ? ORDER BY measured_at", start, end)
 
     # ---------------------------------------------------------- upkeep
 

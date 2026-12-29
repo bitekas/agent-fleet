@@ -2,6 +2,11 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.3.0
+
+- `process-statistics`: how busy an install's machines are. Where `config.json` names `machines`, `process_statistics.py measure` looks at each of them every 5 minutes, this host directly and the others through ssh, and saves what it read: the processor's running counters, memory and storage in use and in total. A machine that does not answer has a row with the reason and no numbers. The new table `machine_measurements` is added to the database that is there, SQLite or MySQL, and no other row changes. `installation/check` and the nightly run say when measuring has stopped.
+  - To act, only where it is wanted: add `machines` to the skill's `config.json` and set up the timer, by section 6 of its `installation/INSTRUCTION.md`, once every agent runs this release: an older one puts a look that waits for the database aside. Add to the nightly task that its agent reports the two lines section 5 names. An install that wants none of it does nothing.
+
 ## v6.2.0
 
 - `process-statistics`: `process_statistics.py backup` copies all numbers into one SQLite file, whichever database they are in, and on Linux a timer runs it every hour. The newest 24 copies stay, and the first one of each of the newest 14 days. The nightly run makes its copy in the same way, where it kept one per weekday before, and says when the timer has stopped.

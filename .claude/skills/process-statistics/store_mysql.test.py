@@ -478,7 +478,7 @@ class TheProgram(OnMySql, the_program.Case):
         self.do("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes")
         self.assertIn("any more: put its last backup back", self.do("fill", code=3))
         code, line = self.check()
-        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps or test calls wait")), (1, 1, 1), line)
+        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps, test calls or looks at a machine wait")), (1, 1, 1), line)
         self.do("create", "--from", backup)
         self.time += the_program.timedelta(minutes=5)
         self.assertIn("BROUGHT IN: code ready", self.do("record", "code-accepted", "--in", d))
@@ -495,7 +495,7 @@ class TheProgram(OnMySql, the_program.Case):
             self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", d))
             self.assertLess(time.monotonic() - began, store.BUSY_SECS)
             code, line = self.check()
-            self.assertEqual((code, line.count("1 recorded steps or test calls wait")), (1, 1), line)
+            self.assertEqual((code, line.count("1 recorded steps, test calls or looks at a machine wait")), (1, 1), line)
         finally:
             SERVER.start()
         self.time = the_program.at("10:00")

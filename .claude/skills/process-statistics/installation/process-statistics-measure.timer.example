@@ -1,0 +1,11 @@
+[Unit]
+Description=Measure how busy the machines are, every 5 minutes
+
+[Timer]
+OnCalendar=*:00/5
+AccuracySec=1s
+# A look that was missed is not made up for: nobody can see a moment that is over.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

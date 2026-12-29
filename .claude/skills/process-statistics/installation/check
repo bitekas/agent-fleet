@@ -10,7 +10,8 @@ Prints ONE line and exits:
     2  not installed           -> do not proceed; follow INSTRUCTION.md
 
 It reads config.json, the tracker's config.json beside it, and the database that is in use, whichever it is: that it is
-there, that its own check of itself passes and that it holds the tables. The line names it and how many steps wait for it.
+there, that its own check of itself passes and that it holds the tables, and, where config.json names machines, that the
+newest look at them is no older than some minutes. The line names it and how much waits for it.
 It never creates the database and never reads the tracker, and the line says so: whether the tracker has the statistics fields is `installation/check --online` of task-tracker.
 
 THE ARTIFACT-DERIVED FORM (claude-skill section 3): no .install-state.json. config.json and the database are judged by
@@ -40,15 +41,18 @@ def main(argv):
         path = paths.skill_context(ps.SKILL) / "config.json"
         if not os.path.lexists(path):
             return 2, f"NOT INSTALLED: no {path}. {follow}"
-        found = ps.config_findings(ps.config(), ps.tracker_config())
+        cfg = ps.config()
+        found = ps.config_findings(cfg, ps.tracker_config())
         if found:
             return 1, f"NOT CURRENT (version {version}): config.json: " + "; ".join(found)
         file = ps.data_file()
         waits, refused = len(ps.waiting.files(file)), len(ps.waiting.files(file, ps.waiting.REFUSED))
-        waits = f"{waits} recorded steps or test calls wait to be brought in" + (f", {refused} were not taken: look into {ps.waiting.folder_of(file)}" if refused else "")
+        waits = f"{waits} recorded steps, test calls or looks at a machine wait to be brought in" + (f", {refused} were not taken: look into {ps.waiting.folder_of(file)}" if refused else "")
         try:
             where = ps.database()
-            bad = ps.store.open_store(where, ps.store.WHOLE_SECS).damage()
+            db = ps.store.open_store(where, ps.store.WHOLE_SECS)
+            bad = db.damage()
+            stopped = [] if bad else ps.measuring_stopped(cfg, ps.measured_since(db, ps.timedelta(days=1)))
         except ps.store.NoDatabase:
             return 2, f"NOT INSTALLED: no database {ps.store.in_words(where)}. {follow}"
         except ps.store.failures() as e:
@@ -60,6 +64,8 @@ def main(argv):
     if where["kind"] != "sqlite" and os.path.lexists(where["file"]):
         return 1, (f"NOT CURRENT (version {version}): the numbers are in {ps.store.in_words(where)}, and {where['file']} is there all the same. An older version "
                    "of this program, which knows no MySQL, or a move that was killed has made it: what was recorded there is in no sum")
+    if stopped:
+        return 1, f"NOT CURRENT (version {version}): {stopped[0]}. INSTRUCTION.md, section 6, says how its timer is set up and where its log is"
     return 0, f"OK: installed and current (version {version}). The database is {ps.store.in_words(where)}; {waits}. The tracker's own fields were NOT read"
 
 

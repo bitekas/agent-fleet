@@ -37,6 +37,8 @@ has no database id to name this database by, and `create` says so and stops), an
 - `test_phases`: the kinds of tests, in the order they are tried. `pattern` is a regular
   expression searched in the command a queue script was given, `phase` the name on the
   ticket. A command no pattern fits is `other`.
+- `machines`: the machines whose processor, memory and storage are measured (section 6). Leave
+  the list out and none is.
 
 ## 2. The fields in Notion
 
@@ -101,7 +103,8 @@ Choose the agent. Run `fill` by hand first, read every line, then `fill --apply`
 `fill --apply` once more: the second run writes nothing. Then schedule it in that
 agent's scheduler (`/scheduled-tasks`), at a quiet hour, with the instruction to send each
 `FORGOTTEN` line to the agent it names and to report a run that did not exit `0` or that lists
-`the hourly backup has stopped`.
+`the hourly backup has stopped`, `measuring the machines has stopped` or a machine that `has no
+numbers of the last day`.
 
 **The hourly backup**, on Linux, as the user the agents run as. The copies go to the home of the
 agent just chosen:
@@ -125,15 +128,73 @@ wants no hourly backup leaves this out, and on macOS there is none: the nightly 
 then. To take the timer away, `systemctl --user disable --now process-statistics-backup.timer` and
 delete both files; as long as the timer's file is there, the nightly run looks for its copies.
 
-## 6. Tell the agents
+## 6. The machines
+
+Only where the install wants to see how busy its machines are. `SKILL.md` section 7 says what is
+measured. Each machine is one entry of `machines` in `config.json`:
+
+- `name`: what people read on the graph, so a name for people and no host name. Another name
+  begins another line of the graph.
+- `storage_path`: a folder on the disk that is meant. For the one the work is on, that is the folder of
+  the homes: `/home/` on Linux, `/Users/` on macOS.
+- `ssh`: the target `ssh` takes, `builder@build-mac.example.com` or an alias of `~/.ssh/config`. Leave
+  it out for this host.
+
+**A machine reached through ssh needs** a key that works without a question, a host key that is known
+already, and Python 3 at `/usr/bin/python3`; on a Mac that comes with Apple's developer tools. Take
+a user without administrator's rights: a look needs none.
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" measure --dry-run      # one line for each machine, nothing is saved
+```
+
+A machine that is not measured is named with the reason, and what ssh said stands beside it. A machine
+that is itself a virtual one shows what it was given, not the computer below it.
+
+**The timer**, on Linux, as the user the agents run as. `<agent-home>` is the home of any agent of
+this install:
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNITS"
+for unit in service timer; do
+  sed -e "s|<agent-home>|<that agent's home>|" -e "s|<fleet>|${CLAUDE_SKILL_DIR%/.claude/skills/process-statistics}|" \
+      "$CLAUDE_SKILL_DIR/installation/process-statistics-measure.$unit.example" > "$UNITS/process-statistics-measure.$unit"
+done
+systemctl --user daemon-reload
+systemctl --user start process-statistics-measure.service       # one now; it must not fail
+journalctl --user -u process-statistics-measure.service -n 9    # one line for each machine
+systemctl --user enable --now process-statistics-measure.timer
+"$CLAUDE_SKILL_DIR/installation/check"                          # exits 0
+```
+
+On macOS it is a LaunchAgent, and its log is `state/process-statistics-measure.log` in that home:
+
+```bash
+sed -e "s|<launchd-prefix>|com.agent-fleet|" -e "s|<python>|<the python of host.json, or /opt/homebrew/bin/python3>|" \
+    -e "s|<agent-home>|<that agent's home>|" -e "s|<fleet>|${CLAUDE_SKILL_DIR%/.claude/skills/process-statistics}|" \
+    "$CLAUDE_SKILL_DIR/installation/process-statistics-measure.plist.example" > ~/Library/LaunchAgents/com.agent-fleet.process-statistics-measure.plist
+plutil -lint ~/Library/LaunchAgents/com.agent-fleet.process-statistics-measure.plist     # a placeholder left in does not parse
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-fleet.process-statistics-measure.plist
+```
+
+**To stop measuring**, take `machines` out of `config.json`, and then the timer away: `systemctl --user
+disable --now process-statistics-measure.timer`, on macOS `launchctl bootout
+gui/$(id -u)/com.agent-fleet.process-statistics-measure`, and delete its files. The rows stay.
+
+**Stop it also before an older version of the fleet runs here again**: an older one doesn't know a
+look that waits for the database, puts it aside, and nothing brings it in any more.
+
+## 7. Tell the agents
 
 List the skill in the manifest and link it to each agent (`fleet skills`, `fleet link
 <agent-name>`). The `agent`, `worktree-workflow` and `definition-of-done` skills say what to
 record where the install lists this one. A charter copied from a template before that has
 to gain the lines about recording a hand-over and a verdict.
 
-**To take the skill out again**, take it out of the manifest, stop the nightly run and the timer
-of the hourly backup (section 5), and move the database, `process-statistics/<the tracker's
-database id>.sqlite3` in the claims directory, somewhere else with its `-wal` and `-shm`; from
-MySQL, `move --to sqlite` first. As long as it is there, steps and test runs go on being saved, also
+**To take the skill out again**, take it out of the manifest, stop the nightly run and the timers
+of the hourly backup (section 5) and of the machines (section 6), and move the database,
+`process-statistics/<the tracker's database id>.sqlite3` in the claims directory, somewhere else with
+its `-wal` and `-shm`; from MySQL, `move --to sqlite` first. As long as it is there, steps and test runs go on being saved, also
 without the `config.json`.
