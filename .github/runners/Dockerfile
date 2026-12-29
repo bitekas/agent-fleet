@@ -34,8 +34,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
 
 # -- system packages ---------------------------------------------------------------------------------------------------
-# Three groups, in CONTRIBUTING.md section 9's order: the browser tests' tools, the libraries Playwright's Chromium loads
-# on Ubuntu 26.04 (no font package), the base the jobs and tests use. Then what an Ubuntu host has and this base image
+# Four groups, in CONTRIBUTING.md section 9's order: the browser tests' tools, the libraries Playwright's Chromium loads
+# on Ubuntu 26.04 (no font package), the MySQL server that process-statistics' store_mysql.test.py starts for itself (the
+# program alone: no service, no database), the base the jobs and tests use. Then what an Ubuntu host has and this base image
 # does not, each named by the test or step that needs it: procps, for the `ps` the suite runs (measured 2026-12-16);
 # locales, whose en_US.UTF-8 (generated here; the base image has only C, C.utf8 and POSIX) is the collating locale
 # adding-an-agent/units.test.py's check L runs the skill's case guards under. The image sets no LANG or LC_ALL: the
@@ -46,6 +47,7 @@ RUN apt-get update -qq \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
       libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
       libxfixes3 libxkbcommon0 libxrandr2 libfontconfig1 libfreetype6 \
+      mysql-server-core \
       git curl ca-certificates xz-utils xauth tmux coreutils systemd jq lsof \
       procps locales \
  && localedef -i en_US -f UTF-8 en_US.UTF-8 \

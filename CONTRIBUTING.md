@@ -63,8 +63,9 @@ Some tests need dependencies from outside the repository. On CI the runner carri
 
 ```bash
 python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt \
-  -r .claude/skills/slack-communication/installation/requirements.txt
-sudo apt-get install -y xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick locales
+  -r .claude/skills/slack-communication/installation/requirements.txt \
+  -r .claude/skills/process-statistics/installation/requirements.txt
+sudo apt-get install -y xvfb x11vnc websockify xinput x11-utils x11-apps imagemagick locales mysql-server-core
 sudo localedef -i en_US -f UTF-8 en_US.UTF-8
 npm ci --prefix .claude/skills/agent-revive/signin_driver
 cd .claude/skills/agent-revive/signin_driver
@@ -127,6 +128,7 @@ The four `ci.yml` checks are the ones section 6 waits for and `fleet upgrade` re
 - **Linux** (`agent-fleet-linux`): Ubuntu 26.04, x86_64. 26.04 because its x11vnc, 0.9.17, is the first with more than 5 mouse buttons: `share.test.mjs` proves side buttons 6-8 cannot reach X, and with 0.9.16 its control cannot deliver them at all, so the test issues no verdict. The runner and its jobs run as a dedicated unprivileged user without sudo, either in a service that gives them their own `/tmp`, `/var/tmp` and `/dev/shm`, hides other users' processes and home directories, and makes the rest of the file system read-only except that user's home and the tool cache (a persistent runner), or in a container started for one job and removed after it, with no capabilities and no route to the local network (a throwaway runner, `.github/runners/`, whose image carries everything below). The runner carries these packages, each installed with `--no-install-recommends`:
   - the browser tests' tools: `xvfb`, `x11vnc`, `websockify`, `xinput`, `x11-utils`, `x11-apps`, `imagemagick`;
   - the libraries Playwright's Chromium loads on Ubuntu 26.04, with no font package: `libasound2t64`, `libatk-bridge2.0-0t64`, `libatk1.0-0t64`, `libatspi2.0-0t64`, `libcairo2`, `libcups2t64`, `libdbus-1-3`, `libdrm2`, `libgbm1`, `libglib2.0-0t64`, `libnspr4`, `libnss3`, `libpango-1.0-0`, `libx11-6`, `libxcb1`, `libxcomposite1`, `libxdamage1`, `libxext6`, `libxfixes3`, `libxkbcommon0`, `libxrandr2`, `libfontconfig1`, `libfreetype6`;
+  - the MySQL server that process-statistics' `store_mysql.test.py` starts for itself: `mysql-server-core`, which is the program without a service or a database;
   - the base the jobs and tests use: `git`, `curl`, `ca-certificates`, `xz-utils`, `xauth`, `tmux`, `coreutils`, `systemd`, `jq`, `lsof`;
   - the collating locale `.claude/skills/adding-an-agent/units.test.py`'s check L runs the skill's case guards under: `locales`, with `en_US.UTF-8` generated (`localedef -i en_US -f UTF-8 en_US.UTF-8`), and `locale -a` runnable in a job (a throwaway runner's image moves `/usr/bin/locale` off the path the host's AppArmor profile names, as `.github/runners/Dockerfile` says).
 
