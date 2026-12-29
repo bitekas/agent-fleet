@@ -101,6 +101,12 @@ ROWS = {
         {"assignment": "ada/two-bugs", "ticket_code": "7B12"}, {"assignment": "ada/two-bugs", "ticket_code": "7B31"},      # work on two tickets
         {"assignment": "ben/offline-lists", "ticket_code": "8F1"},
     ],
+    "folder_tickets": [
+        {"assignment": "ben/old-sharing", "ticket_code": "7F20"},                                        # said later, by hand
+        {"assignment": "ben/tools", "ticket_code": ""},                                                  # for no ticket, on purpose
+        {"assignment": "cy/new-menu", "ticket_code": "9F9"},                                             # not among the tickets yet
+        {"assignment": "ada/two-bugs", "ticket_code": "7F9"},                                            # what a step saved goes before it
+    ],
     "steps": [
         step(1, "ada/dark-mode", "plan started", "2027-03-08 14:00:00", "ada"),
         step(2, "ada/dark-mode", "plan ready", "2027-03-08 15:00:00", "ada"),
@@ -147,6 +153,7 @@ ROWS = {
         run(22, "ben/offline-lists", "end-to-end", "2027-03-16 17:30:00", None, None, "ben", None, "8" * 16),                        # waits
         run(23, "ben/offline-lists", "unit tests", "2027-03-16 17:40:00", "2027-03-16 17:41:00", None, "ben", None, "7" * 16),       # runs
         run(24, None, "phones", "2027-03-15 14:00:00", "2027-03-15 15:00:00", "2027-03-15 17:00:00", "cy", 0, "6" * 16),             # no assignment
+        run(26, "ben/old-sharing", "unit tests", "2027-02-18 16:10:00", "2027-02-18 16:10:00", "2027-02-18 16:12:00", "ben", 0, "5" * 16),   # its ticket was said later
         run(25, "ada/dark-mode", None, "2027-03-09 09:00:00", None, "2027-03-09 09:20:00", "ada"),                                   # stopped in the queue
     ],
     "questions": [
@@ -180,6 +187,7 @@ ROWS = {
         *lines("2", "2027-03-10 15:50:00", "ada", "ada/two-bugs", None, implementation=(10, 30), not_counted=(4000, 3900)),      # it names no ticket: those of its work
         *lines("3", "2027-03-10 15:55:00", "ada", "ada/two-bugs", "7B12, 7B31", unit_tests=(25, 0)),
         *lines("4", "2027-03-12 15:00:00", None, None, None, documents_and_plans=(12, 2)),               # a person's, for no ticket
+        *lines("6", "2027-02-19 15:00:00", "ben", "ben/old-sharing", None, implementation=(30, 4)),      # the same
         *lines("5", "2027-03-09 09:00:00", "cy", "ada/dark-mode", "7F31", penetration_testing=(70, 0)),  # a code that only begins like another
     ],
     "account_switches": [
@@ -199,6 +207,9 @@ ROWS = {
         work("ada/dark-mode-attack", "a7", "software-engineer", "2027-03-09 10:00:00", "2027-03-09 10:10:00"),      # there with no step of its own
         work("ada/two-bugs", "a5", "software-engineer", "2027-03-10 13:40:00", "2027-03-10 14:00:00"),   # before the first step of its folder
         work("ada/two-bugs", "a5", "software-engineer", "2027-03-10 14:00:00", "2027-03-10 15:55:00"),
+        work("ben/old-sharing", "b3", "software-engineer", "2027-03-10 16:00:00", "2027-03-10 16:30:00"),
+        work("ben/tools", "b4", "software-engineer", "2027-03-10 17:00:00", "2027-03-10 17:20:00"),
+        work("cy/new-menu", "c2", "software-engineer", "2027-03-10 17:30:00", "2027-03-10 17:40:00"),
         work(None, "c1", "ui-ux-designer", "2027-03-10 18:00:00", "2027-03-10 18:30:00"),                # its log names no folder at all
         work("ben/notes", "b2", None, "2027-03-10 14:50:00", "2027-03-10 15:40:00"),                     # work without a step and without a ticket
         work("ada/dark-mode", "a6", "software-engineer", "2027-03-12 15:00:00", "2027-03-12 15:20:00"),  # no step any more in that time

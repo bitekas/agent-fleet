@@ -53,6 +53,7 @@ TABLES = {
                 "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT",
                 "asked_at TEXT", "found_by TEXT", "live_at TEXT", "summary TEXT"],
     "assignment_tickets": ["assignment TEXT", "ticket_code TEXT"],
+    "folder_tickets": ["assignment TEXT", "ticket_code TEXT"],      # said later, for the page alone; an empty code: for no ticket
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
                           "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
@@ -435,6 +436,14 @@ class Store:
             found.update(dict.fromkeys(self._names(f"SELECT DISTINCT assignment FROM {table} ORDER BY 1")))
         return [a for a in found if a.split("/")[-1] == folder]
 
+    def folders(self):
+        """Every name under which anything was recorded: steps, test runs, questions, tickets or hours of work."""
+        return {a for t in ("steps", "test_runs", "questions", "assignment_tickets", "folder_tickets", "working_times")
+                for a in self._names(f"SELECT DISTINCT assignment FROM {t} WHERE assignment IS NOT NULL")}
+
+    def assignments_with_a_ticket(self):
+        return {*self._names("SELECT DISTINCT assignment FROM assignment_tickets")}
+
     def assignments_of_ticket(self, code):
         return self._names("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", code)
 
@@ -594,11 +603,12 @@ class Store:
 
     def rename_codes(self, changed):
         """{old code: new code}, all at once: each has a name of its own in between, so two codes that were swapped stay two."""
-        for table in ("assignment_tickets", "ticket_statistics"):
+        for table in ("assignment_tickets", "folder_tickets", "ticket_statistics"):
             for old in changed:
                 self._change(table, "ticket_code", old, {"ticket_code": f"={old}"})
         for old, new in changed.items():
-            self._change("assignment_tickets", "ticket_code", f"={old}", {"ticket_code": new})
+            for table in ("assignment_tickets", "folder_tickets"):
+                self._change(table, "ticket_code", f"={old}", {"ticket_code": new})
             if self._names("SELECT count(*) FROM ticket_statistics WHERE ticket_code = ?", f"={old}")[0]:
                 self._drop_statistics([new])
                 self._change("ticket_statistics", "ticket_code", f"={old}", {"ticket_code": new})
@@ -658,14 +668,45 @@ class Store:
             elif new := {f: v for f, v in row.items() if v is not None and there[f] is None}:
                 self._change("releases", "git_commit", row["git_commit"], new)
 
+    def folder_tickets(self):
+        """{folder: [its tickets]} as it was said later, [] for one that is for no ticket."""
+        return self._tickets_in("folder_tickets")
+
+    def set_folder_tickets(self, said):
+        """{folder: [its tickets]}, in place of what was said of these folders before."""
+        for folder, codes in said.items():
+            self._execute("DELETE FROM folder_tickets WHERE assignment = ?", (folder,))
+            self.insert_rows("folder_tickets", [{"assignment": folder, "ticket_code": c} for c in codes or [""]])
+
+    def save_store_release(self, commit, fields, name):
+        """What somebody says of the release from this commit goes before what stands there; a new one gets the name."""
+        if any(r["git_commit"] == commit for r in self.all_rows("releases")):
+            self._change("releases", "git_commit", commit, fields)
+        else:
+            self.insert_rows("releases", [{"git_commit": commit, "name": name, **fields}])
+
+    def forget_live(self, version, at):
+        """The day on which this version went live was wrong, so the next copy finds the right one for its tickets."""
+        self._execute("UPDATE tickets SET live_at = NULL WHERE version = ? AND live_at = ?", (version, at))
+
     def set_live(self, live):
         """{page id: when its ticket went live, or None}"""
         for page, at in live.items():
             self._change("tickets", "notion_page_id", page, {"live_at": at})
 
-    def landed_commits(self, unassigned=False):
-        """The commits that are there, or those of them of which no assignment is known."""
-        return {*self._names("SELECT DISTINCT git_commit FROM landed_lines" + " WHERE assignment IS NULL" * unassigned)}
+    def landed_commits(self):
+        return {*self._names("SELECT DISTINCT git_commit FROM landed_lines")}
+
+    def commits_without_work(self, since):
+        """{commit: the agent who made it} of those that an agent landed since then and no assignment is known for."""
+        return {r["git_commit"]: r["agent"] for r in self._read("landed_lines", "WHERE assignment IS NULL AND agent IS NOT NULL AND committed_at >= ?", since)}
+
+    def steps_with_commits(self, since):
+        """The steps since then that saved where their branch was, the oldest first, each pair of commits once."""
+        found = {}
+        for r in self._read("steps", "WHERE happened_at >= ? AND git_commit <> git_base_commit AND withdrawn_reason IS NULL ORDER BY happened_at, step_id", since):
+            found.setdefault((r["assignment"], r["git_commit"], r["git_base_commit"]), r)
+        return [*found.values()]
 
     def add_landed_lines(self, rows):
         self.insert_rows("landed_lines", rows)
@@ -685,6 +726,11 @@ class Store:
             self._execute("DELETE FROM standstills WHERE agent = ? AND account_used_up_at = ?", (row["agent"], row["account_used_up_at"]))
         self.insert_rows("standstills", rows)
 
+    def replace_working_times(self, subagent, rows):
+        """All of its rows, because its log was read as a whole."""
+        self._execute("DELETE FROM working_times WHERE subagent_id = ?", (subagent,))
+        self.insert_rows("working_times", rows)
+
     def runs_without_an_end(self):
         """Those of which nobody saved an end, and nobody has seen that their process is gone."""
         return self._read("test_runs", "WHERE ended_at IS NULL AND found_gone_at IS NULL")
@@ -700,10 +746,15 @@ class Store:
     AT_WORK = "ended_at > ? AND began_at < ?"
 
     def tickets_of_all_assignments(self):
-        """{assignment: [its tickets]}"""
+        """{assignment: [its tickets]}, [] for one that is for no ticket. One that is not in it: nobody has said so yet. What a
+        step or a test saved comes first, and what was said later about the folder only where that has nothing. For the page
+        alone: the numbers in the tracker go by tickets_of() and assignments_of_ticket(), and only by what was recorded."""
+        return self.folder_tickets() | self._tickets_in("assignment_tickets")
+
+    def _tickets_in(self, table):
         found = {}
-        for r in self._read("assignment_tickets", "ORDER BY assignment, ticket_code"):
-            found.setdefault(r["assignment"], []).append(r["ticket_code"])
+        for r in self._read(table, "ORDER BY assignment, ticket_code"):
+            found.setdefault(r["assignment"], []).extend([r["ticket_code"]] if r["ticket_code"] else [])
         return found
 
     def releases(self):
@@ -714,8 +765,9 @@ class Store:
 
     def landed_lines_of(self, code):
         """Those that name this ticket, and those that name none and were made in work for it."""
-        rows = self._read("landed_lines", "WHERE instr(ticket_codes, ?) > 0 OR ticket_codes IS NULL AND assignment IN "
-                          "(SELECT assignment FROM assignment_tickets WHERE ticket_code = ?) ORDER BY committed_at, git_commit, kind", code, code)
+        mine = [a for a, codes in self.tickets_of_all_assignments().items() if code in codes]
+        rows = self._read("landed_lines", f"WHERE instr(ticket_codes, ?) > 0 OR ticket_codes IS NULL AND assignment IN ({places(mine) or 'NULL'}) "
+                          "ORDER BY committed_at, git_commit, kind", code, *mine)
         return [r for r in rows if r["ticket_codes"] is None or code in r["ticket_codes"].split(", ")]      # not 7F31 for 7F3
 
     def steps_between(self, start, end):

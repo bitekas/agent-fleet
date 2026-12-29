@@ -10,6 +10,9 @@
     "and another name begins another line. storage_path is a folder on the disk that is meant. ssh is",
     "the target that `ssh` takes, for a user without administrator's rights; without it it's this host.",
     "",
+    "server_releases and landed_work are what the hourly copy asks GitHub and Git for; without",
+    "them nothing about releases or commits is copied, and a page of statistics says so.",
+    "",
     "Every _comment key is documentation; leave them in your config.json or delete them."
   ],
   "_optional": ["machines"],
@@ -22,12 +25,40 @@
     "readiness": "How near",
     "product_roadmap": "Roadmap entry"
   },
+  "finder_of_a_bug": {
+    "_optional": true,
+    "_comment": "The tracker's field that says who found a bug: a tester, an agent or a user. It is copied in small letters and only read.",
+    "found_by": "Found by"
+  },
   "lines_of_code": {
     "_optional": true,
     "_comment": "Without this block no lines are counted. long_lived_branches: every branch that work is cut from or lands on, as the remote has it (`git branch -r`); origin/release stands for all of origin/release/*. A branch's own lines are those since it left the nearest of them. Only files with the ending of source code count. tests and not_counted are regular expressions searched in a file's path: tests are counted apart, and generated code not at all.",
     "long_lived_branches": ["origin/main"],
     "tests": ["(^|/)tests?/", "\\.(test|spec)\\."],
     "not_counted": ["\\.generated\\."]
+  },
+  "landed_work": {
+    "_optional": true,
+    "_comment": "branch: where finished work lands, as the remote has it. kinds: what kind of file a path is; the first pattern that is found in it counts, and a file without one is implementation. A kind is one of implementation, penetration testing, e2e tests, unit tests, documents and plans, not counted. agent_in_first_line: where the install's commits name their agent in the first line, a regular expression with a group for the name; null where they don't, and then a commit is its author's.",
+    "branch": "origin/main",
+    "agent_in_first_line": "^([A-Za-z0-9-]+): ",
+    "kinds": [
+      { "pattern": "(^|/)package-lock\\.json$|\\.generated\\.", "kind": "not counted" },
+      { "pattern": "^e2e/", "kind": "e2e tests" },
+      { "pattern": "(^|/)tests?/|\\.(test|spec)\\.", "kind": "unit tests" },
+      { "pattern": "\\.md$|^docs/", "kind": "documents and plans" }
+    ]
+  },
+  "server_releases": {
+    "_optional": true,
+    "_comment": "A deploy of the live server, as GitHub Actions knows it: the workflow's file, the branch it runs on, and the name of the job that deploys the server. version_file is a JSON file of the repository, and version and name are made from its keys. files: regular expressions for the paths that go live with the server; a ticket that changed nothing else is live with the server and not with the stores.",
+    "workflow": "release.yml",
+    "branch": "origin/production",
+    "job": "Deploy the server",
+    "version_file": "version.json",
+    "version": "{major}.{minor}",
+    "name": "{major}.{minor}.{build}",
+    "files": ["^server/"]
   },
   "test_phases": [
     { "pattern": "your-end-to-end-runner", "phase": "end-to-end" },

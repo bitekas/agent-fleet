@@ -1160,7 +1160,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "folder_tickets", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1196,10 +1196,10 @@ class Database(Case):
                           "VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_129_of_the_design(self):
+    def test_the_stored_fields_are_the_131_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 25, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 9, "test_runs": 8, "questions": 10, "engagements": 5,
+            "tickets": 25, "assignment_tickets": 2, "folder_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 9, "test_runs": 8, "questions": 10, "engagements": 5,
             "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 5, "copies": 2})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))

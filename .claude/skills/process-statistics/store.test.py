@@ -290,7 +290,10 @@ class Contract:
                 self.db.set_tickets(f"ada/{n}", [f"7F{n}"])
             self.db.save_statistics([{"ticket_code": f"7F{n}", "tests_by_phase": n} for n in "1234"])
             self.db.add_landed_lines({"git_commit": n, "ticket_codes": some} for n, some in enumerate(("7F1", "7F2", "7F1, 7F2", "7F31", None)))
+            self.db.set_folder_tickets({"ada/5": ["7F1", "7F3"], "ada/6": [], "ada/7": ["7F9"]})
+            self.db.set_folder_tickets({"ada/7": ["7F2"]})
             self.db.rename_codes({"7F1": "7F2", "7F2": "7F1", "7F3": "7F4"})
+        self.assertEqual(self.db.folder_tickets(), {"ada/5": ["7F2", "7F4"], "ada/6": [], "ada/7": ["7F1"]})
         self.assertEqual([r["ticket_codes"] for r in sorted(self.db.all_rows("landed_lines"), key=lambda r: r["git_commit"])], ["7F2", "7F1", "7F2, 7F1", "7F31", None])
         self.assertEqual({a: self.db.tickets_of(f"ada/{a}") for a in "1234"}, {"1": ["7F2"], "2": ["7F1"], "3": ["7F4"], "4": ["7F4"]})
         self.assertEqual({r["ticket_code"]: r["tests_by_phase"] for r in self.db.all_rows("ticket_statistics")}, {"7F2": "1", "7F1": "2", "7F4": "3"})
@@ -325,7 +328,7 @@ class Contract:
     def test_a_landed_commit_is_tied_to_its_work_later(self):
         with store.writing(self.db):
             self.db.add_landed_lines([{"git_commit": "c1", "kind": "implementation", "assignment": "ada/a"}, {"git_commit": "c2", "kind": "implementation"}, {"git_commit": "c2", "kind": "unit tests"}])
-            self.assertEqual((self.db.landed_commits(), self.db.landed_commits(unassigned=True)), ({"c1", "c2"}, {"c2"}))
+            self.assertEqual(self.db.landed_commits(), {"c1", "c2"})
             self.db.tie_commits({"c2": "ada/b"})
         self.assertEqual({(r["git_commit"], r["assignment"]) for r in self.db.all_rows("landed_lines")}, {("c1", "ada/a"), ("c2", "ada/b")})
 
@@ -408,8 +411,8 @@ class Contract:
 
     def test_the_lines_of_a_ticket_are_those_that_name_it_and_those_of_its_work(self):
         db = self.asked()
-        self.assertEqual({code: sorted({r["git_commit"][0] for r in db.landed_lines_of(code)}) for code in ("7F3", "7B12", "7B31", "7F31", "9X9")},
-                         {"7F3": ["1"], "7B12": ["2", "3"], "7B31": ["2", "3"], "7F31": ["5"], "9X9": []}, "5 names another ticket, and 7F31 is not 7F3")
+        self.assertEqual({code: sorted({r["git_commit"][0] for r in db.landed_lines_of(code)}) for code in ("7F3", "7B12", "7B31", "7F31", "9X9", "7F20", "7F9")},
+                         {"7F3": ["1"], "7B12": ["2", "3"], "7B31": ["2", "3"], "7F31": ["5"], "9X9": [], "7F20": ["6"], "7F9": []}, "5 names another ticket, and 7F31 is not 7F3")
 
     def test_what_was_first_recorded(self):
         db = self.asked()
@@ -424,7 +427,10 @@ class Contract:
     def test_the_releases_and_the_tickets_of_the_work(self):
         db = self.asked()
         self.assertEqual([r["name"] for r in db.releases()], ["1.0", "1.1", "1.2.40", "1.2"])
-        self.assertEqual(db.tickets_of_all_assignments(), {"ada/dark-mode": ["7F3"], "ada/dark-mode-attack": ["7F3"], "ada/two-bugs": ["7B12", "7B31"], "ben/offline-lists": ["8F1"]})
+        self.assertEqual(db.tickets_of_all_assignments(), {"ada/dark-mode": ["7F3"], "ada/dark-mode-attack": ["7F3"], "ada/two-bugs": ["7B12", "7B31"], "ben/offline-lists": ["8F1"],
+                                                           "ben/old-sharing": ["7F20"], "ben/tools": [], "cy/new-menu": ["9F9"]}, "[]: for none. ben/notes is missing: nobody has said")
+        self.assertEqual((db.tickets_of("ben/old-sharing"), db.assignments_of_ticket("7F20"), db.tickets_of("ada/two-bugs")), ([], [], ["7B12", "7B31"]),
+                         "what was said later never reaches the numbers in the tracker")
         self.assertEqual({r["complete_until"] for r in db.copies() if r["copied_table"] == "account_switches"}, {example.STOPPED})
 
     def test_who_only_reads_changes_nothing(self):
