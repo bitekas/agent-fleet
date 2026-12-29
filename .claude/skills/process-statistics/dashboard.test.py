@@ -576,6 +576,10 @@ class ThePage(Case):
         b.until("document.querySelector('#tvs')")
         self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
         self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
+        b.run(f"S.a={example_day(2027, 3, 14)};S.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        # the 11th to the 13th have the "no" without a number, so neither the sum nor the expert's line is compared with them
+        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the attack\s+i\s+0\s+none, the same")
         self.assertEqual(b.errors, [])
 
     def test_a_number_that_had_none_before(self):
@@ -737,6 +741,9 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "if (!w.recorded) return", "if (false) return", "test_what_nobody_wrote_down_is_said_and_no_zero"),
     ("dashboard/page.js", "last: x.last == null ? null : dnum(x.last),", "last: null,", "test_a_source_that_stopped_answering"),
     ("dashboard/page.js", "  $(ret)?.focus({preventScroll: true});\n", "", "test_keys"),
+    ("dashboard/page.js", "if (lacks.includes(lack[b]))", "if (false)", "test_some_mistakes_without_a_number"),
+    ("dashboard/page.js", "!H.questions_recorded ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "!n && nn ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
 ]
 
 
