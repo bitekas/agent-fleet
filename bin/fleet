@@ -87,9 +87,11 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     path inside the checkout, so a command that reads the link alone calls it
     ok. And `link` refuses a manifest that lists such a skill, whole, so
     `fleet link` is no remedy for it. link, status, session-check, check-all
-    and skills therefore ask not_in_fleet() first, and all give its sentence, which
-    names both causes: they need opposite steps, and no command can tell them
-    apart. It names no removed skill: CHANGELOG.md does.
+    and skills therefore ask not_in_fleet() first and all give its sentence. It
+    names both causes, since they need opposite steps, and does not guess which
+    one holds. It names no removed skill: CHANGELOG.md does. Which skills a tree
+    has is fleet_skills()'s answer everywhere: a path built from the listed name
+    is a second one, and it calls `agent/` there.
 
   * INSTALL OWNS THE NAMES IT WRITES IN ~/.local/bin, AND LINKS INTO THE
     CHECKOUT'S bin/. Every part does this in the ~/.local/bin of the user
@@ -1020,7 +1022,8 @@ def not_in_fleet(names, skills_dir, root):
     """What every command says of the skills in `names`, listed by the install at
     `root`, that `skills_dir` (a fleet tree's .claude/skills) has no SKILL.md for;
     None when it has them all (A LISTED SKILL THE FLEET TREE LACKS)."""
-    gone = [n for n in names if not (Path(skills_dir) / n / "SKILL.md").is_file()]
+    there = fleet_skills(skills_dir)
+    gone = [n for n in names if n not in there]
     if not gone:
         return None
     return (f"skill{'s' if len(gone) > 1 else ''} {', '.join(gone)}: no SKILL.md in {skills_dir}. If a fleet release "
@@ -2618,10 +2621,10 @@ def cmd_check_all(a):
 
 # ------------------------------------------------------------------ skills
 
-def fleet_skills():
-    """{name: skill dir} of every fleet skill of the tree this command runs from,
-    in name order: each <tree>/.claude/skills/*/SKILL.md."""
-    return {p.parent.name: p.parent for p in sorted((FLEET_ROOT / SKILLS).glob("*/SKILL.md"))}
+def fleet_skills(skills_dir=FLEET_ROOT / SKILLS):
+    """{name: skill dir} of every fleet skill of a tree, in name order: each
+    <skills_dir>/*/SKILL.md, by default of the tree this command runs from."""
+    return {p.parent.name: p.parent for p in sorted(Path(skills_dir).glob("*/SKILL.md"))}
 
 
 def install_form(skill_dir):
@@ -3176,7 +3179,8 @@ def parser():
     p.add_argument("project")
     p.set_defaults(fn=cmd_adopt, mutates=True)
     p = sub.add_parser("session-check", help="the SessionStart hook: one notice when the fleet is missing, "
-                                             "older than min_tag or not linked; nothing otherwise")
+                                             "older than min_tag or not linked, or lacks a skill the manifest "
+                                             "lists; nothing otherwise")
     p.add_argument("--project")
     p.set_defaults(fn=cmd_session_check, mutates=False)
     p = sub.add_parser("attach", help="open an agent's Claude Code session in its tmux; with no agent, "

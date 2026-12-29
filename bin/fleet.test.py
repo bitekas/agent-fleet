@@ -869,6 +869,29 @@ def link_from_a_canary_tree_retargets_and_unlink_removes():
 
 
 @case
+def a_trial_agent_is_asked_about_the_release_it_is_linked_to_never_the_hosts():
+    # SETUP section 9 tries a new release on one agent first: `link --from` a
+    # worktree at the newer tag, the host's checkout still at the older one. That
+    # release may have a skill the host's lacks, and the install may list it
+    # already. Asking the HOST's release would tell this agent to take a skill
+    # that works off its list. CONTROL: the host does lack it, so without --from
+    # the same manifest is refused with the sentence.
+    w = World(manifest=manifest_doc(skills=[*SKILLS, "ghost-skill"]))
+    project, link = w.agents / "ada/project", w.agents / "ada/.claude/skills/ghost-skill"
+    canary = w.worktree("canary", "v1.1.0")
+    skill(canary, "ghost-skill", [("installation/check", "#!/bin/sh\necho the trial release answered\n")], install=NOTHING)
+    (canary / ".claude/skills/ghost-skill/installation/check").chmod(0o755)
+    refused(w.fleet_cmd("link", "ada"), ghost_sentence(w))
+    ok(w.fleet_cmd("link", "ada", "--from", canary))
+    assert os.readlink(link) == str(canary / ".claude/skills/ghost-skill"), os.readlink(link)
+    assert session_check(w, "--project", project) == ""
+    r = w.fleet_cmd("check-all", "ada", FAKE_DEMO_RC="0")
+    ok(r)
+    row = next(ln for ln in r.stdout.splitlines() if ln.startswith("ghost-skill "))
+    assert row.split()[1:3] == ["0", "installed"] and row.endswith("the trial release answered"), row
+
+
+@case
 def unlink_removes_only_fleet_links_then_a_repeat_changes_nothing():
     w = World()
     skills = w.agents / "ada/.claude/skills"
@@ -3312,6 +3335,17 @@ def skills_says_what_to_do_about_a_listed_skill_the_fleet_lacks():
     rc, out, err, prompts = ask(w, lambda *_: "", FLEET_CONTEXT_ROOT=root)
     assert rc == 2 and ghost_sentence(w) in err and prompts == [], f"exit {rc}: {prompts}\n{out}{err}"
     assert (root / ".claude/fleet.json").read_text() == before
+    # A name that is only nearly a skill's: as a path `agent-revive/` leads to that
+    # skill's SKILL.md, but no skill has that name. The same two answers.
+    slashed = "agent-revive/"
+    assert (w.fleet / ".claude/skills" / slashed / "SKILL.md").is_file(), "control: as a path the name is there"
+    write(root / ".claude/fleet.json", json.dumps(manifest_doc(skills=[*SKILLS, slashed])))
+    r = w.fleet_cmd("skills", FLEET_CONTEXT_ROOT=root)
+    ok(r, 1)
+    want = ghost_sentence(w, f"skill {slashed}")
+    assert skill_table(r.stdout)[0][slashed] == ("yes", "-", f"not configured: {want}"), r.stdout
+    rc, out, err, prompts = ask(w, lambda *_: "", FLEET_CONTEXT_ROOT=root)
+    assert rc == 2 and want in err and prompts == [], f"exit {rc} after {len(prompts)} prompt(s)\n{err}"
 
 
 TEMPLATE_SKILLS = re.compile(r'"skills"\s*:\s*(\[[^\]]*\])')
