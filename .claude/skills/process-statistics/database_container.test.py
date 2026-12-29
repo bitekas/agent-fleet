@@ -79,7 +79,7 @@ class Fake:
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
                           "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
                           "timer": None, "updated": None, "mirrors": True, "program": {}, "shown": "", "page": None, "page_at_start": False, "network": False, "page_state": "empty",
-                          "dead": False}      # the proxy: its socket file is there and nobody answers
+                          "dead": False, "page_dead": False}      # a proxy: its socket file is there and nobody answers
 
     def config(self, verb, *args):
         if verb == "set":
@@ -101,7 +101,7 @@ class Fake:
             return
         path = Path(self.box[name]["devices"][device]["listen"].removeprefix("unix:"))
         path.unlink(missing_ok=True)
-        self.box[name]["dead"] = False
+        self.box[name]["page_dead" if device == dc.PAGE else "dead"] = False
         os.mknod(path, 0o600 | stat.S_IFSOCK)
 
     def start(self, name):
@@ -225,7 +225,7 @@ class Fake:
     def health(self, box):
         """What the page would say, or None. It has to run, as the unit says and as its own user, and the socket has to lead there."""
         c, d = self.box[box.name], self.box[box.name]["devices"].get(dc.PAGE)
-        if not d or c["dead"] or not c["page"] or not c["page"][2] or d["connect"] != f"unix:{dc.PAGE_SOCKET}" or not box.page_socket.exists():
+        if not d or c["page_dead"] or not c["page"] or not c["page"][2] or d["connect"] != f"unix:{dc.PAGE_SOCKET}" or not box.page_socket.exists():
             return None
         return {"network": c["network"], "state": c["page_state"], "until": "2027-03-16 17:10:00"}
 
@@ -252,6 +252,7 @@ class Case(_testkit.IsolatedTest):
         self.put(dc, "incus", self.fake)
         self.put(dc, "answers", lambda path: path.exists() and not any(c["dead"] for c in self.fake.box.values()))
         self.put(dc, "health", self.fake.health)
+        self.put(dc, "open_way", lambda path: dc.private(path, stat.S_ISSOCK, 0o600) and not any(c["page_dead"] for c in self.fake.box.values()))
         self.put(dc, "WAIT_SECS", 0)
         sys.modules["store_mysql"] = types.SimpleNamespace(open_server=self.fake.open_server)
         self.addCleanup(sys.modules.pop, "store_mysql", None)
@@ -665,6 +666,7 @@ WRONG_WITH_THE_PAGE = {
     "its way out as the container's root": (lambda t: t.box()["devices"][dc.PAGE].pop("security.uid"), "the page's device statistics-page is not as it should be"),
     "its socket is for all": (lambda t: (t.folder / "dashboard.sock").chmod(0o666), "dashboard.sock is not there with mode 600"),
     "no socket": (lambda t: (t.folder / "dashboard.sock").unlink(), "dashboard.sock is not there with mode 600"),
+    "its way out was killed": (lambda t: t.box().update(page_dead=True), "dashboard.sock is not there with mode 600, for its owner alone, or leads nowhere"),
     "another program": (lambda t: t.box()["program"].update({".claude/skills/process-statistics/dashboard.py": "0" * 64}), "the page's program in it is another one"),
     "a file too many in its program": (lambda t: t.box()["program"].update({"more.py": "0" * 64}), "the page's program in it is another one"),
     "its unit": (lambda t: t.box()["files"].update({PAGE_UNIT: dc.PAGE_FILES[PAGE_UNIT].replace("RestrictAddressFamilies=AF_UNIX\n", "")}), f"{PAGE_UNIT} in it"),
@@ -878,12 +880,12 @@ class Page(Case):
 
 
 class Outside(Case):
-    """incus(), answers() and health(), which every other case replaces."""
+    """incus(), answers(), open_way() and health(), which every other case replaces."""
 
     def setUp(self):
-        real = dc.incus, dc.answers, dc.health
+        real = dc.incus, dc.answers, dc.health, dc.open_way
         super().setUp()
-        dc.incus, dc.answers, dc.health = real
+        dc.incus, dc.answers, dc.health, dc.open_way = real
 
     def program(self, text):
         (self.tmp / "bin").mkdir(exist_ok=True)
@@ -977,6 +979,17 @@ class Outside(Case):
             t.join()
         listener.close()
         self.assertFalse(dc.answers(Path("s")))      # the file is there and nobody listens
+
+    def test_a_way_that_leads_on(self):
+        self.assertFalse(dc.open_way(Path("s")))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind("s")
+            listener.listen()
+            for mode, expected in ((0o600, True), (0o660, False)):
+                os.chmod("s", mode)
+                self.assertEqual(dc.open_way(Path("s")), expected)
+        os.chmod("s", 0o600)
+        self.assertFalse(dc.open_way(Path("s")), "its listener was killed")
 
 
 if __name__ == "__main__":

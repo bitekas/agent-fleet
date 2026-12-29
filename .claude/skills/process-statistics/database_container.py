@@ -341,6 +341,15 @@ def answers(path):
             return False
 
 
+def open_way(path):
+    """Whether this is a socket of its owner's alone that leads on. A proxy that was killed leaves its file, and nobody is behind it."""
+    if not private(path, stat.S_ISSOCK, 0o600):
+        return False
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        return s.connect_ex(str(path)) == 0
+
+
 def private(path, kind, mode):
     """Whether this is there, of this kind, and for its owner alone. The owner is who runs this."""
     try:
@@ -539,7 +548,7 @@ def bring_page(box):
             box.do("sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path}.tmp && mv {path}.tmp {path}", text=text)
     have = box.look()["devices"]
     for name, device in box.page_devices().items():
-        if have.get(name) != device or name == GIVEN and not shown(box) or name == PAGE and not private(box.page_socket, stat.S_ISSOCK, 0o600):
+        if have.get(name) != device or name == GIVEN and not shown(box) or name == PAGE and not open_way(box.page_socket):
             stop()
             if name in have:
                 incus("config", "device", "remove", box.name, name)
@@ -600,8 +609,8 @@ def findings_of_page(box):
     out += [f"{path} in it is not as it should be: run `page`" for path, text in PAGE_FILES.items() if box.read(path) != text]
     if box.do("sh", "-c", f"systemctl is-enabled {PAGE} || :").strip() != "enabled":
         out.append("the page does not start with the container: run `page`")
-    if not private(box.page_socket, stat.S_ISSOCK, 0o600):
-        out.append(f"{box.page_socket} is not there with mode 600, for its owner alone: run `page`")
+    if not open_way(box.page_socket):
+        out.append(f"{box.page_socket} is not there with mode 600, for its owner alone, or leads nowhere: run `page`")
     said = health(box)
     if not said:
         return [*out, f"the page does not answer: run `page`. Why says `incus exec {box.name} -- journalctl -u {PAGE} -n 40 </dev/null`"]
