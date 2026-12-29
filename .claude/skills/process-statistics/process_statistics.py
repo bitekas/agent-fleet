@@ -45,10 +45,13 @@ import itertools
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,6 +66,8 @@ SKILL = "process-statistics"
 AVAILABILITY = HERE.parent / "availability" / "availability.py"
 BUSY_SECS = 5
 RECORDER_SECS = 5       # a call from a test's script stops itself after this
+TAIL = 512 * 1024       # bytes at the end of a log in which a call that is still running stands
+LARGEST = 1024 * 1024   # a new file over this is no source file
 UTC = timezone.utc
 STAMP = "%Y-%m-%d %H:%M:%S"
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -85,7 +90,7 @@ TABLES = {
                           "tests_by_phase TEXT", "steps_in_order TEXT", "waiting_for_people_hours REAL",
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
-              "withdrawn_reason TEXT"],
+              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
                   "started_at TEXT", "ended_at TEXT", "agent TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
@@ -581,6 +586,67 @@ def grouped(pairs):
     return out
 
 
+def snapshot(folder):
+    """The commit that holds the worktree as it is now, with what nobody has committed or added yet; None when Git
+    cannot say. It is built in an index of its own and no branch names it: nothing in the worktree changes, no push
+    carries it, and Git drops it after two weeks. The lines of a step are the difference between two of these, and
+    later nobody can tell what a worktree looked like. A new file over LARGEST bytes is left out, a recording
+    for example, because each step would copy it into Git."""
+    root = workspace(folder)[0]
+    if root is None:
+        return None
+    with tempfile.TemporaryDirectory() as t:
+        env = {**os.environ, "GIT_INDEX_FILE": f"{t}/index", "GIT_OPTIONAL_LOCKS": "0", **{
+            f"GIT_{who}_{what}": SKILL for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
+
+        def git(*argv, given=None):
+            return os.fsdecode(subprocess.run(["git", "-C", str(root), *argv], input=given, env=env, capture_output=True,
+                                              timeout=30, check=True).stdout).strip()
+        try:
+            head, tree, folder = git("rev-parse", "HEAD", "HEAD^{tree}", "--absolute-git-dir").split("\n")
+            shutil.copy(f"{folder}/index", f"{t}/index")
+            git("add", "--update", "--", ":/")
+            new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+                   if (root / f).is_file() and (root / f).stat().st_size <= LARGEST]
+            git("update-index", "--add", "-z", "--stdin", given=b"".join(os.fsencode(f) + b"\0" for f in new))
+            now_there = git("write-tree")
+            return head if now_there == tree else git("commit-tree", now_there, "-p", head, "-m", "the worktree at a recorded step")
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
+def caller(*words):
+    """The id of the subagent that runs this command; None for a main session, or when two could be meant. No variable
+    says it, but its log does: a shell call that names all `words` and has no result yet. No text of a log is kept."""
+    home, session = os.environ.get("CLAUDE_CONFIG_DIR"), os.environ.get("CLAUDE_CODE_SESSION_ID")
+    found = []
+    for log in Path(home).glob(f"projects/*/{session}/subagents/agent-*.jsonl") if home and session else ():
+        try:
+            if time.time() - log.stat().st_mtime > 86400:
+                continue
+            with log.open("rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - TAIL))
+                lines = f.read().split(b"\n")
+        except OSError:
+            continue
+        waiting = set()
+        for line in lines:
+            if b'"tool_use"' in line or b'"tool_result"' in line:
+                try:
+                    content = json.loads(line)["message"]["content"]
+                except (ValueError, KeyError, TypeError):
+                    continue        # the first line of the piece is cut
+                for part in content if isinstance(content, list) else ():
+                    # only the shell: a brief that quotes the command waits for its answer too
+                    if part.get("name") == "Bash" and all(w in json.dumps(part.get("input"), ensure_ascii=False) for w in words):
+                        waiting.add(part.get("id"))
+                    elif part.get("type") == "tool_result":
+                        waiting.discard(part.get("tool_use_id"))
+        if waiting:
+            found.append(log.stem.removeprefix("agent-"))
+    return found[0] if len(found) == 1 else None
+
+
 def record_step(args):
     subject, step = args.what.split("-")
     if args.received:
@@ -588,6 +654,9 @@ def record_step(args):
             raise Refused(f"--received belongs to a hand-over ({subject}-ready), not to {args.what}")
         step = "received"
     targets = grouped(args.pairs)
+    # Both before the write begins: Git can take a second, and a step without them is still a step.
+    commits = {value: snapshot(value) for (flag, value), _ in targets if flag == "in"}
+    who = caller(args.what) or caller(args.what, *(Path(value).name for value in commits))
     db = open_database()
     agent, said, engineers, done = agent_of(os.getcwd()), [], [], set()
     with writing(db):
@@ -610,8 +679,8 @@ def record_step(args):
                                 "take a folder of your own: only then do your hours add up.")
                 said.append(" ".join(line + extra))
                 continue
-            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES (?, ?, ?, ?)",
-                             (assignment, f"{subject} {step}", stamp(at), agent)).lastrowid
+            row = db.execute("INSERT INTO steps (assignment, step, happened_at, agent, recorded_by_subagent_id, git_commit) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", (assignment, f"{subject} {step}", stamp(at), agent, who, commits.get(target[1]))).lastrowid
             after = replay(steps_of(db, assignment))[subject]
             line = [f"{name}: {subject} {step}, round {after.rounds or 1}, {short(at)} UTC (step {row})."]
             line += [g[0].upper() + g[1:] + "." for g in after.gaps[len(before.gaps):]]

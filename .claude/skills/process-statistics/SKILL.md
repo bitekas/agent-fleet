@@ -97,6 +97,12 @@ tickets: 7F3, 7B12
   `--new-assignment`.
 - **No worktree**: `--ticket 7F3` instead of `--in`.
 
+**What a step saves besides its time.** The subagent that ran the command, found in the
+session's logs by the call itself, and a commit of the folder as it was, with what
+nobody had committed yet. Both are read by the command, nobody types them, and a step
+without them counts all the same. The commit is on no branch and changes nothing in the
+worktree; new files over 1 MB are left out of it.
+
 ## 3. The numbers
 
 | Field on the ticket | What it is |

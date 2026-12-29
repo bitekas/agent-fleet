@@ -146,6 +146,36 @@ class Case(_testkit.IsolatedTest):
     def call(self, event, run, when, folder, command="end-to-end"):
         self.do("record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", folder, "--command", command)
 
+    def worktree(self, name="dark-mode"):
+        """A folder with a real Git worktree, one commit and a second branch's main checkout behind it."""
+        main = self.agents / "ada" / "main"
+        if not main.is_dir():
+            main.mkdir(parents=True)
+            self.git(main, "init", "-q", "-b", "main")
+            (main / ".gitignore").write_text("secret.txt\n")
+            (main / "kept.py").write_text("one\ntwo\n")
+            self.git(main, "add", ".")
+            self.git(main, "commit", "-q", "-m", "first")
+        d = self.agents / "ada" / "workspaces" / name
+        self.git(main, "worktree", "add", "-q", "-b", name, str(d))
+        (d / "workspace.md").write_text("tickets: 7F3\n")
+        self.git(d, "add", "workspace.md")
+        self.git(d, "commit", "-q", "-m", "workspace")
+        return d
+
+    def git(self, folder, *argv):
+        return subprocess.run(["git", "-c", "user.name=ada", "-c", "user.email=ada@example.com", "-C", str(folder), *argv],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def log_of(self, subagent, *parts, session="session-1"):
+        """A subagent's log with these pieces of messages, each as the harness writes it."""
+        log = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "p" / session / "subagents" / f"agent-{subagent}.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as f:
+            for n, part in enumerate(parts):
+                f.write(json.dumps({"type": "assistant", "message": {"content": [part]}}) + "\n")
+        return log
+
     def db(self):
         db = ps.connect(self.path)
         self.addCleanup(db.close)
@@ -1033,12 +1063,67 @@ class Database(Case):
         self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_65_of_the_design(self):
+    def test_the_stored_fields_are_the_67_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in ps.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 14, "steps": 6, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 14, "steps": 8, "test_runs": 7, "questions": 10, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(ps.TABLES))
+
+
+class WhoAndWhere(Case):
+    """What every step saves beside its time, because nobody can find it out later."""
+
+    def saved(self):
+        with contextlib.closing(self.db()) as db:
+            return [(r["recorded_by_subagent_id"], r["git_commit"]) for r in db.execute("SELECT * FROM steps ORDER BY step_id")]
+
+    def test_a_step_saves_the_folder_with_everything_uncommitted_and_changes_nothing_in_it(self):
+        d = self.worktree()
+        (d / "kept.py").write_text("one\ntwo\nthree\n")          # changed
+        (d / "staged.py").write_text("staged\n")
+        self.git(d, "add", "staged.py")                             # added, then changed again
+        (d / "staged.py").write_text("staged\nand more\n")
+        (d / "new file.py").write_text("new\n")                    # unknown to Git
+        (d / "secret.txt").write_text("ignored\n")
+        (d / "recording.bin").write_bytes(b"0" * (ps.LARGEST + 1))
+        before = [self.git(d, *q) for q in (("status", "--porcelain"), ("diff", "--cached"), ("rev-parse", "HEAD"), ("stash", "list"))]
+        self.step("10:00", "code started", str(d))
+        self.assertEqual([self.git(d, *q) for q in (("status", "--porcelain"), ("diff", "--cached"), ("rev-parse", "HEAD"), ("stash", "list"))], before)
+        commit = self.saved()[0][1]
+        self.assertEqual(self.git(d, "show", f"{commit}:kept.py"), "one\ntwo\nthree")
+        self.assertEqual(self.git(d, "show", f"{commit}:staged.py"), "staged\nand more")
+        self.assertEqual(self.git(d, "ls-tree", "-r", "--name-only", commit).split("\n"),
+                         [".gitignore", "kept.py", "new file.py", "staged.py", "workspace.md"])
+        self.assertEqual(self.git(d, "rev-parse", f"{commit}^"), before[2])
+
+    def test_a_clean_folder_saves_its_own_commit(self):
+        d = self.worktree()
+        self.step("10:00", "code started", str(d))
+        self.assertEqual(self.saved(), [(None, self.git(d, "rev-parse", "HEAD"))])
+
+    def test_a_folder_git_cannot_read_still_gets_its_step(self):
+        self.step("10:00", "code started", self.folder("dark-mode"))
+        self.assertEqual(self.saved(), [(None, None)])
+
+    def test_a_step_saves_the_subagent_whose_shell_call_is_still_running(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+        call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "step.sh record code-started --in x/dark-mode"}}
+        self.log_of(ENGINEER, {**call, "id": "t0"}, {"type": "tool_result", "tool_use_id": "t0"}, call)
+        self.log_of(SECOND, call, {"type": "tool_result", "tool_use_id": "t1"})                 # ran the same, is done
+        self.log_of("a0000000000000003", {**call, "name": "Agent"})                             # its brief quotes the command
+        self.log_of("a0000000000000004", call, session="session-2")
+        self.step("10:00", "code started", self.folder("dark-mode"))
+        # Two at the same moment: the folder tells them apart. In the same folder nobody can.
+        ready = {**call, "id": "t2", "input": {"command": "step.sh record code-ready --in x/dark-mode"}}
+        self.log_of(SECOND, ready)
+        self.log_of(ENGINEER, {**ready, "input": {"command": "step.sh record code-ready --in x/other"}})
+        self.step("10:01", "code ready", self.folder("dark-mode"))
+        self.log_of(ENGINEER, {**ready, "id": "t3"})
+        self.step("10:02", "code accepted", self.folder("dark-mode"))
+        self.step("10:03", "code ready", self.folder("dark-mode"))
+        self.assertEqual([who for who, _ in self.saved()], [ENGINEER, SECOND, None, None])
 
 
 class Fill(Case):
