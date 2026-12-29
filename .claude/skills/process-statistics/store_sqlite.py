@@ -31,6 +31,15 @@ class Database:
         self.db.row_factory = sqlite3.Row
         self.execute, self.executemany, self.close = self.db.execute, self.db.executemany, self.db.close
 
+    def stream(self, statement):
+        """The rows one after another as plain tuples, while they are read."""
+        cursor = self.db.cursor()
+        cursor.row_factory = None
+        try:
+            yield from cursor.execute(statement)
+        finally:
+            cursor.close()
+
     def is_current(self):
         """Whether its file is still the one of that name."""
         return self.file is not None and which(self.path) == self.file

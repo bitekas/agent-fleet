@@ -85,6 +85,8 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.dont_write_bytecode = True      # the fleet checkout stays as it was checked out
 sys.path.insert(0, str(HERE.parent / "task-tracker"))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "availability"))
+import availability as working_hours  # noqa: E402
 import machines  # noqa: E402
 import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
@@ -941,10 +943,11 @@ def record_answer(args):
             raise Refused(f"there is no question {args.question}, or it was withdrawn")
         if not address and not args.dropped and q["asked_agent"] is None:
             raise Refused("a person's answer needs --message, because the wait ends when the person wrote, or --dropped when it is no longer needed")
-        first = q["wait_ended_at"] is None
+        # Where the copy ended a question, because its row in blockers.md was gone, it only knew the hour. The answer itself is better.
+        first = q["wait_ended_at"] is None or address is not None and q["answer_address"] is None and q["last_seen_in_blockers_at"] is not None
         if first:
             ended = sent_at(address, now()) if address else now()
-            db.change_question(args.question, answer_address=args.message, wait_ended_at=stamp(ended))
+            db.change_question(args.question, answer_address=args.message, wait_ended_at=stamp(ended), working_time_during_wait=None)
     if not first and (q["working_time_during_wait"] is not None or q["asked_agent"] is not None):
         print(f"question {args.question} ended at {q['wait_ended_at']} UTC already; nothing was changed")
         return
@@ -1928,17 +1931,18 @@ def copy_sources(db, cfg, tracker, rows, begun):
     before = {r["copied_table"]: r["complete_until"] for r in db.copies()}
     said, complete = [], {"tickets": begun}
     for table, copy in (("tickets", copy_pages), ("releases", copy_releases), ("landed_lines", copy_landed_lines), ("account_switches", copy_switches),
-                        ("standstills", copy_standstills), ("working_times", copy_working_times), ("step_tokens", count_tokens)):
+                        ("standstills", copy_standstills), ("working_times", copy_working_times), ("questions", copy_questions), ("step_tokens", count_tokens)):
         at = stamp(now())
         try:
             some = copy(db) if copy is count_tokens else copy(db, cfg, before.get(table), tracker, rows)
         except (FleetError, OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError) as e:
             complete.pop(table, None)
-            said.append(f"{table} keeps its last values: {e if isinstance(e, FleetError) else type(e).__name__}")
+            said.append(f"`{table}` is not complete: {e if isinstance(e, FleetError) else type(e).__name__}")
             continue
         if some is not NOT_ASKED:
             complete.setdefault(table, at)
             said += some or []
+    add_working_hours(db)
     said += save_live(db, cfg, tracker) + note_gone(db)
     with store.writing(db):
         for table, at in complete.items():
@@ -2104,6 +2108,74 @@ def copy_folder_tickets(db):
     return said
 
 
+def people():
+    """[each person in the table of /availability], with their names and chat ids."""
+    settings, wrong = working_hours.read_config()
+    if settings is None:
+        raise FleetError(wrong[0])
+    rows, bad, wrong = working_hours.read_table(settings.hours_file)
+    if wrong or bad:
+        raise FleetError(wrong[0] if wrong else bad[0].findings[0])
+    return rows
+
+
+def copy_questions(db, cfg, before, tracker, rows):
+    """The questions that nobody recorded, from the rows of the agents' blockers.md: a row that names a ticket and one person or agent
+    is one. It began when the copy first saw it, or when its message was sent if that was since the last copy: the address alone may
+    be an old thread's. It ended when the row is gone, at most an hour after it was last seen. What somebody recorded always counts
+    more: an open question of that agent, ticket and person takes the row along, and a row that outlives its answer opens nothing."""
+    at, wrong, others = now(), [], 0
+    in_tracker = {r["code"].upper() for r in db.tickets() if r["code"]}
+    whom = {name: ("asked_agent", name) for name in agents()}
+    whom.update({p.person.lower(): ("person_chat_id", p.chat_ids[0]) for p in people() if p.chat_ids})
+    same_person = {chat: ("person_chat_id", p.chat_ids[0]) for p in people() for chat in p.chat_ids}
+    for agent in agents():
+        file = agents_root() / agent / "blockers/blockers.md"
+        every = [q for q in db.all_rows("questions") if q["agent"] == agent]
+        try:
+            standing, uncounted = sources.waiting_for(file, in_tracker, whom)
+        except (OSError, ValueError, FleetError) as e:
+            if not isinstance(e, FileNotFoundError) or any(q["last_seen_in_blockers_at"] and not q["wait_ended_at"] for q in every):
+                wrong.append(str(e) if isinstance(e, FleetError) else f"{file} cannot be read ({type(e).__name__})")
+            continue
+        others += uncounted
+        with store.writing(db):
+            every = [q for q in db.all_rows("questions") if q["agent"] == agent]
+            tickets, by_hand, seen = db.tickets_of_all_assignments(), db.assignments_with_a_ticket(), set()
+            for (code, person), asked in standing.items():
+                same = [q for q in every if code in tickets.get(q["assignment"], ()) and person == (
+                    ("asked_agent", q["asked_agent"]) if q["asked_agent"] else same_person.get(q["person_chat_id"], ("person_chat_id", q["person_chat_id"])))]
+                mine = [q for q in same if not q["wait_ended_at"] and not q["withdrawn_reason"]] or [
+                    q for q in same if before and (q["last_seen_in_blockers_at"] or q["wait_ended_at"] or "") >= before]
+                for q in mine:
+                    db.change_question(q["question_id"], last_seen_in_blockers_at=stamp(at))
+                    seen.add(q["question_id"])
+                if not mine:
+                    # No command can give this name to work: a step recorded with `--ticket` would take the question along otherwise.
+                    name = next(n for i in itertools.count(1) if (n := f"blockers.md {code}" + f" ({i})" * (i > 1)) not in by_hand and tickets.get(n, {code}) == {code})
+                    db.add_question(**{person[0]: person[1]}, assignment=name, agent=agent, last_seen_in_blockers_at=stamp(at),
+                                    asked_at=asked if before and asked and before < asked <= stamp(at) else stamp(at))
+                    db.set_folder_tickets({name: [code]})
+            for q in every:
+                if q["last_seen_in_blockers_at"] and not q["wait_ended_at"] and not q["withdrawn_reason"] and q["question_id"] not in seen:
+                    ended = min(stamp(at), stamp(moment(q["last_seen_in_blockers_at"]) + timedelta(hours=1)))
+                    db.change_question(q["question_id"], wait_ended_at=ended, working_time_during_wait=None)
+    if others:
+        print(f"{others} rows in the agents' blockers.md name no ticket or nobody we know, so they are not counted")
+    if wrong:
+        raise FleetError("; ".join(wrong))
+
+
+def add_working_hours(db):
+    """Which part of every wait lay in that person's working hours: of an open question up to now, and once more of one that has ended
+    when /availability could not say it then. It asks before it writes, and an answer that somebody records meanwhile stays."""
+    for q in db.questions_without_working_hours(stamp(now() - timedelta(days=COUNTED_DAYS))):
+        worked, _ = working_time(q["person_chat_id"], moment(q["asked_at"]), moment(q["wait_ended_at"]) if q["wait_ended_at"] else now())
+        with store.writing(db):
+            if worked is not None and db.question(q["question_id"])["wait_ended_at"] == q["wait_ended_at"]:
+                db.change_question(q["question_id"], working_time_during_wait=worked)
+
+
 def save_live(db, cfg, tracker):
     """When each finished ticket reached people: with the first release that holds its last commit. One that changed only the server
     is live with the server's release, every other one with the stores'. The version has to be the ticket's own: where nobody knows
@@ -2115,7 +2187,7 @@ def save_live(db, cfg, tracker):
     if not todo or not releases:
         return []
     ask, tickets, commits_of = asking(paths.install_root()), db.tickets_of_all_assignments(), {}
-    for r in db.landed_lines("", "9"):
+    for r in sorted(db.all_rows("landed_lines", ("git_commit", "committed_at", "assignment", "ticket_codes")), key=lambda r: r["committed_at"]):
         for code in r["ticket_codes"].split(", ") if r["ticket_codes"] else tickets.get(r["assignment"], ()):
             commits_of.setdefault(code, {})[r["git_commit"]] = None
     try:
@@ -2159,7 +2231,7 @@ def first_with(ask, releases):
 
 
 def only_server(ask, commits, patterns, kinds):
-    """Whether these commits changed nothing of the app: of the files that are neither tests nor documents, all are the server's."""
+    """Whether these commits changed nothing of the app: all files that count as implementation are the server's."""
     files = {f.lstrip("\n") for f in ask("log", "--no-walk", "--stdin", "-z", "--name-only", "--format=", given="\n".join(commits).encode()).split("\0")} - {""}
     code = [f for f in files if next((k["kind"] for k in kinds if re.search(k["pattern"], f)), sources.KINDS[0]) == sources.KINDS[0]]
     return all(any(re.search(p, f) for p in patterns) for f in code)
@@ -2533,11 +2605,13 @@ def forgotten(db, cfg):
         if not db.tickets_of(a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
             out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
     for q in db.open_questions(stamp(limit)):
+        if q["last_seen_in_blockers_at"]:
+            continue            # the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
     for r in sorted((r for r in db.tickets() if r["code"] is not None and r["merged_at"] is not None), key=lambda r: r["code"]):
         if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):
-            out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at']} with no accepted code recorded")
+            out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at'][:10]} with no accepted code recorded")
     return sorted(out)
 
 

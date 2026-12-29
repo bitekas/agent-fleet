@@ -1,4 +1,5 @@
-"""What others already know, as rows for store.py: Git, GitHub, the ledger of the account switches, and the agents' own logs.
+"""What others already know, as rows for store.py: Git, GitHub, the ledger of the account switches, the agents' lists of what they
+wait for, and their own logs.
 
 Nothing here knows the database, and nothing here writes. The hourly copy in process_statistics.py asks one reader after the other
 and saves what each gives.
@@ -34,6 +35,7 @@ CHANGED = re.compile(r"\n?(\d+|-)\t(\d+|-)\t(.*)", re.S)
 WHEN = re.compile(rb'"timestamp":\s?"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
 ROW_TIME = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?:-(\d\d:\d\d))?Z")
 ACCOUNT = re.compile(r"([\w.+-]+)@")
+MESSAGE_TIME = re.compile(r"(?:/p|[:=])(1\d{9})\.?\d{6}(?!\d)")        # in the address of a chat message
 USED_UP = re.compile(r"You['\u2019]ve (?:hit|reached) your")
 
 
@@ -172,7 +174,7 @@ def account_switches(file, agents, since):
     account itself never leaves this function. A second row with the account the agent already had is the same switch, written down twice."""
     rows, unread, now_has = [], [], {}
     for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]] if line.startswith("|") else []
+        cells = cells_of(line)
         if len(cells) < 4 or cells[1].lower() not in agents:
             continue
         old, new = ACCOUNT.match(cells[2]), ACCOUNT.match(cells[3])
@@ -192,6 +194,41 @@ def account_switches(file, agents, since):
             found.append({"agent": agent, "switched_at": stamp(at)})
         now_has[agent] = new
     return found, sum(day >= since[:10] for day in unread)
+
+
+# ------------------------------------------------------------------ the agents' lists of what they wait for
+
+def cells_of(line):
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]] if line.lstrip().startswith("|") else []
+
+
+def waiting_for(file, codes, people):
+    """({(ticket, whom): when that was asked, or None}, how many rows name no ticket or nobody of these), from an agent's blockers.md.
+    `people` gives for each name whom it means. An agent deletes a row with its answer, so a list that cannot be read as a whole says
+    nothing about any of them: it is being written right now, or somebody broke it."""
+    lines = iter(file.read_text(encoding="utf-8").splitlines())
+    head = next(([c.lower() for c in cells] for line in lines if (cells := cells_of(line))), [])
+    if not {"expected", "from", "why", "where"} <= {*head} or not all(re.fullmatch(":?-+:?", c) for c in cells_of(next(lines, "")) or ["none"]):
+        raise NoAnswer(f"{file} has no table with the columns that the agent skill gives it")
+    found, others = {}, 0
+    for line in lines:
+        cells = cells_of(line)
+        if not cells:
+            break
+        if len(cells) != len(head):
+            raise NoAnswer(f"{file} has a row with {len(cells)} cells under a head with {len(head)}")
+        row = dict(zip(head, cells))
+        name = re.sub(r"\([^)]*\)", " ", row["from"])         # "Cleo (through ben)" is Cleo
+        whom = {key for one, key in people.items() if re.search(rf"(?<![\w-]){re.escape(one)}(?![\w-])", name, re.I)}
+        # The first cell that names a ticket counts: the reason often names others too, "because 7F4 needs it".
+        named = next(filter(None, ({w.upper() for w in WORDS.findall(row[c])} & codes for c in ("expected", "why", "where"))), set())
+        if len(whom) != 1 or len(named) != 1:
+            others += 1
+            continue
+        asked = [stamp(datetime.fromtimestamp(int(t), UTC)) for t in MESSAGE_TIME.findall(row["where"])]
+        key = (*named, *whom)
+        found[key] = min(filter(None, (found.get(key), *asked)), default=None)
+    return found, others
 
 
 # ------------------------------------------------------------------ the agents' logs

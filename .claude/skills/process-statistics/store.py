@@ -84,8 +84,7 @@ TABLES = {
 INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
     ("assignment_tickets", "assignment"), ("assignment_tickets", "ticket_code"), ("steps", "assignment"), ("test_runs", "assignment"),
     ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"),
-    ("machine_measurements", "measured_at"), ("test_runs", "started_at"), ("test_runs", "joined_queue_at"),
-    ("working_times", "assignment"), ("working_times", "ended_at"))}
+    ("machine_measurements", "measured_at"), ("working_times", "assignment"), ("working_times", "subagent_id"))}
 BEHIND = {"sqlite": store_sqlite, "mysql": store_mysql}
 
 
@@ -517,6 +516,11 @@ class Store:
     def change_question(self, number, **fields):
         self._change("questions", "question_id", number, fields)
 
+    def questions_without_working_hours(self, since):
+        """The ones to a person that are open, and those that ended since then and whose working hours are not known."""
+        return self._read("questions", "WHERE person_chat_id IS NOT NULL AND withdrawn_reason IS NULL AND (wait_ended_at IS NULL "
+                          "OR working_time_during_wait IS NULL AND wait_ended_at >= ?) ORDER BY question_id", since)
+
     def open_questions(self, before):
         """Asked before then and not answered."""
         return self._read("questions", "WHERE wait_ended_at IS NULL AND withdrawn_reason IS NULL AND asked_at < ? ORDER BY question_id", before)
@@ -740,10 +744,23 @@ class Store:
         for n in test_run_ids:
             self._execute("UPDATE test_runs SET found_gone_at = ? WHERE test_run_id = ? AND ended_at IS NULL AND found_gone_at IS NULL", (at, n))
 
-    # ---------------------------------------------------------- what the page asks. From `start` on and before `end`, the oldest first
+    # ---------------------------------------------------------- what the page asks
 
-    RAN = "(started_at >= ? AND started_at < ? OR started_at IS NULL AND joined_queue_at >= ? AND joined_queue_at < ?)"
-    AT_WORK = "ended_at > ? AND began_at < ?"
+    WHOLE = {"steps": "WHERE withdrawn_reason IS NULL ORDER BY step_id", "questions": "WHERE withdrawn_reason IS NULL ORDER BY question_id",
+             "test_runs": "ORDER BY test_run_id"}
+
+    def every(self, table, *fields):
+        """These fields of all rows of a table, one row after another as plain tuples. The page works everything out from whole tables,
+        and the large ones have millions of rows: as dicts, or asked for week by week, each page would take minutes. Nothing else can be
+        asked of this store until the last row is read or the generator is closed.
+        Of the steps and questions those that count, in their order; test runs in the order in which they joined the queue, because their number begins
+        with that time. Any other order would be a sort of the whole table, which fills the server's temporary storage."""
+        known(table, fields)
+        return self.database.stream(f"SELECT {quoted(fields)} FROM {table} {self.WHOLE.get(table, '')}")
+
+    def questions(self):
+        """The ones that count, the oldest first."""
+        return self._read("questions", "WHERE withdrawn_reason IS NULL ORDER BY asked_at, question_id")
 
     def tickets_of_all_assignments(self):
         """{assignment: [its tickets]}, [] for one that is for no ticket. One that is not in it: nobody has said so yet. What a
@@ -760,9 +777,6 @@ class Store:
     def releases(self):
         return sorted(self.all_rows("releases"), key=lambda r: min(filter(None, (r["server_live_at"], r["stores_live_at"])), default=""))
 
-    def landed_lines(self, start, end):
-        return self._read("landed_lines", "WHERE committed_at >= ? AND committed_at < ? ORDER BY committed_at, git_commit, kind", start, end)
-
     def landed_lines_of(self, code):
         """Those that name this ticket, and those that name none and were made in work for it."""
         mine = [a for a, codes in self.tickets_of_all_assignments().items() if code in codes]
@@ -770,41 +784,14 @@ class Store:
                           "ORDER BY committed_at, git_commit, kind", code, *mine)
         return [r for r in rows if r["ticket_codes"] is None or code in r["ticket_codes"].split(", ")]      # not 7F31 for 7F3
 
-    def steps_between(self, start, end):
-        """All steps of every assignment with a step or a stretch of work in that time, also those before and after it."""
-        return self._read("steps", "JOIN (SELECT assignment FROM steps WHERE happened_at >= ? AND happened_at < ? AND withdrawn_reason IS NULL "
-                          f"UNION SELECT assignment FROM working_times WHERE {self.AT_WORK}) AS at_work ON at_work.assignment = steps.assignment "
-                          "WHERE withdrawn_reason IS NULL ORDER BY step_id", start, end, start, end)
-
-    def tokens_between(self, start, end):
-        """The tokens of the steps that began in that time, one row for each step, subagent and model."""
-        fields = ", ".join([f"steps.{f}" for f in ("step_id", "assignment", "step", "happened_at", "agent")]
-                           + [f"step_tokens.{f}" for f in ("subagent_id", "role", "model", *TOKENS)])
-        return [dict(r) for r in self._execute(
-            f"SELECT {fields} FROM step_tokens JOIN steps ON steps.step_id = step_tokens.step_id WHERE happened_at >= ? AND happened_at < ? "
-            "AND withdrawn_reason IS NULL ORDER BY steps.step_id, subagent_id, model", (start, end))]
-
-    def test_runs_between(self, start, end):
-        """The runs that began in that time. One that still waits counts from when it joined the queue."""
-        return self._read("test_runs", f"WHERE {self.RAN} ORDER BY COALESCE(started_at, joined_queue_at), test_run_id", start, end, start, end)
-
-    def questions_between(self, start, end):
-        """The questions that were open at some moment of that time."""
-        return self._read("questions", "WHERE asked_at < ? AND (asked_at >= ? OR wait_ended_at > ? OR wait_ended_at IS NULL) "
-                          "AND withdrawn_reason IS NULL ORDER BY asked_at, question_id", end, start, start)
-
-    def working_times_between(self, start, end):
-        """The stretches of work that touch that time."""
-        return self._read("working_times", f"WHERE {self.AT_WORK} ORDER BY began_at, subagent_id", start, end)
-
     def working_times_of(self, assignment):
         return self._read("working_times", "WHERE assignment = ? ORDER BY began_at, subagent_id", assignment)
 
-    def account_switches(self, start, end):
-        return self._read("account_switches", "WHERE switched_at >= ? AND switched_at < ? ORDER BY switched_at, agent", start, end)
+    def account_switches(self):
+        return self._read("account_switches", "ORDER BY switched_at, agent")
 
-    def standstills(self, start, end):
-        return self._read("standstills", "WHERE account_used_up_at >= ? AND account_used_up_at < ? ORDER BY account_used_up_at, agent", start, end)
+    def standstills(self):
+        return self._read("standstills", "ORDER BY account_used_up_at, agent")
 
     def copies(self):
         """Up to when each table that the hourly copy fills is complete."""

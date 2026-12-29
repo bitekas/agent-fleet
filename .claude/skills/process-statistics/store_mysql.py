@@ -100,6 +100,13 @@ class Database:
     def executemany(self, statement, rows):
         return self._run("executemany", statement, rows, rows)
 
+    def stream(self, statement):
+        """The rows one after another as plain tuples, while they are read: they stay in the server until their turn."""
+        pymysql = driver()
+        with plain_errors(pymysql), self.server.cursor(pymysql.cursors.SSCursor) as cursor:
+            cursor.execute(statement)
+            yield from cursor
+
     def close(self):
         with contextlib.suppress(driver().MySQLError):      # it was closed already
             self.server.close()

@@ -341,7 +341,7 @@ class Contract:
             self.db.save_standstills([{"agent": "ada", "account_used_up_at": "t1", "went_on_at": "t3"}])
             self.db.set_copied("tickets", "t2")
         self.assertEqual(self.db.count_rows("account_switches"), 2)
-        self.assertEqual([(r["agent"], r["went_on_at"]) for r in self.db.standstills("t0", "t9")], [("ada", "t3"), ("ben", "t2")])
+        self.assertEqual([(r["agent"], r["went_on_at"]) for r in self.db.standstills()], [("ada", "t3"), ("ben", "t2")])
         self.assertEqual(self.db.copies(), [{"copied_table": "tickets", "complete_until": "t2"}])
 
     def test_only_a_run_without_an_end_is_noted_as_gone(self):
@@ -362,52 +362,43 @@ class Contract:
     def test_every_answer_has_every_key_and_nothing_else(self):
         """The keys are the contract with the page: one that is left out reads there as `nobody recorded it`."""
         db, all_days = self.asked(), ("2020", "2030")
-        token_keys = ["step_id", "assignment", "step", "happened_at", "agent", "subagent_id", "role", "model", *store.TOKENS]
         for ask, args, keys in (
-                ("tickets", (), None), ("releases", (), None), ("landed_lines", all_days, None), ("landed_lines_of", ("7F3",), "landed_lines"), ("steps_between", all_days, "steps"),
-                ("tokens_between", all_days, token_keys), ("test_runs_between", all_days, "test_runs"),
-                ("questions_between", all_days, "questions"), ("working_times_between", all_days, "working_times"), ("working_times_of", ("ada/dark-mode",), "working_times"),
-                ("account_switches", all_days, None), ("standstills", all_days, None), ("measurements", all_days, "machine_measurements"), ("copies", (), None)):
+                ("tickets", (), None), ("releases", (), None), ("landed_lines_of", ("7F3",), "landed_lines"), ("questions", (), None), ("account_switches", (), None), ("standstills", (), None),
+                ("working_times_of", ("ada/dark-mode",), "working_times"), ("measurements", all_days, "machine_measurements"), ("copies", (), None)):
             with self.subTest(ask=ask):
                 rows = getattr(db, ask)(*args)
                 self.assertTrue(rows)
-                self.assertEqual({tuple(r) for r in rows}, {tuple(keys if isinstance(keys, list) else store.names(keys or ask))})
+                self.assertEqual({tuple(r) for r in rows}, {tuple(store.names(keys or ask))})
 
-    def test_a_span_begins_with_its_first_second_and_ends_before_its_last(self):
-        """March 9 and 10 in Toronto, which are not the days of UTC."""
-        db, days = self.asked(), ("2027-03-09 05:00:00", "2027-03-11 05:00:00")
-
-        def ran(rows):
-            return [int(r["test_run_id"].split("-")[1]) for r in rows]
-        self.assertEqual(ran(db.test_runs_between(*days)), [12, 14, 15, 25, 16, 17, 20], "11 began the evening before, 25 never did")
-        self.assertEqual(ran(db.test_runs_between("2027-03-16 17:30:00", "2027-03-16 17:41:00")), [22], "one that waits counts from when it joined")
-        self.assertEqual(ran(db.test_runs_between("2027-03-16 17:41:00", "2027-03-16 17:41:01")), [23])
-        self.assertEqual([r["git_commit"][0] for r in db.landed_lines(*days)], [*"1115223"])
-        self.assertEqual([r["git_commit"][0] for r in db.landed_lines("2027-03-09 05:30:01", "2027-03-10 15:55:00")], [*"522"])
-        self.assertEqual([(r["step_id"], r["subagent_id"], r["output_tokens"]) for r in db.tokens_between(*days)], [(9, "a4", None), (12, "a5", 4_000)], "tokens stand with the step they began in")
-        self.assertEqual([(r["step_id"], r["model"]) for r in db.tokens_between("2027-03-08 23:00:00", "2027-03-08 23:00:01")],
-                         [(6, "example-model-5"), (6, "example-small-2"), (6, None)])
-        self.assertEqual([r["agent"] for r in db.account_switches("2027-03-09 04:55:00", "2027-03-15 20:00:00")], ["ada"])
-        self.assertEqual([(r["agent"], r["went_on_at"]) for r in db.standstills("2027-03-10", "2027-03-17")], [("ben", None)])
-        self.assertEqual([r["measured_at"][11:16] for r in db.measurements("2027-03-16 17:45:00", "2027-03-16 17:50:00")], ["17:45", "17:45"])
-
-    def test_what_reaches_into_a_span_is_there_too(self):
+    def test_whole_tables_come_row_by_row_as_the_page_reads_them(self):
         db = self.asked()
-        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-13", "2027-03-14")], [3], "asked before and still open")
-        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-08 20:00:00", "2027-03-08 20:30:00")], [1])
-        self.assertEqual(db.questions_between("2027-03-08 20:30:00", "2027-03-08 21:00:00"), [], "it was answered in that second")
-        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-16", "2027-03-17")], [3], "4 was withdrawn")
-        self.assertEqual([r["subagent_id"] for r in db.working_times_between("2027-03-09 01:30:00", "2027-03-09 01:31:00")], ["a1", "a3"])
-        self.assertEqual([r["subagent_id"] for r in db.working_times_between("2027-03-09 02:00:00", "2027-03-09 05:30:00")], ["a1"], "a3 ended in that second")
-        self.assertEqual(db.working_times_between("2027-03-09 05:30:00", "2027-03-09 08:05:00"), [])
+        rows = example.ROWS
+        for table, fields in (
+                ("steps", "step_id assignment step happened_at agent findings git_commit"), ("step_tokens", "step_id model role new_input_tokens output_tokens"),
+                ("test_runs", "assignment phase agent joined_queue_at started_at ended_at exit_code command_fingerprint found_gone_at"),
+                ("working_times", "assignment agent_kind began_at ended_at"), ("landed_lines", "committed_at agent assignment ticket_codes kind lines_added lines_removed")):
+            with self.subTest(table):
+                got = db.every(table, *fields.split())
+                self.assertIs(iter(got), got, "it is read while it is asked for, and not held as a whole")
+                self.assertEqual(sorted(got, key=repr), sorted((tuple(r.get(f) for f in fields.split()) for r in rows[table] if not r.get("withdrawn_reason")), key=repr))
+        self.assertEqual([*db.every("steps", "step_id")], sorted((r["step_id"],) for r in rows["steps"] if not r.get("withdrawn_reason")))
+        with self.assertRaises(KeyError):
+            db.every("steps", "step_id, assignment")
+        self.assertEqual([r["question_id"] for r in db.questions()], [1, 2, 5, 3], "4 was withdrawn")
 
-    def test_the_steps_of_a_span_are_all_steps_of_the_work_in_it(self):
+    def test_the_runs_come_in_the_order_in_which_they_joined(self):
+        """Whatever the order in which they were saved: a call that waited for the database brings an older run after a newer one."""
+        with store.writing(self.db):
+            for second in (1799679660, 1799679600, 1799679720, 1799679601):
+                self.db.note_test_run(f"{second}-7", assignment="ada/a", joined_queue_at=f"t{second}")
+        self.assertEqual([r[0] for r in self.db.every("test_runs", "joined_queue_at")], ["t1799679600", "t1799679601", "t1799679660", "t1799679720"])
+
+    def test_a_table_that_is_left_half_way_leaves_the_store_as_it_was(self):
         db = self.asked()
-        dark_mode = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11]                                                    # 8 was withdrawn
-        self.assertEqual([r["step_id"] for r in db.steps_between("2027-03-09 11:00:00", "2027-03-09 11:00:01")], dark_mode, "by one step")
-        self.assertEqual([r["step_id"] for r in db.steps_between("2027-03-12 15:10:00", "2027-03-12 15:11:00")], dark_mode, "by a stretch of work alone")
-        self.assertEqual(db.steps_between("2027-03-09 08:10:00", "2027-03-09 08:10:01"), db.steps_between("2027-03-09 09:00:00", "2027-03-09 09:00:01"))
-        self.assertEqual(db.steps_between("2027-03-11", "2027-03-12"), [])
+        some = db.every("test_runs", "agent")
+        next(some)
+        some.close()
+        self.assertEqual(db.count_rows("test_runs"), len(example.ROWS["test_runs"]))
 
     def test_the_lines_of_a_ticket_are_those_that_name_it_and_those_of_its_work(self):
         db = self.asked()
