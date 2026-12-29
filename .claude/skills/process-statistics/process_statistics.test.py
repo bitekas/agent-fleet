@@ -1187,15 +1187,16 @@ class Database(Case):
                          {t: before[t] for t in tables if t not in ("steps", "ticket_statistics")})
         self.assertEqual(self.rows("SELECT ticket_code, code_review_rounds, waiting_for_people_working_hours, steps_in_order FROM ticket_statistics"),
                          [("7F3", 1, 0.0, self.of()["steps_in_order"])])
-        # The first version's own INSERT of a step, now that the field is there.
+        # An older version's own INSERTs, which name their fields, now that there are more.
         self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('ada/dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
-        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
+        self.db().execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
+                          "VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_86_of_the_design(self):
+    def test_the_stored_fields_are_the_90_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 18, "step_tokens": 8, "test_runs": 9, "questions": 11, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 

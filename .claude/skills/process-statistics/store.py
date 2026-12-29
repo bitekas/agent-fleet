@@ -60,13 +60,13 @@ TABLES = {
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
               "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT",
-              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES))],
+              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES)), "findings INTEGER"],
     "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
-                  "started_at TEXT", "ended_at TEXT", "agent TEXT"],
+                  "started_at TEXT", "ended_at TEXT", "agent TEXT", "exit_code INTEGER", "command_fingerprint TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
                   "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
-                  "agent TEXT", "withdrawn_reason TEXT"],
+                  "agent TEXT", "withdrawn_reason TEXT", "asked_agent TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
 }
 INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
@@ -456,7 +456,7 @@ class Store:
     def drop_engagements(self, assignment):
         self._execute("DELETE FROM engagements WHERE assignment = ?", (assignment,))
 
-    # ---------------------------------------------------------- questions to people
+    # ---------------------------------------------------------- questions to people and to other agents
 
     def questions_of(self, assignment):
         """The ones that count, in their order."""
