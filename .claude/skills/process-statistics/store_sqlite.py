@@ -50,11 +50,15 @@ class Database:
     def fields(self, table):
         return {r["name"] for r in self.execute(f"PRAGMA table_info({table})")}
 
+    def only_read(self):
+        """From now on every write is refused."""
+        self.execute("PRAGMA query_only=ON")
+
     def lacks(self, tables, indexed):
-        """Whether a table, a field or an index of this version is missing."""
+        """The fields and indexes of this version that are missing."""
         have = {r["name"] for r in self.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-        return bool({*indexed} - have) or any(
-            {f.split()[0] for f in fields} - self.fields(table) for table, fields in tables.items())
+        return sorted({*indexed} - have) + sorted(
+            f"{table}.{f}" for table, fields in tables.items() for f in {f.split()[0] for f in fields} - self.fields(table))
 
     def complete(self, tables, indexed):
         for table, fields in tables.items():

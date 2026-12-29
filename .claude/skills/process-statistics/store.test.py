@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "lib"))
+import statistics_example as example  # noqa: E402
 import store  # noqa: E402
 from fleetlib import _testkit  # noqa: E402
 
@@ -99,10 +100,12 @@ class Contract:
             self.db.set_engagements("ada/dark-mode", "a1", [("ada", "example-model-5", "max"), ("ada", "example-model-5", None)])
             self.db.add_question(assignment="ada/dark-mode", person_chat_id="chat:u1", question_address="m1", asked_at=f"{DAY} 10:10:00", agent="ada")
             self.db.note_test_run(test_run_id="1-1", assignment="ada/dark-mode", phase="probes", joined_queue_at=f"{DAY} 10:20:00")
-            self.db.set_tokens("ada/dark-mode", "a1", "engineer", {first: [1, 2, 3, 4], second: [2**53 + 1, 0, 0, 5]}, f"{DAY} 12:00:00")
+            self.db.set_tokens("ada/dark-mode", "a1", "engineer", {(first, "example-model-5"): [1, 2, 3, 4], (second, None): [2**53 + 1, 0, 0, 5]}, f"{DAY} 12:00:00")
             self.db.save_tickets({"p1": {"code": "7F3", "rank": 0.1, "name": TEXTS[6], "request_wording": TEXTS[7]}, "p2": {"code": None}})
             self.db.save_statistics([{"ticket_code": "7F3", "implementation_hours": 1 / 3, "code_review_rounds": 2, "measurement_notes": ""}])
             self.db.add_measurements([self.look("10:00:00"), self.look("10:05:00", processor_busy_seconds_counter=None, not_measured_because="timed_out")])
+            for table in ("releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"):
+                self.db.insert_rows(table, example.ROWS[table])
         return first, second
 
     def look(self, when, machine="The server", **more):
@@ -139,7 +142,7 @@ class Contract:
                 self.db.note_test_run(x, assignment=x, joined_queue_at=str(n))
                 self.db.add_question(assignment=x, person_chat_id="u", question_address=str(n), asked_at=str(n), agent="ada")
                 self.db.set_engagements(x, "a1", [("ada", str(n), None)])
-                self.db.set_tokens(x, f"a{x}", "engineer", {step: [n] * 4}, str(n))
+                self.db.set_tokens(x, f"a{x}", "engineer", {(step, None): [n] * 4}, str(n))
         db = self.other()
         for n, x in enumerate(pair):
             self.assertEqual([r["happened_at"] for r in db.steps_of(x)], [str(n)])
@@ -256,13 +259,13 @@ class Contract:
         first, second = self.add("ada/a"), self.add("ada/a", "code ready")
         third = self.add("ada/b")
         with store.writing(self.db):
-            self.db.set_tokens("ada/a", "a1", "engineer", {first: [1, 1, 1, 1], second: [2, 2, 2, 2]}, "t5")
-            self.db.set_tokens("ada/b", "a1", "engineer", {third: [3, 3, 3, 3]}, "t4")
-            self.db.set_tokens("ada/a", "a1", "engineer", {second: [4, 4, 4, 4]}, "t6")
+            self.db.set_tokens("ada/a", "a1", "engineer", {(first, "m1"): [1, 1, 1, 1], (second, "m1"): [2, 2, 2, 2]}, "t5")
+            self.db.set_tokens("ada/b", "a1", "engineer", {(third, "m1"): [3, 3, 3, 3]}, "t4")
+            self.db.set_tokens("ada/a", "a1", "engineer", {(second, "m1"): [4, 4, 4, 4], (second, "m2"): [5, 5, 5, 5]}, "t6")
             self.db.keep_tokens_of_a_lost_log("ada/a", "a1", "engineer", first, "t8")         # what was read before stays
             self.db.keep_tokens_of_a_lost_log("ada/a", "a2", "expert", first, "t7")           # nothing was: a row without numbers
-        got = sorted((r["step_id"], r["subagent_id"], r["role"], r["output_tokens"], r["counted_at"]) for r in self.db.tokens_of("ada/a"))
-        self.assertEqual(got, [(first, "a2", "expert", None, "t7"), (second, "a1", "engineer", 4, "t8")])
+        got = sorted((r["step_id"], r["subagent_id"], r["role"], r["model"], r["output_tokens"], r["counted_at"]) for r in self.db.tokens_of("ada/a"))
+        self.assertEqual(got, [(first, "a2", "expert", None, None, "t7"), (second, "a1", "engineer", "m1", 4, "t8"), (second, "a1", "engineer", "m2", 5, "t8")])
         self.assertEqual((self.db.assignments_of_subagent("a1"), self.db.tokens_counted_at()), (["ada/a", "ada/b"], {"ada/a": "t7", "ada/b": "t4"}))
         with store.writing(self.db):
             self.db.move_tokens(second, first)
@@ -286,7 +289,9 @@ class Contract:
             for n in "1234":
                 self.db.set_tickets(f"ada/{n}", [f"7F{n}"])
             self.db.save_statistics([{"ticket_code": f"7F{n}", "tests_by_phase": n} for n in "1234"])
+            self.db.add_landed_lines({"git_commit": n, "ticket_codes": some} for n, some in enumerate(("7F1", "7F2", "7F1, 7F2", "7F31", None)))
             self.db.rename_codes({"7F1": "7F2", "7F2": "7F1", "7F3": "7F4"})
+        self.assertEqual([r["ticket_codes"] for r in sorted(self.db.all_rows("landed_lines"), key=lambda r: r["git_commit"])], ["7F2", "7F1", "7F2, 7F1", "7F31", None])
         self.assertEqual({a: self.db.tickets_of(f"ada/{a}") for a in "1234"}, {"1": ["7F2"], "2": ["7F1"], "3": ["7F4"], "4": ["7F4"]})
         self.assertEqual({r["ticket_code"]: r["tests_by_phase"] for r in self.db.all_rows("ticket_statistics")}, {"7F2": "1", "7F1": "2", "7F4": "3"})
 
@@ -307,6 +312,140 @@ class Contract:
         [server] = [r for r in self.db.measurements(f"{DAY} 10:00:00", f"{DAY} 10:01:00") if r["machine"] == "The server"]
         self.assertEqual(server, {**dict.fromkeys(store.names("machine_measurements")), **rows[0]}, "the first one stays, and what was not given is None")
         self.assertEqual(self.db.measurements(f"{DAY} 10:06:01", "2028"), [])
+
+    # -------------------------------------------------------------- what the hourly copy saves
+
+    def test_a_release_gets_what_it_did_not_say_and_loses_nothing(self):
+        with store.writing(self.db):
+            self.db.add_releases([{"name": "1.2.40", "version": "1.2", "git_commit": "c1", "server_live_at": "t1"}])
+            self.db.add_releases([{"name": "other", "git_commit": "c1", "server_live_at": "t9", "stores_live_at": "t3"}, {"name": "1.3", "git_commit": "c2"}, {"name": "1.4", "git_commit": "c2"}])
+        self.assertEqual([(r["name"], r["version"], r["git_commit"], r["server_live_at"], r["stores_live_at"]) for r in sorted(self.db.all_rows("releases"), key=lambda r: r["git_commit"])],
+                         [("1.2.40", "1.2", "c1", "t1", "t3"), ("1.3", None, "c2", None, None)])
+
+    def test_a_landed_commit_is_tied_to_its_work_later(self):
+        with store.writing(self.db):
+            self.db.add_landed_lines([{"git_commit": "c1", "kind": "implementation", "assignment": "ada/a"}, {"git_commit": "c2", "kind": "implementation"}, {"git_commit": "c2", "kind": "unit tests"}])
+            self.assertEqual((self.db.landed_commits(), self.db.landed_commits(unassigned=True)), ({"c1", "c2"}, {"c2"}))
+            self.db.tie_commits({"c2": "ada/b"})
+        self.assertEqual({(r["git_commit"], r["assignment"]) for r in self.db.all_rows("landed_lines")}, {("c1", "ada/a"), ("c2", "ada/b")})
+
+    def test_switches_standstills_and_copies_are_there_once(self):
+        with store.writing(self.db):
+            for _ in range(2):
+                self.db.add_account_switches([{"agent": "ada", "switched_at": "t1"}, {"agent": "ben", "switched_at": "t1"}])
+                self.db.set_copied("tickets", "t1")
+            self.db.save_standstills([{"agent": "ada", "account_used_up_at": "t1", "went_on_at": None}, {"agent": "ben", "account_used_up_at": "t1", "went_on_at": "t2"}])
+            self.db.save_standstills([{"agent": "ada", "account_used_up_at": "t1", "went_on_at": "t3"}])
+            self.db.set_copied("tickets", "t2")
+        self.assertEqual(self.db.count_rows("account_switches"), 2)
+        self.assertEqual([(r["agent"], r["went_on_at"]) for r in self.db.standstills("t0", "t9")], [("ada", "t3"), ("ben", "t2")])
+        self.assertEqual(self.db.copies(), [{"copied_table": "tickets", "complete_until": "t2"}])
+
+    def test_only_a_run_without_an_end_is_noted_as_gone(self):
+        with store.writing(self.db):
+            for n, ended in (("1-1", None), ("2-2", "t5"), ("3-3", None)):
+                self.db.note_test_run(n, assignment="ada/a", joined_queue_at="t1", ended_at=ended)
+            self.assertEqual({r["test_run_id"] for r in self.db.runs_without_an_end()}, {"1-1", "3-3"})
+            self.db.note_gone(["1-1", "2-2"], "t7")         # 2-2 ended after somebody looked
+            self.db.note_gone(["1-1"], "t8")
+        self.assertEqual([(r["test_run_id"], r["ended_at"], r["found_gone_at"]) for r in self.db.test_runs_of("ada/a")], [("1-1", None, "t7"), ("2-2", "t5", None), ("3-3", None, None)])
+
+    # -------------------------------------------------------------- what the page asks. The rows are those of statistics_example.py
+
+    def asked(self):
+        example.fill(self.db)
+        return self.kept(store.open_to_read(self.where))
+
+    def test_every_answer_has_every_key_and_nothing_else(self):
+        """The keys are the contract with the page: one that is left out reads there as `nobody recorded it`."""
+        db, all_days = self.asked(), ("2020", "2030")
+        token_keys = ["step_id", "assignment", "step", "happened_at", "agent", "subagent_id", "role", "model", *store.TOKENS]
+        for ask, args, keys in (
+                ("tickets", (), None), ("releases", (), None), ("landed_lines", all_days, None), ("landed_lines_of", ("7F3",), "landed_lines"), ("steps_between", all_days, "steps"),
+                ("tokens_between", all_days, token_keys), ("test_runs_between", all_days, "test_runs"),
+                ("questions_between", all_days, "questions"), ("working_times_between", all_days, "working_times"), ("working_times_of", ("ada/dark-mode",), "working_times"),
+                ("account_switches", all_days, None), ("standstills", all_days, None), ("measurements", all_days, "machine_measurements"), ("copies", (), None)):
+            with self.subTest(ask=ask):
+                rows = getattr(db, ask)(*args)
+                self.assertTrue(rows)
+                self.assertEqual({tuple(r) for r in rows}, {tuple(keys if isinstance(keys, list) else store.names(keys or ask))})
+
+    def test_a_span_begins_with_its_first_second_and_ends_before_its_last(self):
+        """March 9 and 10 in Toronto, which are not the days of UTC."""
+        db, days = self.asked(), ("2027-03-09 05:00:00", "2027-03-11 05:00:00")
+
+        def ran(rows):
+            return [int(r["test_run_id"].split("-")[1]) for r in rows]
+        self.assertEqual(ran(db.test_runs_between(*days)), [12, 14, 15, 25, 16, 17, 20], "11 began the evening before, 25 never did")
+        self.assertEqual(ran(db.test_runs_between("2027-03-16 17:30:00", "2027-03-16 17:41:00")), [22], "one that waits counts from when it joined")
+        self.assertEqual(ran(db.test_runs_between("2027-03-16 17:41:00", "2027-03-16 17:41:01")), [23])
+        self.assertEqual([r["git_commit"][0] for r in db.landed_lines(*days)], [*"1115223"])
+        self.assertEqual([r["git_commit"][0] for r in db.landed_lines("2027-03-09 05:30:01", "2027-03-10 15:55:00")], [*"522"])
+        self.assertEqual([(r["step_id"], r["subagent_id"], r["output_tokens"]) for r in db.tokens_between(*days)], [(9, "a4", None), (12, "a5", 4_000)], "tokens stand with the step they began in")
+        self.assertEqual([(r["step_id"], r["model"]) for r in db.tokens_between("2027-03-08 23:00:00", "2027-03-08 23:00:01")],
+                         [(6, "example-model-5"), (6, "example-small-2"), (6, None)])
+        self.assertEqual([r["agent"] for r in db.account_switches("2027-03-09 04:55:00", "2027-03-15 20:00:00")], ["ada"])
+        self.assertEqual([(r["agent"], r["went_on_at"]) for r in db.standstills("2027-03-10", "2027-03-17")], [("ben", None)])
+        self.assertEqual([r["measured_at"][11:16] for r in db.measurements("2027-03-16 17:45:00", "2027-03-16 17:50:00")], ["17:45", "17:45"])
+
+    def test_what_reaches_into_a_span_is_there_too(self):
+        db = self.asked()
+        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-13", "2027-03-14")], [3], "asked before and still open")
+        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-08 20:00:00", "2027-03-08 20:30:00")], [1])
+        self.assertEqual(db.questions_between("2027-03-08 20:30:00", "2027-03-08 21:00:00"), [], "it was answered in that second")
+        self.assertEqual([r["question_id"] for r in db.questions_between("2027-03-16", "2027-03-17")], [3], "4 was withdrawn")
+        self.assertEqual([r["subagent_id"] for r in db.working_times_between("2027-03-09 01:30:00", "2027-03-09 01:31:00")], ["a1", "a3"])
+        self.assertEqual([r["subagent_id"] for r in db.working_times_between("2027-03-09 02:00:00", "2027-03-09 05:30:00")], ["a1"], "a3 ended in that second")
+        self.assertEqual(db.working_times_between("2027-03-09 05:30:00", "2027-03-09 08:05:00"), [])
+
+    def test_the_steps_of_a_span_are_all_steps_of_the_work_in_it(self):
+        db = self.asked()
+        dark_mode = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11]                                                    # 8 was withdrawn
+        self.assertEqual([r["step_id"] for r in db.steps_between("2027-03-09 11:00:00", "2027-03-09 11:00:01")], dark_mode, "by one step")
+        self.assertEqual([r["step_id"] for r in db.steps_between("2027-03-12 15:10:00", "2027-03-12 15:11:00")], dark_mode, "by a stretch of work alone")
+        self.assertEqual(db.steps_between("2027-03-09 08:10:00", "2027-03-09 08:10:01"), db.steps_between("2027-03-09 09:00:00", "2027-03-09 09:00:01"))
+        self.assertEqual(db.steps_between("2027-03-11", "2027-03-12"), [])
+
+    def test_the_lines_of_a_ticket_are_those_that_name_it_and_those_of_its_work(self):
+        db = self.asked()
+        self.assertEqual({code: sorted({r["git_commit"][0] for r in db.landed_lines_of(code)}) for code in ("7F3", "7B12", "7B31", "7F31", "9X9")},
+                         {"7F3": ["1"], "7B12": ["2", "3"], "7B31": ["2", "3"], "7F31": ["5"], "9X9": []}, "5 names another ticket, and 7F31 is not 7F3")
+
+    def test_what_was_first_recorded(self):
+        db = self.asked()
+        first = db.first_recorded()
+        self.assertEqual((first["steps"], first["token_models"], first["test_runs"], first["server_releases"], first["store_releases"], first["tickets"]),
+                         ("2027-03-08 14:00:00", "2027-03-08 14:00:00", "2026-11-01 05:30:00", "2027-02-01 19:00:00", "2027-02-24", "2027-01-20 15:00:00"))
+        with store.writing(self.db):
+            for table in store.TABLES:
+                self.db.replace_rows(table, [])
+        self.assertEqual({*db.first_recorded().values()}, {None}, "nothing recorded is no time, and no 0")
+
+    def test_the_releases_and_the_tickets_of_the_work(self):
+        db = self.asked()
+        self.assertEqual([r["name"] for r in db.releases()], ["1.0", "1.1", "1.2.40", "1.2"])
+        self.assertEqual(db.tickets_of_all_assignments(), {"ada/dark-mode": ["7F3"], "ada/dark-mode-attack": ["7F3"], "ada/two-bugs": ["7B12", "7B31"], "ben/offline-lists": ["8F1"]})
+        self.assertEqual({r["complete_until"] for r in db.copies() if r["copied_table"] == "account_switches"}, {example.STOPPED})
+
+    def test_who_only_reads_changes_nothing(self):
+        db, before = self.asked(), self.everything(self.db)
+        with self.assertRaises(store.failures()):
+            with store.writing(db):
+                db.set_copied("tickets", "t9")
+        with self.assertRaises(store.failures()):
+            db.insert_rows("copies", [{"copied_table": "x"}])           # without a turn too
+        self.assertEqual(self.everything(self.db), before)
+        with store.reading(db):
+            self.assertEqual(len(db.tickets()), 10)
+
+    def test_who_only_reads_is_told_what_an_older_one_lacks(self):
+        """And adds nothing: a field that is not there would read as if nobody had recorded it."""
+        self.db._execute("ALTER TABLE tickets DROP COLUMN live_at")
+        with self.assertRaisesRegex(store.Trouble, r"has no tickets\.live_at yet"):
+            store.open_to_read(self.where)
+        self.assertNotIn("live_at", self.db.database.fields("tickets"))
+        self.other()
+        self.kept(store.open_to_read(self.where))
 
     # -------------------------------------------------------------- several at once
 

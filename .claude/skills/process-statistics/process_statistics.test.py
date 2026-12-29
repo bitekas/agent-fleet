@@ -202,7 +202,7 @@ class Case(_testkit.IsolatedTest):
             self.git(folder or self.d, "add", "--", name)
             self.git(folder or self.d, "commit", "-q", "-m", name)
 
-    def answer(self, subagent, when, number, *, agent="ada", session="session-1", parent=None, n=[0], id=None, lines=1):
+    def answer(self, subagent, when, number, *, agent="ada", session="session-1", parent=None, n=[0], id=None, lines=1, model=None):
         """One answer in a subagent's log that used `number` tokens of each kind, or 1, 10, 100 and 1000 times it."""
         folder = self.agents / agent / ".claude/projects/p" / session / "subagents"
         folder.mkdir(parents=True, exist_ok=True)
@@ -212,7 +212,7 @@ class Case(_testkit.IsolatedTest):
         with (folder / f"agent-{subagent}.jsonl").open("a") as f:
             for _ in range(lines):
                 f.write(json.dumps({"type": "assistant", "timestamp": f"2027-01-11T{when}:30.500Z", "message": {
-                    "id": id or f"msg_{n[0]}", "content": [{"type": "text", "text": "private talk"}],
+                    "id": id or f"msg_{n[0]}", "content": [{"type": "text", "text": "private talk"}], **({"model": model} if model else {}),
                     "usage": {"input_tokens": number, "cache_creation_input_tokens": number * 10, "cache_read_input_tokens": number * 100,
                               "output_tokens": number * 1000, "service_tier": "standard"}}}) + "\n")
         return folder / f"agent-{subagent}.jsonl"
@@ -695,7 +695,7 @@ class InOrder(Case):
         """Give the assignment's steps these (tokens, lines added, lines removed), one after the other."""
         for step, (tokens, added, removed) in enumerate(numbers, 1):
             self.db().execute("UPDATE steps SET lines_added = ?, lines_removed = ? WHERE step_id = ?", (added, removed, step))
-            self.db().execute("INSERT INTO step_tokens VALUES (?, 'a1', 'engineer', 0, 0, ?, 0, NULL)", (step, tokens))
+            self.db().execute("INSERT INTO step_tokens VALUES (?, 'a1', 'engineer', 0, 0, ?, 0, NULL, NULL)", (step, tokens))
 
     def test_each_step_has_its_tokens_and_lines(self):
         self.steps(self.d, "10:00 plan started", "10:08 plan ready", "10:25 plan accepted", "12:25 code ready")
@@ -1160,7 +1160,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1176,7 +1176,8 @@ class Database(Case):
         self.assertEqual(everything(self.db()), before, "the new version opened it")
         self.assertEqual(indexes(self.db()), {"assignment_tickets_by_assignment", "assignment_tickets_by_ticket_code", "steps_by_assignment",
                                               "test_runs_by_assignment", "questions_by_assignment", "engagements_by_assignment",
-                                              "step_tokens_by_step_id", "step_tokens_by_subagent_id", "machine_measurements_by_measured_at"})
+                                              "step_tokens_by_step_id", "step_tokens_by_subagent_id", "machine_measurements_by_measured_at",
+                                              "test_runs_by_started_at", "test_runs_by_joined_queue_at", "working_times_by_assignment", "working_times_by_ended_at"})
         self.db().execute("DROP INDEX steps_by_assignment")
         self.do("show", "7F3")
         self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
@@ -1191,14 +1192,15 @@ class Database(Case):
                          [("7F3", 1, 0.0, self.of()["steps_in_order"])])
         # The first version's own INSERT of a step, now that the field is there.
         self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('ada/dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
-        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
+        self.db().execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
+                          "VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_97_of_the_design(self):
+    def test_the_stored_fields_are_the_129_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5,
-            "machine_measurements": 11})
+            "tickets": 25, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 9, "test_runs": 8, "questions": 10, "engagements": 5,
+            "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 5, "copies": 2})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 
@@ -1666,6 +1668,34 @@ class Tokens(Case):
                       self.of()["measurement_notes"])
         self.assertIn(" - not measured 10m - implementation 40m, 302.2k tokens - review 30m, 386.6k tokens", self.of()["steps_in_order"])
 
+    def models(self):
+        return {(step, model): output // 1000 for step, model, output in self.rows(
+            "SELECT step, model, output_tokens FROM step_tokens JOIN steps USING (step_id) WHERE output_tokens IS NOT NULL")}
+
+    def test_two_models_in_one_step_are_two_rows_and_one_sum(self):
+        self.recorded(self.folder("dark-mode"), ("10:00 code started", ENGINEER), ("12:00 code ready", ENGINEER), ("12:30 code accepted", self.EXPERT))
+        for when, number, model in (("10:10", 1, "example-model-5"), ("10:20", 2, "example-small-2"), ("10:30", 4, "example-model-5"), ("10:40", 0, "<synthetic>")):
+            self.answer(ENGINEER, when, number, model=model)
+        self.count()
+        self.assertEqual(self.models(), {("code started", "example-model-5"): 5, ("code started", "example-small-2"): 2})
+        self.assertEqual(self.hours("tokens_used"), (7 * 1111,))
+
+    def test_numbers_from_before_the_model_was_kept_are_counted_once_more(self):
+        """But only while the log is there, and only once: it would read every log again each hour."""
+        d = self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("12:00 code ready", ENGINEER), ("12:30 code accepted", self.EXPERT))
+        log = self.answer(ENGINEER, "10:10", 1, model="example-model-5")
+        self.count()
+        self.db().execute("UPDATE step_tokens SET model = NULL")        # as the version before left it
+        self.count("20:10")
+        self.assertEqual(self.models(), {("code started", "example-model-5"): 1})
+        with mock.patch.object(ps, "answers", side_effect=AssertionError("read again")):
+            self.count("20:20")
+            self.db().execute("UPDATE step_tokens SET model = NULL")
+            log.unlink()
+            self.count("20:30")
+        self.assertEqual(self.models(), {("code started", None): 1}, "what was counted stays")
+
     def test_an_engineer_who_goes_on_during_the_review_stands_there_beside_the_expert(self):
         d = self.folder("dark-mode")
         self.recorded(d, ("10:00 plan started", ENGINEER), ("11:00 plan ready", ENGINEER), ("11:30 code started", ENGINEER), ("12:00 plan accepted", self.EXPERT))
@@ -1850,7 +1880,7 @@ class Fill(Case):
             if name == "with":
                 with contextlib.closing(connect(self.path)) as db:
                     db.execute("ALTER TABLE steps ADD COLUMN findings INTEGER")
-                    db.execute("CREATE TABLE releases (name TEXT) STRICT")
+                    db.execute("CREATE TABLE of_a_later_version (name TEXT) STRICT")
                     db.execute("ALTER TABLE questions ADD COLUMN asked_agent TEXT")
                     db.executemany("INSERT INTO questions (assignment, asked_agent, asked_at, wait_ended_at, agent) VALUES ('ada/with', 'ben', ?, ?, 'ada')",
                                    [("2027-01-11 11:10:00", "2027-01-11 11:20:00"), ("2027-01-11 11:30:00", None)])
@@ -1881,7 +1911,7 @@ class Fill(Case):
         self.assertIn("ada started it", self.step("15:02", "code started", only))
         self.be("ada")
         with store.writing(kept):
-            kept.set_tokens("ada/with", SECOND, "expert", {93: [1, 2, 3, 4]}, "2027-01-11 16:00:00")
+            kept.set_tokens("ada/with", SECOND, "expert", {(93, "m1"): [1, 2, 3, 4]}, "2027-01-11 16:00:00")
         self.do("record", "withdraw", "--step", 93, "--reason", "it was none")
         self.assertEqual(self.rows("SELECT step_id FROM step_tokens"), [(7,)], "its tokens stand with the last step that this version knows")
         self.assertEqual(self.rows("SELECT step_id, step, findings FROM steps WHERE findings IS NOT NULL AND assignment = 'ada/with' ORDER BY step_id"),

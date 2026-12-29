@@ -50,7 +50,8 @@ TABLES = {
     "tickets": ["notion_page_id TEXT PRIMARY KEY", "code TEXT", "name TEXT", "status TEXT", "version TEXT", "owner TEXT",
                 "blocked TEXT", "rank REAL", "readiness TEXT", "complexity TEXT", "effort TEXT", "impact TEXT",
                 "requested_by TEXT", "approved_by TEXT", "acceptance_tester TEXT", "request_wording TEXT",
-                "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT"],
+                "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT",
+                "asked_at TEXT", "found_by TEXT", "live_at TEXT", "summary TEXT"],
     "assignment_tickets": ["assignment TEXT", "ticket_code TEXT"],
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
@@ -61,9 +62,9 @@ TABLES = {
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
               "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT",
               *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES))],
-    "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT"],
+    "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT", "model TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
-                  "started_at TEXT", "ended_at TEXT", "agent TEXT"],
+                  "started_at TEXT", "ended_at TEXT", "agent TEXT", "found_gone_at TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
                   "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
                   "agent TEXT", "withdrawn_reason TEXT"],
@@ -71,11 +72,19 @@ TABLES = {
     "machine_measurements": ["machine TEXT", "measured_at TEXT", "not_measured_because TEXT", "seconds_since_start INTEGER",
                              "processor_core_count INTEGER", "processor_busy_seconds_counter REAL", "processor_total_seconds_counter REAL",
                              "memory_total_bytes INTEGER", "memory_used_bytes INTEGER", "storage_total_bytes INTEGER", "storage_used_bytes INTEGER"],
+    "releases": ["name TEXT", "version TEXT", "git_commit TEXT", "server_live_at TEXT", "stores_live_at TEXT", "link TEXT"],
+    "landed_lines": ["git_commit TEXT", "committed_at TEXT", "agent TEXT", "assignment TEXT", "ticket_codes TEXT", "kind TEXT",
+                     "lines_added INTEGER", "lines_removed INTEGER"],
+    "account_switches": ["agent TEXT", "switched_at TEXT"],
+    "standstills": ["agent TEXT", "account_used_up_at TEXT", "went_on_at TEXT"],
+    "working_times": ["assignment TEXT", "subagent_id TEXT", "agent_kind TEXT", "began_at TEXT", "ended_at TEXT"],
+    "copies": ["copied_table TEXT", "complete_until TEXT"],
 }
 INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
     ("assignment_tickets", "assignment"), ("assignment_tickets", "ticket_code"), ("steps", "assignment"), ("test_runs", "assignment"),
     ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"),
-    ("machine_measurements", "measured_at"))}
+    ("machine_measurements", "measured_at"), ("test_runs", "started_at"), ("test_runs", "joined_queue_at"),
+    ("working_times", "assignment"), ("working_times", "ended_at"))}
 BEHIND = {"sqlite": store_sqlite, "mysql": store_mysql}
 
 
@@ -176,17 +185,35 @@ def is_there(where):
     return found is not None
 
 
-def open_store(where, answer_secs=None):
-    """The database at `where`, from chosen(), with every field of this version. Work on whole tables gives WHOLE_SECS, and a
-    recorder nothing: then a server that hangs is given up soon."""
+def found_at(where, answer_secs):
     found = BEHIND[where["kind"]].connect(where, BUSY_SECS, answer_secs)
     if found is None:
         if is_set_up(where["file"]):
             raise Trouble(f"there is no database {in_words(where)} any more: put its last backup back with `create --from`")
         raise NoDatabase()
-    db = complete(Store(found))
+    return found
+
+
+def open_store(where, answer_secs=None):
+    """The database at `where`, from chosen(), with every field of this version. Work on whole tables gives WHOLE_SECS, and a
+    recorder nothing: then a server that hangs is given up soon."""
+    db = complete(Store(found_at(where, answer_secs)))
     db.where, db.answer_secs = where, answer_secs
     return db
+
+
+def open_to_read(where, answer_secs=None):
+    """The same database for somebody who only looks, and may be let in for nothing else: no field is added, and a write is refused.
+    An older database is refused too, because a missing field would read as if nobody had recorded it."""
+    found = found_at(where, answer_secs)
+    try:
+        found.only_read()
+        if missing := found.lacks(TABLES, {}):
+            raise Trouble(f"{in_words(where)} has no {', '.join(missing)} yet. The next command that saves something adds it")
+    except BaseException:
+        found.close()
+        raise
+    return Store(found)
 
 
 def make(where):
@@ -504,11 +531,11 @@ class Store:
     # ---------------------------------------------------------- tokens
 
     def tokens_of(self, assignment):
-        """A row for each of its steps and subagents. The numbers are None where the log was gone."""
+        """A row for each of its steps, subagents and models. The numbers are None where the log was gone."""
         return self._read("step_tokens", "JOIN steps USING (step_id) WHERE assignment = ? AND withdrawn_reason IS NULL ORDER BY step_id", assignment)
 
     def set_tokens(self, assignment, subagent, role, per_step, at):
-        """What this subagent used there, {step: its four numbers}, instead of what was known before."""
+        """What this subagent used there, {(step, model): its four numbers}, instead of what was known before."""
         self._execute(f"DELETE FROM step_tokens WHERE {self.THEIRS}", (subagent, assignment))
         self._add_tokens(per_step, subagent, role, at)
 
@@ -517,11 +544,11 @@ class Store:
         if self._names(f"SELECT count(*) FROM step_tokens WHERE {self.THEIRS}", subagent, assignment)[0]:
             self._execute(f"UPDATE step_tokens SET counted_at = ? WHERE {self.THEIRS}", (at, subagent, assignment))
         else:
-            self._add_tokens({step: [None] * len(TOKENS)}, subagent, role, at)
+            self._add_tokens({(step, None): [None] * len(TOKENS)}, subagent, role, at)
 
     def _add_tokens(self, per_step, subagent, role, at):
-        self.insert_rows("step_tokens", [{"step_id": step, "subagent_id": subagent, "role": role, **dict(zip(TOKENS, numbers)), "counted_at": at}
-                                         for step, numbers in per_step.items()])
+        self.insert_rows("step_tokens", [{"step_id": step, "subagent_id": subagent, "role": role, **dict(zip(TOKENS, numbers)), "counted_at": at, "model": model}
+                                         for (step, model), numbers in per_step.items()])
 
     def move_tokens(self, step, to):
         self._change("step_tokens", "step_id", step, {"step_id": to})
@@ -535,6 +562,11 @@ class Store:
         rows = [tuple(dict(r).values()) for r in self._execute(
             "SELECT assignment, MIN(counted_at) AS counted FROM step_tokens JOIN steps USING (step_id) GROUP BY assignment")]
         return dict(rows)
+
+    def counted_without_a_model(self):
+        """{(assignment, subagent)} of the numbers from before the model was kept."""
+        return {(r["assignment"], r["subagent_id"]) for r in map(dict, self._execute(
+            "SELECT DISTINCT assignment, subagent_id FROM step_tokens JOIN steps USING (step_id) WHERE output_tokens IS NOT NULL AND model IS NULL"))}
 
     def assignments_of_subagent(self, subagent):
         """Where it used tokens."""
@@ -570,6 +602,11 @@ class Store:
             if self._names("SELECT count(*) FROM ticket_statistics WHERE ticket_code = ?", f"={old}")[0]:
                 self._drop_statistics([new])
                 self._change("ticket_statistics", "ticket_code", f"={old}", {"ticket_code": new})
+        lists = {some for old in changed for some in self._names("SELECT DISTINCT ticket_codes FROM landed_lines WHERE instr(ticket_codes, ?) > 0", old)}
+        for some in lists:
+            self._change("landed_lines", "ticket_codes", some, {"ticket_codes": f"={some}"})
+        for some in lists:
+            self._change("landed_lines", "ticket_codes", f"={some}", {"ticket_codes": ", ".join(changed.get(c, c) for c in some.split(", "))})
 
     # ---------------------------------------------------------- the numbers of the tickets
 
@@ -602,6 +639,135 @@ class Store:
     def measurements(self, start, end):
         """From `start` on and before `end`, the oldest first. machines.py makes a graph of them."""
         return self._read("machine_measurements", "WHERE measured_at >= ? AND measured_at < ? ORDER BY measured_at", start, end)
+
+    # ---------------------------------------------------------- what the hourly copy reads elsewhere
+
+    def set_copied(self, table, until):
+        """Everything of this table from before `until` is there now. Called when its source was read in full."""
+        self._execute("DELETE FROM copies WHERE copied_table = ?", (table,))
+        self.insert_rows("copies", [{"copied_table": table, "complete_until": until}])
+
+    def add_releases(self, rows):
+        """Those whose commit has no row yet. One that is there gets what it does not say yet, and nothing it says changes."""
+        have = {r["git_commit"]: r for r in self.all_rows("releases")}
+        for row in rows:
+            there = have.get(row["git_commit"])
+            if there is None:
+                self.insert_rows("releases", [row])
+                have[row["git_commit"]] = {**dict.fromkeys(names("releases")), **row}
+            elif new := {f: v for f, v in row.items() if v is not None and there[f] is None}:
+                self._change("releases", "git_commit", row["git_commit"], new)
+
+    def set_live(self, live):
+        """{page id: when its ticket went live, or None}"""
+        for page, at in live.items():
+            self._change("tickets", "notion_page_id", page, {"live_at": at})
+
+    def landed_commits(self, unassigned=False):
+        """The commits that are there, or those of them of which no assignment is known."""
+        return {*self._names("SELECT DISTINCT git_commit FROM landed_lines" + " WHERE assignment IS NULL" * unassigned)}
+
+    def add_landed_lines(self, rows):
+        self.insert_rows("landed_lines", rows)
+
+    def tie_commits(self, found):
+        """{commit: the assignment it was made in}"""
+        for commit, assignment in found.items():
+            self._change("landed_lines", "git_commit", commit, {"assignment": assignment})
+
+    def add_account_switches(self, rows):
+        have = {(r["agent"], r["switched_at"]) for r in self.all_rows("account_switches")}
+        self.insert_rows("account_switches", [r for r in rows if (r["agent"], r["switched_at"]) not in have])
+
+    def save_standstills(self, rows):
+        """Those that are not there yet, and the end of one that was still going on."""
+        for row in rows:
+            self._execute("DELETE FROM standstills WHERE agent = ? AND account_used_up_at = ?", (row["agent"], row["account_used_up_at"]))
+        self.insert_rows("standstills", rows)
+
+    def runs_without_an_end(self):
+        """Those of which nobody saved an end, and nobody has seen that their process is gone."""
+        return self._read("test_runs", "WHERE ended_at IS NULL AND found_gone_at IS NULL")
+
+    def note_gone(self, test_run_ids, at):
+        """The processes of these runs are gone. A run whose end arrived in between keeps it alone."""
+        for n in test_run_ids:
+            self._execute("UPDATE test_runs SET found_gone_at = ? WHERE test_run_id = ? AND ended_at IS NULL AND found_gone_at IS NULL", (at, n))
+
+    # ---------------------------------------------------------- what the page asks. From `start` on and before `end`, the oldest first
+
+    RAN = "(started_at >= ? AND started_at < ? OR started_at IS NULL AND joined_queue_at >= ? AND joined_queue_at < ?)"
+    AT_WORK = "ended_at > ? AND began_at < ?"
+
+    def tickets_of_all_assignments(self):
+        """{assignment: [its tickets]}"""
+        found = {}
+        for r in self._read("assignment_tickets", "ORDER BY assignment, ticket_code"):
+            found.setdefault(r["assignment"], []).append(r["ticket_code"])
+        return found
+
+    def releases(self):
+        return sorted(self.all_rows("releases"), key=lambda r: min(filter(None, (r["server_live_at"], r["stores_live_at"])), default=""))
+
+    def landed_lines(self, start, end):
+        return self._read("landed_lines", "WHERE committed_at >= ? AND committed_at < ? ORDER BY committed_at, git_commit, kind", start, end)
+
+    def landed_lines_of(self, code):
+        """Those that name this ticket, and those that name none and were made in work for it."""
+        rows = self._read("landed_lines", "WHERE instr(ticket_codes, ?) > 0 OR ticket_codes IS NULL AND assignment IN "
+                          "(SELECT assignment FROM assignment_tickets WHERE ticket_code = ?) ORDER BY committed_at, git_commit, kind", code, code)
+        return [r for r in rows if r["ticket_codes"] is None or code in r["ticket_codes"].split(", ")]      # not 7F31 for 7F3
+
+    def steps_between(self, start, end):
+        """All steps of every assignment with a step or a stretch of work in that time, also those before and after it."""
+        return self._read("steps", "JOIN (SELECT assignment FROM steps WHERE happened_at >= ? AND happened_at < ? AND withdrawn_reason IS NULL "
+                          f"UNION SELECT assignment FROM working_times WHERE {self.AT_WORK}) AS at_work ON at_work.assignment = steps.assignment "
+                          "WHERE withdrawn_reason IS NULL ORDER BY step_id", start, end, start, end)
+
+    def tokens_between(self, start, end):
+        """The tokens of the steps that began in that time, one row for each step, subagent and model."""
+        fields = ", ".join([f"steps.{f}" for f in ("step_id", "assignment", "step", "happened_at", "agent")]
+                           + [f"step_tokens.{f}" for f in ("subagent_id", "role", "model", *TOKENS)])
+        return [dict(r) for r in self._execute(
+            f"SELECT {fields} FROM step_tokens JOIN steps ON steps.step_id = step_tokens.step_id WHERE happened_at >= ? AND happened_at < ? "
+            "AND withdrawn_reason IS NULL ORDER BY steps.step_id, subagent_id, model", (start, end))]
+
+    def test_runs_between(self, start, end):
+        """The runs that began in that time. One that still waits counts from when it joined the queue."""
+        return self._read("test_runs", f"WHERE {self.RAN} ORDER BY COALESCE(started_at, joined_queue_at), test_run_id", start, end, start, end)
+
+    def questions_between(self, start, end):
+        """The questions that were open at some moment of that time."""
+        return self._read("questions", "WHERE asked_at < ? AND (asked_at >= ? OR wait_ended_at > ? OR wait_ended_at IS NULL) "
+                          "AND withdrawn_reason IS NULL ORDER BY asked_at, question_id", end, start, start)
+
+    def working_times_between(self, start, end):
+        """The stretches of work that touch that time."""
+        return self._read("working_times", f"WHERE {self.AT_WORK} ORDER BY began_at, subagent_id", start, end)
+
+    def working_times_of(self, assignment):
+        return self._read("working_times", "WHERE assignment = ? ORDER BY began_at, subagent_id", assignment)
+
+    def account_switches(self, start, end):
+        return self._read("account_switches", "WHERE switched_at >= ? AND switched_at < ? ORDER BY switched_at, agent", start, end)
+
+    def standstills(self, start, end):
+        return self._read("standstills", "WHERE account_used_up_at >= ? AND account_used_up_at < ? ORDER BY account_used_up_at, agent", start, end)
+
+    def copies(self):
+        """Up to when each table that the hourly copy fills is complete."""
+        return self._read("copies", "ORDER BY copied_table")
+
+    def first_recorded(self):
+        """{what: when the first of it was recorded, or None}. What came before is not known, which is not 0."""
+        tokens = "step_tokens JOIN steps ON steps.step_id = step_tokens.step_id WHERE withdrawn_reason IS NULL AND"
+        return {what: self._names(f"SELECT MIN({field}) FROM {of}")[0] for what, field, of in (
+            ("steps", "happened_at", "steps WHERE withdrawn_reason IS NULL"), ("tokens", "happened_at", f"{tokens} output_tokens IS NOT NULL"),
+            ("token_models", "happened_at", f"{tokens} model IS NOT NULL"), ("test_runs", "joined_queue_at", "test_runs"),
+            ("questions", "asked_at", "questions WHERE withdrawn_reason IS NULL"), ("working_times", "began_at", "working_times"),
+            ("machine_measurements", "measured_at", "machine_measurements"), ("tickets", "asked_at", "tickets"),
+            ("landed_lines", "committed_at", "landed_lines"), ("server_releases", "server_live_at", "releases"),
+            ("store_releases", "stores_live_at", "releases"), ("account_switches", "switched_at", "account_switches"))}
 
     # ---------------------------------------------------------- upkeep
 

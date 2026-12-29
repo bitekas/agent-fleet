@@ -136,10 +136,14 @@ class Database:
     def fields(self, table):
         return {field for of, field in self._known("column_name", "columns") if of == table}
 
+    def only_read(self):
+        """From now on every write is refused."""
+        self.execute("SET SESSION TRANSACTION READ ONLY")
+
     def lacks(self, tables, indexed):
-        """Whether a table, a field or an index of this version is missing."""
-        return bool({(t, f.split()[0]) for t, fields in tables.items() for f in fields} - {*self._known("column_name", "columns")}
-                    or {*indexed} - {index for _, index in self._known("index_name", "statistics")})
+        """The fields and indexes of this version that are missing."""
+        return sorted({*indexed} - {index for _, index in self._known("index_name", "statistics")}) + sorted(
+            f"{t}.{f}" for t, f in {(t, f.split()[0]) for t, fields in tables.items() for f in fields} - {*self._known("column_name", "columns")})
 
     def complete(self, tables, indexed):
         for table, fields in tables.items():

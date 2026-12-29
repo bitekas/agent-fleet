@@ -1185,7 +1185,7 @@ def add_questions(measured, assignment, questions):
 
 
 def tokens_of(db, assignment):
-    """[(step, subagent, role, its four numbers)] of an assignment; the numbers are None when the log is gone."""
+    """[(step, subagent, role, its four numbers)] of an assignment, one for each model; the numbers are None when the log is gone."""
     return [(r["step_id"], r["subagent_id"], r["role"], None if r["output_tokens"] is None else [r[f] for f in TOKENS]) for r in db.tokens_of(assignment)]
 
 
@@ -1545,8 +1545,8 @@ def lines_between(root, start, last, counted, until):
 # ------------------------------------------------------------------ tokens
 
 def answers(log):
-    """{message id: (when, its four numbers of tokens)}. An answer stands in the log once per part. It belongs where its first
-    part stands: the last one is often the call that records the next step."""
+    """{message id: (when, its four numbers of tokens, its model)}. An answer stands in the log once per part. It belongs
+    where its first part stands: the last one is often the call that records the next step."""
     found = {}
     with log.open("rb") as f:
         for line in f:
@@ -1555,7 +1555,11 @@ def answers(log):
             try:
                 r = json.loads(line)
                 usage, message, when = r["message"]["usage"], r["message"]["id"], datetime.fromisoformat(r["timestamp"])
-                found[message] = found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()]
+                model = r["message"].get("model")
+                if model == "<synthetic>":
+                    continue            # the harness wrote it, and nobody answered
+                found[message] = (found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()],
+                                  model if isinstance(model, str) else "not in its log")       # and not None, or it is counted again every hour
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
     return found
@@ -1606,15 +1610,17 @@ def span_at(when, rows, entries, side):
 def count_tokens(db):
     """Save what each subagent used in each span. Who has a part in an assignment that is not finished and counted is read, for
     all his assignments. An answer counts once, by its id. When it falls into several assignments of one subagent, each
-    gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name."""
+    gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name.
+    Numbers from before the model was kept are counted once more, as long as their log is there."""
     every = {a: rows for a in db.assignments() if (rows := clocked(db.steps_of(a)))}
     counted = db.tokens_counted_at()
     limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
-    todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and not (
-        all(c.state is None for c in replay(rows).values()) and counted.get(a, "") > rows[-1]["happened_at"])}
-    people = people_of(db, every)
     logs = {log.stem.removeprefix("agent-"): log for log in Path(os.path.realpath(os.path.expanduser(
         paths.host()["agents_root"]))).glob("*/.claude/projects/*/*/subagents/agent-*.jsonl")}
+    without_model = {a for a, subagent in db.counted_without_a_model() if subagent in logs}
+    todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and (a in without_model or not (
+        all(c.state is None for c in replay(rows).values()) and counted.get(a, "") > rows[-1]["happened_at"]))}
+    people = people_of(db, every)
     entries, seen, used_per_step, gone = {a: spans(rows) for a, rows in every.items()}, set(), {}, []
     for person, sides in people.items():
         if not todo.intersection(sides):
@@ -1628,18 +1634,18 @@ def count_tokens(db):
                 continue
             for a in sides:         # the finished ones too: their part gets smaller when a new one had some of it
                 used_per_step[a, subagent, role[a]] = {}
-            for message, (when, numbers) in answers(log).items():
+            for message, (when, numbers, model) in answers(log).items():
                 if message in seen:
                     continue            # a copy of a conversation holds the answers it began with
                 seen.add(message)
                 places = {a: step for a, side in sides.items() if (step := span_at(when, every[a], entries[a], side))}
                 for a, step in places.items():
-                    sums = used_per_step[a, subagent, role[a]].setdefault(step, [0] * len(TOKENS))
+                    sums = used_per_step[a, subagent, role[a]].setdefault((step, model), [0] * len(TOKENS))
                     for n, number in enumerate(numbers):
                         sums[n] += number / len(places)
     with store.writing(db):
         for (a, subagent, role), sums in used_per_step.items():
-            db.set_tokens(a, subagent, role, {step: [*map(round, numbers)] for step, numbers in sums.items()}, at)
+            db.set_tokens(a, subagent, role, {place: [*map(round, numbers)] for place, numbers in sums.items()}, at)
         for a, subagent, role in gone:
             db.keep_tokens_of_a_lost_log(a, subagent, role, every[a][0]["step_id"], at)
 
