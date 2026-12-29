@@ -384,7 +384,7 @@ class Contract:
         self.assertEqual([*db.every("steps", "step_id")], sorted((r["step_id"],) for r in rows["steps"] if not r.get("withdrawn_reason")))
         with self.assertRaises(KeyError):
             db.every("steps", "step_id, assignment")
-        self.assertEqual([r["question_id"] for r in db.questions()], [1, 2, 5, 3], "4 was withdrawn")
+        self.assertEqual([r["question_id"] for r in db.questions()], [1, 2, 6, 5, 3, 7], "4 was withdrawn")
 
     def test_the_runs_come_in_the_order_in_which_they_joined(self):
         """Whatever the order in which they were saved: a call that waited for the database brings an older run after a newer one."""
@@ -419,7 +419,7 @@ class Contract:
         db = self.asked()
         self.assertEqual([r["name"] for r in db.releases()], ["1.0", "1.1", "1.2.40", "1.2"])
         self.assertEqual(db.tickets_of_all_assignments(), {"ada/dark-mode": ["7F3"], "ada/dark-mode-attack": ["7F3"], "ada/two-bugs": ["7B12", "7B31"], "ben/offline-lists": ["8F1"],
-                                                           "ben/old-sharing": ["7F20"], "ben/tools": [], "cy/new-menu": ["9F9"]}, "[]: for none. ben/notes is missing: nobody has said")
+                                                           "ben/old-sharing": ["7F20"], "ben/tools": [], "cy/new-menu": ["9F9"], "blockers.md 7F3": ["7F3"], "blockers.md 8F1": ["8F1"]}, "[]: for none. ben/notes is missing: nobody has said")
         self.assertEqual((db.tickets_of("ben/old-sharing"), db.assignments_of_ticket("7F20"), db.tickets_of("ada/two-bugs")), ([], [], ["7B12", "7B31"]),
                          "what was said later never reaches the numbers in the tracker")
         self.assertEqual({r["complete_until"] for r in db.copies() if r["copied_table"] == "account_switches"}, {example.STOPPED})

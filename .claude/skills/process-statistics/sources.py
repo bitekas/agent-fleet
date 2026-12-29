@@ -36,6 +36,8 @@ WHEN = re.compile(rb'"timestamp":\s?"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
 ROW_TIME = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?:-(\d\d:\d\d))?Z")
 ACCOUNT = re.compile(r"([\w.+-]+)@")
 MESSAGE_TIME = re.compile(r"(?:/p|[:=])(1\d{9})\.?\d{6}(?!\d)")        # in the address of a chat message
+# What a line can raise when its form is not the one we know. It costs only itself: it stays in its log, so whoever stops at it stops there every hour.
+ODD_LINE = (ValueError, LookupError, TypeError, AttributeError, OverflowError, RecursionError)
 USED_UP = re.compile(r"You['\u2019]ve (?:hit|reached) your")
 
 
@@ -181,10 +183,11 @@ def account_switches(file, agents, since):
         if not new or old and old[1] == new[1] or not old and not cells[2].lower().startswith("none"):
             continue
         m = ROW_TIME.match(cells[0])
-        if not m:
+        try:
+            at = datetime.strptime(f"{m[1]} {m[3] or m[2]}", "%Y-%m-%d %H:%M")          # of two times the later one: then it went on
+        except (TypeError, ValueError):         # it has not the form of a time, or there is no such time
             unread.append(cells[0][:10])
             continue
-        at = datetime.strptime(f"{m[1]} {m[3] or m[2]}", "%Y-%m-%d %H:%M")          # of two times the later one: then it went on
         if m[3] and m[3] < m[2]:
             at += timedelta(days=1)
         rows.append((at, cells[1].lower(), new[1]))
@@ -245,7 +248,10 @@ def subagent_logs(root):
 
 def written_at(line):
     m = WHEN.search(line)
-    return m and datetime.fromisoformat(m[1].decode()).replace(tzinfo=UTC)
+    try:
+        return m and datetime.fromisoformat(m[1].decode()).replace(tzinfo=UTC)
+    except ValueError:
+        return None         # there is no such time
 
 
 def place_of(f, since):
@@ -315,7 +321,7 @@ def standstills(logs, since=None):
                         answers.append((at, True))
                     else:
                         unknown += 1
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except ODD_LINE:
                 continue
     found, stands_since = [], None
     for at, used_up in sorted(answers):
@@ -332,7 +338,7 @@ def kind_of_agent(log):
     try:
         kind = json.loads(log.with_name(log.stem + ".meta.json").read_text(encoding="utf-8"))["agentType"]
         return kind if KIND_OF_AGENT.fullmatch(kind) else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, *ODD_LINE):
         return None
 
 
@@ -366,7 +372,7 @@ def working_times(log, since, folders, is_folder):
                 r = json.loads(line)
                 if r["type"] == "assistant":
                     named = [f for text in written_by(r["message"]["content"]) for a, n in folders.findall(text) if is_folder(f := f"{a}/{n.rstrip('.')}")]
-            except (ValueError, KeyError, TypeError):
+            except ODD_LINE:
                 pass
         points.append((at, named))
     points.sort(key=lambda p: p[0])

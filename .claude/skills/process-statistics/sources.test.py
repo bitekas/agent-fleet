@@ -319,6 +319,11 @@ class Ledger(_testkit.IsolatedTest):
                                   "2027-01-11 11:00Z | cy | one@example.com | two@example.com | a")
         self.assertEqual(([r["agent"] for r in found], unread), (["cy"], 1))
 
+    def test_a_time_that_there_is_none_of_costs_only_its_own_row(self):
+        found, unread = self.read("2027-01-11 25:61Z | ada | one@example.com | two@example.com | a", "2027-02-30 10:00Z | ben | one@example.com | two@example.com | a",
+                                  "2027-01-11 11:00Z | cy | one@example.com | two@example.com | a")
+        self.assertEqual(([r["agent"] for r in found], unread), (["cy"], 2))
+
 
 class Logs(_testkit.IsolatedTest):
     PATHS = re.compile(r"/invented/([\w-]+)/workspaces/([\w][\w.-]*)", re.A)
@@ -336,6 +341,15 @@ class Logs(_testkit.IsolatedTest):
 
     def used_up(self, words="You've hit your weekly limit"):
         return {**self.said(words, model="<synthetic>"), "isApiErrorMessage": True, "error": "rate_limit"}
+
+    def broken(self, log, *times):
+        """Lines that no reader can take apart, at these times: nested too deep for us, nested too deep for the reader of JSON, and with
+        a time that there is none of. Each names another folder before that, and says that the account is used up."""
+        with log.open("a") as f:
+            for when, more in [*((f"{t:%Y-%m-%dT%H:%M:%S}.000Z", "[" * n + "]" * n) for t, n in zip(times, (3000, 200_000))), ("2027-13-45T25:61:00.000Z", 1), ("0001-01-01T00:00:00+05:00", 1)]:
+                f.write('{"type": "assistant", "timestamp": "%s", "isApiErrorMessage": true, "error": "rate_limit", "message": {"content": [{"text": "You\'ve hit your limit in '
+                        '/invented/ada/workspaces/other"}, {"input": %s}]}}\n' % (when, more))
+        return log
 
     def in_folder(self, name):
         return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": f"cd /invented/{name.replace('/', '/workspaces/')} && ls"}}]}}
@@ -428,6 +442,12 @@ class Standstills(Logs):
         self.assertEqual(self.stood((at(10), quoted), (at(20), self.used_up()), (at(30), self.said())), ([("09:20", "09:30")], 0))
 
 
+    def test_a_line_that_nobody_can_take_apart_costs_only_itself(self):
+        log = self.broken(self.log((at(0), self.said())), at(10), at(20))
+        self.log((at(30), self.said()), name="two.jsonl")
+        self.assertEqual([(clock(a), clock(b)) for a, b in sources.standstills([log, self.tmp / "two.jsonl"])[0]], [("09:10", "09:30")], "the first one is only deep for us")
+
+
 class Working(Logs):
     HERE = {"ada/dark", "ada/other", "ben/shared"}
 
@@ -461,6 +481,12 @@ class Working(Logs):
         self.assertEqual(self.times((at(0), self.in_folder("ada/dark")), (at(3), self.said("It is in /invented/ada/workspaces/other.")), (at(6), {})),
                          [("ada/dark", "09:00", "09:03"), ("ada/other", "09:03", "09:06")], "the full stop is no part of the name")
 
+    def test_a_line_that_nobody_can_take_apart_costs_only_itself(self):
+        """Its minute counts, because the agent was at work, and it moves nowhere."""
+        log = self.broken(self.log((at(0), self.in_folder("ada/dark")), (at(6), {"type": "user"})), at(2), at(4))
+        self.assertEqual([(folder, clock(a), clock(b)) for folder, a, b in sources.working_times(log, START, self.PATHS, self.HERE.__contains__)], [("ada/dark", "09:00", "09:06")])
+        self.assertEqual(clock(sources.begins_at(self.broken(self.log(name="new.jsonl"), at(3)))), "09:03")
+
     def test_a_log_that_names_no_folder_has_hours_all_the_same(self):
         self.assertEqual(self.times(*self.every(0, 3)), [(None, "09:00", "09:03")])
         self.assertEqual((self.times(), self.times((at(0), {}))), ([], []))
@@ -479,8 +505,8 @@ class Working(Logs):
     def test_the_kind_of_an_agent_stands_beside_its_log(self):
         log = self.log((at(0), {}))
         self.assertIsNone(sources.kind_of_agent(log))
-        for text, kind in (('{"agentType": "engineer"}', "engineer"), ('{"agentType": "plugin:kind"}', "plugin:kind"), ('{"agentType": "<b>x</b>"}', None), ('{"agentType": 3}', None), ("[]", None), ("{", None)):
-            with self.subTest(text):
+        for text, kind in (('{"agentType": "engineer"}', "engineer"), ('{"agentType": "plugin:kind"}', "plugin:kind"), ('{"agentType": "<b>x</b>"}', None), ('{"agentType": 3}', None), ("[]", None), ("{", None), ("[" * 200_000, None)):
+            with self.subTest(text[:40]):
                 (self.tmp / "agent-a1.meta.json").write_text(text)
                 self.assertEqual(sources.kind_of_agent(log), kind)
 
