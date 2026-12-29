@@ -48,7 +48,9 @@ Gates (design 4.12):
                     pull_request_target, sets permissions contents: read at
                     the top and nowhere per job, names no secret, and every job
                     has a runs-on that is one of the two self-hosted label sets
-                    (SELF_HOSTED); the reasons are at check_workflow_safety
+                    (SELF_HOSTED); the reasons are at check_workflow_safety. The
+                    Linux runner's own limit, RUN_MAX in SUPERVISOR, is above the
+                    timeout-minutes of every job it runs
   setup-checklist   SETUP.md's closing checklist names exactly the keys of
                     templates/fleet.example.json and of each skill's
                     config.example.json (a <placeholder> segment stands for a
@@ -724,6 +726,9 @@ def control_actions_pinned(copy):
 #     runners, and a reference is the first step towards one.
 SELF_HOSTED = (["self-hosted", "Linux", "X64", "agent-fleet-linux"],
                ["self-hosted", "macOS", "ARM64", "agent-fleet-mac"])
+SUPERVISOR = ".github/runners/supervisor.sh"
+RUN_MAX = re.compile(r"^RUN_MAX=\$\{FLEET_CI_RUN_MAX:-\$\(\((\d+) \* 60\)\)\}$", re.M)
+ABOVE_THE_JOB = 20  # minutes; what they are made of is said at RUN_MAX in the supervisor
 TRIGGERS = ("push", "workflow_dispatch")
 PULL_REQUEST_TRIGGERS = ("pull_request", "pull_request_target")
 WF_KEY = re.compile(r"""(?P<k>[A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*:(?:\s+(?P<v>.*?))?\s*""")
@@ -801,19 +806,22 @@ def wf_permissions(value, body, where):
 
 def check_workflow_safety(root):
     findings = []
+    said = RUN_MAX.search("\n".join(lines_of(root, SUPERVISOR))) if (Path(root) / SUPERVISOR).is_file() else None
+    if not said:
+        findings.append(f"{SUPERVISOR}: no RUN_MAX in the form this gate reads, so no job's time limit can be checked against it")
     for path in workflows(root):
         lines = lines_of(root, path)
         findings += [f"{path}:{no}: names `secrets`; no secret exists for these runners, and no job may reference one"
                      for no, line in enumerate(lines, 1)
                      if not line.lstrip().startswith("#") and re.search(r"\bsecrets\b", line)]
         try:
-            findings += workflow_findings(path, wf_mapping(wf_lines(lines), path))
+            findings += workflow_findings(path, wf_mapping(wf_lines(lines), path), int(said[1]) if said else None)
         except ValueError as e:
             findings.append(f"{e}; the gate cannot check what it cannot read")
     return findings
 
 
-def workflow_findings(path, top):
+def workflow_findings(path, top, run_max):
     out = []
     on = top.get("on") or top.get("true")  # YAML 1.1 reads a bare `on` key as true
     if on is None:
@@ -842,6 +850,11 @@ def workflow_findings(path, top):
         if labels not in SELF_HOSTED:
             out.append(f"{path}:{runs[0] if runs else no}: job '{job}' runs on {labels}, not one of the "
                        f"self-hosted label sets {list(SELF_HOSTED)}")
+        limit = keys.get("timeout-minutes", (no, "", []))
+        if run_max and labels == SELF_HOSTED[0] and not (limit[1].isdigit() and int(limit[1]) + ABOVE_THE_JOB <= run_max):
+            out.append(f"{path}:{limit[0]}: job '{job}' has timeout-minutes {limit[1] or '360, because it names none'}, and the "
+                       f"runner stops every job after {run_max} minutes, without a verdict; RUN_MAX in {SUPERVISOR} has to be "
+                       f"{ABOVE_THE_JOB} above it")
         if "permissions" in keys:
             out.append(f"{path}:{keys['permissions'][0]}: job '{job}' sets its own permissions, which replace "
                        f"the workflow's contents: read")
@@ -887,11 +900,18 @@ def control_workflow_safety(copy):
           "on: [push, pull_request, issue_comment]\npermissions:\n  contents: read\n  pull-requests: write\n"
           "jobs:\n  a:\n    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]\n    steps:\n"
           "      - run: echo a\n")
+    # a limit of its own for the control, so that the edge is planted whatever the real one is: 10 minutes hold, 11 do not
+    write(copy, SUPERVISOR, "RUN_MAX=${FLEET_CI_RUN_MAX:-$((30 * 60))}\n")
+    write(copy, ".github/workflows/zz-control-slow.yml",
+          "on: [push]\npermissions: {contents: read}\njobs:\n  slow:\n    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]\n"
+          "    timeout-minutes: 11\n    steps:\n      - run: echo a\n")
     zz, zp = ".github/workflows/zz-control.yml", ".github/workflows/zz-control-perm.yaml"
     expected += [(zz, "pull request trigger(s) pull_request_target;"), (zz, "not exactly contents: read"),
                  (zz, "job 'near' sets its own permissions"), (zz, "names `secrets`"),
                  (zp, "pull request trigger(s) pull_request;"), (zp, "trigger(s) issue_comment;"),
-                 (zp, "not exactly contents: read")]
+                 (zp, "not exactly contents: read"),
+                 (zz, "job 'near' has timeout-minutes 360, because it names none"),
+                 (".github/workflows/zz-control-slow.yml", "job 'slow' has timeout-minutes 11, and the runner stops every job after 30")]
     # decoys: every rule holds, in the other forms the gate reads; comments, a step's
     # if and a run block may say anything; a subdirectory is not a workflow to GitHub
     write(copy, ".github/workflows/zz-decoy.yaml",
@@ -900,7 +920,9 @@ def control_workflow_safety(copy):
           "    if: github.ref == 'refs/heads/main'  # a trailing comment\n"
           "    runs-on:\n      - self-hosted\n      - macOS\n      - ARM64\n      - agent-fleet-mac\n"
           "    steps:\n    - name: a step\n      if: always()\n      run: |\n"
-          "        # secrets.ZZ in a shell comment\n        echo \"runs-on: ubuntu-latest\"\n        echo \"if: false\"\n")
+          "        # secrets.ZZ in a shell comment\n        echo \"runs-on: ubuntu-latest\"\n        echo \"if: false\"\n"
+          "  zz-decoy-edge:\n    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]\n    timeout-minutes: 10  # just holds\n"
+          "    steps:\n      - run: echo a\n")
     write(copy, ".github/workflows/zz-decoy/nested.yml", "on: issue_comment\njobs:\n  a:\n    runs-on: ubuntu-latest\n")
     return expected, ["zz-decoy"]
 
