@@ -90,7 +90,7 @@ class Case(base.Case):
     def stop(p):
         try:
             os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):       # macOS: "not permitted" where only ended processes are left in it
             pass
         p.wait()
         for f in (p.stdout, p.stderr):
@@ -258,7 +258,7 @@ class Stopped(Case):
         p.wait(timeout=20)
         try:
             os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):       # as in stop()
             pass
         time.sleep(1)
         return self.rows("SELECT ended_at IS NOT NULL FROM test_runs")

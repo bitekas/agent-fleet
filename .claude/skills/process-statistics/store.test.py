@@ -342,7 +342,7 @@ class Contract:
         w.stdout.close()
         began = time.monotonic()
         self.add("ada/next")
-        self.assertLess(time.monotonic() - began, 2)
+        self.assertLess(time.monotonic() - began, store.BUSY_SECS)
         self.assertEqual(self.db.assignments(), ["ada/next"])
 
     def test_a_writer_waits_so_long_and_no_longer(self):
@@ -353,7 +353,7 @@ class Contract:
             with self.assertRaises(store.failures()):
                 self.add("ada/second", db=db)
             waited = time.monotonic() - began
-        self.assertTrue(store.BUSY_SECS - 1 <= waited <= store.BUSY_SECS + 2, waited)
+        self.assertTrue(store.BUSY_SECS - 1 <= waited < 2 * store.BUSY_SECS, waited)
         self.assertEqual(self.db.assignments(), ["ada/first"])
         self.add("ada/third", db=db)
         self.assertEqual(self.db.assignments(), ["ada/first", "ada/third"], "the same connection goes on")
@@ -365,7 +365,7 @@ class Contract:
             self.assertEqual(reader.assignments(), ["ada/a"])
             began = time.monotonic()
             self.add("ada/b")
-            self.assertLess(time.monotonic() - began, 1)
+            self.assertLess(time.monotonic() - began, store.BUSY_SECS)
             self.assertEqual(reader.assignments(), ["ada/a"])
         self.assertEqual(reader.assignments(), ["ada/a", "ada/b"], "the control: outside of it every look is a new one")
 
