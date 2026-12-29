@@ -43,7 +43,8 @@ KNOWN_GROUPS = {
     "soft-restart": [("health_agent",)],
     "task-tracker": [("notion",), ("other",), ("status_options",),
                      ("fields.request_link", "fields.request_wording"), ("statistics_fields",)],
-    "process-statistics": [("copied_fields",), ("lines_of_code",), ("machines",)],
+    "process-statistics": [("copied_fields",), ("finder_of_a_bug",), ("landed_work",), ("lines_of_code",), ("machines",), ("page",),
+                           ("server_releases",)],
 }
 
 EXAMPLE = {
