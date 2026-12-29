@@ -375,7 +375,7 @@ class ThePage(Case):
 
     def test_it_shows_the_numbers(self):
         b = self.open()
-        self.assertEqual([self.value(n) for n in ("h-tasks", "h-bugs", "h-lines", "h-run", "h-bl", "h-sw")], ["2", "2", "315", "5 h 52 min", "93 h", "1"])
+        self.assertEqual([self.value(n) for n in ("h-tasks", "h-bugs", "h-lines", "h-run", "h-bl", "h-sw")], ["2", "2", "315", "5 h 52 min", "95 h", "1"])
         self.assertIn("Feb 15, 2027", b.text("#from"))
         self.assertIn("nothing recorded before Mar 9", b.text("#list"))
         self.assertEqual(b.errors, [])
@@ -556,6 +556,26 @@ class ThePage(Case):
         self.assertRegex(b.text("#sec-s4"), r"Writing tests\s+i\s+not recorded")
         self.assertRegex(b.text("#sec-s3"), r"Per finished task\s+i\s+not recorded")
         self.assertNotRegex(b.text("#list"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_a_no_without_its_number_of_mistakes(self):
+        b = self.open(change=[("UPDATE steps SET findings = NULL",), ("DELETE FROM test_runs WHERE assignment = 'ada/dark-mode'",), ("DELETE FROM questions WHERE asked_at < '2027-03-10'",)])
+        b.run("await openTicket('7F3')")
+        b.until("document.querySelector('#tvs')")
+        said = b.text("#panel")
+        self.assertRegex(said, r"Mistakes found before the merge\s+not recorded")
+        self.assertRegex(said, r"Blocked on a person\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_some_mistakes_without_a_number(self):
+        b = self.open(change=[("UPDATE steps SET findings = NULL WHERE step = 'plan declined'",),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (50, 'ada/dark-mode', 'code declined', '2027-03-11 15:00:00', 'ben')",)])
+        b.click("#all")
+        self.assertIn('1 "no" of the expert doesn\'t say how many mistakes it found, so it isn\'t in it.', b.text("#sec-s7"))
+        b.run("await openTicket('7F3')")
+        b.until("document.querySelector('#tvs')")
+        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
+        self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
         self.assertEqual(b.errors, [])
 
     def test_a_number_that_had_none_before(self):

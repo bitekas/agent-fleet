@@ -1353,7 +1353,8 @@ const X = ICON(10, 10, 'M1.5 1.5l7 7M8.5 1.5l-7 7', 1.6),
 /* every comparison names its days: the change on the first line, the days on the second. Its markup carries the sentence for the (i) (vs) and which way is better (judge) */
 const BEF = () => fRange(CX.pre.a, CX.pre.b),
   why = e => (e.first != null && e.first > CX.pre.a ? `nothing recorded before ${fD(e.first)}` : 'not all days before were recorded'),
-  NF = "some bugs don't say who found them";
+  NF = "some bugs don't say who found them",
+  NM = "some reviews don't say how many they found";
 const as = (v, u) =>
   v == null
     ? 'none'
@@ -1522,6 +1523,8 @@ const LEFT = {
     `${n} test ${plural(n, "run doesn't", "runs don't")} say what ${plural(n, 'it', 'they')} belonged to, so nobody knows if ${plural(n, 'it was a repeated one', 'they were repeated ones')}. The last two lines are without ${plural(n, 'it', 'them')}.`,
   'questions without working hours': n =>
     `For ${n} ${plural(n, 'question')} nobody recorded the working hours, so ${plural(n, "it isn't", "they aren't")} in that column.`,
+  'reviews without a number': n => `${n} "no" of the expert ${plural(n, "doesn't", "don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
+  'attacks without a number': n => `${n} ${plural(n, "attack doesn't", "attacks don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
   'logs that are gone': n => `The logs of ${n} ${plural(n, 'step')} are gone, so ${plural(n, 'its', 'their')} tokens aren't in it.`
 };
 const left = (e, word) => e.left.filter(x => LEFT[x.why]).map(x => html`<p class="note un">${LEFT[x.why](x.count, word)}</p>`);
@@ -2178,6 +2181,18 @@ function sQuality() {
       M,
       mk.map(([b]) => ev('mistakes', 'count', b))
     );
+  /* a "no" without a number means at least one mistake, so "more" or "fewer" would say something false */
+  const lack = {expert: 'reviews without a number', attack: 'attacks without a number'},
+    lacks = [...M.left.map(x => x.why), ...D.numbers.numbers.mistakes.left_out_before];
+  mk.forEach(([b], i) => {
+    if (lacks.includes(lack[b]))
+      [M, ms[i]].forEach(e => {
+        if (e.cmp) {
+          e.cmp = false;
+          e.why = NM;
+        }
+      });
+  });
   chart('c-mis', {
     title: 'Mistakes found before the merge',
     unit: 'count',
@@ -2199,7 +2214,8 @@ function sQuality() {
             })
           )
         }
-      })
+      }),
+      ...left(M)
     );
   /* a bug ticket by a tester or a user counts. Without a finder nobody can say, so those stand under it, and then "more" or "fewer" would say something false */
   const AF = ev('found_after', 'count'),
@@ -2208,7 +2224,7 @@ function sQuality() {
       AF,
       ['tester', 'user'].map(b => ev('found_after', 'count', b))
     );
-  if (un)
+  if (un || D.numbers.numbers.found_after.left_out_before.length)
     [AF, ...as].forEach(e => {
       if (e.cmp) {
         e.cmp = false;
@@ -3023,12 +3039,14 @@ function ticketHtml(t) {
       all = p.reduce((x, m, i) => (quiet(i) ? x : x + m), 0),
       ppl = H.all.people.map((m, k) => (m ? `${personName(H.people[k])} ${fMin(m)}` : '')).filter(Boolean),
       z = m => (m ? fMin(m) : 'none'),
-      hrs = t.hours_of_agents;
+      hrs = t.hours_of_agents,
+      asked = [...ppl, H.questions_since ? 'recorded since ' + stamp(H.questions_since) : ''].filter(Boolean).join(', '),
+      blocked = !H.questions_recorded ? NR : asked ? sub(z(p[BLOCK]), asked) : z(p[BLOCK]);
     hi = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zb('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${t.code}, one bar for each day. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
 <p class="lgh">Whole ticket</p><ul class="lg">${HP.map((q, i) => (p[i] ? html`<li>${sw(i)}${hName(H, i)}${quiet(i) ? NONE : html` <b>${fMin(p[i])}</b>`}</li>` : NONE))}</ul>${t.gone ? html`<p class="note5">${t.gone} test ${plural(t.gone, 'run has', 'runs have')} no recorded end, so ${plural(t.gone, "it isn't", "they aren't")} in this chart.</p>` : NONE}`;
     ti = kv([
       [N5[0], z(w)],
-      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCK && ppl.length ? sub(z(p[i]), ppl.join(', ')) : z(p[i])]] : [])),
+      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCK ? blocked : z(p[i])]] : [])),
       ['Idle', z(p[IDLE])],
       p[NOREC] ? ['Not recorded', sub(fMin(p[NOREC]), 'before ' + SI.slice(6))] : null,
       [
@@ -3054,6 +3072,7 @@ function ticketHtml(t) {
   };
   const f = t.found,
     n = f ? f.expert + f.attack + f.tests : 0,
+    nn = f ? f.without_a_number : 0,
     mb = f
       ? [
           ['expert', 'by the expert'],
@@ -3062,13 +3081,14 @@ function ticketHtml(t) {
         ]
           .filter(([k]) => f[k])
           .map(([k, l]) => f[k] + ' ' + l)
+          .concat(nn ? `${nn} ${plural(nn, "review doesn't", "reviews don't")} say how many` : [])
       : [],
     s = t.size,
     ln = v => (v == null ? (over ? NR : NYT) : th(v));
   const re = kv([
     ['Reviews of the plan', rd('plan')],
     ['Reviews of the code', rd('code')],
-    ['Mistakes found before the merge', !f ? (over ? NR : NYT) : n ? sub(n, mb.join(', ') + (part ? ', ' + SI : '')) : part ? sub('none', SI) : 'none']
+    ['Mistakes found before the merge', !f ? (over ? NR : NYT) : !n && nn ? NR : n ? sub(n, mb.join(', ') + (part ? ', ' + SI : '')) : part ? sub('none', SI) : 'none']
   ]);
   const si = kv([
       ['New lines of code', ln(s.lines)],

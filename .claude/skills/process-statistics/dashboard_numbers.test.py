@@ -13,6 +13,7 @@ the rows behind it.
 Run: python3 .claude/skills/process-statistics/dashboard_numbers.test.py [-k <name>]
 """
 import contextlib
+import functools
 import os
 import random
 import sqlite3
@@ -55,9 +56,9 @@ OF_THE_MONTH = {
     "waiting": (H + 1200 + 60 + H + H, {"e2e": 2 * H, "other": 1200, "unit": 60, "phones": H, "attacks": 0}),       # runs 11, 25, 16, 19, 24
     "running": (21100, {"e2e": 140 * 60, "unit": 80 + 300 + H + 120, "phones": 2 * H, "attacks": 1200, "other": 200}),
     "repeats": (2, {}),                                         # 12 after 11, and 20 after 18, because 19 never got to start
-    "blocked": (93 * H + 660, {"Dana": 60, "Eli": 93 * H + 600}),   # one minute, and from March 12, 20:00 to 17:10 on March 16
-    "blocked_working": (14 * H + 600, {"Eli": 14 * H + 600}),   # 2 h, 8 h, 4 h 10 min
-    "agents_wait": (2400, {"": 2400}),
+    "blocked": (95 * H + 660, {"Dana": 60, "Eli": 95 * H + 600}),   # one minute; from March 12, 20:00 to 17:10 on March 16, and 2 h on March 9
+    "blocked_working": (15 * H + 1200, {"Eli": 15 * H + 1200}),     # 2 h, 8 h, 4 h 10 min; and 1 h 10 min on March 9
+    "agents_wait": (2400 + 2 * H, {"": 2400 + 2 * H}),          # the second one is still in an agent's own list
     "mistakes": (4, {"expert": 0, "attack": 2, "tests": 2}),    # the expert's 3 were on March 8. Tests: 11 and 18 were red, and green then
     "switches": (1, {"ada": 1}),                                # ben's was after the copy had stopped
     "standstill": (3300, {"ada": 3300, "ben": 0, "cy": None}),  # ben's began after the last copy. Cy keeps no log
@@ -205,8 +206,8 @@ class OneTicket(Case):
         self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 15 + 120 + 150, 0, 540, 0, 0])
         self.assertEqual(sum(h["days"][1]["sums"]), 24 * 60)
         self.assertEqual(h["days"][1]["sums"][11], 13 * 60)         # merged at 16:00 UTC, 11 in the morning
-        self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana"], [180], True, False))
-        self.assertEqual((t["rounds"], t["found"]), ({"plan": 2, "code": 1}, {"expert": 3, "attack": 2, "tests": 1}))
+        self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana", "Eli"], [180, 0], True, False))
+        self.assertEqual((t["rounds"], t["found"]), ({"plan": 2, "code": 1}, {"expert": 3, "attack": 2, "tests": 1, "without_a_number": 0}))
         self.assertEqual((t["words"], t["asked_by"]), ("could it be dark at night please", "Dana"))
         self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0})
         self.assertEqual(t["size"]["read"], 300_000 + 100_000 + 4_000_000 + 10_000)         # of all days, March 8 too
@@ -260,6 +261,12 @@ class TheEnd(Case):
         self.assertEqual((max(without), without["2027-03-09"]["finished"]), ("2027-03-09", 18 * 60))
         for kind in ({"documents_and_plans": (3, 0)}, {"unit_tests": (30, 0)}):
             self.assertEqual(self.of_7f3("2027-03-09", *example.lines("9", "2027-03-14 15:00:00", "cy", None, "7F3", **kind)), without)
+
+    def test_a_repair_after_the_merge(self):
+        """The time of the merge is its first one, so what was built after it isn't cut off."""
+        merged = "2027-03-09 16:00:00"
+        self.assertEqual(max(self.of_7f3(merged)), "2027-03-09")
+        self.assertEqual(max(self.of_7f3(merged, *example.lines("9", "2027-03-10 15:00:00", "ada", None, "7F3", implementation=(5, 0)))), "2027-03-10")
 
     def test_the_wait_for_the_merge(self):
         h = self.of_7f3("2027-03-12")
@@ -447,6 +454,51 @@ class WhatNobodyKnows(Case):
         firsts = {n: {p["name"]: p["first"] for p in self.numbers()[n]["parts"]} for n in ("time", "tokens_by_step")}
         self.assertEqual((firsts["time"]["writing tests"], firsts["time"]["attack"], firsts["tokens_by_step"]["tests"]), ("2027-03-10", "2027-03-09", "2027-03-09"), "that day is in it")
 
+    def test_a_no_that_does_not_say_how_many(self):
+        """It means at least one mistake, so the sum is too low and has to say so, on both sides of a comparison."""
+        more = [example.step(50, "ada/dark-mode", "code declined", "2027-03-10 15:00:00", "ben"), example.step(51, "ada/dark-mode", "attack ready", "2027-03-10 16:00:00", "cy")]
+        of = self.with_rows(steps=more)
+        x, after = self.numbers(of=of)["mistakes"], self.numbers((date(2027, 3, 13), MARCH_16), of)["mistakes"]
+        both = [{"why": "reviews without a number", "count": 1}, {"why": "attacks without a number", "count": 1}]
+        self.assertEqual((x["total"], x["left_out"], x["left_out_before"]), (OF_THE_MONTH["mistakes"][0], both, []))
+        self.assertEqual((after["left_out"], after["left_out_before"]), ([], [x["why"] for x in both]))
+        self.assertEqual(self.ticket("7F3", of)["found"], {"expert": 3, "attack": 2, "tests": 1, "without_a_number": 2})
+        self.assertEqual(self.numbers(of=of, agents=["Ben"])["mistakes"]["left_out"], [], "they were no reviews of ben's work")
+        found = self.numbers((date(2027, 3, 13), MARCH_16))["mistakes"]
+        self.assertEqual((found["left_out"], found["left_out_before"]), ([], []))
+
+    def test_bugs_without_a_finder_in_the_days_before(self):
+        """7B31, of March 8, says nothing. So the week before March 10 can have had one more, and March 10 and 11 can't."""
+        self.assertEqual([self.numbers(span)["found_after"]["left_out_before"] for span in (WEEK, (date(2027, 3, 12), date(2027, 3, 13)))], [["bugs without a finder"], []])
+
+    def test_nobody_was_asked_only_since_questions_were_recorded(self):
+        def asked(since, code="7F3"):
+            h = self.ticket(code, self.with_rows(sql=[f"DELETE FROM questions WHERE asked_at < '{since}'"]))["history"]
+            return h["questions_recorded"], h["questions_since"]
+        self.assertEqual(asked("2027-03-10"), (False, None), "7F3 had ended before the first question that anybody recorded")
+        self.assertEqual(asked("2027-03-09"), (True, "2027-03-09 11:30:00"), "it went on when it was recorded")
+        self.assertEqual(asked("2027-03-10", "8F1"), (True, None), "it began later")
+        self.assertEqual(asked("2027-04-01", "8F1"), (False, None), "and here nobody ever recorded one")
+
+    def test_dropped_tickets(self):
+        """They keep the status they had, so without the rule they are open, or finished without a day, for ever."""
+        rows = [("Idea", None, None), ("In progress", None, None), ("Merged", None, None), ("Released", "2027-03-11 15:00:00", "2027-03-12 15:00:00")]
+        extra = lambda name: [example.ticket(90 + n, f"9{kind}{n}", name, status, "1.2", "Ada", "2027-03-10 15:00:00", merged_at=merged, live_at=live, found_by="user" if kind == "B" else None)
+                              for kind in "BF" for n, (status, merged, live) in enumerate(rows, 1 if kind == "B" else 5)]      # noqa: E731
+        for span in (MONTH, WEEK, (MARCH_16, MARCH_16)):
+            self.assertEqual(self.numbers(span, self.with_rows(tickets=extra("Dropped: Old colors"))), self.numbers(span))
+        x, base = self.numbers(WEEK, self.with_rows(tickets=extra("Dropped frames while scrolling"))), self.numbers(WEEK)
+        more = lambda *path: [functools.reduce(lambda a, k: a[k], path, n) for n in (x, base)]      # noqa: E731
+        self.assertEqual([a - b for a, b in (more("reported", "total"), more("open", "total"), more("fixed", "total"), more("tasks", "total"))], [4, 2, 1, 1], "a real bug with such a name counts")
+
+    def test_the_work_on_a_dropped_ticket(self):
+        of = self.with_rows(sql=["UPDATE tickets SET name = 'Dropped: ' || name WHERE code = '7F3'"])
+        x, base = self.numbers(of=of), self.numbers()
+        self.assertEqual((x["tasks"]["total"], base["tasks"]["total"]), (1, 2))
+        for name in ("lines", "time", "running", "tokens_by_step", "blocked", "mistakes"):
+            self.assertEqual(x[name]["total"], base[name]["total"], name)
+        self.assertEqual((self.ticket("7F3", of)["name"], "7F3" in [t["code"] for t in of.start()["tickets"]]), ("Dropped: Dark mode", True), "it can still be opened")
+
     def test_bugs_that_were_fixed_on_a_day_nobody_wrote_down(self):
         """7B31 is out. Whether it was still open on March 13, nobody knows. Today it isn't."""
         of = self.with_rows(sql=["UPDATE tickets SET merged_at = NULL WHERE code = '7B31'"])
@@ -540,7 +592,18 @@ PLANTED = [
     ('elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):', 'elif False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('if name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('for x in lines if x["kind"] == LINES_OF_CODE[0]] or', 'for x in lines] or', "TheEnd.test_a_document_or_a_test_that_came_later"),
-    ('last += [self.midnight(date.fromisoformat(merged))] if merged and len(merged) == 10 else []', 'pass', "TheEnd.test_the_wait_for_the_merge"),
+    ('last.append(merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged)))', 'pass', "TheEnd.test_the_wait_for_the_merge"),
+    ('over = max(last, default=None)', 'over = merged if merged and len(merged) == 19 else max(last, default=None)', "TheEnd.test_a_repair_after_the_merge"),
+    ('if step in ps.FINDINGS and findings != 0:', 'if step in ps.FINDINGS and findings:', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
+    ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", lambda a, b: []), ("found_after", unnamed)):', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
+    ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", unnumbered), ("found_after", lambda a, b: [])):', "WhatNobodyKnows.test_bugs_without_a_finder_in_the_days_before"),
+    ('by["without_a_number" if x["findings"] is None else "attack"', 'by["expert" if x["findings"] is None else "attack"', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
+    ('asking is not None and asking < end', 'True', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
+    ('max(start, recorded) < asking < end', 'False', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
+    ('if not dropped.search(t["name"] or "")', '', "WhatNobodyKnows.test_dropped_tickets"),
+    ('if code not in self.counted:', 'if False:', "WhatNobodyKnows.test_dropped_tickets"),
+    ('for code, t in self.counted.items() if asked_by(n, t) and', 'for code, t in self.tickets.items() if asked_by(n, t) and', "WhatNobodyKnows.test_dropped_tickets"),
+    ('unknown = sum(1 for t in self.counted.values()', 'unknown = sum(1 for t in self.tickets.values()', "WhatNobodyKnows.test_dropped_tickets"),
     ('"before": None if before is None or unknown(lo - 1) else len(before),', '"before": None if before is None else len(before),', "WhatNobodyKnows.test_bugs_that_were_fixed_on_a_day_nobody_wrote_down"),
     ('return 0 if n == len(self.days) - 1 else sum(', 'return sum(', "WhatNobodyKnows.test_bugs_that_were_fixed_on_a_day_nobody_wrote_down"),
     ('name = "by_tests" if part == "tests" else "by_review"', 'name = "by_tests"', "WhatNobodyKnows.test_mistakes_whose_parts_began_on_different_days"),

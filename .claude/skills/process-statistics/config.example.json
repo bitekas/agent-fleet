@@ -51,8 +51,9 @@
   },
   "page": {
     "_optional": true,
-    "_comment": "What a page of these statistics cannot see for itself; `page-settings` prints it with the agents, the people and the time zone. bug_code_pattern: the codes of bugs. kinds_of_tests: which phases of test_phases belong to each of the four kinds; every other one is 'other checks'. planted_mistakes: phases that are meant to be red. reviewing_agent_kinds and attacking_agent_kinds: the subagent types whose hours are the review and the attack. ticket_link and message_link: the addresses of a ticket and of a chat message. may_open: who may open the page, and the addresses of his devices; nobody named, nobody gets in.",
+    "_comment": "What a page of these statistics cannot see for itself; `page-settings` prints it with the agents, the people and the time zone. bug_code_pattern: the codes of bugs. dropped_name_pattern: the names of tickets that nobody will do, because they were dropped or another one took their place; they are in no number that counts tickets. kinds_of_tests: which phases of test_phases belong to each of the four kinds; every other one is 'other checks'. planted_mistakes: phases that are meant to be red. reviewing_agent_kinds and attacking_agent_kinds: the subagent types whose hours are the review and the attack. ticket_link and message_link: the addresses of a ticket and of a chat message. may_open: who may open the page, and the addresses of his devices; nobody named, nobody gets in.",
     "bug_code_pattern": "^[0-9]+B",
+    "dropped_name_pattern": "^Dropped:",
     "kinds_of_tests": { "e2e": ["end-to-end"], "unit": ["unit tests"], "phones": [], "attacks": [] },
     "planted_mistakes": [],
     "reviewing_agent_kinds": ["technical-expert"],

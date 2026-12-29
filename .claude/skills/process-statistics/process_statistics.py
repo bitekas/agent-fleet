@@ -300,10 +300,11 @@ def page_findings(cfg):
 
     def texts(some):
         return isinstance(some, list) and all(isinstance(t, str) and t.strip() for t in some)
-    try:
-        re.compile(page["bug_code_pattern"])
-    except (TypeError, re.error):
-        found.append("page.bug_code_pattern is not a regular expression")
+    for key in ("bug_code_pattern", "dropped_name_pattern"):
+        try:
+            re.compile(page[key])
+        except (TypeError, re.error):
+            found.append(f"page.{key} is not a regular expression")
     found += [f"page.{k} is not a list of names" for k in ("planted_mistakes", "reviewing_agent_kinds", "attacking_agent_kinds") if not texts(page[k])]
     found += [f"page.kinds_of_tests.{k} is not a list of names" for k, some in page["kinds_of_tests"].items() if not texts(some)]
     if not found:

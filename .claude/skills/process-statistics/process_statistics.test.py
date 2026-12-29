@@ -3546,7 +3546,7 @@ class Copies(WithTracker):
 
     # -------------------------------------------------------------- the page's settings, the timer, and what the nightly list says about both
 
-    PAGE = {"bug_code_pattern": "^[0-9]+B", "kinds_of_tests": {"e2e": ["end-to-end"], "unit": [], "phones": [], "attacks": ["other"]}, "planted_mistakes": ["probes"],
+    PAGE = {"bug_code_pattern": "^[0-9]+B", "dropped_name_pattern": "^Dropped", "kinds_of_tests": {"e2e": ["end-to-end"], "unit": [], "phones": [], "attacks": ["other"]}, "planted_mistakes": ["probes"],
             "reviewing_agent_kinds": ["technical-expert"], "attacking_agent_kinds": [], "ticket_link": "https://tracker.example.com/{notion_page_id}",
             "message_link": "https://chat.example.com/{channel}/p{digits}", "may_open": [{"name": "Grace@example.com", "devices": ["192.0.2.7", "2001:db8::7"]}]}
 
@@ -3657,7 +3657,7 @@ class Copies(WithTracker):
         self.assertEqual(Install.check(self)[0], 0, "/availability has a check of its own")
 
     def test_settings_of_the_page_that_cannot_work_are_named(self):
-        for key, value in (("bug_code_pattern", "("), ("planted_mistakes", "probes"), ("planted_mistakes", ["probe"]), ("kinds_of_tests", {**self.PAGE["kinds_of_tests"], "unit": ["end-to-end"]}),
+        for key, value in (("bug_code_pattern", "("), ("dropped_name_pattern", "("), ("dropped_name_pattern", None), ("planted_mistakes", "probes"), ("planted_mistakes", ["probe"]), ("kinds_of_tests", {**self.PAGE["kinds_of_tests"], "unit": ["end-to-end"]}),
                            ("ticket_link", "http://tracker.example.com/{notion_page_id}"), ("ticket_link", "https://tracker.example.com/"), ("message_link", "https://x.example.com/{channel}/{who}"),
                            ("may_open", [{"name": "ada@example.com", "devices": []}]), ("may_open", [{"name": "ada@example.com", "devices": ["ada-phone"]}]), ("may_open", [{"name": "ada@example.com"}]), ("may_open", [{"name": "ada@example.com", "devices": [3221225991]}]),
                            ("may_open", [{"name": n, "devices": ["192.0.2.7"]} for n in ("ada@example.com", "Ada@example.com")]), ("may_open", [{"name": "ada@example.com", "devices": "192.0.2.7"}])):

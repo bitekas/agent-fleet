@@ -25,6 +25,7 @@ SETTINGS = {
     "logs_begin": {"ada": "2027-02-01 14:00:00", "ben": "2027-03-01 14:00:00"},     # cy keeps no such log
     "people": {"chat:u1": "Dana", "chat:u2": "Eli"},
     "bug_code_pattern": r"^\d+B",
+    "dropped_name_pattern": "^Dropped:",
     "finished_statuses": ["Merged", "Released"],
     "released_statuses": ["Released"],
     "kinds_of_tests": {"e2e": ["end-to-end"], "unit": ["unit tests"], "phones": ["phones"], "attacks": ["attack test"]},
