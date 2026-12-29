@@ -29,13 +29,13 @@ base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
 
 # A script in which a check waits: its own lock (a flock on descriptor 9, which python takes because macOS has no
-# flock command), one EXIT trap that gives the place back and then says "ended", and the command it was given.
+# flock command), one EXIT trap that says "ended" and then gives the place back, and the command it was given.
 LANE = """#!/usr/bin/env bash
 set -euo pipefail
 . "{record}"
 place="$1"; shift
 cleanup() {{ exec 9>&-; echo cleaned; }}
-trap 'cleanup; record_test ended' EXIT
+trap 'record_test ended; cleanup' EXIT
 record_test joined "$@"
 exec 9>"$place"
 waited=0

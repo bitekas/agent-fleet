@@ -7,7 +7,7 @@
 #   record_test joined "$@"     before it waits, with the command it will run
 #   record_test started         the moment it has its place
 #   record_test gave-up         where it gives up waiting and says that nothing ran
-#   record_test ended           in its EXIT trap, after the place is given back
+#   record_test ended           in its EXIT trap, before the place is given back
 #
 # SKILL.md, "Tests", says which script makes which call and how a script finds this file.
 #
@@ -26,6 +26,8 @@
 #     that run would have no end.
 #   * `env -C <folder> <command>` IS A TEST OF THAT FOLDER, and not of the one the script was started in. Without it the
 #     hours of a check started from somewhere else would count on another ticket, or on none.
+#   * "ended" COMES BEFORE THE PLACE IS GIVEN BACK. Saving takes a moment, and in it the script is still there: a queue
+#     that also looks at running processes would see a free place beside a check that runs, and let the wrong one start.
 #   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
 #     end with the same code.
 #

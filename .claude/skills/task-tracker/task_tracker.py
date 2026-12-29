@@ -501,7 +501,8 @@ def plan(cfg, db_id, ours=None):
     shown, unsaid = columns(view, source) if view else ([], [])
     write = bool(absent or unsaid) or view is None or bool(overview_findings(cfg, shown))
     if write and view and view["id"] != ours:
-        wrong.append(f"the view {VIEW!r} is there and is not the four columns: put its id, {view['id']}, in "
+        why = "is not the four columns" if overview_findings(cfg, shown) else "has to be written again, so that the added fields are hidden in it"
+        wrong.append(f"the view {VIEW!r} is there and {why}: put its id, {view['id']}, in "
                      "notion.overview_view_id to let setup change it, or rename it and setup makes its own")
     return absent, view, write, wrong
 

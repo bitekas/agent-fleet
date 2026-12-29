@@ -199,7 +199,12 @@ record_test gave-up              # instead: where it says that nothing ran
   are. The first one owns the run and records its start in the queue and its end;
   the ones further in only say "started", and the last start counts.
 - **One `EXIT` trap.** A second `trap ... EXIT` replaces the first. In a script that
-  has one, the call goes into it, after the place is given back.
+  has one, the call goes into it, **before** the place is given back and before the
+  script removes what names it as the holder. While it records, its process is still
+  there, and a queue that looks at processes too would start the wrong check.
+- **Several checks one after the other under one place** are one run, and its last start
+  counts: the time of the earlier ones is saved as waiting. Such a script gives each
+  check a place of its own, or calls `started` only for the first.
 - **A lock whose folder was changed records nothing**: the tests of a lock run with a
   folder of their own, inside a real run whose start they would move. The script
   asks for that before it calls `started`: `[ -n "${MY_LOCK_DIR:-}" ] || record_test

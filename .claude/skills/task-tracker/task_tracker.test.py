@@ -465,8 +465,16 @@ class Setup(Case):
         self.server.views[view]["configuration"]["properties"].reverse()
         self.cfg["notion"]["overview_view_id"] = self.server.id()
         self.save()
-        self.assertIn(view, self.run_it("setup", "--database", db, "--apply", code=1))
+        said = self.run_it("setup", "--database", db, "--apply", code=1)
+        self.assertIn("is not the four columns: put its id, " + view, said)
+        self.server.views[view]["configuration"]["properties"].reverse()
+        self.cfg["statistics_fields"] = MEASURED        # now only fields are missing, and that is what it says
+        self.save()
+        said = self.run_it("setup", "--database", db, "--apply", code=1)
+        self.assertIn("so that the added fields are hidden in it: put its id, " + view, said)
+        self.assertNotIn("is not the four columns", said)
         self.assertEqual(self.server.writes, [])
+        self.server.views[view]["configuration"]["properties"].reverse()
         self.cfg["notion"]["overview_view_id"] = view       # the control: once it is named, it is repaired
         self.save()
         self.run_it("setup", "--database", db, "--apply")
