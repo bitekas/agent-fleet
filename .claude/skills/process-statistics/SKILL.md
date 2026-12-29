@@ -421,9 +421,12 @@ installed or written there.
 
 `measure --dry-run` prints what it sees and saves nothing.
 
-## 8. What only a page shows
+## 8. The page
 
-An install can have a page that shows its statistics day by day. What such a page needs besides the
+An install can have a page in the browser that shows its statistics over any days, with the tickets behind each number
+and the history of a ticket. `dashboard.py` serves it from inside the container of the MySQL server, and
+`technical/database-container.md` and `technical/dashboard.md` say how it is set up, who gets in and what keeps it
+closed. It only reads: nothing is recorded, changed or decided on it. What such a page needs besides the
 numbers of the tickets is copied by `fill`, with and without `--apply`, and a timer runs `fill`
 every hour. No agent has a part in that run, so it costs no tokens, and nothing of this goes to the tracker.
 
@@ -487,8 +490,8 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
 says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup; where
-machines are measured, one more timer, or on macOS one LaunchAgent; where a page is wanted, one more timer and
-the folder `<the id>.page`, with a copy of the numbers.
+machines are measured, one more timer, or on macOS one LaunchAgent; where a page is wanted, one more timer,
+the folder `<the id>.page`, with a copy of the numbers, and one program in the container of the MySQL server.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use

@@ -207,6 +207,9 @@ copy is a timer of systemd. The page needs the hourly backup of section 5 too, b
 - `page`: the kinds of tests, the agents that review and attack, the addresses of a ticket and of a
   message, and who may open the page. `may_open` names each person as the page's own way in names him,
   with every address of his devices.
+  `dropped_name_pattern` has to fit every beginning that a ticket's name gets here when it is dropped, replaced or
+  moved away, because such a ticket keeps its status and would count as open for ever. Let it ask for the whole
+  beginning, up to the colon: a bug can be called "Dropped frames while scrolling".
 
 **The first copy, by hand.** It reads the whole past, which can take a quarter of an hour; later ones take
 one or two minutes. Read every line it prints: a table that `is not complete` has a wrong setting, or its
@@ -244,7 +247,11 @@ python3 "$CLAUDE_SKILL_DIR/process_statistics.py" page-settings --give     # nee
 "$CLAUDE_SKILL_DIR/installation/check"                                      # exits 0
 ```
 
-**To stop it**, `systemctl --user disable --now process-statistics-copy.timer`, and delete both files. The
+**The page itself** runs in the container of the MySQL server: `technical/dashboard.md`, section 2. It makes that folder
+too, so begin there and give the settings after it.
+
+**To stop it**, take the page away first (`database_container.py page --remove`), then
+`systemctl --user disable --now process-statistics-copy.timer`, and delete both files. The
 nightly run goes on copying. Without the page's folder no backup is copied for it.
 
 ## 8. Tell the agents
