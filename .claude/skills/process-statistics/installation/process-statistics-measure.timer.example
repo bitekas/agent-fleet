@@ -1,0 +1,11 @@
+[Unit]
+Description=Measure how busy the machines are, every 5 minutes
+
+[Timer]
+OnCalendar=*:00/5
+AccuracySec=1s
+# After the machine was off, there is one look at once. Until then installation/check says that measuring has stopped.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

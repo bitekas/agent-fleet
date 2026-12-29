@@ -1,0 +1,12 @@
+# One look at the machines of config.json. process-statistics-measure.timer starts it every 5 minutes.
+# A TEMPLATE: installation/INSTRUCTION.md, section 6, fills in the two values marked REPLACE.
+
+[Unit]
+Description=Measure how busy the machines are
+
+[Service]
+Type=oneshot
+# REPLACE: the home of an agent of this install. The config.json of its checkout is the one that is read.
+Environment=CLAUDE_CONFIG_DIR=<agent-home>/.claude
+# REPLACE: the fleet checkout. The command ends itself after 90 seconds, so it needs no time limit here.
+ExecStart=/usr/bin/python3 <fleet>/.claude/skills/process-statistics/process_statistics.py measure

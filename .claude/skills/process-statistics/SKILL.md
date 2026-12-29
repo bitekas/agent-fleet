@@ -8,8 +8,9 @@ description: >
   they happened, with the lines of code each step changed and the tokens it used,
   and the engineer's model and effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
-  its runs, and the nightly run that copies the tickets from Notion and fills
-  seventeen fields there. Load before starting or handing over a plan or code on
+  its runs, the nightly run that copies the tickets from Notion and fills
+  seventeen fields there, and how the processor, memory and storage of the
+  install's machines are measured every 5 minutes. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before asking a person something
   about a ticket's work, and before changing a script in which tests queue.
 requires_install: true
@@ -65,7 +66,8 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   --engineer <y>`; a second one right after it belongs to the same folders.
 - **`KEPT` means it is recorded, only not in the database yet.** When the database cannot
   be had, a step waits in a file with its own time, and the next recorded step or the nightly
-  run brings it in. Do not record it again. Test runs are kept the same way. A question, an
+  run brings it in; where machines are measured (section 7), the next look at them does, within
+  5 minutes. Do not record it again. Test runs are kept the same way. A question, an
   answer and a withdrawal are not: run the command again, their times stand in the messages.
 - **A failed command never holds up the work.** `NO VERDICT` says what is broken;
   go on, and tell the agent that looks after the nightly run. A refused start says what
@@ -282,15 +284,13 @@ python3 "$STATISTICS" fill --apply
 ```
 
 1. **It checks the database** with the database's own check. When that fails it stops, and
-   last week's good copies stay as they are. Then it brings in the steps and test runs that
-   waited while the database was away. One that cannot be taken is named every night, until
+   every good copy stays as it is. Then it brings in the steps, test runs and looks at a machine
+   that waited while the database was away. One that cannot be taken is named every night, until
    somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
    keeps its last values and is listed.
-3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
-   that agent's home: seven copies, on the same disk, each one SQLite file, whatever the
-   database is.
+3. **It backs up** the database, as `backup` does every hour (below).
 4. **It counts** the lines that are still missing, while the folder is there, and the
    tokens. A finished assignment is read once more, and after that only together with a later
    one of the same subagent.
@@ -308,6 +308,20 @@ python3 "$STATISTICS" fill --apply
    tickets recorded from their start that were merged with no accepted code. Work from
    before is not on it. The agent sends each line to the agent it names.
 
+**The backup**: `process_statistics.py backup` checks the database and copies all of it into one
+SQLite file, whatever the database is: `state/process-statistics/2027-01-11T09.sqlite3`, named by
+its hour in UTC, in the home of the agent that looks after the nightly run. A timer runs it every
+hour (`installation/INSTRUCTION.md`, section 5).
+
+- **What stays:** the newest 24, and the first one of each of the newest 14 days. An older one is
+  deleted when a new one is there, and no other file in that folder is touched.
+- **When the timer has stopped**, the nightly run lists `the hourly backup has stopped` once the
+  newest copy is three hours old.
+- **They lie on the same disk as the database**, so they help against a mistake and a broken
+  database, not against a broken disk.
+- **Room:** a copy of 2,300 rows has 0.6 MB (measured 2026-12-29). An install that records every
+  test run can reach 100 MB a copy after a year, 3 to 4 GB for all of them (an estimate).
+
 **What nobody notices:** a question nobody recorded, a step recorded late, and a
 merged ticket whose merge date is empty.
 
@@ -320,6 +334,41 @@ words.
 hand: SQLite would mix the old `-wal` into it. In MySQL the rows that are there go into such a
 file first, and the backup's take their place. After it, run `fill` without `--apply`
 and read what it leaves alone.
+
+## 7. The machines
+
+Where `config.json` names `machines`, a timer runs `process_statistics.py measure` every 5 minutes. It
+looks at all of them at the same time and saves one row for each in `machine_measurements`, with
+the time of the look in UTC. This host is read directly, every other one through ssh. Nothing is
+installed or written there.
+
+| | Linux | macOS |
+|---|---|---|
+| Processor | every kind of time in `/proc/stat` but idle and waiting for a disk, over all cores. Time the host took from a virtual machine ("steal") counts as busy | user, system and nice time of the kernel's own counters, over all cores |
+| Memory used | `MemTotal` minus `MemAvailable` | anonymous minus purgeable, plus wired, plus what the compressor occupies. Every page that caches a file counts as free, and pressure doesn't show |
+| Storage used | size of the disk minus what a program could still write | the same for the whole APFS container, which all volumes share: more than `df` calls used, which is one volume |
+
+- **No percent is stored.** `machines.machine_use(rows, start, seconds_per_point)` makes the points of a
+  graph out of the rows of `store.measurements(start, end)`, for any length of time and any step.
+- **The processor's percent is the average since the look before**, normally of 5 minutes. After a
+  restart it counts from the start of the machine. There is none at the first look, over more than 11
+  minutes, and over less than one.
+- **A machine that did not answer has a row** with the reason (`unreachable`, `timed_out`,
+  `unreadable_answer`) and no numbers. When nobody looked there is no row. Both are a gap in a graph,
+  never a 0. A Mac that sleeps does not answer.
+- **A virtual machine shows what it was given**, not the computer below it.
+- **While the database is away** the rows wait in files, as steps do (section 1).
+- **When the timer has stopped**, `installation/check` is not green after 11 minutes, and the nightly
+  run lists `measuring the machines has stopped`. It also lists each machine that has no numbers of
+  the last day.
+- **Room and time:** 14 MB a year for each machine, in every backup too, and nothing is thinned out.
+  The points of two machines take 2 seconds for a whole year and a tenth of one for 30 days (SQLite,
+  measured 2026-12-29 with invented rows).
+- **From MySQL a backup takes every row through this program**: for each year of two machines about
+  5 seconds and 0.4 GB of memory, for five years 27 seconds and 2.2 GB, and the server's own time on
+  top (measured 2026-12-29 between two SQLite files).
+
+`measure --dry-run` prints what it sees and saves nothing.
 
 ---
 
@@ -336,11 +385,12 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
-says so; one scheduled task.
+says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup; where
+machines are measured, one more timer, or on macOS one LaunchAgent.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use
-and how many steps wait for it.
+and how much waits for it. Where machines are measured, it also judges how old the newest look is.
 
 **SQLite or MySQL:** SQLite is what `create` makes, and it needs nothing else. `move` takes all
 numbers into a MySQL server on the same host and back, whenever the install likes

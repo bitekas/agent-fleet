@@ -437,6 +437,17 @@ class TheProgram(OnMySql, the_program.Case):
         self.addCleanup(old.close)
         self.assertEqual(old.assignments(), ["ada/a", "ada/b"])
 
+    def test_the_hourly_backup_from_mysql_goes_back_with_every_row(self):
+        self.a_day()
+        self.do("move", "--to", "mysql", "--connection", self.connection)
+        rows = {t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}
+        [file] = [w for w in self.do("backup").split() if w.endswith(".sqlite3")]
+        self.do("record", "code-started", "--in", self.folder("later", "7F9"))
+        self.assertNotEqual({t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}, rows, "the control")
+        self.do("create", "--from", file)
+        self.assertEqual({t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}, rows)
+        self.assertEqual(ps.database()["kind"], "mysql")
+
     def test_a_server_that_hangs_is_given_up_soon_by_a_recorder(self):
         self.do("move", "--to", "mysql", "--connection", self.connection)
         with unittest.mock.patch.object(store, "BUSY_SECS", 1):
@@ -462,7 +473,7 @@ class TheProgram(OnMySql, the_program.Case):
         store.open_store(ps.database()).backup(backup)
         with unittest.mock.patch.object(store_mysql, "open_server", noted):
             self.assertEqual([longest(*what) for what in (
-                ("move", "--to", "mysql", "--connection", self.connection), ("create", "--from", backup), (self.check,), ("move", "--to", "sqlite"))], [600] * 4)
+                ("move", "--to", "mysql", "--connection", self.connection), ("create", "--from", backup), ("backup",), (self.check,), ("move", "--to", "sqlite"))], [600] * 5)
             self.do("move", "--to", "mysql", "--connection", self.connection)
             self.assertEqual([longest(*what) for what in (
                 ("record", "code-started", "--in", d), ("show", "7F3"),
@@ -480,7 +491,7 @@ class TheProgram(OnMySql, the_program.Case):
         self.do("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes")
         self.assertIn("any more: put its last backup back", self.do("fill", code=3))
         code, line = self.check()
-        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps or test calls wait")), (1, 1, 1), line)
+        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps, test calls or looks at a machine wait")), (1, 1, 1), line)
         self.do("create", "--from", backup)
         self.time += the_program.timedelta(minutes=5)
         self.assertIn("BROUGHT IN: code ready", self.do("record", "code-accepted", "--in", d))
@@ -497,7 +508,7 @@ class TheProgram(OnMySql, the_program.Case):
             self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", d))
             self.assertLess(time.monotonic() - began, store.BUSY_SECS)
             code, line = self.check()
-            self.assertEqual((code, line.count("1 recorded steps or test calls wait")), (1, 1), line)
+            self.assertEqual((code, line.count("1 recorded steps, test calls or looks at a machine wait")), (1, 1), line)
         finally:
             SERVER.start()
         self.time = the_program.at("10:00")

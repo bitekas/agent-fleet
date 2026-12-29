@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = Path(os.path.realpath(__file__)).parent
@@ -101,7 +102,12 @@ class Contract:
             self.db.set_tokens("ada/dark-mode", "a1", "engineer", {first: [1, 2, 3, 4], second: [2**53 + 1, 0, 0, 5]}, f"{DAY} 12:00:00")
             self.db.save_tickets({"p1": {"code": "7F3", "rank": 0.1, "name": TEXTS[6], "request_wording": TEXTS[7]}, "p2": {"code": None}})
             self.db.save_statistics([{"ticket_code": "7F3", "implementation_hours": 1 / 3, "code_review_rounds": 2, "measurement_notes": ""}])
+            self.db.add_measurements([self.look("10:00:00"), self.look("10:05:00", processor_busy_seconds_counter=None, not_measured_because="timed_out")])
         return first, second
+
+    def look(self, when, machine="The server", **more):
+        return {"machine": machine, "measured_at": f"{DAY} {when}", "seconds_since_start": 517474, "processor_busy_seconds_counter": 6723000.14,
+                "processor_total_seconds_counter": 16442161.79, "storage_used_bytes": 1090252677120, **more}
 
     # -------------------------------------------------------------- what is kept
 
@@ -291,7 +297,35 @@ class Contract:
             self.db.drop_empty_statistics(["7F1", "7F2"])        # only the ones without any
         self.assertEqual([(r["ticket_code"], r["measurement_notes"], r["tokens_used"]) for r in self.db.all_rows("ticket_statistics")], [("7F1", "m", None)])
 
+    def test_a_machine_has_one_row_for_each_time(self):
+        rows = [self.look("10:00:00"), self.look("10:00:00", "the server "), self.look("10:05:00", not_measured_because="unreachable")]
+        with store.writing(self.db):
+            self.assertEqual(self.db.add_measurements([]), 0)
+            self.assertEqual(self.db.add_measurements([rows[2], *rows[:2], rows[0]]), 3)
+            self.assertEqual(self.db.add_measurements(self.look(f"10:0{n}:00", memory_used_bytes=5) for n in range(7)), 5, "only the times that were not there")
+        self.assertEqual([r["measured_at"][-8:] for r in self.db.measurements(DAY, "2028")], ["10:00:00", "10:00:00", *(f"10:0{n}:00" for n in range(1, 7))])
+        [server] = [r for r in self.db.measurements(f"{DAY} 10:00:00", f"{DAY} 10:01:00") if r["machine"] == "The server"]
+        self.assertEqual(server, {**dict.fromkeys(store.names("machine_measurements")), **rows[0]}, "the first one stays, and what was not given is None")
+        self.assertEqual(self.db.measurements(f"{DAY} 10:06:01", "2028"), [])
+
     # -------------------------------------------------------------- several at once
+
+    def test_the_same_look_saved_by_two_at_once_is_one_row(self):
+        """Whether it is there already is asked in the turn. Outside of it both would find nothing."""
+        added = []
+
+        def second():
+            db = store.open_store(self.where)       # in its own thread
+            with store.writing(db):
+                added.append(db.add_measurements([self.look("10:00:00")]))
+            db.close()
+        waits = threading.Thread(target=second, daemon=True)
+        with store.writing(self.db):
+            waits.start()
+            time.sleep(0.5)
+            self.assertEqual((added, self.db.add_measurements([self.look("10:00:00")])), ([], 1))
+        waits.join(60)
+        self.assertEqual((added, self.db.count_rows("machine_measurements")), ([0], 1))
 
     def test_eight_writers_lose_nothing_and_their_numbers_are_in_the_order_of_their_times(self):
         self.end(*(self.worker("turn", f"ada/turn-{n}", 50) for n in range(8)))
@@ -377,6 +411,21 @@ class Contract:
         new, kept = store.put(self.where, source, "until-1")
         self.assertEqual((self.kept(new).assignments(), len([f for f in kept if f.endswith("3")])), (["ben/restored"], 1), "the control: with room it works")
         self.assertIn("ada/next", self.kept(store.connect(kept[0])).assignments())
+
+    def test_what_killed_copies_left_goes_even_when_the_next_one_fails(self):
+        """They may be what has filled the disk."""
+        self.filled()
+        old, young = self.tmp / ".2027-01-11T05.sqlite3.77.tmp", self.tmp / ".2027-01-11T09.sqlite3.78.tmp"
+        for file in (old, young):
+            file.write_text("")
+        os.utime(old, (time.time() - 3700,) * 2)
+        limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (20_000, limit[1]))
+        try:
+            self.assertRaises(store.failures(), self.db.backup, self.tmp / "backup.sqlite3")
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+        self.assertEqual((old.exists(), young.exists(), (self.tmp / "backup.sqlite3").exists()), (False, True, False))
 
     def test_a_writer_waits_so_long_and_no_longer(self):
         db = self.other()
@@ -546,6 +595,22 @@ class Sqlite(Contract, _testkit.IsolatedTest):
         db = store.connect(path)
         self.addCleanup(db.close)
         self.assertTrue(db.damage())
+
+    def test_a_broken_file_is_told_from_one_that_is_busy(self):
+        """One whose list of tables is broken fails when it is opened, and to try that again helps nobody."""
+        with store.writing(self.db), mock.patch.object(store, "BUSY_SECS", 0.1), self.assertRaises(store.failures()) as busy:
+            with store.writing(self.other()):
+                pass
+        self.assertFalse(store.is_damaged(busy.exception), busy.exception)
+        where = self.place()        # one that nobody has open: beside it lies no -wal in which the page is still whole
+        store.make(where).close()
+        path = Path(where["file"])
+        whole = path.read_bytes()
+        for broken in (whole[:100] + b"\xff" * (len(whole) - 100), b"\xff" * len(whole)):
+            path.write_bytes(broken)
+            with self.assertRaises(store.failures()) as caught:
+                self.kept(store.open_store(where))
+            self.assertTrue(store.is_damaged(caught.exception), caught.exception)
 
     def test_a_reader_and_a_writer_never_wait_for_each_other_after_a_restore_either(self):
         """That is what the WAL is for. The control is a backup: it is one file for good."""

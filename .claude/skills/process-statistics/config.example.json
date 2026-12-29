@@ -5,8 +5,14 @@
     "The names of the fields this skill fills on a ticket are not here: they are",
     "`statistics_fields` in the config.json of task-tracker, which creates them.",
     "",
+    "machines are those whose processor, memory and storage are measured every 5 minutes; without",
+    "it none is. name is what people read on a graph, so it is a name for people and no host name,",
+    "and another name begins another line. storage_path is a folder on the disk that is meant. ssh is",
+    "the target that `ssh` takes, for a user without administrator's rights; without it it's this host.",
+    "",
     "Every _comment key is documentation; leave them in your config.json or delete them."
   ],
+  "_optional": ["machines"],
   "report_after_days": 3,
   "copied_fields": {
     "_optional": true,
@@ -26,5 +32,9 @@
   "test_phases": [
     { "pattern": "your-end-to-end-runner", "phase": "end-to-end" },
     { "pattern": "your-unit-test-command", "phase": "unit tests" }
+  ],
+  "machines": [
+    { "name": "The server", "storage_path": "/home" },
+    { "name": "The build Mac", "ssh": "builder@build-mac.example.com", "storage_path": "/Users" }
   ]
 }

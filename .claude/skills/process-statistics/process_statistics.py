@@ -10,6 +10,8 @@ where the numbers are in MySQL.
     process_statistics.py record withdraw (--step N | --question N) --reason TEXT
     process_statistics.py show TICKET
     process_statistics.py fill [--apply] [--accept-smaller CODE ...]
+    process_statistics.py backup
+    process_statistics.py measure [--dry-run]
 
 STEP is plan-started, plan-ready, plan-declined, plan-accepted, or the same four for code. Test runs
 are recorded by record_test.sh, never by hand. SKILL.md says who records what, how every number is
@@ -42,6 +44,11 @@ calculated and what it does not mean. This header holds what the code must keep 
     no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
     the ticket. An empty, new or restored database therefore cannot erase anything.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
+  * A GOOD BACKUP IS NEVER LOST TO A BAD ONE. back_up() is only called with a database that passed its own check
+    (undamaged()), and it deletes old copies after the new one is there: only files with the name it gives, never another.
+  * A LOOK AT THE MACHINES CANNOT BE REPEATED. measure() saves each row as soon as its machine has answered, or keeps it in a
+    file as a step is kept, and only then brings in what waits. Its clock ends it after MEASURING_SECS, whatever hangs: a timer
+    starts no second run beside one that never ends. machines.py says how a look works.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
     of an agent's log nothing is kept but the model, the effort, the numbers of tokens and the id of who ran a
     recorded step. To find that one, the shell commands in the log and their times are read.
@@ -71,15 +78,17 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.dont_write_bytecode = True      # the fleet checkout stays as it was checked out
 sys.path.insert(0, str(HERE.parent / "task-tracker"))
 sys.path.insert(0, str(HERE))
+import machines  # noqa: E402
 import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
 import waiting  # noqa: E402
-from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, transports  # noqa: E402
+from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, services, transports  # noqa: E402
 from store import BRANCH_LINES, LINES  # noqa: E402
 
 SKILL = "process-statistics"
 AVAILABILITY = HERE.parent / "availability" / "availability.py"
 RECORDER_SECS = 5       # a call from a test's script stops itself after this
+MEASURING_SECS = 90     # and a look at the machines after this
 LOOKING_SECS = 10       # for the folder's commit; a step is saved without it after that
 CALL_SECS = 600         # a call without a result ran no longer than this: its subagent died in it
 NAMED_DAYS = 3          # so long fill looks in the logs for the subagent that recorded a step
@@ -91,7 +100,10 @@ SOURCE_ENDINGS = frozenset(".astro .bash .c .cc .cjs .clj .cpp .cs .css .dart .e
                  ".ts .tsx .vue .zsh".split())
 UTC = timezone.utc
 STAMP = "%Y-%m-%d %H:%M:%S"
-DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+HOUR = "%Y-%m-%dT%H"    # a backup's name, in UTC, before its ending
+KEPT_HOURS, KEPT_DAYS = 24, 14      # the newest backups that stay, and the newest days whose first one stays
+LATE_HOURS = 3          # where the hourly backup is installed, a newest one of this age is named every night
+TIMER = "process-statistics-backup.timer"
 
 CLOCKS = ("plan", "code")
 STEPS = ("started", "ready", "received", "declined", "accepted")
@@ -200,6 +212,8 @@ def config_findings(cfg, tracker):
                 re.compile(pattern)
         except (TypeError, re.error):
             found.append(f"lines_of_code.{name} is not a list of regular expressions")
+    if "machines" in cfg:
+        found += machines.findings(cfg["machines"])
     own = [n for f, n in (cfg.get("copied_fields") or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
         found.append("copied_fields gives a name that is neither a text nor null")
@@ -238,7 +252,7 @@ def open_database(answer_secs=None):
         return store.open_store(where, answer_secs)
     except store.NoDatabase:
         raise EnvironmentFault(f"there is no database {store.in_words(where)}, so nothing was recorded. If there was one, put the last "
-                               f"backup back: `create --from <agent home>/state/{SKILL}/<weekday>.sqlite3`. If there "
+                               f"backup back: `create --from <agent home>/state/{SKILL}/<the newest>.sqlite3`. If there "
                                "never was, `create` makes it (installation/INSTRUCTION.md)") from None
 
 
@@ -610,7 +624,7 @@ def record_step(args):
         facts["happened_at"] = facts["happened_at"] or stamp(now())     # its turn never came
         file = keep(facts, e)
         print(f"KEPT: {subject} {step}, {short(moment(facts['happened_at']))} UTC, for {', '.join(w['assignment'] for w in facts['work'])}. The database cannot take it now "
-              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step or the nightly run brings it in.")
+              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step, the next look at the machines or the nightly run brings it in.")
 
 
 def keep(facts, error):
@@ -629,7 +643,7 @@ def bring_in(db):
     for file in waiting.files(data_file()):
         try:
             facts = waiting.facts_in(file)
-            {"step": save_step, "test run": save_test_run}[facts["kind"]](db, facts)
+            {"step": save_step, "test run": save_test_run, "measurement": save_measurement}[facts["kind"]](db, facts)
             waiting.done(file)
             said += [f"BROUGHT IN: {facts['step']}, {facts['happened_at']} UTC."] if facts["kind"] == "step" else []
         except Exception as e:      # noqa: BLE001 - whatever a file holds, it stops no recorder
@@ -920,6 +934,71 @@ def save_test_run(db, facts):
         db.note_test_run(facts["test_run_id"], assignment=assignment, phase=facts["phase"], joined_queue_at=facts["joined_queue_at"],
                          started_at=facts["happened_at"] if event in ("started", "gave-up") else None,
                          ended_at=facts["happened_at"] if event == "ended" else None, agent=facts["agent"])
+
+
+# ------------------------------------------------------------------ the machines
+
+def measure(args):
+    """One look at every machine of the config. A timer calls this every 5 minutes."""
+    cfg = config()
+    wrong = config_findings(cfg, tracker_config())
+    if wrong:
+        raise Refused("config.json: " + "; ".join(wrong))
+    if "machines" not in cfg:
+        raise Refused("config.json names no machines, so there is nothing to measure (installation/INSTRUCTION.md, section 6)")
+    db, away, before = None, None, []
+    try:
+        db = open_database()
+        before = measured_since(db, timedelta(seconds=machines.LONGEST_SECS))
+    except store.failures() as e:
+        away = e
+    for row in machines.look_at(cfg["machines"], stamp(now())):
+        if not args.dry_run and not away:
+            try:
+                save_measurement(db, row)
+            except store.failures() as e:
+                away = e        # and the other rows do not try: each could wait some seconds for an answer
+        if not args.dry_run and away:
+            keep({"kind": "measurement", **row}, away)
+        print(machines.in_words(row, before), flush=True)       # its own clock may end this process at any moment
+    if args.dry_run:
+        print("NOTHING WAS SAVED")
+        return
+    if not away:
+        try:
+            for line in bring_in(db):
+                print(line)
+        except store.failures() as e:       # it went away just now, and what waits still waits
+            away = e
+    if away:
+        print(f"The database cannot be had now ({store.said(away)}). What it did not take waits in {waiting.folder_of(data_file())} for a later run")
+
+
+def save_measurement(db, facts):
+    with store.writing(db):
+        db.add_measurements([{f: v for f, v in facts.items() if f != "kind"}])
+
+
+def measured_since(db, ago):
+    return db.measurements(stamp(now() - ago), stamp(now() + timedelta(seconds=1)))
+
+
+def measuring_stopped(cfg, rows):
+    """Whether this install measures its machines and has no row of the last minutes: nothing else would say so."""
+    newest = max((r["measured_at"] for r in rows), default="")
+    if "machines" not in cfg or newest > stamp(now() - timedelta(seconds=machines.LONGEST_SECS)):
+        return []
+    return [f"measuring the machines has stopped: the newest row is {f'of {newest} UTC' if newest else 'older than a day, or there is none'}"]
+
+
+def machines_without_numbers(cfg, rows):
+    """The machines that did not answer once in these rows of a day."""
+    out = []
+    for name in [m["name"] for m in cfg.get("machines", [])]:
+        reasons = [r["not_measured_because"] for r in rows if r["machine"] == name]
+        if None not in reasons:
+            out.append(f"{name} has no numbers of the last day: " + (", ".join(sorted({*reasons})) or "nobody looked"))
+    return out
 
 
 # ------------------------------------------------------------------ the numbers of one ticket
@@ -1719,6 +1798,60 @@ def loss(have, want, may_shrink=False):
     return f"go from {have:g} to {want:g}" if want < have else None
 
 
+def undamaged():
+    """The database, when its own check of itself passes. One whose list of tables is damaged cannot even be opened."""
+    try:
+        db = open_database(store.WHOLE_SECS)
+        bad = db.damage()
+    except store.failures() as e:
+        if not store.is_damaged(e):
+            raise
+        bad = store.said(e)
+    if bad:
+        raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
+                               f"Put the last good copy back with `create --from` ({backups()[0]})")
+    return db
+
+
+def backups():
+    """The folder of the backups, and the hour of each one that is there, the oldest first. Other files are nobody's business here,
+    and neither is an hour still to come, from a clock that was wrong: such files would count as the newest and cost every real one."""
+    folder = paths.agent_home() / "state" / SKILL
+    return folder, sorted(p.stem for p in folder.glob("*.sqlite3")
+                          if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d", p.stem) and p.stem <= f"{now():{HOUR}}")
+
+
+def outlived(hours):
+    """The backups that may go, of these."""
+    first = {}
+    for hour in sorted(hours):
+        first.setdefault(hour[:10], hour)
+    return set(hours) - set(sorted(hours)[-KEPT_HOURS:]) - set(sorted(first.values())[-KEPT_DAYS:])
+
+
+def back_up(db):
+    folder, _ = backups()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    file = folder / f"{now():{HOUR}}.sqlite3"
+    db.backup(file)
+    for hour in outlived(backups()[1]):
+        (folder / f"{hour}.sqlite3").unlink(missing_ok=True)
+    print(f"BACKED UP to {file}")
+
+
+def backup(args):
+    back_up(undamaged())
+
+
+def backups_stopped():
+    """Whether the hourly backup is installed here and makes none any more: nothing else would say so."""
+    folder, hours = backups()
+    if not (services.unit_dir() / TIMER).exists() or hours and hours[-1] > f"{now() - timedelta(hours=LATE_HOURS):{HOUR}}":
+        return []
+    return [f"the hourly backup has stopped: the newest in {folder} is {hours[-1] + ' UTC' if hours else 'none at all'}. "
+            f"`systemctl --user status {TIMER.replace('timer', 'service')}` says why"]
+
+
 def fill(args):
     tracker = tracker_config()
     cfg = config()
@@ -1726,14 +1859,11 @@ def fill(args):
     if wrong:
         raise Refused("config.json: " + "; ".join(wrong))
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
-    db = open_database(store.WHOLE_SECS)
-    bad = db.damage()
-    if bad:
-        raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
-                               f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
+    db = undamaged()
     waited = bring_in(db)
     source, rows, said = read_tracker(cfg, tracker)
-    said += waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
+    looks = measured_since(db, timedelta(days=1))       # after the tracker, which can take minutes: they would count as missed looks
+    said += backups_stopped() + (measuring_stopped(cfg, looks) or machines_without_numbers(cfg, looks)) + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
@@ -1749,10 +1879,7 @@ def fill(args):
     print(f"COPIED {len(rows)} tickets. {len(recorded) - len(late)} tickets have numbers"
           + (f". No numbers, because their first saved step is not a start: {', '.join(late)}" if late else ""))
     if args.apply:
-        backup = paths.agent_home() / "state" / SKILL / f"{DAYS[now().weekday()]}.sqlite3"
-        backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        db.backup(backup)
-        print(f"BACKED UP to {backup}")
+        back_up(db)
     names = tt.statistics_names(tracker)
     if names:
         absent, wrong = tt.statistics_findings(tracker, source)
@@ -1861,6 +1988,10 @@ def parser():
     s.add_argument("--apply", action="store_true")
     s.add_argument("--accept-smaller", nargs="+", default=[], metavar="CODE")
     s.set_defaults(run=fill)
+    sub.add_parser("backup").set_defaults(run=backup)
+    s = sub.add_parser("measure")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(run=measure)
     rec = sub.add_parser("record").add_subparsers(dest="what", required=True)
     for name in [f"{c}-{s}" for c in CLOCKS for s in STEPS if s != "received"] + ["question"]:
         s = rec.add_parser(name)
@@ -1898,8 +2029,8 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if getattr(args, "what", None) == "test":
-            signal.setitimer(signal.ITIMER_REAL, RECORDER_SECS)     # its default action ends this process, whatever hangs
+        limit = RECORDER_SECS if getattr(args, "what", None) == "test" else MEASURING_SECS if args.mode == "measure" else 0
+        signal.setitimer(signal.ITIMER_REAL, limit)     # its default action ends this process, whatever hangs; 0 is no clock
         settle_install(getattr(args, "folder", None) or os.getcwd())
         args.run(args)
     except store.failures() as e:       # before FleetError, because a server that is not there is one of those too

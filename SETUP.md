@@ -642,7 +642,8 @@ nightly run writes the hours, the review rounds and the engineer's model on the 
 It needs a Notion `task-tracker` and `availability`. Set it up after both, by its
 `installation/INSTRUCTION.md`: seventeen fields in the tracker, which a person sees
 before they are made, one database per install, a call in every script in which tests
-wait, and one scheduled task of one agent. An install that does not want it leaves the
+wait, and one scheduled task of one agent. It can also measure how busy the install's
+machines are (its section 6). An install that does not want it leaves the
 skill out of `skills`, and no agent records anything.
 
 ## 6. The knowledge store
@@ -1012,7 +1013,8 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `lines_of_code.long_lived_branches`, `lines_of_code.tests` and
       `lines_of_code.not_counted`, and where the tracker has them
       `copied_fields.blocked`, `copied_fields.rank`, `copied_fields.readiness`,
-      `copied_fields.product_roadmap`
+      `copied_fields.product_roadmap`, and where machines are measured
+      `machines[].name`, `machines[].storage_path`, `machines[].ssh`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `update-stack` - `drain_minutes`; per machine `machines[].name`,
@@ -1091,6 +1093,21 @@ by `/adding-an-agent` section 5 step 7, through the skill's `installation/render
       which the renderer derives from where tmux and `<python>` are
 - [ ] `<rendered>`, `<uid>` stay: they are only in the opening comment's
       commands, which the rendered file does not keep
+
+**The unit of the process statistics' hourly backup**, from `.claude/skills/process-statistics/installation/process-statistics-backup.service.example`,
+by the `sed` in its `installation/INSTRUCTION.md` section 5:
+
+- [ ] `<agent-home>`, `<fleet>`
+
+**The unit that measures the machines**, from `.claude/skills/process-statistics/installation/process-statistics-measure.service.example`,
+by the `sed` in its `installation/INSTRUCTION.md` section 6:
+
+- [ ] `<agent-home>`, `<fleet>`
+
+**On macOS, the job that measures the machines**, from `.claude/skills/process-statistics/installation/process-statistics-measure.plist.example`,
+by the `sed` in its `installation/INSTRUCTION.md` section 6:
+
+- [ ] `<launchd-prefix>`, `<python>`, `<fleet>`, `<agent-home>`
 
 **Each agent's web-hierarchy-server unit**, from `.claude/skills/web-hierarchy-server/installation/web-hierarchy-server.service.example`,
 by the `sed` in its `installation/INSTRUCTION.md` step 3:

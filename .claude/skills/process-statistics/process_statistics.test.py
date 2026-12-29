@@ -22,8 +22,10 @@ import io
 import itertools
 import json
 import os
+import plistlib
 import runpy
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1158,7 +1160,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1174,7 +1176,7 @@ class Database(Case):
         self.assertEqual(everything(self.db()), before, "the new version opened it")
         self.assertEqual(indexes(self.db()), {"assignment_tickets_by_assignment", "assignment_tickets_by_ticket_code", "steps_by_assignment",
                                               "test_runs_by_assignment", "questions_by_assignment", "engagements_by_assignment",
-                                              "step_tokens_by_step_id", "step_tokens_by_subagent_id"})
+                                              "step_tokens_by_step_id", "step_tokens_by_subagent_id", "machine_measurements_by_measured_at"})
         self.db().execute("DROP INDEX steps_by_assignment")
         self.do("show", "7F3")
         self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
@@ -1192,10 +1194,11 @@ class Database(Case):
         self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_86_of_the_design(self):
+    def test_the_stored_fields_are_the_97_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5,
+            "machine_measurements": 11})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 
@@ -1802,6 +1805,7 @@ class Tokens(Case):
 class Fill(Case):
     def setUp(self):
         super().setUp()
+        os.environ.pop("XDG_CONFIG_HOME", None)     # a timer of the machine's own user is not this install's
         self.server = fake.Notion()
         t = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         t.start()
@@ -2221,26 +2225,182 @@ class Fill(Case):
         self.assertIn("7F3 was not written", self.fill("--apply"))
         self.assertEqual(self.on(second, "implementation_hours"), 3.0)
 
-    def test_seven_backups_and_a_damaged_database_never_replaces_one(self):
+    def copies(self, *names):
+        """The folder of the backups, with these files in it."""
+        d = self.agents / "ada/state/process-statistics"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (d / name).write_text(name)
+        return d
+
+    def a_year(self):
+        return [f"{at('08:00') - timedelta(hours=n):%Y-%m-%dT%H}.sqlite3" for n in range(365 * 24)]
+
+    def test_of_a_year_of_hours_the_right_backups_are_left(self):
+        others = ["monday.sqlite3", "2026-05-05.sqlite3", "2026-05-05T05.sqlite3.old", "2026-05-05T05-mine.sqlite3", "notes.txt"]
+        d = self.copies(*self.a_year(), *others)
+        self.time = at("09:30")
+        self.assertIn(f"BACKED UP to {d}/2027-01-11T09.sqlite3", self.do("backup"))
+        hours = [f"2027-01-10T{h:02}" for h in range(10, 24)] + [f"2027-01-11T{h:02}" for h in range(10)]
+        days = [f"2026-12-{n}T00" for n in (29, 30, 31)] + [f"2027-01-{n:02}T00" for n in range(1, 11)]     # the 14th is among the hours
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([f"{h}.sqlite3" for h in hours + days] + others))
+
+    def test_a_day_keeps_its_first_backup_whenever_that_was(self):
+        d = self.copies("2027-01-08T17.sqlite3", "2027-01-08T18.sqlite3", "2027-01-03T23.sqlite3", *(f"2027-01-10T{h:02}.sqlite3" for h in range(24)))
+        self.do("backup")
+        self.assertEqual([p.name[8:13] for p in sorted(d.iterdir())], ["03T23", "08T17", *(f"10T{h:02}" for h in range(24)), "11T09"],
+                         "10T00 is no longer one of the newest 24, and stays as the first of its day")
+
+    def test_both_commands_make_the_same_backup_and_a_damaged_database_never_replaces_one(self):
         self.ticket("7F3")
         self.built()
-        home = self.agents / "ada/state/process-statistics"
-        for day in range(11, 19):
-            self.time = at("02:00", day)
-            self.fill("--apply")
-        self.assertEqual(sorted(p.name for p in home.iterdir()), sorted(f"{d}.sqlite3" for d in ps.DAYS))
-        good = (home / "monday.sqlite3").read_bytes()
-        self.assertEqual(sqlite3.connect(home / "monday.sqlite3").execute("SELECT count(*) FROM steps").fetchone(), (3,))
+        self.time = at("02:00", 12)
+        self.fill("--apply")
+        d = self.copies()
+        file = d / "2027-01-12T02.sqlite3"
+        self.assertEqual([p.name for p in d.iterdir()], [file.name])
+        with_fill = connect(file, "ro")
+        self.addCleanup(with_fill.close)
+        rows = {t: with_fill.all_rows(t) for t in store.TABLES}
+        self.assertEqual(len(rows["steps"]), 3)
+        file.unlink()
+        self.do("backup")
+        alone = connect(file, "ro")
+        self.addCleanup(alone.close)
+        self.assertEqual({t: alone.all_rows(t) for t in store.TABLES}, rows)
+        self.assertEqual((file.stat().st_mode & 0o777, d.stat().st_mode & 0o777), (0o600, 0o700))
+        self.copies(*self.a_year())
+        before = {p.name: p.read_bytes() for p in d.iterdir()}
         db = self.db()
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         size = os.path.getsize(self.path)
         with open(self.path, "r+b") as f:
             f.seek(4096 * 2)
             f.write(b"\xff" * (size - 4096 * 2))
-        self.time = at("02:00", 18)
+        self.assertIn("nothing was read, written or backed up", self.do("backup", code=3))
         self.fill("--apply", code=3)
-        self.assertEqual((home / "monday.sqlite3").read_bytes(), good)
+        self.assertEqual({p.name: p.read_bytes() for p in d.iterdir()}, before)
         self.assertEqual(self.server.requests, [])
+
+    def test_what_a_killed_backup_left_goes_and_one_at_work_is_let_be(self):
+        d = self.copies(".2027-01-11T05.sqlite3.77.tmp", ".2027-01-11T05.sqlite3.77.tmp-journal", ".2027-01-11T09.sqlite3.78.tmp", ".mine.tmp")
+        for name in (".2027-01-11T05.sqlite3.77.tmp", ".2027-01-11T05.sqlite3.77.tmp-journal", ".mine.tmp"):
+            os.utime(d / name, (time.time() - 3700,) * 2)
+        self.do("backup")
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [".2027-01-11T09.sqlite3.78.tmp", ".mine.tmp", "2027-01-11T09.sqlite3"])
+
+    def test_several_backups_at_once(self):
+        d = self.copies(*self.a_year())
+        running = [subprocess.Popen([sys.executable, "-B", str(HERE / "process_statistics.py"), "backup"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for _ in range(6)]
+        self.assertEqual([(p.communicate(timeout=120)[0][:13], p.returncode) for p in running], [("BACKED UP to ", 0)] * 6)
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith(".")], [])
+        for file in d.iterdir():
+            if file.read_bytes()[:6] == b"SQLite":
+                with contextlib.closing(connect(file, "ro")) as db:
+                    self.assertIsNone(db.damage())
+
+    def test_the_night_says_when_the_hourly_backup_has_stopped(self):
+        self.copies("2027-01-11T05.sqlite3")
+        self.time = at("08:00")
+        self.assertNotIn("hourly backup", self.fill(), "where nobody installed the timer, nobody misses it")
+        unit = ps.services.unit_dir() / ps.TIMER
+        unit.parent.mkdir(parents=True)
+        unit.write_text("")
+        self.assertIn("LIST the hourly backup has stopped: the newest in", self.fill("--apply"))
+        self.assertNotIn("hourly backup", self.fill(), "that run made one itself")
+        self.time = at("10:59")
+        self.assertNotIn("hourly backup", self.fill())
+        self.time = at("11:00")
+        self.assertIn("2027-01-11T08 UTC", self.fill())
+        (self.copies() / "2027-01-11T05.sqlite3").unlink()
+        (self.copies() / "2027-01-11T08.sqlite3").unlink()
+        self.assertIn("is none at all", self.fill())
+        self.copies("2027-01-11T11.sqlite3")
+        self.assertNotIn("hourly backup", self.fill())
+        (self.copies("2028-01-11T11.sqlite3", "2027-02-30T05.sqlite3") / "2027-01-11T11.sqlite3").unlink()
+        self.assertIn("is none at all", self.fill(), "a clock that was wrong once does not hide it")
+
+    def test_the_night_says_when_measuring_has_stopped_and_who_never_answered(self):
+        self.time = at("09:00")
+        self.assertNotIn("measur", self.fill(), "where the config names no machines, nobody misses a look")
+        self.cfg["machines"] = [{"name": "Server", "storage_path": "/"}, {"name": "Mac", "storage_path": "/Users", "ssh": "ada@mac.example.com"}]
+        self.save()
+        self.assertIn("LIST measuring the machines has stopped: the newest row is older than a day, or there is none", self.fill())
+        row = {"machine": "Server", "not_measured_because": None}
+        with store.writing(db := self.db()):
+            db.add_measurements([{**row, "measured_at": "2027-01-10 09:05:00"}, {**row, "measured_at": "2027-01-11 09:00:00"},
+                                 {"machine": "Mac", "measured_at": "2027-01-11 08:55:00", "not_measured_because": "timed_out"},
+                                 {"machine": "Mac", "measured_at": "2027-01-11 09:00:00", "not_measured_because": "unreachable"}])
+        out = self.fill()
+        self.assertIn("LIST Mac has no numbers of the last day: timed_out, unreachable", out)
+        self.assertEqual(out.count("last day"), 1)
+        self.time = at("09:11")
+        self.assertIn("LIST measuring the machines has stopped: the newest row is of 2027-01-11 09:00:00 UTC", out := self.fill())
+        self.assertNotIn("last day", out, "one line is enough")
+        self.time = at("09:10:59")
+        self.assertNotIn("has stopped", self.fill())
+        self.cfg["machines"].append({"name": "New", "storage_path": "/"})
+        self.save()
+        self.assertIn("LIST New has no numbers of the last day: nobody looked", self.fill())
+
+    def test_a_slow_tracker_is_no_reason_to_miss_a_look(self):
+        """It takes 12 minutes to answer, and the timer goes on meanwhile. The control: when the timer does not, that is said."""
+        self.cfg["machines"] = [{"name": "Server", "storage_path": "/"}]
+        self.save()
+        read = ps.read_tracker
+
+        def look(when):
+            self.time = at(when)
+            with store.writing(db := self.db()):
+                db.add_measurements([{"machine": "Server", "measured_at": f"2027-01-11 {when}:00"}])
+
+        def slowly(meanwhile):
+            def reading(*what):
+                for when in meanwhile:
+                    look(when)
+                self.time = at("09:12")
+                return read(*what)
+            return mock.patch.object(ps, "read_tracker", reading)
+        look("09:00")
+        with slowly([]):
+            self.assertIn("measuring the machines has stopped", self.fill())
+        self.time = at("09:00")
+        with slowly(["09:05", "09:10"]):
+            self.assertNotIn("has stopped", self.fill())
+
+    def test_names_from_the_future_cost_no_backup(self):
+        """A day of a wrong clock leaves 24 of them."""
+        future = [f"2028-03-01T{h:02}.sqlite3" for h in range(24)]
+        d = self.copies(*self.a_year(), *future)
+        self.time = at("09:30")
+        self.do("backup")
+        left = sorted(p.name for p in d.iterdir())
+        self.assertEqual([n for n in left if n > "2027-01-12"], future)
+        self.assertEqual([n[:13] for n in left if n < "2027-01-12"][-24:],
+                         [f"2027-01-10T{h:02}" for h in range(10, 24)] + [f"2027-01-11T{h:02}" for h in range(10)])
+        self.assertEqual(len(left), 37 + 24)
+
+    def test_the_unit_backs_up_into_the_home_it_names(self):
+        """Its own lines, in an environment as bare as systemd's, filled in as the instruction does it."""
+        text = (HERE / "installation/process-statistics-backup.service.example").read_text()
+        for blank, value in (("<agent-home>", self.agents / "ada"), ("<fleet>", HERE.parents[2])):
+            self.assertIn(blank, (HERE / "installation/INSTRUCTION.md").read_text())
+            text = text.replace(blank, str(value))
+        lines = [x for x in text.splitlines() if not x.startswith("#")]
+        [variable] = [x.partition("=")[2] for x in lines if x.startswith("Environment=")]
+        [command] = [x.partition("=")[2] for x in lines if x.startswith("ExecStart=")]
+        bare = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": str(self.home), **dict([variable.split("=", 1)])}
+        host = self.home / ".config/agent-fleet"
+        host.mkdir(parents=True)
+        shutil.copy(os.environ["FLEET_HOST_CONFIG"], host / "host.json")
+        python, *rest = command.split()
+        self.assertEqual(python, "/usr/bin/python3")
+        self.be("ben")
+        done = subprocess.run([sys.executable, *rest], env=bare, cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout[:13]), (0, "BACKED UP to "), done.stderr)
+        self.assertEqual(len(list(self.copies().glob("*.sqlite3"))), 1)
+        self.assertTrue((HERE / f"installation/{ps.TIMER}.example").is_file())
 
     def test_the_morning_list_names_the_agent_and_what_is_missing(self):
         self.ticket("7F3", **{"Merged at": {"date": {"start": "2027-01-12"}}, "Owner": {"select": {"name": "Ada"}}})
@@ -2300,7 +2460,8 @@ class Install(Case):
                              (lambda c: c["copied_fields"].update(rank="Measurement notes"), "written over"),
                              (lambda c: c.update(lines_of_code={"long_lived_branches": [], "tests": [], "not_counted": []}), "lines_of_code.long_lived_branches"),
                              (lambda c: c.update(lines_of_code={"long_lived_branches": ["m"], "tests": ["("], "not_counted": []}), "lines_of_code.tests"),
-                             (lambda c: c.pop("test_phases"), "test_phases is missing")):
+                             (lambda c: c.pop("test_phases"), "test_phases is missing"),
+                             (lambda c: c.update(machines=[{"name": "Server"}]), "machines entry 1")):
             was = json.loads(json.dumps(self.cfg))
             change(self.cfg)
             self.save()
@@ -2544,12 +2705,19 @@ class Away(Case):
         with mock.patch.object(store, "write_whole", first_time_gone):
             self.assertTrue(waiting.keep(self.path, {"kind": "step"}).exists())
 
+    def test_a_server_that_is_away_is_no_damage(self):
+        """Who read that the database is broken would put an old copy over a good one."""
+        with self.elsewhere():
+            said = self.do("backup", code=3)
+        self.assertIn("run it again now", said)
+        self.assertNotIn("copy back", said)
+
     def test_the_check_says_which_database_it_is_and_what_waits(self):
         with self.held():
             self.do("record", "code-started", "--in", self.folder("a"))
         code, line = self.check()
         self.assertEqual(code, 0, line)
-        self.assertIn(f"The database is {self.path}; 1 recorded steps or test calls wait", line)
+        self.assertIn(f"The database is {self.path}; 1 recorded steps, test calls or looks at a machine wait", line)
         with self.elsewhere():
             code, line = self.check()
         self.assertEqual(code, 1, line)
@@ -2563,6 +2731,176 @@ class Away(Case):
             file.write_text(text)
             self.do("move", "--to", "mysql", "--connection", file, code=3)
         self.assertFalse(self.choice.exists())
+
+
+class Machines(Case):
+    """`measure`, with machines that say what the case wants. What a look reads on a real one is in machines.test.py."""
+
+    held, elsewhere, wait_files = Away.held, Away.elsewhere, Away.wait_files
+
+    def setUp(self):
+        super().setUp()
+        warnings.simplefilter("ignore", ResourceWarning)        # as in Away
+        self.addCleanup(setattr, store, "BUSY_SECS", store.BUSY_SECS)
+        store.BUSY_SECS = 0.2
+        self.waiting, self.choice = self.path.with_suffix(".waiting"), self.path.with_suffix(".database.json")
+        self.cfg["machines"] = [{"name": "Server", "storage_path": "/home"}, {"name": "Mac", "storage_path": "/Users", "ssh": "ada@mac.example.com"}]
+        self.save()
+        self.says = {}
+        change = mock.patch.object(ps.machines, "command_for", lambda m: self.says.get(m["name"]) or ["echo", self.answer()])
+        change.start()
+        self.addCleanup(change.stop)
+
+    def answer(self):
+        """A machine with two cores that runs since midnight and is busy a quarter of the time."""
+        up = int((self.time - at("00:00")).total_seconds())
+        return json.dumps({"seconds_since_start": up, "processor_core_count": 2, "processor_busy_seconds_counter": up / 2, "processor_total_seconds_counter": up * 2,
+                           "memory_total_bytes": 100, "memory_used_bytes": 40, "storage_total_bytes": 1000, "storage_used_bytes": 900})
+
+    def looks(self):
+        return self.db().measurements("2027", "2028")
+
+    def percents(self, machine="Server"):
+        return [p["processor_busy_percent"] for p in ps.machines.machine_use(self.looks(), at("00:00"), 1)[machine].values()]
+
+    def test_every_look_is_a_row_for_each_machine_and_a_line_in_the_log(self):
+        self.says["Mac"] = ["sh", "-c", "echo ada@10.0.0.7: refused >&2; exit 255"]
+        said = self.do("measure")
+        self.assertIn("Server: processor not known yet, memory 40.0 %, storage 90.0 %\n", said)
+        self.assertIn("Mac: unreachable\n", said)
+        self.assertIn("10.0.0.7", said, "the log says more")
+        self.time = at("09:05")
+        del self.says["Mac"]
+        self.assertIn("Server: processor 25.0 %, memory 40.0 %, storage 90.0 %\n", self.do("measure"))
+        self.assertEqual([(r["measured_at"], r["machine"], r["not_measured_because"], r["memory_used_bytes"]) for r in sorted(self.looks(), key=lambda r: (r["measured_at"], r["machine"]))], [
+            ("2027-01-11 09:00:00", "Mac", "unreachable", None), ("2027-01-11 09:00:00", "Server", None, 40),
+            ("2027-01-11 09:05:00", "Mac", None, 40), ("2027-01-11 09:05:00", "Server", None, 40)])
+        self.assertNotIn("10.0.0.7", json.dumps(self.looks()), "and what is stored does not")
+        self.assertFalse(self.waiting.exists())
+
+    def test_a_dry_run_saves_nothing(self):
+        self.assertIn("NOTHING WAS SAVED", self.do("measure", "--dry-run"))
+        with self.held():
+            self.assertIn("Server: processor", self.do("measure", "--dry-run"))
+        self.assertEqual((self.looks(), self.waiting.exists()), ([], False))
+
+    def test_without_machines_or_with_wrong_ones_nothing_is_looked_at(self):
+        self.cfg["machines"][1]["ssh"] = "-oProxyCommand=x"
+        self.save()
+        self.assertIn("take its target for an option", self.do("measure", code=2))
+        del self.cfg["machines"]
+        self.save()
+        self.assertIn("names no machines", self.do("measure", code=2))
+        self.assertEqual(self.looks(), [])
+
+    def test_an_hour_without_the_database_is_brought_in_with_its_own_times(self):
+        for n in range(12):
+            self.time = at(f"10:{5 * n:02}")
+            with self.held() if n % 2 else self.elsewhere():
+                said = self.do("measure")
+            self.assertIn("What it did not take waits in", said)
+            self.assertIn("Server: processor", said)
+        self.assertEqual((self.looks(), len(self.wait_files())), ([], 24))
+        again = self.wait_files()[3]
+        text = again.read_text()
+        self.time = at("11:00")
+        self.assertNotIn("waits", self.do("measure"))
+        self.assertFalse(self.waiting.exists())
+        self.waiting.mkdir()
+        again.write_text(text)          # it was killed before it could delete this one
+        self.do("record", "code-started", "--in", self.folder("a"))
+        self.assertFalse(self.waiting.exists(), "a step brings them in too")
+        times = [f"2027-01-11 10:{5 * n:02}:00" for n in range(12)] + ["2027-01-11 11:00:00"]
+        self.assertEqual(sorted((r["machine"], r["measured_at"]) for r in self.looks()), [(m, t) for m in ("Mac", "Server") for t in times])
+        self.assertEqual(self.percents(), [None] + [25] * 12, "as if it had never been away")
+
+    def test_its_own_rows_come_first_and_then_what_waits(self):
+        with self.held():
+            self.do("measure")
+        self.time = at("09:05")
+        with mock.patch.object(ps, "bring_in", side_effect=SystemExit(0)):         # its own clock ends it there
+            self.do("measure")
+        self.assertEqual(({r["measured_at"] for r in self.looks()}, len(self.wait_files())), ({"2027-01-11 09:05:00"}, 2))
+        self.time = at("09:10")
+        with mock.patch.object(ps, "bring_in", side_effect=store.Trouble("away")):
+            self.assertIn("The database cannot be had now (away)", self.do("measure"))
+        self.assertEqual(len(self.looks()), 4)
+        self.do("measure")
+        self.assertEqual((len(self.looks()), self.waiting.exists()), (6, False))
+
+    def test_one_that_never_ends_is_ended_by_the_commands_own_clock(self):
+        """Whatever hangs: the row of the machine that did answer is saved by then, and the next run can start."""
+        code = f"""import sys
+sys.path.insert(0, {str(HERE)!r})
+import process_statistics as ps
+ps.MEASURING_SECS = 5
+ps.machines.command_for = lambda m: ["echo", {self.answer()!r}] if m["name"] == "Server" else ["sleep", "30"]
+sys.exit(ps.main(["measure"]))"""
+        done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, -signal.SIGALRM, done.stderr)
+        self.assertIn("Server: processor", done.stdout)
+        self.assertEqual([r["machine"] for r in self.db().all_rows("machine_measurements")], ["Server"])
+        self.assertTrue(ps.machines.LOOK_SECS + 4 * store.BUSY_SECS < ps.MEASURING_SECS < 300, "a look that hangs is given up long before, and all of it before the next run")
+
+    def test_several_at_once_leave_one_row_for_each_time(self):
+        """For real: the clock and this machine too."""
+        self.cfg["machines"] = [{"name": "Here", "storage_path": "/"}]
+        self.save()
+        running = [subprocess.Popen([sys.executable, "-B", str(HERE / "process_statistics.py"), "measure"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for _ in range(5)]
+        for p in running:
+            self.assertRegex(p.communicate(timeout=120)[0], r"^Here: processor .*, memory \d+\.\d %, storage \d+\.\d %\n$")
+        times = [r["measured_at"] for r in self.db().all_rows("machine_measurements")]
+        self.assertEqual((len({*times}), {p.returncode for p in running}), (len(times), {0}))
+
+    def test_the_units_measure_with_the_config_of_the_home_they_name(self):
+        """Their own lines, in an environment as bare as the service manager's, filled in as the instruction does it."""
+        self.cfg["machines"] = [{"name": "Here", "storage_path": "/"}]
+        self.save()
+        blanks = {"<agent-home>": self.agents / "ada", "<fleet>": HERE.parents[2], "<python>": "/usr/bin/python3", "<launchd-prefix>": "com.example"}
+        unit, job = ((HERE / f"installation/process-statistics-measure.{kind}.example").read_text() for kind in ("service", "plist"))
+        self.assertRaises(Exception, plistlib.loads, job.encode())      # one that is not filled in cannot be loaded
+        for blank, value in blanks.items():
+            self.assertIn(f"s|{blank}|", (HERE / "installation/INSTRUCTION.md").read_text())
+            unit, job = unit.replace(blank, str(value)), job.replace(blank, str(value))
+        lines = [x for x in unit.splitlines() if not x.startswith("#")]
+        [variable] = [x.partition("=")[2] for x in lines if x.startswith("Environment=")]
+        [command] = [x.partition("=")[2] for x in lines if x.startswith("ExecStart=")]
+        job = plistlib.loads(job.encode())
+        self.assertEqual((job["Label"], job["StartInterval"]), ("com.example.process-statistics-measure", 300))
+        timer = (HERE / "installation/process-statistics-measure.timer.example").read_text().splitlines()
+        self.assertIn("OnCalendar=*:00/5", timer)
+        self.assertEqual(("Persistent=true" in timer, job["RunAtLoad"]), (True, True), "after a pause of the host the first look comes at once, and the check is green again")
+        host = self.home / ".config/agent-fleet"
+        host.mkdir(parents=True)
+        shutil.copy(os.environ["FLEET_HOST_CONFIG"], host / "host.json")
+        self.be("ben")
+        for (python, *rest), more in ((command.split(), dict([variable.split("=", 1)])), (job["ProgramArguments"], job["EnvironmentVariables"])):
+            self.assertEqual(python, "/usr/bin/python3")
+            done = subprocess.run([sys.executable, *rest], env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.home), **more},
+                                  cwd="/", capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout[:16]), (0, "Here: processor "), done.stderr)
+            self.assertNotIn("SAVED", done.stdout)
+            with store.writing(db := self.db()):
+                self.assertEqual(db._execute("DELETE FROM machine_measurements").rowcount, 1, "and the next one saves its own")
+
+    def test_the_check_is_green_only_while_somebody_looks(self):
+        code, line = Install.check(self)
+        self.assertEqual((code, "measuring the machines has stopped: the newest row is older than a day, or there is none" in line), (1, True), line)
+        self.do("measure")
+        self.assertEqual(Install.check(self)[0], 0)
+        self.time = at("09:10:59")
+        self.assertEqual(Install.check(self)[0], 0)
+        self.time = at("09:11")
+        code, line = Install.check(self)
+        self.assertEqual((code, "the newest row is of 2027-01-11 09:00:00 UTC" in line), (1, True), line)
+        self.assertIn("Steps are recorded all the same", line)      # exit 1 tells an agent not to go on
+        self.waiting.mkdir()
+        (self.waiting / "20270111T090500.000000Z-77.refused").write_text("{}")      # as an older version leaves a look it does not know
+        self.assertIn(f"1 were not taken: look into {self.waiting}", Install.check(self)[1], "the cause is in the line")
+        del self.cfg["machines"]
+        self.save()
+        self.assertEqual(Install.check(self)[0], 0, "an install that measures nothing misses nothing")
 
 
 if __name__ == "__main__":
