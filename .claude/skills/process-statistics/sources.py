@@ -76,7 +76,7 @@ def landed_lines(ask, branch, known, agents, codes, kinds, subject_pattern):
         while commit:
             made, author, subject = int(next(parts)), next(parts), next(parts)
             lines = {}
-            while m := CHANGED.fullmatch(part := next(parts, "")):
+            while m := CHANGED.match(part := next(parts, "")):
                 added, removed, path = m.groups()
                 if not path:                        # it was moved: the old name and the new one follow
                     _, path = next(parts), next(parts)
@@ -87,7 +87,7 @@ def landed_lines(ask, branch, known, agents, codes, kinds, subject_pattern):
             for kind, (added, removed) in (lines or {KINDS[-1]: (0, 0)}).items():
                 rows.append({"git_commit": commit, "committed_at": stamp(datetime.fromtimestamp(made, UTC)), "agent": made_by(subject, author, agents, subject_pattern),
                              "ticket_codes": ", ".join(named) or None, "kind": kind, "lines_added": added, "lines_removed": removed})
-            commit = part.lstrip("\n")
+            commit = part
         yield rows
 
 
@@ -203,14 +203,14 @@ def cells_of(line):
 
 
 def waiting_for(file, codes, people):
-    """({(ticket, whom): when that was asked, or None}, how many rows name no ticket or nobody of these), from an agent's blockers.md.
+    """({(ticket, whom): when that was asked, or None}, [why a row is left out, for each such row]), from an agent's blockers.md.
     `people` gives for each name whom it means. An agent deletes a row with its answer, so a list that cannot be read as a whole says
     nothing about any of them: it is being written right now, or somebody broke it."""
     lines = iter(file.read_text(encoding="utf-8").splitlines())
     head = next(([c.lower() for c in cells] for line in lines if (cells := cells_of(line))), [])
     if not {"expected", "from", "why", "where"} <= {*head} or not all(re.fullmatch(":?-+:?", c) for c in cells_of(next(lines, "")) or ["none"]):
         raise NoAnswer(f"{file} has no table with the columns that the agent skill gives it")
-    found, others = {}, 0
+    found, others = {}, []
     for line in lines:
         cells = cells_of(line)
         if not cells:
@@ -222,8 +222,8 @@ def waiting_for(file, codes, people):
         whom = {key for one, key in people.items() if re.search(rf"(?<![\w-]){re.escape(one)}(?![\w-])", name, re.I)}
         # The first cell that names a ticket counts: the reason often names others too, "because 7F4 needs it".
         named = next(filter(None, ({w.upper() for w in WORDS.findall(row[c])} & codes for c in ("expected", "why", "where"))), set())
-        if len(whom) != 1 or len(named) != 1:
-            others += 1
+        if len(named) != 1 or len(whom) != 1:       # of two nobody can tell which one waits
+            others.append("two tickets" if named else "no ticket") if len(named) != 1 else others.append("two people" if whom else "nobody we know")
             continue
         asked = [stamp(datetime.fromtimestamp(int(t), UTC)) for t in MESSAGE_TIME.findall(row["where"])]
         key = (*named, *whom)

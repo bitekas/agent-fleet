@@ -39,6 +39,8 @@ has no database id to name this database by, and `create` says so and stops), an
   ticket. A command no pattern fits is `other`.
 - `machines`: the machines whose processor, memory and storage are measured (section 6). Leave
   the list out and none is.
+- `finder_of_a_bug`, `landed_work`, `server_releases` and `page` are for a page of the statistics
+  alone (section 7). Leave out the ones that nothing here can fill.
 
 ## 2. The fields in Notion
 
@@ -103,8 +105,9 @@ Choose the agent. Run `fill` by hand first, read every line, then `fill --apply`
 `fill --apply` once more: the second run writes nothing. Then schedule it in that
 agent's scheduler (`/scheduled-tasks`), at a quiet hour, with the instruction to send each
 `FORGOTTEN` line to the agent it names and to report a run that did not exit `0` or that lists
-`the hourly backup has stopped`, `measuring the machines has stopped` or a machine that `has no
-numbers of the last day`. Where the numbers are in the server of `technical/database-container.md`,
+`the hourly backup has stopped`, `measuring the machines has stopped`, a machine that `has no
+numbers of the last day`, `the hourly copy has stopped`, `the page got its last numbers` or a table that `is not
+complete`. Where the numbers are in the server of `technical/database-container.md`,
 the same task runs `database_container.py check` and reports what it finds.
 
 **The hourly backup**, on Linux, as the user the agents run as. The copies go to the home of the
@@ -187,7 +190,64 @@ gui/$(id -u)/com.agent-fleet.process-statistics-measure`, and delete its files. 
 **Stop it also before an older version of the fleet runs here again**: an older one doesn't know a
 look that waits for the database, puts it aside, and nothing brings it in any more.
 
-## 7. Tell the agents
+## 7. The hourly copy, for a page
+
+Only where the install wants a page that shows its statistics (`SKILL.md` section 8). On Linux: the
+copy is a timer of systemd. The page needs the hourly backup of section 5 too, because it reads nothing else.
+
+**In `config.json`**, whose example explains every key:
+
+- `landed_work`: the branch where finished work lands, how a commit's first line names its agent, and
+  which files are which kind of work. Look at the paths that changed most (`git log --numstat`), and put what no
+  one wrote by hand into `not counted`: lock files, generated code, recorded answers.
+- `server_releases`: the workflow that deploys the live server and the name of its job, as
+  `gh run view <run> --json jobs` prints it. It asks through `gh`, which has to be logged in for this
+  user. `files` are the paths that go live with the server.
+- `finder_of_a_bug`: the tracker's field for who found a bug, where it has one.
+- `page`: the kinds of tests, the agents that review and attack, the addresses of a ticket and of a
+  message, and who may open the page. `may_open` names each person as the page's own way in names him,
+  with every address of his devices.
+
+**The first copy, by hand.** It reads the whole past, which can take a quarter of an hour; later ones take
+one or two minutes. Read every line it prints: a table that `is not complete` has a wrong setting, or its
+source did not answer.
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" fill
+```
+
+**The timer**, as the user the agents run as. `<agent-home>` is the home of the agent of the nightly run,
+because its checkout is the one that asks Git and GitHub:
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNITS"
+for unit in service timer; do
+  sed -e "s|<agent-home>|<that agent's home>|" -e "s|<fleet>|${CLAUDE_SKILL_DIR%/.claude/skills/process-statistics}|" \
+      "$CLAUDE_SKILL_DIR/installation/process-statistics-copy.$unit.example" > "$UNITS/process-statistics-copy.$unit"
+done
+systemctl --user daemon-reload
+systemctl --user start process-statistics-copy.service       # one now; it must not fail
+journalctl --user -u process-statistics-copy.service -n 9    # no line says "is not complete"
+systemctl --user enable --now process-statistics-copy.timer
+```
+
+**Folders from before**, in which nobody said the ticket: fill in a list and save it (`record
+folder-tickets`, `SKILL.md` section 8). And tell whoever puts a version into the stores to say so with `record release`.
+
+**The page's settings** go to it with the first command, and again after each change of `config.json`, of the
+people's table or of the agents:
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" page-settings --give     # needs the page's folder
+"$CLAUDE_SKILL_DIR/installation/check"                                      # exits 0
+```
+
+**To stop it**, `systemctl --user disable --now process-statistics-copy.timer`, and delete both files. The
+nightly run goes on copying. Without the page's folder no backup is copied for it.
+
+## 8. Tell the agents
 
 List the skill in the manifest and link it to each agent (`fleet skills`, `fleet link
 <agent-name>`). The `agent`, `worktree-workflow` and `definition-of-done` skills say what to
@@ -195,7 +255,7 @@ record where the install lists this one. A charter copied from a template before
 to gain the lines about recording a hand-over and a verdict.
 
 **To take the skill out again**, take it out of the manifest, stop the nightly run and the timers
-of the hourly backup (section 5) and of the machines (section 6), and move the database,
+of the hourly backup (section 5), of the machines (section 6) and of the hourly copy (section 7), and move the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory, somewhere else with
 its `-wal` and `-shm`; from MySQL, `move --to sqlite` first. As long as it is there, steps and test runs go on being saved, also
 without the `config.json`.

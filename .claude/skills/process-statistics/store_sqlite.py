@@ -98,7 +98,7 @@ class Database:
 
 
 @contextlib.contextmanager
-def whole_file(target, journal="DELETE", right_before=lambda: None):
+def whole_file(target, journal="DELETE", right_before=lambda: None, mode=0o600):
     """An empty database to fill, which is at `target` once all of it is there. If that fails, on a full disk for one, nothing has
     changed and nothing is left. DELETE makes it one file for good; WAL is for one that is used. What a run left that was killed
     goes first, when it is over an hour old: a younger one may be another's at work. First, because on a disk that such files have
@@ -120,6 +120,7 @@ def whole_file(target, journal="DELETE", right_before=lambda: None):
         finally:
             out.close()
         right_before()
+        os.chmod(tmp, mode)
         os.replace(tmp, target)
     finally:
         for part in parts:

@@ -11,7 +11,8 @@ description: >
   calculated and what it does not mean, how a script in which tests wait reports
   its runs, the nightly run that copies the tickets from Notion and fills
   seventeen fields there, and how the processor, memory and storage of the
-  install's machines are measured every 5 minutes. Load before starting or handing over a plan or code on
+  install's machines are measured every 5 minutes, and what an hourly copy adds
+  for a page that shows all of it. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before attacking one or writing its
   tests, before asking a person or another agent something about a ticket's work,
   and before changing a script in which tests queue.
@@ -335,7 +336,7 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
-   keeps its last values and is listed.
+   keeps its last values and is listed. With them it copies what only a page shows (section 8).
 3. **It backs up** the database, as `backup` does every hour (below).
 4. **It counts** the lines that are still missing, while the folder is there, and the
    tokens. A finished assignment is read once more, and after that only together with a later
@@ -351,8 +352,9 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    --accept-smaller 7F3 7B12` lets those tickets through.
 6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps,
    attacks, the writing of tests and questions open longer than `report_after_days`, new
-   work without a ticket, and tickets recorded from their start that were merged with no
-   accepted code. Work from before is not on it. The agent sends each line to the agent it names.
+   work without a ticket, tickets recorded from their start that were merged with no
+   accepted code, each agent's hours of these days in folders whose ticket nobody has said, and tickets
+   that are live though their status does not say so. Work from before is not on it. The agent sends each line to the agent it names.
 
 **The backup**: `process_statistics.py backup` checks the database and copies all of it into one
 SQLite file, whatever the database is: `state/process-statistics/2027-01-11T09.sqlite3`, named by
@@ -416,6 +418,55 @@ installed or written there.
 
 `measure --dry-run` prints what it sees and saves nothing.
 
+## 8. What only a page shows
+
+An install can have a page that shows its statistics day by day. What such a page needs besides the
+numbers of the tickets is copied by `fill`, with and without `--apply`, and a timer runs `fill`
+every hour. No agent has a part in that run, so it costs no tokens, and nothing of this goes to the tracker.
+
+| Stored in | What | Where it comes from |
+|---|---|---|
+| `tickets` | when it was asked for, the first paragraph of its page, who found a bug, when it was live | the tracker, and for the last one the rule below |
+| `landed_lines` | the lines each commit on the main branch added and removed, by kind of file, with its agent, its tickets and the work it was made in | Git |
+| `releases` | every green deploy of the server; every version in the stores | GitHub Actions; `record release` |
+| `working_times` | when each subagent worked, and for which folder | the subagents' logs |
+| `account_switches`, `standstills` | when an agent got another account, and when one was used up until the agent went on | the ledger `/agent-revive` names; the agents' own logs |
+| `questions` | the ones nobody recorded: a row of an agent's `blockers.md` that names one ticket and one person or agent | those files |
+| `folder_tickets` | the tickets of folders in which no step was recorded for one | the line `tickets:` of their `workspace.md`, or a list somebody fills in |
+| `copies` | up to when each of these tables is complete | the copy itself, last of all |
+
+- **A source that does not answer is named and keeps its last values**, and the others go on. Its time in
+  `copies` stays too, so a page can say from when a number is, and never shows a 0 that is none.
+- **Work is what a log shows:** an agent worked while no more than 5 minutes passed between two lines
+  of its log. A minute belongs to the folder it named last. The hours of the agent that gives out the work are in no log
+  of a subagent, so they are not there.
+- **A ticket is live** with the first release that holds its last commit: with the server's when it changed
+  nothing but the server, otherwise with the stores', and only when that release has the ticket's own
+  version. Without a commit the day of the merge decides, then the only release of its version. When nobody can know the
+  day, there is none.
+- **A question from `blockers.md`** begins when the copy first saw its row, or when its message was sent
+  if that was since the last copy, and ends when the row is gone. So it is right to the hour. What somebody
+  recorded counts more. Such a question is in no field of a ticket.
+
+```bash
+python3 "$STATISTICS" record release 1.2.0 --live-at 2027-01-28 --commit v1.2.0 --link <address>
+python3 "$STATISTICS" record folder-tickets --from <file> --dry-run      # then without --dry-run
+```
+
+**`record release`** says since when a version is in the stores, a day or a time with its zone; nothing else can
+know it. The same version once more corrects it.
+
+**`record folder-tickets`** is for work from before anybody wrote `tickets:` into its folder. The file is
+`{"ada/dark-mode": ["7F3"], "ada/tidy-up": []}`; `[]` means for no ticket, on purpose. It is saved as a whole
+or, with one mistake in it, not at all. Only a page uses it: a ticket's fields in the tracker keep counting
+only what was recorded from its start.
+
+**The page has no way to the database.** Where its folder is there, `<the id>.page` beside the database, each
+backup also puts a copy of itself into it (`statistics.sqlite3`), and `page-settings --give` puts what a page cannot see for itself
+beside it (`settings.json`): the agents, the people, the time zone and the block `page` of `config.json`, which also says who may open
+the page. `installation/check` and the nightly run say when the hourly copy has stopped, when the page's
+numbers are older than three hours, and `check` also when its settings are no longer this install's.
+
 ---
 
 ## Install
@@ -432,11 +483,13 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
 says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup; where
-machines are measured, one more timer, or on macOS one LaunchAgent.
+machines are measured, one more timer, or on macOS one LaunchAgent; where a page is wanted, one more timer and
+the folder `<the id>.page`, with a copy of the numbers.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use
-and how much waits for it. Where machines are measured, it also judges how old the newest look is.
+and how much waits for it. Where machines are measured, it also judges how old the newest look is, and
+where a page is, how old its numbers are.
 
 **SQLite or MySQL:** SQLite is what `create` makes, and it needs nothing else. `move` takes all
 numbers into a MySQL server on the same host and back, whenever the install likes

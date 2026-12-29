@@ -79,7 +79,7 @@ def connect(path, mode="rw"):
 
 def at(text, day=11):
     """10:30 or 10:00:05 on Monday 2027-01-11."""
-    return datetime.fromisoformat(f"2027-01-{day}T{text}").replace(tzinfo=timezone.utc)
+    return datetime.fromisoformat(f"2027-01-{day:02}T{text}").replace(tzinfo=timezone.utc)
 
 
 def message(t):
@@ -137,6 +137,21 @@ class Case(_testkit.IsolatedTest):
         self.assertEqual(got, code, text)
         self.assertNotIn(WORDS, text)
         return text
+
+    def working_hours(self, *rows):
+        """The table that /availability reads, with these people, and its script on a clock that is never too late."""
+        context = self.install / ".claude/skills/availability"
+        self.table, absences = self.tmp / "hours.md", self.tmp / "absences.json"
+        self.table.write_text("| Person | Chat ids | Time zone | Days | Hours |\n|---|---|---|---|---|\n" + "".join(f"| {r} |\n" for r in rows))
+        _testkit.write_json(absences, {"absences": []})
+        _testkit.write_json(context / "config.json", {
+            "hours": {"file": str(self.table)}, "absences": {"file": str(absences), "writer": "ada"},
+            "default_hours": {"time_zone": "UTC", "days": "mon-fri", "hours": "09:00-17:00"},
+            "announcements": {"address": "slack:channel:CEXAMPLEOFF"}})
+        wrapper = self.tmp / "availability_at.py"
+        wrapper.write_text(AVAILABLE % (str(ps.AVAILABILITY), at("00:00", 20).isoformat()))
+        self.addCleanup(setattr, ps, "AVAILABILITY", ps.AVAILABILITY)
+        ps.AVAILABILITY = wrapper
 
     def step(self, when, step, folder, *more):
         """`step("10:00", "plan received", folder)` as the command says it."""
@@ -1123,20 +1138,7 @@ class Tests(Case):
 class Questions(Case):
     def setUp(self):
         super().setUp()
-        context = self.install / ".claude/skills/availability"
-        hours, absences = self.tmp / "hours.md", self.tmp / "absences.json"
-        hours.write_text("| Person | Chat ids | Time zone | Days | Hours |\n|---|---|---|---|---|\n"
-                         f"| Grace Example | {PERSON} | America/Toronto | mon-fri | 09:00-17:00 |\n")
-        _testkit.write_json(absences, {"absences": []})
-        _testkit.write_json(context / "config.json", {
-            "hours": {"file": str(hours)}, "absences": {"file": str(absences), "writer": "ada"},
-            "default_hours": {"time_zone": "UTC", "days": "mon-fri", "hours": "09:00-17:00"},
-            "announcements": {"address": "slack:channel:CEXAMPLEOFF"}})
-        self.table = hours
-        wrapper = self.tmp / "availability_at.py"
-        wrapper.write_text(AVAILABLE % (str(ps.AVAILABILITY), at("00:00", 20).isoformat()))
-        self.addCleanup(setattr, ps, "AVAILABILITY", ps.AVAILABILITY)
-        ps.AVAILABILITY = wrapper
+        self.working_hours(f"Grace Example | {PERSON} | America/Toronto | mon-fri | 09:00-17:00")
         self.d = self.folder("a")
 
     def ask(self, asked, answered, recorded=None, person=PERSON):
@@ -2114,7 +2116,9 @@ class Tokens(Case):
         self.assertEqual(self.output(), {("code started", SECOND, "engineer"): 3})
 
 
-class Fill(Case):
+class WithTracker(Case):
+    """An install whose tracker is the fake one."""
+
     def setUp(self):
         super().setUp()
         os.environ.pop("XDG_CONFIG_HOME", None)     # a timer of the machine's own user is not this install's
@@ -2220,6 +2224,8 @@ class Fill(Case):
     def built(self, code="7F3", name="a", hours=3):
         self.steps(self.folder(name, code), "10:00 code started", f"{10 + hours}:00 code ready", f"{10 + hours}:30 code accepted")
 
+
+class Fill(WithTracker):
     def test_what_waited_for_the_database_comes_in_first_and_what_was_not_taken_is_named_every_night(self):
         self.ticket("7F3")
         folder = self.path.with_suffix(".waiting")
@@ -2276,7 +2282,7 @@ class Fill(Case):
         self.assertEqual({k: v for k, v in row.items() if v is not None}, {
             "code": "7F3", "name": "Dark mode", "status": "merged", "version": "2.7", "owner": "Ada", "blocked": "Grace Example", "rank": 4.0,
             "readiness": "1 Built", "effort": "low", "merged_at": "2027-01-12", "request_link": "https://acme.example/1",
-            "request_wording": WORDS, "product_roadmap": "Settings", "copied_at": "2027-01-12 02:00:00"})
+            "request_wording": WORDS, "product_roadmap": "Settings", "copied_at": "2027-01-12 02:00:00", "asked_at": "2027-01-04 10:20:00", "summary": ""})
         self.do("show", "7F3")      # do() asserts of every output that the words are not in it
 
     def test_a_dry_run_writes_nothing_and_apply_writes_only_what_was_recorded(self):
@@ -2758,6 +2764,797 @@ class Fill(Case):
         self.assertIn("the numbers stay in the database", self.fill("--apply"))
         self.assertEqual(self.server.writes, [])
         self.assertEqual(self.rows("SELECT implementation_hours FROM ticket_statistics"), [(3.0,)])
+
+
+class Copies(WithTracker):
+    """What `fill` copies for a page alone. What each reader takes from its source is in sources.test.py; here is what the program makes of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.working_hours(f"Grace Example | {PERSON} | America/Toronto | mon-fri | 09:00-17:00", "Cleo | slack:UEXAMPLECLEO | UTC | mon-fri | 09:00-17:00")
+        self.be("ben")
+        self.be("ada")
+        self.time = at("16:00")
+
+    def copied(self, *argv):
+        """The sentences of a run. Nothing may fail unless the case says so."""
+        said = self.fill(*argv)
+        self.assertNotIn("is not complete", said)
+        return said
+
+    def complete(self):
+        return dict(self.rows("SELECT copied_table, complete_until FROM copies"))
+
+    def table_of(self, *fields, table, order="1"):
+        return self.rows(f"SELECT {', '.join(fields)} FROM {table} ORDER BY {order}")
+
+    # -------------------------------------------------------------- Git and the releases
+
+    KINDS = [{"pattern": "\\.md$", "kind": "documents and plans"}, {"pattern": "^e2e/", "kind": "e2e tests"}]
+
+    def landing(self):
+        """The install as a clone of a server's repository, and beside it the clone of another agent."""
+        self.origin, self.made = self.tmp / "server", 0
+        self.origin.mkdir()
+        self.git(self.origin, "init", "-q", "-b", "main")
+        self.commit(self.origin, "first", app=1)
+        self.git(self.install, "init", "-q", "-b", "main")
+        self.git(self.install, "remote", "add", "origin", str(self.origin))
+        self.git(self.install, "fetch", "-q", "origin")
+        self.git(self.install, "reset", "-q", "origin/main")
+        self.cfg["landed_work"] = {"branch": "origin/main", "agent_in_first_line": "^(\\w+): ", "kinds": self.KINDS}
+        self.cfg["lines_of_code"] = {"long_lived_branches": ["origin/main"], "tests": [], "not_counted": []}
+        self.save()
+
+    def commit(self, folder, subject, author="ada", **files):
+        """A commit a minute after the last one that adds so many lines to `<name>.py`."""
+        self.made += 1
+        for name, lines in files.items():
+            path = folder / f"{name.replace('__', '/')}.py"
+            path.parent.mkdir(exist_ok=True)
+            with path.open("a") as f:
+                f.writelines(f"{self.made} {n}\n" for n in range(lines))
+            self.git(folder, "add", "--", str(path))
+        when = f"{int(at('08:00').timestamp()) + self.made * 60} +0000"
+        with mock.patch.dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when):
+            self.git(folder, "-c", f"user.name={author}", "commit", "-q", "--allow-empty", "-m", subject)
+        return self.git(folder, "rev-parse", "HEAD")
+
+    def worktree_for(self, name, agent="ada", tickets="7F3"):
+        d = self.agents / agent / "workspaces" / name
+        self.git(self.install, "fetch", "-q", "origin")
+        self.git(self.install, "worktree", "add", "-q", "-b", f"{agent}-{name}", str(d), "origin/main")
+        (d / "workspace.md").write_text(f"tickets: {tickets}\n")
+        return d
+
+    def land(self, folder):
+        """The way of agents: main comes into the branch, and main is moved forward to it."""
+        self.git(folder, "fetch", "-q", "origin")
+        self.git(folder, "merge", "-q", "-m", "main into the work", "origin/main")
+        self.git(folder, "push", "-q", str(self.origin), "HEAD:refs/heads/landing")
+        self.git(self.origin, "merge", "-q", "--ff-only", "landing")
+
+    def lines_of_work(self):
+        return {subject: assignment for subject, assignment in (
+            (self.git(self.origin, "log", "-1", "--format=%s", commit), assignment) for commit, assignment in self.rows("SELECT git_commit, assignment FROM landed_lines"))}
+
+    def test_what_landed_and_in_which_work_it_was_made(self):
+        self.landing()
+        self.ticket("7F3")
+        d = self.worktree_for("dark-mode")
+        self.step("10:00", "code started", str(d))
+        self.commit(d, "Ada: feat: 7F3", app=3, e2e__a=2)
+        self.step("11:00", "code ready", str(d))
+        self.commit(self.origin, "Ben: other", author="ben", b=5)
+        before = self.git(self.install, "rev-parse", "origin/main")
+        self.time = at("12:00")
+        self.copied()
+        self.assertEqual(self.lines_of_work(), {"first": None, "Ben: other": None}, "what has not landed is not counted yet")
+        self.assertEqual(self.git(self.install, "rev-parse", "origin/main"), before, "nobody's own branches move under his hands")
+        self.land(d)
+        self.git(d, "fetch", "-q", "origin", "main")      # and the branch goes on from there, over the work of others
+        self.commit(d, "Ada: fix: 7F3 again", app=1)
+        self.step("13:00", "code accepted", str(d))
+        self.land(d)
+        self.copied()
+        self.assertEqual(self.lines_of_work(), {"first": None, "Ben: other": None, "Ada: feat: 7F3": "ada/dark-mode", "Ada: fix: 7F3 again": "ada/dark-mode"})
+        self.assertEqual(self.rows("SELECT agent, ticket_codes, kind, lines_added FROM landed_lines WHERE ticket_codes IS NOT NULL ORDER BY committed_at, kind"),
+                         [("ada", "7F3", "e2e tests", 2), ("ada", "7F3", "implementation", 3), ("ada", "7F3", "implementation", 1)])
+
+    def test_the_first_piece_of_work_keeps_a_commit_and_another_agents_is_not_taken(self):
+        self.landing()
+        one = self.worktree_for("one")
+        self.step("10:00", "code started", str(one))
+        self.commit(one, "Ada: from one", app=1)
+        self.commit(one, "Ben: a hand from ben", author="ben", b=1)
+        self.commit(one, "without a name", author="Somebody", c=1)
+        self.step("11:00", "code ready", str(one))
+        two = self.worktree_for("two")
+        self.git(two, "merge", "-q", "--ff-only", "ada-one")
+        self.commit(two, "Ada: from two", app=1)
+        self.step("12:00", "code ready", str(two))
+        self.land(two)
+        self.copied()
+        self.assertEqual(self.lines_of_work(), {"first": None, "Ada: from one": "ada/one", "Ben: a hand from ben": None, "without a name": None, "Ada: from two": "ada/two"})
+
+    def releases(self):
+        """Deploys of the server, as sources.server_releases() is told of them: {commit: the time of its deploy}."""
+        self.cfg["server_releases"] = {"workflow": "w.yml", "branch": "origin/live", "job": "server", "version_file": "version.json", "version": "{major}.{minor}",
+                                       "name": "{major}.{minor}.{build}", "files": ["^server/"]}
+        self.save()
+        self.deployed = {}
+        self.git(self.origin, "branch", "live")
+        since = []
+
+        def answer(folder, path):
+            if "/runs?" in path:
+                since.append(path.partition("&created=")[2].partition("&")[0])
+                return {"workflow_runs": [{"id": n, "head_sha": c, "html_url": f"https://git.example.com/{n}"} for n, c in enumerate(self.deployed)]}
+            commit = [*self.deployed][int(path.split("/jobs?")[0].rsplit("/", 1)[1])]
+            return {"jobs": [{"name": "server", "conclusion": "success", "completed_at": self.deployed[commit]}]}
+        patch = mock.patch.object(ps.sources, "github", answer)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return since
+
+    def deploy(self, commit, when):
+        self.deployed[commit] = f"2027-01-11T{when}:00Z"
+        self.git(self.origin, "branch", "-f", "live", commit)
+
+    def live(self):
+        return {code: live for code, live in self.rows("SELECT code, live_at FROM tickets WHERE code IS NOT NULL")}
+
+    def test_a_ticket_is_live_with_the_release_that_holds_its_last_commit(self):
+        self.landing()
+        since = self.releases()
+        for code, status, version in (("7F1", "merged", "1.2"), ("7F2", "merged", "1.2"), ("7F3", "merged", "1.2"), ("7F4", "in progress", "1.2"), ("7F5", "merged", "1.1"), ("7F6", "merged", "1.2")):
+            self.ticket(code, **{"Status": {"select": {"name": status}}, "Target version": {"select": {"name": version}}})
+        first = self.commit(self.origin, "Ada: 7F6 was in the first one", server__a=1)
+        self.commit(self.origin, "Ada: 7F1 begins", server__a=1)
+        half = self.commit(self.origin, "Ada: 7F4 is not finished", server__a=1)
+        self.commit(self.origin, "Ada: 7F1 ends", server__a=1, e2e__a=1)
+        self.commit(self.origin, "Ada: 7F5 of an older version", app=1)
+        whole = self.commit(self.origin, "Ada: 7F2 changes the app", server__a=1, app=1)
+        self.commit(self.origin, "Ada: 7F3 came later", server__a=1)
+        for commit, when in ((first, "11:00"), (half, "12:00"), (whole, "13:00")):
+            self.deploy(commit, when)
+        self.time = at("14:00")
+        self.copied()
+        self.assertEqual(self.live(), {"7F1": "2027-01-11 13:00:00", "7F2": None, "7F3": None, "7F4": None, "7F5": None, "7F6": None},
+                         "7F6: it may have been live before the first release that is known")
+        self.assertEqual(self.table_of("git_commit", "version", "server_live_at", "stores_live_at", table="releases", order="server_live_at"),
+                         [(c, None, f"2027-01-11 {w}:00", None) for c, w in ((first, "11:00"), (half, "12:00"), (whole, "13:00"))])
+        self.assertEqual(since, [""])
+        # The stores: the version has to be the ticket's own, because nobody knows the day of 1.1.
+        self.git(self.install, "fetch", "-q", "origin")
+        said = self.do("record", "release", "1.2", "--live-at", "2027-01-11", "--commit", whole, "--link", "https://git.example.com/1.2")
+        self.assertIn(f"1.2: out in the stores since 2027-01-11, commit {whole[:9]}", said)
+        self.copied()
+        self.assertEqual({c: self.live()[c] for c in ("7F1", "7F2", "7F3", "7F5")}, {"7F1": "2027-01-11 13:00:00", "7F2": "2027-01-11", "7F3": None, "7F5": None})
+        self.assertEqual(since[1], "%3E%3D2026-12-28", "later it asks for two weeks: a red deploy can turn green")
+        # Said again with a time, it corrects the day, and the tickets follow. What the server's release holds stays.
+        self.assertIn("Before it stood there as 2027-01-11", self.do("record", "release", "1.2", "--live-at", "2027-01-11T08:30-05:00", "--commit", whole))
+        self.copied()
+        self.assertEqual({c: self.live()[c] for c in ("7F1", "7F2")}, {"7F1": "2027-01-11 13:00:00", "7F2": "2027-01-11 13:30:00"})
+        self.assertEqual(self.rows("SELECT version, server_live_at, link FROM releases WHERE stores_live_at IS NOT NULL"), [("1.2", "2027-01-11 13:00:00", "https://git.example.com/1.2")])
+
+    def test_without_a_commit_the_day_of_the_merge_decides_and_then_the_only_release(self):
+        self.landing()
+        commits = [self.commit(self.origin, f"c{n}", app=1) for n in range(3)]
+        self.git(self.install, "fetch", "-q", "origin")
+        for code, status, version, day in (("7F1", "merged", "1.2", "2027-01-05"), ("7F2", "merged", "1.2", "2027-01-08"), ("7F3", "merged", "1.2", "2027-01-10"), ("7F4", "released", "1.2", None),
+                                           ("7F5", "released", "1.3", None), ("7F6", "merged", "1.3", None), ("7F7", "released", "1.4", None)):
+            self.ticket(code, **{"Status": {"select": {"name": status}}, "Target version": {"select": {"name": version}}, "Merged at": {"date": day and {"start": day}}})
+        for commit, version, day in zip(commits, ("1.2", "1.2", "1.3"), ("2027-01-06", "2027-01-08", "2027-01-09")):
+            self.do("record", "release", version, "--live-at", day, "--commit", commit)
+        self.copied()
+        self.assertEqual(self.live(), {"7F1": "2027-01-06", "7F2": "2027-01-08", "7F3": None, "7F4": None, "7F5": "2027-01-09", "7F6": None, "7F7": None},
+                         "7F4: 1.2 came twice. 7F6: it has a release, and nobody says that the ticket was in it")
+
+    def test_a_release_that_cannot_be_right_is_refused(self):
+        self.landing()
+        commit = self.commit(self.origin, "c", app=1)
+        self.do("record", "release", "1.2", "--live-at", "2027-01-05", "--commit", commit, code=2)      # not fetched
+        self.git(self.install, "fetch", "-q", "origin")
+        for argv, why in ((["1.2", "--live-at", "2027-01-32"], "neither a day"), (["1.2", "--live-at", "2027-01-05T10:00"], "neither a day"), (["1.2", "--live-at", "2027-01-12"], "still to come"),
+                          (["<b>", "--live-at", "2027-01-05"], "no version"), (["1.2", "--live-at", "2027-01-05", "--link", "javascript:x"], "no address")):
+            with self.subTest(argv):
+                self.assertIn(why, self.do("record", "release", *argv, "--commit", commit, code=2))
+        self.assertIn("no commit of", self.do("record", "release", "1.2", "--live-at", "2027-01-05", "--commit=--all", code=2))
+        self.assertEqual(self.table_of("version", table="releases"), [])
+        self.do("record", "release", "1.2", "--live-at", "2027-01-05", "--commit", commit)
+        self.assertIn("is there as 1.2, not as 1.3", self.do("record", "release", "1.3", "--live-at", "2027-01-05", "--commit", commit, code=2))
+
+    # -------------------------------------------------------------- what is copied when, and what fails
+
+    def test_an_install_without_these_settings_is_asked_for_nothing_and_says_nothing(self):
+        self.copied()
+        self.assertEqual(self.complete(), dict.fromkeys(("tickets", "questions", "standstills", "step_tokens"), "2027-01-11 16:00:00"))
+
+    def test_a_source_that_fails_is_named_and_keeps_its_values_and_the_others_go_on(self):
+        self.landing()
+        self.releases()
+        self.time = at("14:00")
+        self.copied()
+        have = self.table_of("*", table="landed_lines")
+        self.commit(self.origin, "Ada: later", app=1)
+        self.time = at("15:00")
+        with mock.patch.object(ps.sources, "github", side_effect=ps.sources.NoAnswer("GitHub did not answer (HTTP 502)")), \
+                mock.patch.object(ps.sources, "standstills", side_effect=OSError), \
+                mock.patch.object(ps, "copy_pages", side_effect=KeyError):
+            said = self.fill()
+        self.assertIn("LIST `releases` is not complete: GitHub did not answer (HTTP 502)", said)
+        self.assertIn("LIST `standstills` is not complete: OSError", said)
+        self.assertIn("LIST `tickets` is not complete: KeyError", said)
+        self.assertEqual(len(self.table_of("*", table="landed_lines")), len(have) + 1)
+        late = {t for t, until in self.complete().items() if until != "2027-01-11 15:00:00"}
+        self.assertEqual(late, {"releases", "standstills", "tickets"})
+        self.assertEqual(self.complete()["releases"], "2027-01-11 14:00:00", "the page says up to when it is right")
+
+    def test_what_is_complete_is_said_last_and_at_once(self):
+        """The page looks for that moment, and it reads everything when it comes."""
+        self.landing()
+        self.ticket("7F3")
+        self.steps(self.folder("a"), "10:00 code started")
+        said, set_copied = [], store.Store.set_copied
+
+        def look(db, table, until):
+            other = sqlite3.connect(self.path)
+            said.append((other.execute("SELECT count(*) FROM copies").fetchone(), db.count_rows("landed_lines"), db.all_rows("tickets")[0]["asked_at"]))
+            other.close()
+            set_copied(db, table, until)
+        with mock.patch.object(store.Store, "set_copied", look):
+            self.copied()
+        self.assertEqual({*said}, {((0,), 1, "2027-01-04 10:20:00")})
+        self.assertEqual(len(said), len(self.complete()))
+
+    def test_only_one_copy_runs_at_a_time(self):
+        import fcntl
+        with open(self.path.with_suffix(".copying"), "a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertIn("another copy is running, so this one did nothing", self.fill())
+            self.assertEqual(self.server.requests, [])
+            with mock.patch.object(ps, "COPY_WAITS_SECS", 0.1), mock.patch.object(ps.time, "sleep"):
+                self.assertIn("another copy has been running for more than", self.fill("--apply", code=3))
+            waited = []
+
+            def then_it_ends(_):
+                waited.append(fcntl.flock(other, fcntl.LOCK_UN))
+            with mock.patch.object(ps.time, "sleep", then_it_ends):
+                self.assertIn("COPIED 0 tickets", self.fill("--apply"))
+            self.assertEqual(len(waited), 1)
+        self.assertIn("COPIED 0 tickets", self.fill())
+
+    # -------------------------------------------------------------- the pages of the tickets
+
+    def test_when_a_ticket_was_asked_for_and_what_its_page_says_first(self):
+        def text(*words, kind="paragraph"):
+            return {"type": kind, kind: {"rich_text": [{"plain_text": w} for w in words]}}
+        asked = int(at("09:00", 2).timestamp())
+        rows = {"7F1": ([text("a heading", kind="heading_2"), text(" "), text("What ", "it is."), text("more")], f"https://chat.example.com/archives/C1/p{asked}000100?thread_ts=1"),
+                "7F2": ([], f"https://chat.example.com/archives/C1/p{int(at('09:00', 9).timestamp())}000100"), "7F3": ([text("x" * 900)], "https://chat.example.com/archives/C1")}
+        for code, (blocks, link) in rows.items():
+            self.server.rows[self.ticket(code, **{"Request link": {"url": link}})]["blocks"] = blocks
+        self.copied()
+        self.assertEqual(self.table_of("code", "asked_at", "summary", table="tickets"), [
+            ("7F1", "2027-01-02 09:00:00", "What it is."), ("7F2", "2027-01-04 10:20:00", ""), ("7F3", "2027-01-04 10:20:00", "x" * 500)],
+            "the request, or the page where that is older")
+        # Every page is one more question, so it is read again only when it was changed.
+        self.time = at("17:00")
+        self.copied()
+        self.assertEqual([p for _, p in self.server.requests if "/children" in p], [])
+        row = next(r for i, r in self.server.rows.items() if r["db"] == self.tasks and self.server.code(i) == "7F2")
+        row.update(blocks=[text("Now it says something.")], last_edited_time="2027-01-11T16:58:00.000Z")
+        self.copied()
+        self.assertEqual([p.split("/")[3] for _, p in self.server.requests if "/children" in p], [row["id"]])
+        self.assertEqual(self.rows("SELECT summary FROM tickets WHERE code = '7F2'"), [("Now it says something.",)])
+        self.server.on[f"GET /v1/blocks/{row['id']}"] = lambda: (404, {"message": "gone"}, {})
+        self.time = at("16:59")
+        self.copied()
+        self.assertEqual(self.rows("SELECT summary FROM tickets WHERE code = '7F2'"), [("Now it says something.",)], "what cannot be read changes nothing")
+
+    def test_who_found_a_bug_is_copied_where_the_tracker_has_the_field(self):
+        source = self.server.dbs[self.tasks]["source"]["properties"]
+        source.update(self.server.props({"Found by": {"select": {}}}))
+        self.cfg["finder_of_a_bug"] = {"found_by": "Found by"}
+        self.save()
+        self.ticket("7B1", **{"Found by": {"select": {"name": "Tester"}}})
+        self.ticket("7B2")
+        self.copied()
+        self.assertEqual(self.table_of("code", "found_by", table="tickets"), [("7B1", "tester"), ("7B2", None)])
+
+    def test_a_merge_with_a_time_is_said_with_it_and_one_with_a_day_without(self):
+        for code, day, words in (("7F3", "2027-01-11T09:20:00.000-05:00", "merge: 2027-01-11 14:20 UTC"), ("7F4", "2027-01-11", "merge: 2027-01-11, the time is not measured")):
+            self.ticket(code, **{"Merged at": {"date": {"start": day}}})
+            self.steps(self.folder(code.lower(), code), "10:00 code started", "11:00 code ready")
+            self.time = at("16:00")
+            said = self.fill()
+            self.assertTrue(self.of(code)["steps_in_order"].endswith(words), self.of(code)["steps_in_order"])
+            self.assertIn(f"{code} was merged on 2027-01-11 with no accepted code recorded", said)
+        self.assertEqual(self.table_of("code", "merged_at", table="tickets"), [("7F3", "2027-01-11 14:20:00"), ("7F4", "2027-01-11")])
+
+    # -------------------------------------------------------------- the logs
+
+    def worked(self, subagent, folder, *minutes, agent="ada"):
+        """A subagent's log that names this folder and has a line at each of these times."""
+        log = self.agents / agent / ".claude/projects/p/s/subagents" / f"agent-{subagent}.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.with_name(f"agent-{subagent}.meta.json").write_text('{"agentType": "engineer"}')
+        with log.open("a") as f:
+            for when in minutes:
+                f.write(json.dumps({"type": "assistant", "timestamp": f"2027-01-11T{when}:00.000Z", "message": {
+                    "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": f"cd {self.agents}/{folder.replace('/', '/workspaces/')}"}}]}}) + "\n")
+        os.utime(log, (at(minutes[-1]).timestamp(),) * 2)
+        return log
+
+    def test_the_hours_of_a_log_that_grew_are_read_anew_and_those_of_a_lost_one_stay(self):
+        self.folder("other", None)
+        self.steps(self.folder("a"), "10:00 code started")
+        one = self.worked("a1", "ada/a", "09:58", "10:01", "10:04")
+        self.worked("a2", "ada/other", "10:00", "10:03")
+        self.time = at("10:30")
+        self.copied()
+        hours = ("subagent_id", "assignment", "agent_kind", "began_at", "ended_at")
+        first = ("a1", "ada/a", "engineer", "2027-01-11 10:01:00", "2027-01-11 10:04:00")
+        other = ("a2", "ada/other", "engineer", "2027-01-11 10:00:00", "2027-01-11 10:03:00")
+        self.assertEqual(self.table_of(*hours, table="working_times", order="1, 4"), [first, other], "nothing from before the first recorded step")
+        self.worked("a1", "ada/a", "10:07", "10:40")
+        self.time = at("11:00")
+        read = []
+        with mock.patch.object(ps.sources, "working_times", side_effect=lambda log, *more, real=ps.sources.working_times: read.append(log.stem) or real(log, *more)):
+            self.copied()
+        self.assertEqual(read, ["agent-a1"], "a log that did not change is not read again")
+        self.assertEqual(self.table_of(*hours, table="working_times", order="1, 4"), [first[:4] + ("2027-01-11 10:07:00",), other])
+        one.unlink()
+        self.time = at("12:00")
+        self.copied()
+        self.assertEqual(len(self.table_of(*hours, table="working_times")), 2)
+
+    def test_the_tickets_of_a_folder_without_a_step_follow_its_line(self):
+        for code in ("7F3", "7F4", "7F5"):
+            self.ticket(code)
+        self.steps(self.folder("a", "7F5"), "10:00 code started")
+        folders = {name: self.folder(name, line) for name, line in (("codes", "7F3, 7f4"), ("none", "none"), ("empty", None), ("broken", "7F3 and more"), ("by-hand", None), ("new-code", "7F3"))}
+        for n, name in enumerate([*folders, "gone"]):
+            (self.agents / "ada/workspaces" / name).mkdir(exist_ok=True)
+            self.worked(f"b{n}", f"ada/{name}", "10:00", "10:03")
+        shutil.rmtree(self.agents / "ada/workspaces/gone")
+        self.time = at("11:00")
+        with store.writing(db := self.db()):
+            db.set_folder_tickets({"ada/by-hand": ["7F5"]})
+        said = self.copied()
+        self.assertIn("LIST ada: the `tickets:` line of ada/broken cannot be read: '7F3 and more'", said)
+        everything = {"ada/a": ["7F5"], "ada/codes": ["7F3", "7F4"], "ada/none": [], "ada/by-hand": ["7F5"], "ada/new-code": ["7F3"]}
+        self.assertEqual(self.db().tickets_of_all_assignments(), everything)
+        # A corrected line is followed. `none` never takes away what was said, and a code that nobody knows neither.
+        for name, line in (("codes", "7F4"), ("none", "7F3"), ("by-hand", "none"), ("new-code", "9F9"), ("empty", "9F9")):
+            self.folder(name, line)
+        self.copied()
+        self.assertEqual(self.db().tickets_of_all_assignments(), {**everything, "ada/codes": ["7F4"], "ada/none": ["7F3"], "ada/empty": ["9F9"]})
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F5")], "the numbers in the tracker go by what was recorded alone")
+
+    def test_an_account_that_is_used_up_stands_there_once_however_often_it_is_looked_at(self):
+        log = self.agents / "ada/.claude/projects/p/main.jsonl"
+        log.parent.mkdir(parents=True)
+
+        def say(when, words=None):
+            with log.open("a") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": f"{when:%Y-%m-%dT%H:%M:%S}.000Z", "message": {"model": "m", "content": [{"type": "text", "text": words or "x"}]},
+                                    **({"isApiErrorMessage": True, "error": "rate_limit"} if words else {})}) + "\n")
+            os.utime(log, (when.timestamp(),) * 2)
+        for hour in range(0, 6):
+            say(at(f"0{hour}:00", 11), "You've hit your limit")
+        rows = lambda: self.table_of("agent", "account_used_up_at", "went_on_at", table="standstills")      # noqa: E731
+        self.time = at("06:00")
+        self.copied()
+        self.assertEqual(rows(), [("ada", "2027-01-11 00:00:00", None)])
+        say(at("03:00", 13), "You've hit your limit")
+        self.time = at("04:00", 13)
+        self.copied()       # the last copy was two days ago, and the standstill began before that
+        self.assertEqual(rows(), [("ada", "2027-01-11 00:00:00", None)])
+        say(at("05:00", 13))
+        say(at("05:30", 13), "Please slow down")
+        self.time = at("06:00", 13)
+        self.assertIn("LIST ada: 1 answers say that the account is used up in words this program does not know", self.copied())
+        self.assertEqual(rows(), [("ada", "2027-01-11 00:00:00", "2027-01-13 05:00:00")])
+
+    def test_the_switches_come_from_the_ledger_that_the_other_skill_names(self):
+        ledger = self.tmp / "ledger.md"
+        ledger.write_text("| When | Agent | From | To |\n|---|---|---|---|\n| 2027-01-11 10:00Z | ada | one@example.com | two@example.com |\n| 2027-01-11 11 | ben | one@example.com | two@example.com |\n")
+        _testkit.write_json(self.install / ".claude/skills/agent-revive/config.json", {"accounts": {"handover_ledger_file": str(ledger)}})
+        self.assertIn("LIST 1 rows that are new in the ledger of account switches have a time that cannot be read", self.copied())
+        self.copied()
+        self.assertEqual(self.table_of("*", table="account_switches"), [("ada", "2027-01-11 10:00:00")])
+
+    def test_a_run_whose_process_is_gone_is_noted_and_no_other(self):
+        d, ended = self.folder("a"), subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        begun = int(time.time())
+        runs = {"gone": f"{begun}-{ended.pid}", "its own": f"{begun}-{os.getpid()}", "another one's": f"1000000000-{os.getpid()}"}
+        for run in runs.values():
+            self.call("joined", run, "10:00", d)
+        self.call("joined", f"{begun + 1}-{ended.pid}", "10:00", d)
+        self.call("ended", f"{begun + 1}-{ended.pid}", "10:30", d)
+        real = ps.services.proc_start
+        with mock.patch.object(ps.services, "proc_start", lambda pid: float(begun) if pid == os.getpid() else real(pid)):
+            self.copied()
+        self.assertEqual({r for r, in self.rows("SELECT test_run_id FROM test_runs WHERE found_gone_at = '2027-01-11 16:00:00'")}, {runs["gone"], runs["another one's"]})
+
+    # -------------------------------------------------------------- questions from blockers.md
+
+    def waits(self, *rows, agent="ada", head="| Expected | From | Why | Where | Requested | Last pinged |\n|---|---|---|---|---|---|\n"):
+        file = self.agents / agent / "blockers/blockers.md"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"<!--\n  what it is\n-->\n\n{head}" + "".join(f"| {r} | 2027-01-11 | - |\n" for r in rows))
+        return file
+
+    def questions(self):
+        return self.table_of("question_id", "assignment", "coalesce(person_chat_id, asked_agent)", "substr(asked_at, 6, 11)", "substr(wait_ended_at, 6, 11)",
+                             "substr(last_seen_in_blockers_at, 6, 11)", table="questions")
+
+    def at_hour(self, when, day=11):
+        self.time = at(when, day)
+        return self.copied()
+
+    def test_a_row_is_a_question_from_the_first_copy_that_sees_it_until_the_last(self):
+        self.ticket("7F3")
+        row = "the price for 7F3 | Grace Example (through ben) | because of 7F9 | slack:channel:C1"
+        self.waits(row)
+        self.at_hour("09:30")
+        self.at_hour("10:30")
+        self.waits("the price for 7F3, second try | Grace Example | it stands | slack:channel:C1")
+        self.at_hour("11:30")
+        self.assertEqual(self.questions(), [(1, "blockers.md 7F3", PERSON, "01-11 09:30", None, "01-11 11:30")], "other words are the same row")
+        self.waits()
+        self.at_hour("12:10")
+        self.assertEqual(self.questions(), [(1, "blockers.md 7F3", PERSON, "01-11 09:30", "01-11 12:10", "01-11 11:30")])
+        self.assertEqual(self.db().tickets_of_all_assignments(), {"blockers.md 7F3": ["7F3"]})
+        self.assertEqual((self.db().tickets_of("blockers.md 7F3"), self.of("7F3")["waiting_for_people_hours"]), ([], None), "the hours on the ticket are measured, and these are not")
+        self.waits(row)
+        self.at_hour("13:00")
+        self.assertEqual([q[3:5] for q in self.questions()], [("01-11 09:30", "01-11 12:10"), ("01-11 13:00", None)], "asked again, it is another one")
+
+    def test_hours_without_a_copy_count_against_nobody(self):
+        self.ticket("7F3")
+        self.waits("x 7F3 | ben | w | here")
+        self.at_hour("09:00")
+        self.waits()
+        self.at_hour("14:00")
+        self.assertEqual(self.questions(), [(1, "blockers.md 7F3", "ben", "01-11 09:00", "01-11 10:00", "01-11 09:00")])
+
+    def test_the_time_of_its_message_counts_when_it_is_newer_than_the_last_copy(self):
+        self.ticket("7F3")
+        self.at_hour("09:00")
+        old, new = int(at("08:00", 4).timestamp()), int(at("09:20").timestamp())
+        self.waits(f"x 7F3 | Cleo | w | slack:channel:C1:{old}.000100", f"y 7F3 | ben | w | https://chat.example.com/archives/C1/p{new}000100")
+        self.at_hour("10:00")
+        self.assertEqual({q[2]: q[3] for q in self.questions()}, {"slack:UEXAMPLECLEO": "01-11 10:00", "ben": "01-11 09:20"})
+
+    def test_which_rows_count(self):
+        for code in ("7F3", "7F4"):
+            self.ticket(code)
+        self.waits("x 7F3 | Cleo or Grace Example | w | here", "x 7F3 and 7F4 | Cleo | w | here", "x | Cleo | w | here", "x 7F3 | somebody | w | here", "x 9F9 | Cleo | w | here",
+                   "x | Cleo | for 7F4 | here", "x 7F3 | CLEO | 7F4 needs it | here", "again 7F3 | Cleo | w | here")
+        said = self.at_hour("09:00")
+        self.assertIn("Rows of the agents' blockers.md that count for no ticket: ada 5 (2 with no ticket, 1 with nobody we know, 1 with two people, 1 with two tickets)", said)
+        self.assertEqual([q[1:3] for q in self.questions()], [("blockers.md 7F4", "slack:UEXAMPLECLEO"), ("blockers.md 7F3", "slack:UEXAMPLECLEO")])
+
+    def test_what_somebody_recorded_takes_the_row_along(self):
+        self.ticket("7F3")
+        d = self.folder("a")
+        self.time = at("09:10")
+        self.do("record", "question", "--in", d, "--person", PERSON, "--message", message(at("09:05")))
+        self.at_hour("09:30")
+        self.assertEqual(self.questions(), [(1, "ada/a", PERSON, "01-11 09:05", None, None)])
+        self.at_hour("10:30")
+        self.assertEqual(self.questions()[0][4], None, "one that never had a row is never ended by a copy")
+        self.waits("x 7F3 | Grace Example | w | here")
+        self.at_hour("11:30")
+        self.assertEqual(self.questions(), [(1, "ada/a", PERSON, "01-11 09:05", None, "01-11 11:30")])
+        self.time = at("11:50")
+        self.do("record", "answer", "--question", 1, "--message", message(at("11:45")))
+        for hour in ("12:30", "13:30"):
+            self.at_hour(hour)
+            self.assertEqual(len(self.questions()), 1, "a row that outlives its answer opens nothing")
+        self.waits()
+        self.at_hour("14:30")
+        self.assertEqual(self.questions()[0][4], "01-11 11:45")
+        self.waits("x 7F3 | Grace Example | w | here")
+        self.at_hour("15:30")
+        self.assertEqual([q[3] for q in self.questions()], ["01-11 09:05", "01-11 15:30"], "a new row after that is a new question")
+
+    def test_an_answer_that_came_between_two_copies_and_one_that_was_withdrawn_open_nothing(self):
+        self.ticket("7F3")
+        d = self.folder("a")
+        self.at_hour("09:00")
+        self.time = at("09:10")
+        self.do("record", "question", "--in", d, "--person", PERSON, "--message", message(at("09:05")))
+        self.do("record", "answer", "--question", 1, "--message", message(at("09:09")))
+        self.waits("x 7F3 | Grace Example | w | here", "x 7F3 | Cleo | w | here")
+        self.at_hour("10:00")
+        self.assertEqual([q[2:5] for q in self.questions()], [(PERSON, "01-11 09:05", "01-11 09:09"), ("slack:UEXAMPLECLEO", "01-11 10:00", None)])
+        self.do("record", "withdraw", "--question", 2, "--reason", "it was none")
+        self.at_hour("11:00")
+        self.at_hour("12:00")
+        self.assertEqual(len(self.questions()), 2)
+
+    def test_a_recorded_answer_counts_more_than_the_end_that_the_copy_saw(self):
+        self.ticket("7F3")
+        self.waits("x 7F3 | Grace Example | w | here")
+        self.at_hour("14:00")
+        self.waits()
+        self.at_hour("15:00")
+        self.assertEqual(self.rows("SELECT wait_ended_at, working_time_during_wait FROM questions"), [("2027-01-11 15:00:00", "2027-01-11 14:00 to 15:00")])
+        self.assertIn("In that person's working hours: 2027-01-11 14:00 to 14:25", self.do("record", "answer", "--question", 1, "--message", message(at("14:25"))))
+        self.at_hour("16:00")
+        self.assertEqual(self.rows("SELECT wait_ended_at, working_time_during_wait FROM questions"), [("2027-01-11 14:25:00", "2027-01-11 14:00 to 14:25")])
+        self.assertIn("nothing was changed", self.do("record", "answer", "--question", 1, "--message", message(at("14:40"))))
+
+    def test_a_list_that_cannot_be_read_ends_nothing_and_opens_nothing(self):
+        for code in ("7F3", "7F4"):
+            self.ticket(code)
+        self.waits("x 7F3 | Cleo | w | here")
+        self.waits(agent="ben")
+        self.at_hour("09:00")
+        for how, break_it in (("no table", lambda: self.waits("x 7F4 | Cleo | w | here", head="")), ("half a row", lambda: self.waits("x 7F4 | Cleo")), ("gone", lambda: self.waits().unlink()),
+                              ("no people", lambda: (self.waits("x 7F4 | Cleo | w | here"), self.table.write_text("no table\n")))):
+            with self.subTest(how):
+                break_it()
+                self.waits("x 7F4 | ada | w | here", agent="ben")
+                self.time += timedelta(hours=1)
+                self.assertIn("LIST `questions` is not complete", self.fill())
+                self.assertEqual([q for q in self.questions() if q[0] == 1], [(1, "blockers.md 7F3", "slack:UEXAMPLECLEO", "01-11 09:00", None, "01-11 09:00")])
+                self.assertEqual({q[2] for q in self.questions()}, {"slack:UEXAMPLECLEO", "ada"}, "ben's list goes on")
+        self.assertEqual(self.complete()["questions"], "2027-01-11 09:00:00")
+
+    def test_a_folder_with_the_name_of_the_ticket_can_begin_all_the_same(self):
+        self.ticket("7F3")
+        self.waits("x 7F3 | Cleo | w | here")
+        self.at_hour("09:00")
+        self.steps(self.folder("7F3"), "10:00 code started")
+        self.time = at("10:05")
+        self.do("record", "code-ready", "--ticket", "7F3")
+        self.assertEqual(self.db().tickets_of("blockers.md 7F3"), [], "no command takes the question along")
+
+    def test_the_nightly_list_leaves_out_what_still_stands_on_the_agents_own_list(self):
+        self.ticket("7F3")
+        self.time = at("09:10", 4)
+        self.do("record", "question", "--in", self.folder("a"), "--person", PERSON, "--message", message(at("09:05", 4)))
+        self.waits("x 7F3 | Cleo | w | here")
+        self.at_hour("09:30", 4)
+        self.assertEqual([line for line in self.at_hour("09:30").splitlines() if "open since" in line], ["FORGOTTEN ada: question 1 (ada/a (7F3)) open since 2027-01-04 09:05:00 UTC"])
+        self.assertEqual(len(self.questions()), 2)
+
+    def test_the_working_hours_of_an_open_question_grow_with_every_copy(self):
+        self.ticket("7F3")
+        self.time = at("14:10")
+        self.do("record", "question", "--in", self.folder("a"), "--person", PERSON, "--message", message(at("13:00")))
+        worked = lambda: self.rows("SELECT working_time_during_wait, wait_ended_at FROM questions")      # noqa: E731
+        self.at_hour("15:00")
+        self.assertEqual(worked(), [("2027-01-11 14:00 to 15:00", None)])
+        self.at_hour("16:00")
+        self.assertEqual(worked(), [("2027-01-11 14:00 to 16:00", None)])
+        hours = self.table.read_text()
+        self.table.write_text("no table\n")
+        self.time = at("16:30")
+        self.assertIn("not known, NO VERDICT", self.do("record", "answer", "--question", 1, "--message", message(at("16:20"))))
+        self.assertEqual(worked(), [(None, "2027-01-11 16:20:00")], "the hours up to the last copy are not those of the whole wait")
+        self.table.write_text(hours)
+        self.at_hour("17:00")
+        self.assertEqual(worked(), [("2027-01-11 14:00 to 16:20", "2027-01-11 16:20:00")])
+
+    # -------------------------------------------------------------- the page's settings, the timer, and what the nightly list says about both
+
+    PAGE = {"bug_code_pattern": "^[0-9]+B", "kinds_of_tests": {"e2e": ["end-to-end"], "unit": [], "phones": [], "attacks": ["other"]}, "planted_mistakes": ["probes"],
+            "reviewing_agent_kinds": ["technical-expert"], "attacking_agent_kinds": [], "ticket_link": "https://tracker.example.com/{notion_page_id}",
+            "message_link": "https://chat.example.com/{channel}/p{digits}", "may_open": [{"name": "Grace@example.com", "devices": ["192.0.2.7", "2001:db8::7"]}]}
+
+    def page(self):
+        """The folder of a page that has the numbers of this minute."""
+        folder = self.path.with_suffix(".page")
+        folder.mkdir(exist_ok=True)
+        self.do("backup")
+        os.utime(folder / ps.PAGE_NUMBERS, (ps.now().timestamp(),) * 2)
+        return folder
+
+    def test_each_backup_brings_the_page_its_numbers(self):
+        self.ticket("7F3")
+        self.steps(self.folder("a"), "10:00 code started")
+        self.do("backup")
+        folder = self.path.with_suffix(".page")
+        self.assertFalse(folder.exists(), "without a page nobody gets one")
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        file = self.page() / ps.PAGE_NUMBERS
+        self.assertEqual((file.stat().st_mode & 0o777, sorted(p.name for p in folder.iterdir())), (0o644, [file.name]), "another user can read it")
+        reading = store.open_to_read({"kind": "sqlite", "file": str(file)})
+        self.addCleanup(reading.close)
+        some = reading.every("steps", "step")
+        self.assertEqual(next(some), ("code started",))
+        self.steps(self.folder("a"), "10:30 code ready")
+        self.do("backup")
+        self.assertEqual(([*some], [*reading.every("steps", "step")]), ([], [("code started",)]), "who is reading reads the old one to its end")
+        with contextlib.closing(store.open_to_read({"kind": "sqlite", "file": str(file)})) as new:
+            self.assertEqual([*new.every("steps", "step")], [("code started",), ("code ready",)])
+
+    def test_when_the_page_cannot_be_given_the_numbers_the_backup_counts_and_somebody_is_told(self):
+        file, whole = self.page() / ps.PAGE_NUMBERS, store.Store.backup
+        before = file.read_bytes()
+        self.time = at("17:00")
+
+        def full(db, target, *mode):
+            if Path(target).parent == file.parent:
+                with mock.patch.object(store.store_sqlite.Database, "backup", side_effect=OSError(28, "No space left on device")):
+                    return whole(db, target, *mode)
+            return whole(db, target, *mode)
+        with mock.patch.object(store.Store, "backup", full):
+            said = self.do("backup")
+        self.assertIn("2027-01-11T17.sqlite3", said)
+        self.assertRegex(said, "THE PAGE KEEPS THE NUMBERS IT HAD: .*No space left on device")
+        self.assertEqual((file.read_bytes(), [p.name for p in file.parent.iterdir()]), (before, [file.name]))
+        self.assertTrue((self.agents / "ada/state/process-statistics/2027-01-11T17.sqlite3").exists())
+        self.assertEqual(Install.check(self)[0], 0, "an hour is not much")
+        self.time = at("19:00")
+        self.assertIn("the page got its last numbers at 2027-01-11 16:00:00 UTC", Install.check(self)[1])
+        self.assertIn("LIST the page got its last numbers at", self.fill())
+        file.unlink()
+        self.assertIn("the page got its last numbers never", Install.check(self)[1])
+
+    def with_page(self, **other):
+        self.cfg["page"] = {**self.PAGE, **other}
+        self.save()
+
+    def test_what_the_page_cannot_see_for_itself(self):
+        self.assertIn("config.json has no `page`", self.do("page-settings", code=2))
+        self.with_page(_comment="a note")
+        self.tracker["status_options"] = {"to do": ["Idea"], "merged": ["In main", "In test"], "released": ["Live"]}
+        self.save()
+        (self.agents / "agent7/.claude").mkdir(parents=True)
+        self.log_of(None, {}, when=at("09:00", 5), session="later")
+        self.log_of(None, {}, when=at("09:00", 3), session="first")
+        self.log_of(ENGINEER, {}, when=at("09:00", 1))      # a subagent's says nothing about the agent
+        settings = json.loads(self.do("page-settings"))
+        self.assertEqual(settings, {
+            **self.PAGE, "time_zone": "UTC", "zone_name": "UTC", "agents": {"ada": "Ada", "ben": "Ben", "agent7": "agent7"}, "logs_begin": {"ada": "2027-01-03 09:00:00"},
+            "people": {PERSON: "Grace Example", "slack:UEXAMPLECLEO": "Cleo"}, "finished_statuses": ["In main", "In test", "Live"], "released_statuses": ["Live"],
+            "may_open": {"grace@example.com": ["192.0.2.7", "2001:db8::7"]}})
+        self.assertIn("there is no page here", self.do("page-settings", "--give", code=2))
+
+    def test_the_first_day_that_was_ever_known_stays_when_the_log_is_packed_away(self):
+        self.with_page()
+        folder = self.page()
+        first = self.log_of(None, {}, when=at("09:00", 3), session="first")
+        self.log_of(None, {}, when=at("09:00", 5), session="later")
+        self.do("page-settings", "--give")
+        first.unlink()
+        said = self.do("page-settings", "--give")
+        self.assertEqual(sorted(f.name for f in folder.iterdir()), ["settings.json", "statistics.sqlite3"], "nothing half made is left")
+        file = folder / ps.PAGE_SETTINGS
+        self.assertEqual((json.loads(file.read_text())["logs_begin"], file.stat().st_mode & 0o777), ({"ada": "2027-01-03 09:00:00"}, 0o644))
+        self.assertTrue(said.startswith(file.read_text()))
+
+    def test_the_check_says_when_the_page_has_other_settings(self):
+        self.with_page()
+        self.assertEqual(Install.check(self)[0], 0, "an install without a page has nothing to compare")
+        self.page()
+        self.assertEqual(Install.check(self)[0], 0, "a page that was given none says so itself")
+        self.do("page-settings", "--give")
+        self.assertEqual(Install.check(self)[0], 0)
+        self.with_page(may_open=[], bug_code_pattern="^B")
+        code, line = Install.check(self)
+        self.assertEqual((code, "the page has other settings than this install: bug_code_pattern, may_open." in line), (1, True), line)
+        self.with_page()
+        self.table.write_text(self.table.read_text().replace("Cleo", "Cleopatra"))
+        self.assertIn("other settings than this install: people.", Install.check(self)[1])
+        self.table.write_text("no table\n")
+        self.assertEqual(Install.check(self)[0], 0, "/availability has a check of its own")
+
+    def test_settings_of_the_page_that_cannot_work_are_named(self):
+        for key, value in (("bug_code_pattern", "("), ("planted_mistakes", "probes"), ("planted_mistakes", ["probe"]), ("kinds_of_tests", {**self.PAGE["kinds_of_tests"], "unit": ["end-to-end"]}),
+                           ("ticket_link", "http://tracker.example.com/{notion_page_id}"), ("ticket_link", "https://tracker.example.com/"), ("message_link", "https://x.example.com/{channel}/{who}"),
+                           ("may_open", [{"name": "ada@example.com", "devices": []}]), ("may_open", [{"name": "ada@example.com", "devices": ["ada-phone"]}]), ("may_open", [{"name": "ada@example.com"}]),
+                           ("may_open", [{"name": n, "devices": ["192.0.2.7"]} for n in ("ada@example.com", "Ada@example.com")]), ("may_open", [{"name": "ada@example.com", "devices": "192.0.2.7"}])):
+            with self.subTest(key=key, value=value):
+                self.with_page(**{key: value})
+                self.assertIn("page", self.do("page-settings", code=2).partition("config.json: ")[2])
+        self.with_page(may_open=[])
+        self.assertEqual(json.loads(self.do("page-settings"))["may_open"], {}, "nobody named, nobody gets in")
+
+    def test_when_the_hourly_copy_has_stopped_the_check_and_the_nightly_run_say_so(self):
+        units = self.home / ".config/systemd/user"
+        self.time = at("09:00")
+        self.copied()
+        self.time = at("11:00")
+        self.assertEqual(Install.check(self)[0], 0, "an install without the timer copies in the night alone")
+        units.mkdir(parents=True)
+        (units / ps.COPY_TIMER).write_text("")
+        with mock.patch.object(ps.services, "unit_dir", lambda: units):
+            code, line = Install.check(self)
+            self.assertEqual((code, "the hourly copy has stopped: the newest is of 2027-01-11 09:00:00 UTC" in line), (1, True), line)
+            self.assertIn("LIST the hourly copy has stopped", self.fill())
+            self.assertEqual(Install.check(self)[0], 0, "that run was a copy, too")
+            self.assertNotIn("has stopped", self.copied())
+            with store.writing(db := self.db()):
+                db._execute("DELETE FROM copies")
+            self.assertIn("the newest is none at all", Install.check(self)[1])
+
+    @unittest.skipUnless(sys.platform == "linux", "systemd's units are only there")
+    def test_the_hourly_units_run_a_copy_of_the_home_they_name(self):
+        """Its own line, in an environment as bare as the service manager's, filled in as the instruction does it."""
+        lines = (HERE / "installation/process-statistics-copy.service.example").read_text().replace("<agent-home>", str(self.agents / "ada")).replace("<fleet>", str(HERE.parents[2])).splitlines()
+        [variable], [command] = ([x.partition("=")[2] for x in lines if x.startswith(f"{key}=")] for key in ("Environment", "ExecStart"))
+        self.assertIn("OnCalendar=*:50", (HERE / "installation/process-statistics-copy.timer.example").read_text().splitlines())
+        (self.home / ".config/agent-fleet").mkdir(parents=True)
+        shutil.copy(os.environ["FLEET_HOST_CONFIG"], self.home / ".config/agent-fleet/host.json")
+        python, *rest = command.split()
+        self.assertEqual((python, rest[-1]), ("/usr/bin/python3", "fill"), "without --apply it writes nothing in the tracker")
+        done = subprocess.run([sys.executable, *rest], env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.home), **dict([variable.split("=", 1)])}, cwd="/", capture_output=True, text=True, timeout=60)
+        self.assertIn("Notion", done.stdout + done.stderr, "it got as far as the tracker, which is not there for it")
+        self.assertNotIn("REFUSED", done.stdout + done.stderr)
+
+    def test_the_nightly_list_names_hours_without_a_ticket_and_tickets_whose_status_lags_behind(self):
+        for code, status, day in (("7F1", "merged", "2027-01-05"), ("7F2", "merged", None), ("7F3", "released", "2027-01-05"), ("7F4", "merged", "2027-01-09"), ("7F5", "in progress", None)):
+            self.ticket(code, **{"Status": {"select": {"name": status}}, "Target version": {"select": {"name": "1.2"}}, "Merged at": {"date": day and {"start": day}}, "Owner": {"select": {"name": "ada"}}})
+        self.landing()
+        self.do("record", "release", "1.2", "--live-at", "2027-01-06", "--commit", "origin/main")
+        self.steps(self.folder("a", "7F5"), "08:00 code started")
+        for n, (name, line) in enumerate((("said", "none"), ("unsaid", None), ("short", None))):
+            self.folder(name, line)
+            self.worked(f"d{n}", f"ada/{name}", *(f"{9 + m // 60:02}:{m % 60:02}" for m in range(0, 121 if n < 2 else 7, 3)))
+        self.time = at("16:00")
+        said = [line for line in self.copied().splitlines() if line.startswith("FORGOTTEN") and ("hours of work" in line or "are live" in line)]
+        self.assertEqual(said, ["FORGOTTEN ada: 2 hours of work since 2027-01-08 16:00 UTC are in folders that name no ticket: ada/unsaid 2.0, ada/short 0.1. "
+                                "Add `tickets:` to their workspace.md, also `tickets: none`",
+                                "FORGOTTEN ada: 2 tickets are live, and their status does not say so: 7F1, 7F2"])
+
+    # -------------------------------------------------------------- the tickets that somebody fills in later
+
+    def filled_in(self, given, *argv, code=0):
+        file = self.tmp / "folders.json"
+        file.write_text(given if isinstance(given, str) else json.dumps(given))
+        return self.do("record", "folder-tickets", "--from", file, *argv, code=code)
+
+    def test_a_list_of_folders_is_saved_as_a_whole_or_not_at_all(self):
+        for code in ("7F3", "7F4"):
+            self.ticket(code)
+        self.steps(self.folder("a", "7F4"), "10:00 code started")
+        self.folder("line", "7F4"), self.folder("said-none", "none")
+        for n, name in enumerate(("x", "y", "z")):
+            self.folder(name, None)
+            self.worked(f"c{n}", f"ada/{name}", "10:00", "10:03")
+        self.time = at("11:00")
+        self.copied()
+        good = {"ada/x": ["7f3", "7F4"], "ada/y": [], "ada/z": None, "ada/said-none": ["7F3"], "ada/a": ["7F4"], "ada/line": ["7F4"]}
+        self.assertIn("WOULD SAVE: 4 folders with tickets, 1 for no ticket. 1 are still open", self.filled_in(good, "--dry-run"))
+        had = self.db().folder_tickets()
+        self.assertEqual(had, {"ada/said-none": []} if "ada/said-none" in had else {})
+        wrong = {"ada/nowhere": [], "ada/x": ["9F9"], "ada/y": "7F3", "ada/a": ["7F3"], "ada/line": [], "ada/z": ["7F3"]}
+        said = self.filled_in(wrong, code=1)
+        for line in ("5 mistakes in ", "ada/nowhere: nothing was ever recorded under that name", "ada/x: the tracker has no ticket 9F9", "ada/y: neither a list of ticket codes",
+                     "ada/a: the file says 7F3, but a step or a test was recorded for 7F4", "ada/line: the file says no ticket, but its workspace.md says 7F4"):
+            self.assertIn(line, said)
+        self.assertEqual(self.db().folder_tickets(), had)
+        self.assertIn("it stands there twice", self.filled_in('{"ada/x": ["7F3"], "ada/x": []}', code=1))
+        for text in ("[]", "{", '"x"'):
+            self.filled_in(text, code=2)
+        self.assertIn("SAVED: 4 folders with tickets", self.filled_in(good))
+        self.assertEqual({a: c for a, c in self.db().tickets_of_all_assignments().items()}, {"ada/x": ["7F3", "7F4"], "ada/y": [], "ada/said-none": ["7F3"], "ada/a": ["7F4"], "ada/line": ["7F4"]})
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F4")])
+
+    def test_settings_that_cannot_work_are_named(self):
+        work = {"branch": "origin/main", "agent_in_first_line": None, "kinds": self.KINDS}
+        deployed = {"workflow": "w.yml", "branch": "origin/live", "job": "server", "version_file": "v.json", "version": "{a}", "name": "{a}", "files": ["^server/"]}
+        for name, good, wrong in (("landed_work", work, {"branch": "main", "kinds": [{"pattern": "x", "kind": "tests"}], "agent_in_first_line": "^x"}),
+                                  ("landed_work", work, {"kinds": [{"pattern": "(", "kind": "unit tests"}]}), ("landed_work", work, {"kinds": "x"}),
+                                  ("server_releases", deployed, {"branch": "--all", "files": "^server/", "job": " "}), ("server_releases", deployed, {"files": ["("]})):
+            self.cfg = {k: v for k, v in self.cfg.items() if k not in ("landed_work", "server_releases")} | {name: good}
+            self.save()
+            self.assertEqual(ps.source_findings(self.cfg), [])
+            for key, value in wrong.items():
+                with self.subTest(name=name, key=key, value=value):
+                    self.cfg[name] = {**good, key: value}
+                    self.save()
+                    self.assertIn(f"{name}.{key}", self.do("fill", code=2))
 
 
 class Install(Case):

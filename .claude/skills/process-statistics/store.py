@@ -153,7 +153,7 @@ def choose(where):
         write_whole(choice_of(where["file"]), json.dumps({f: where[f] for f in ("kind", "socket", "user")}))
 
 
-def write_whole(path, text):
+def write_whole(path, text, mode=0o600):
     """A file that is there whole or not at all, also after a power cut."""
     tmp = Path(path).with_name(f".{Path(path).name}.{os.getpid()}.tmp")
     tmp.unlink(missing_ok=True)
@@ -162,6 +162,7 @@ def write_whole(path, text):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)     # there only when it failed
@@ -819,9 +820,9 @@ class Store:
     def is_of_this_skill(self):
         return self.database.tables().issuperset(("steps", "test_runs", "tickets")) and not self.database.runs_by_itself()
 
-    def backup(self, target):
+    def backup(self, target, mode=0o600):
         """Everything into one SQLite file, which a reader sees as it was or as it is now."""
-        with store_sqlite.whole_file(target) as file:
+        with store_sqlite.whole_file(target, mode=mode) as file:
             self.write_into(file)
 
     def write_into(self, file):

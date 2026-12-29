@@ -8,10 +8,13 @@ where the numbers are in MySQL.
     process_statistics.py record question --in FOLDER (--person CHAT-ID --message ADDRESS | --agent NAME [--message ADDRESS])
     process_statistics.py record answer --question N [--message ADDRESS | --dropped]
     process_statistics.py record withdraw (--step N | --question N) --reason TEXT
+    process_statistics.py record release VERSION --live-at (DAY | TIME) --commit COMMIT [--link ADDRESS]
+    process_statistics.py record folder-tickets --from FILE [--dry-run]
     process_statistics.py show TICKET
     process_statistics.py fill [--apply] [--accept-smaller CODE ...]
     process_statistics.py backup
     process_statistics.py measure [--dry-run]
+    process_statistics.py page-settings [--give]
 
 STEP is plan-started, plan-ready, plan-declined, plan-accepted, or the same four for code, or tests-started,
 tests-ready, attack-started, attack-ready. Test runs are recorded by record_test.sh, never by hand. SKILL.md
@@ -53,6 +56,10 @@ code must keep true.
   * A LOOK AT THE MACHINES CANNOT BE REPEATED. measure() saves each row as soon as its machine has answered, or keeps it in a
     file as a step is kept, and only then brings in what waits. Its clock ends it after MEASURING_SECS, whatever hangs: a timer
     starts no second run beside one that never ends. machines.py says how a look works.
+  * WHAT IS COPIED FOR A PAGE HAS NO PART IN THE TRACKER'S FIELDS, and its working hours and folder tickets never give a ticket
+    numbers there. Each source is copied for itself (copy_sources()): one that fails is named and the others go on, and only
+    what was read in full moves its time in `copies`. A page would show anything else as 0.
+  * A PAGE GETS A COPY AND NO WAY IN (hand_to_the_page()): whoever takes it over can change nothing and fill up nothing.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
     of an agent's log nothing is kept but the model, the effort, the numbers of tokens, the id of who ran a
     recorded step, when an agent worked and in which folder, and when its account was used up. To find these, the
@@ -64,9 +71,11 @@ environment fault.
 
 import argparse
 import collections
+import contextlib
 import fcntl
 import functools
 import hashlib
+import ipaddress
 import itertools
 import json
 import os
@@ -116,8 +125,11 @@ GIT_SECS = 600          # for one answer of Git about the history of a whole bra
 LOOKED_BACK_DAYS = 14   # so far back the deploys are asked for again: one that was red can turn green later
 SAVED_AT_ONCE = 50      # summaries in one write; each needs a question to the tracker
 SUMMARY_CHARACTERS = 500
+NAMED_FOLDERS = 5       # of the folders without a ticket the nightly list names so many of each agent, those with the most hours
 LATE_HOURS = 3          # where the hourly backup is installed, a newest one of this age is named every night
-TIMER = "process-statistics-backup.timer"
+TIMER, COPY_TIMER = "process-statistics-backup.timer", "process-statistics-copy.timer"
+COPY_LATE_HOURS = 2     # where the hourly copy is installed, one that is older has stopped
+PAGE_NUMBERS, PAGE_SETTINGS = "statistics.sqlite3", "settings.json"      # in folder_of_the_page()
 
 CLOCKS = ("plan", "code")
 STEPS = ("started", "ready", "received", "declined", "accepted")
@@ -131,6 +143,7 @@ FINDINGS = {"plan declined": 1, "code declined": 1, "attack ready": 0}      # wh
 
 TOKENS = dict(zip(store.TOKENS, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")))   # ours -> the log's name
 
+OTHER_PHASE = "other"           # of a test whose command fits no pattern of test_phases
 OWN_FIELDS = ("copied_fields", "finder_of_a_bug")      # the blocks of config.json with fields that only this install's tracker has
 # column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in OWN_FIELDS.
 COPIED = {"code": "code", "name": "short_description", "status": "status", "version": "target_version", "owner": "owner",
@@ -236,7 +249,8 @@ def config_findings(cfg, tracker):
             found.append(f"lines_of_code.{name} is not a list of regular expressions")
     if "machines" in cfg:
         found += machines.findings(cfg["machines"])
-    found += source_findings(cfg)
+    if not found:
+        found += source_findings(cfg) + page_findings(cfg)
     own = [n for block in OWN_FIELDS for f, n in (cfg.get(block) or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
         found.append(f"{' or '.join(OWN_FIELDS)} gives a name that is neither a text nor null")
@@ -252,6 +266,8 @@ def source_findings(cfg):
 
     def patterns(name, some, groups=0):
         try:
+            if not isinstance(some, list):
+                raise TypeError
             if any(re.compile(p).groups < groups for p in some):
                 found.append(f"{name} has no group for the name")
         except (TypeError, re.error):
@@ -273,6 +289,40 @@ def source_findings(cfg):
     if deployed:
         patterns("server_releases.files", deployed["files"])
         found += [f"server_releases.{k} is not a text" for k in ("workflow", "job", "version_file", "version", "name") if not isinstance(deployed[k], str) or not deployed[k].strip()]
+    return found
+
+
+def page_findings(cfg):
+    """What is wrong in what a page needs to know."""
+    page, found = cfg.get("page"), []
+    if not page:
+        return found
+
+    def texts(some):
+        return isinstance(some, list) and all(isinstance(t, str) and t.strip() for t in some)
+    try:
+        re.compile(page["bug_code_pattern"])
+    except (TypeError, re.error):
+        found.append("page.bug_code_pattern is not a regular expression")
+    found += [f"page.{k} is not a list of names" for k in ("planted_mistakes", "reviewing_agent_kinds", "attacking_agent_kinds") if not texts(page[k])]
+    found += [f"page.kinds_of_tests.{k} is not a list of names" for k, some in page["kinds_of_tests"].items() if not texts(some)]
+    if not found:
+        phases = [OTHER_PHASE, *(p["phase"] for p in cfg["test_phases"])]
+        named = [p for some in (*page["kinds_of_tests"].values(), page["planted_mistakes"]) for p in some]
+        found += [f"page names {p!r}, which is no phase of test_phases" for p in dict.fromkeys(named) if p not in phases]
+        found += [f"page.kinds_of_tests names {p!r} twice" for p, n in collections.Counter(p for some in page["kinds_of_tests"].values() for p in some).items() if n > 1]
+    for key, parts in (("ticket_link", ("{notion_page_id}",)), ("message_link", ("{channel}", "{digits}"))):
+        link = page[key]
+        if not isinstance(link, str) or not link.startswith("https://") or sorted(re.findall(r"\{[^{}]*\}", link)) != sorted(parts):
+            found.append(f"page.{key} is not an address that begins with https:// and holds {' and '.join(parts)}")
+    try:
+        names = [entry["name"].lower() for entry in page["may_open"]]
+        good = len({*names}) == len(names) and all(names) and all({*entry} == {"name", "devices"} and entry["devices"] and [*map(ipaddress.ip_address, entry["devices"])]
+                                                                  and texts(entry["devices"]) for entry in page["may_open"])
+    except (TypeError, KeyError, AttributeError, ValueError):
+        good = False
+    if not good:
+        found.append('page.may_open is not a list of {"name": a name that no other entry has, "devices": [the addresses of his devices]}')
     return found
 
 
@@ -1094,9 +1144,10 @@ def record_folder_tickets(args):
             wanted[folder] = mine = list(dict.fromkeys(c.upper() for c in some))
             wrong += [f"{folder}: the tracker has no ticket {c}" for c in mine if c not in in_tracker]
             line = TICKETS.search(workspace(root)[1] or "") if root else None
-            for place, there in (("a step or a test was recorded for", db.tickets_of(folder)), ("its workspace.md says", codes(line[1]) if line else None)):
-                if there and sorted(there) != sorted(mine):
-                    wrong.append(f"{folder}: the file says {', '.join(mine) or 'no ticket'}, but {place} {', '.join(there)}, and that counts")
+            place, there = next(((place, there) for place, there in (
+                ("a step or a test was recorded for", db.tickets_of(folder)), ("its workspace.md says", codes(line[1]) if line else None)) if there), (None, mine))
+            if sorted(there) != sorted(mine):
+                wrong.append(f"{folder}: the file says {', '.join(mine) or 'no ticket'}, but {place} {', '.join(there)}, and that counts")
     if wrong:
         raise tt.Finding("\n".join([f"{len(wrong)} mistakes in {args.file}, so nothing was saved:", *wrong]))
     if not args.dry_run:
@@ -1122,7 +1173,7 @@ def record_test(args):
         wanted = []
     phase = None
     if args.command:
-        phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
+        phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), OTHER_PHASE)
     # The result comes in the environment, where an older version of this program beside a script that still runs overlooks it. As an
     # option that one does not know, it would cost the run its end.
     result = os.environ.get("PROCESS_STATISTICS_RESULT", "") if args.event == "ended" else ""
@@ -2121,10 +2172,10 @@ def people():
 
 def copy_questions(db, cfg, before, tracker, rows):
     """The questions that nobody recorded, from the rows of the agents' blockers.md: a row that names a ticket and one person or agent
-    is one. It began when the copy first saw it, or when its message was sent if that was since the last copy: the address alone may
+    is one, and of two in one row nobody can tell which one waits. It began when the copy first saw it, or when its message was sent if that was since the last copy: the address alone may
     be an old thread's. It ended when the row is gone, at most an hour after it was last seen. What somebody recorded always counts
     more: an open question of that agent, ticket and person takes the row along, and a row that outlives its answer opens nothing."""
-    at, wrong, others = now(), [], 0
+    at, wrong, others = now(), [], []
     in_tracker = {r["code"].upper() for r in db.tickets() if r["code"]}
     whom = {name: ("asked_agent", name) for name in agents()}
     whom.update({p.person.lower(): ("person_chat_id", p.chat_ids[0]) for p in people() if p.chat_ids})
@@ -2138,7 +2189,8 @@ def copy_questions(db, cfg, before, tracker, rows):
             if not isinstance(e, FileNotFoundError) or any(q["last_seen_in_blockers_at"] and not q["wait_ended_at"] for q in every):
                 wrong.append(str(e) if isinstance(e, FleetError) else f"{file} cannot be read ({type(e).__name__})")
             continue
-        others += uncounted
+        why = collections.Counter(uncounted)
+        others += [f"{agent} {len(uncounted)} ({', '.join(f'{n} with {reason}' for reason, n in sorted(why.items()))})"] if why else []
         with store.writing(db):
             every = [q for q in db.all_rows("questions") if q["agent"] == agent]
             tickets, by_hand, seen = db.tickets_of_all_assignments(), db.assignments_with_a_ticket(), set()
@@ -2161,7 +2213,7 @@ def copy_questions(db, cfg, before, tracker, rows):
                     ended = min(stamp(at), stamp(moment(q["last_seen_in_blockers_at"]) + timedelta(hours=1)))
                     db.change_question(q["question_id"], wait_ended_at=ended, working_time_during_wait=None)
     if others:
-        print(f"{others} rows in the agents' blockers.md name no ticket or nobody we know, so they are not counted")
+        print(f"Rows of the agents' blockers.md that count for no ticket: {', '.join(others)}")
     if wrong:
         raise FleetError("; ".join(wrong))
 
@@ -2455,6 +2507,38 @@ def back_up(db):
     for hour in outlived(backups()[1]):
         (folder / f"{hour}.sqlite3").unlink(missing_ok=True)
     print(f"BACKED UP to {file}")
+    hand_to_the_page(file)
+
+
+def folder_of_the_page():
+    """All that a page of these statistics is given: PAGE_NUMBERS and PAGE_SETTINGS. It stands beside the database and is made together with
+    the page, so an install without one has no page. The folders above it are closed to everybody else, so what is in it can be readable."""
+    return Path(data_file()).with_suffix(".page")
+
+
+def hand_to_the_page(kept):
+    """A page reads a copy of the newest backup and has no way to the database: whoever took it over could read that copy, and change
+    or fill up nothing. A backup counts as made also when this fails."""
+    folder = folder_of_the_page()
+    if not folder.is_dir():
+        return
+    try:
+        with contextlib.closing(store.open_to_read({"kind": "sqlite", "file": str(kept)})) as db:
+            db.backup(folder / PAGE_NUMBERS, 0o644)
+    except (OSError, *store.failures()) as e:
+        print(f"THE PAGE KEEPS THE NUMBERS IT HAD: {folder} did not get the new ones: {store.said(e)}")
+
+
+def page_behind():
+    """Whether a page is here and has old numbers. It says so itself, but only to somebody who opens it."""
+    folder = folder_of_the_page()
+    if not folder.is_dir():
+        return []
+    file = folder / PAGE_NUMBERS
+    came = datetime.fromtimestamp(file.stat().st_mtime, timezone.utc) if file.exists() else None
+    if came and came > now() - timedelta(hours=LATE_HOURS):
+        return []
+    return [f"the page got its last numbers {f'at {stamp(came)} UTC' if came else 'never'}, and each backup should bring it new ones: `process_statistics.py backup` says why it does not"]
 
 
 def backup(args):
@@ -2468,6 +2552,77 @@ def backups_stopped():
         return []
     return [f"the hourly backup has stopped: the newest in {folder} is {hours[-1] + ' UTC' if hours else 'none at all'}. "
             f"`systemctl --user status {TIMER.replace('timer', 'service')}` says why"]
+
+
+def copies_stopped(db):
+    """Whether the hourly copy is installed here and makes none any more. The page itself says up to when its numbers are."""
+    newest = max((r["complete_until"] for r in db.copies()), default="")
+    if not (services.unit_dir() / COPY_TIMER).exists() or newest > stamp(now() - timedelta(hours=COPY_LATE_HOURS)):
+        return []
+    return [f"the hourly copy has stopped: the newest is {f'of {newest} UTC' if newest else 'none at all'}. "
+            f"`systemctl --user status {COPY_TIMER.replace('timer', 'service')}` says why"]
+
+
+# ------------------------------------------------------------------ what the page cannot see for itself
+
+def kept_settings():
+    """The settings that the page has now, or {}."""
+    try:
+        return json.loads((folder_of_the_page() / PAGE_SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def settings_of_the_page(cfg, tracker):
+    """What a page needs beside the rows. It may run where it can read neither these settings nor the agents' logs."""
+    page, words, everybody = {k: v for k, v in cfg["page"].items() if not k.startswith("_")}, tt.steps(tracker), people()
+    zone = working_hours.read_config()[0].default_hours.zone
+    return {**page, "time_zone": zone, "zone_name": zone.rpartition("/")[2].replace("_", " "),
+            "agents": {name: name.capitalize() if name.isalpha() else name for name in agents()},
+            "people": {chat: person.person for person in everybody for chat in person.chat_ids},
+            "finished_statuses": [*words["merged"], *words["released"]], "released_statuses": words["released"],
+            "may_open": {entry["name"].lower(): entry["devices"] for entry in page["may_open"]}}
+
+
+def logs_begin():
+    """{agent: since when its own logs say when its account was used up}. Old logs are packed away, and what was read from them
+    stays: the first day that was ever known counts."""
+    known, found = kept_settings().get("logs_begin") or {}, {}
+    for agent in agents():
+        begins = [stamp(at) for log in sources.main_logs(agents_root(), agent) if (at := sources.begins_at(log))] + ([known[agent]] if agent in known else [])
+        if begins:
+            found[agent] = min(begins)
+    return found
+
+
+def page_settings(args):
+    """Print them as JSON. --give also puts them where the page finds them, and from then on `check` says when they have changed."""
+    cfg, tracker = config(), tracker_config()
+    if found := config_findings(cfg, tracker):
+        raise Refused("config.json: " + "; ".join(found))
+    if "page" not in cfg:
+        raise Refused("config.json has no `page`: config.example.json says what belongs there")
+    text = json.dumps({**settings_of_the_page(cfg, tracker), "logs_begin": logs_begin()}, indent=2, ensure_ascii=False)
+    if args.give:
+        if not folder_of_the_page().is_dir():
+            raise Refused(f"there is no page here: {folder_of_the_page()} is made together with it")
+        store.write_whole(folder_of_the_page() / PAGE_SETTINGS, text, 0o644)
+    print(text)
+
+
+def page_changed(cfg, tracker):
+    """Whether the page has other settings than config.json and the other skills say now. An install that never gave it any has no page.
+    When the first logs begin is no setting, and reading that takes longer than a check may."""
+    has = kept_settings()
+    has.pop("logs_begin", None)
+    if not has or "page" not in cfg:
+        return []
+    try:
+        now_there = settings_of_the_page(cfg, tracker)
+    except FleetError:
+        return []       # the table of working hours cannot be read, and the check of /availability says so
+    other = sorted(k for k in {*has, *now_there} if has.get(k) != now_there.get(k))
+    return [f"the page has other settings than this install: {', '.join(other)}. `process_statistics.py page-settings --give` gives it the new ones"] if other else []
 
 
 def fill(args):
@@ -2510,7 +2665,7 @@ def fill_alone(args, cfg, tracker, accepted):
     begun = stamp(now())
     source, rows, said = read_tracker(cfg, tracker)
     looks = measured_since(db, timedelta(days=1))       # after the tracker, which can take minutes: they would count as missed looks
-    said += backups_stopped() + (measuring_stopped(cfg, looks) or machines_without_numbers(cfg, looks)) + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
+    said += backups_stopped() + copies_stopped(db) + page_behind() + (measuring_stopped(cfg, looks) or machines_without_numbers(cfg, looks)) + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
@@ -2608,6 +2763,22 @@ def forgotten(db, cfg):
         if q["last_seen_in_blockers_at"]:
             continue            # the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
+    # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
+    tickets, unsaid = db.tickets_of_all_assignments(), collections.defaultdict(collections.Counter)
+    for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
+        if folder and folder not in tickets and began >= stamp(limit):
+            unsaid[folder.partition("/")[0]][folder] += (moment(ended) - moment(began)).total_seconds() / 3600
+    for agent, folders in unsaid.items():
+        if sum(folders.values()) >= 1:
+            out.append(f"{agent}: {sum(folders.values()):.0f} hours of work since {short(limit)} UTC are in folders that name no ticket: "
+                       + ", ".join(f"{folder} {hours:.1f}" for folder, hours in folders.most_common(NAMED_FOLDERS)) + ". Add `tickets:` to their workspace.md, also `tickets: none`")
+    # Somebody has to say in the tracker that a ticket is released, and the page goes by it.
+    words, out_there = tt.steps(tracker_config()), {r["version"] for r in db.releases() if r["stores_live_at"]}
+    still = collections.defaultdict(list)
+    for r in db.tickets():
+        if r["code"] and r["status"] in words["merged"] and r["status"] not in words["released"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
+            still[r["owner"] or "-"].append(r["code"])
+    out += [f"{agent}: {len(them)} tickets are live, and their status does not say so: {', '.join(sorted(them))}" for agent, them in still.items()]
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
     for r in sorted((r for r in db.tickets() if r["code"] is not None and r["merged_at"] is not None), key=lambda r: r["code"]):
         if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):
@@ -2642,6 +2813,9 @@ def parser():
     s.add_argument("--accept-smaller", nargs="+", default=[], metavar="CODE")
     s.set_defaults(run=fill)
     sub.add_parser("backup").set_defaults(run=backup)
+    s = sub.add_parser("page-settings", help="what a page of these statistics needs beside the database, as JSON")
+    s.add_argument("--give", action="store_true", help="and put them where the page finds them")
+    s.set_defaults(run=page_settings)
     s = sub.add_parser("measure")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(run=measure)

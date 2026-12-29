@@ -39,7 +39,7 @@
   },
   "landed_work": {
     "_optional": true,
-    "_comment": "branch: where finished work lands, as the remote has it. kinds: what kind of file a path is; the first pattern that is found in it counts, and a file without one is implementation. A kind is one of implementation, penetration testing, e2e tests, unit tests, documents and plans, not counted. agent_in_first_line: where the install's commits name their agent in the first line, a regular expression with a group for the name; null where they don't, and then a commit is its author's.",
+    "_comment": "branch: where finished work lands, as the remote has it. kinds: what kind of file a path is; the first pattern that is found in it counts, and a file without one is implementation. A kind is one of implementation, penetration testing, e2e tests, unit tests, documents and plans, not counted. agent_in_first_line: where the install's commits name their agent in the first line, a regular expression with a group for the name; null where they don't, and then a commit is its author's. In which work a commit was made is only known where lines_of_code names the long-lived branches.",
     "branch": "origin/main",
     "agent_in_first_line": "^([A-Za-z0-9-]+): ",
     "kinds": [
@@ -48,6 +48,18 @@
       { "pattern": "(^|/)tests?/|\\.(test|spec)\\.", "kind": "unit tests" },
       { "pattern": "\\.md$|^docs/", "kind": "documents and plans" }
     ]
+  },
+  "page": {
+    "_optional": true,
+    "_comment": "What a page of these statistics cannot see for itself; `page-settings` prints it with the agents, the people and the time zone. bug_code_pattern: the codes of bugs. kinds_of_tests: which phases of test_phases belong to each of the four kinds; every other one is 'other checks'. planted_mistakes: phases that are meant to be red. reviewing_agent_kinds and attacking_agent_kinds: the subagent types whose hours are the review and the attack. ticket_link and message_link: the addresses of a ticket and of a chat message. may_open: who may open the page, and the addresses of his devices; nobody named, nobody gets in.",
+    "bug_code_pattern": "^[0-9]+B",
+    "kinds_of_tests": { "e2e": ["end-to-end"], "unit": ["unit tests"], "phones": [], "attacks": [] },
+    "planted_mistakes": [],
+    "reviewing_agent_kinds": ["technical-expert"],
+    "attacking_agent_kinds": ["pentest-engineer"],
+    "ticket_link": "https://tracker.example.com/{notion_page_id}",
+    "message_link": "https://chat.example.com/archives/{channel}/p{digits}",
+    "may_open": [{ "name": "ada@example.com", "devices": ["192.0.2.7", "2001:db8::7"] }]
   },
   "server_releases": {
     "_optional": true,

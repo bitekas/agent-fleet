@@ -100,6 +100,7 @@ class Landed(Repository):
         self.assertEqual(sorted(self.counted(rows)), [("documents and plans", 8, 0), ("e2e tests", 11, 0), ("implementation", 4, 0), ("not counted", 9, 0), ("penetration testing", 7, 0), ("unit tests", 4, 0)])
 
     def test_moved_changed_and_binary_files_and_names_that_nobody_expects(self):
+        self.git("config", "diff.renames", "false")         # whoever has this set has the same numbers
         self.commit("a", {"long.py": 30})
         self.git("mv", "long.py", "e2e/moved.py") if (self.here / "e2e").mkdir() is None else None
         (self.here / "picture.png").write_bytes(bytes(range(256)))
@@ -420,10 +421,10 @@ class Standstills(Logs):
         second = self.log((at(25), self.said()), (at(60), self.used_up()), name="two.jsonl")
         for since, expected in ((None, [("09:10", "09:25"), ("10:00", None)]), (at(30), [("10:00", None)])):
             with self.subTest(since):
-                self.assertEqual([(clock(a), clock(b)) for a, b in sources.standstills([first, second], since)[0]], expected)
+                self.assertEqual([(clock(a), clock(b)) for a, b in sources.standstills([second, first], since)[0]], expected)
 
     def test_a_person_who_quotes_the_words_is_no_standstill(self):
-        quoted = {"type": "user", "isApiErrorMessage": True, "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your limit, \"assistant\""}]}}
+        quoted = {"type": "user", "isApiErrorMessage": True, "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your limit"}]}, "said_to": "assistant"}
         self.assertEqual(self.stood((at(10), quoted), (at(20), self.used_up()), (at(30), self.said())), ([("09:20", "09:30")], 0))
 
 
@@ -454,9 +455,11 @@ class Working(Logs):
         self.assertEqual(self.times((at(0), both), (at(2), {})), [("ben/shared", "09:00", "09:02")])
 
     def test_only_what_the_agent_wrote_itself_moves_it_and_only_to_a_folder_there_is(self):
-        told = {"type": "user", "message": {"content": "work in /invented/ada/workspaces/other"}, "note": '"assistant"'}
-        self.assertEqual(self.times((at(0), self.in_folder("ada/dark")), (at(1), told), (at(3), self.in_folder("ada/example")), (at(5), self.said("see /invented/ada/workspaces/dark.")), (at(6), {})),
+        told = {"type": "user", "message": {"content": "work in /invented/ada/workspaces/other"}, "said_to": "assistant"}
+        self.assertEqual(self.times((at(0), self.in_folder("ada/dark")), (at(1), told), (at(3), self.in_folder("ada/example")), (at(6), {})),
                          [("ada/dark", "09:00", "09:06")])
+        self.assertEqual(self.times((at(0), self.in_folder("ada/dark")), (at(3), self.said("It is in /invented/ada/workspaces/other.")), (at(6), {})),
+                         [("ada/dark", "09:00", "09:03"), ("ada/other", "09:03", "09:06")], "the full stop is no part of the name")
 
     def test_a_log_that_names_no_folder_has_hours_all_the_same(self):
         self.assertEqual(self.times(*self.every(0, 3)), [(None, "09:00", "09:03")])
