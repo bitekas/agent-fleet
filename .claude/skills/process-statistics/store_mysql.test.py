@@ -45,7 +45,9 @@ def cases_of(name, file):
 the_contract, the_program = cases_of("the_contract", "store.test.py"), cases_of("the_program", "process_statistics.test.py")
 WORDS, DAY = the_contract.WORDS, the_contract.DAY
 MYSQLD = shutil.which("mysqld", path=os.environ.get("PATH", "") + ":/usr/sbin")
-SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--performance-schema=OFF"]
+# Small, and without the folder for files that Ubuntu's build names: only the package mysql-server makes it, and where there is just
+# mysql-server-core the server does not start without it.
+SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--performance-schema=OFF", "--secure-file-priv=NULL"]
 
 
 class Server:
@@ -192,7 +194,7 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         began = time.monotonic()
         with self.assertRaises(store.failures()):
             store.open_store(self.where)
-        self.assertLess(time.monotonic() - began, 1, "a server that is not there is no reason to wait")
+        self.assertLess(time.monotonic() - began, store.BUSY_SECS, "a server that is not there is no reason to wait")
         SERVER.start()
         self.assertEqual(self.everything(self.other()), before)
 
@@ -378,7 +380,7 @@ class TheProgram(OnMySql, the_program.Case):
         try:
             began = time.monotonic()
             self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", d))
-            self.assertLess(time.monotonic() - began, 1)
+            self.assertLess(time.monotonic() - began, store.BUSY_SECS)
             code, line = self.check()
             self.assertEqual((code, line.count("1 recorded steps or test calls wait")), (1, 1), line)
         finally:
