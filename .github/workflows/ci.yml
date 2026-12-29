@@ -72,7 +72,7 @@ jobs:
         # systemd-analyze (units.test.py), git (a checkout without it has no .git),
         # curl (install-gitleaks.sh), jq (tmux_triage.sh, which token_switch.py and
         # agent-revive's installation check run), lsof (web-hierarchy-server's
-        # installation check), and a `locale -a` that runs and lists en_US.UTF-8, under
+        # installation check), mysqld (process-statistics' store_mysql.test.py), and a `locale -a` that runs and lists en_US.UTF-8, under
         # which bash with globasciiranges off puts B inside [a-z] (adding-an-agent's
         # units.test.py, check L). Without one, its tests fail or exit NO VERDICT, both
         # of which run-all.sh counts as a failure; this step names the command instead.
@@ -80,7 +80,7 @@ jobs:
         # would read the writer's SIGPIPE as a missing locale.
         run: |
           missing=""
-          for c in git curl xvfb-run Xvfb xauth x11vnc websockify xinput xprop xwd convert stdbuf tmux systemd-analyze jq lsof; do
+          for c in git curl xvfb-run Xvfb xauth x11vnc websockify xinput xprop xwd convert stdbuf tmux systemd-analyze jq lsof mysqld; do
             command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
           done
           for c in $missing; do
@@ -119,9 +119,12 @@ jobs:
         # gsheets.test.py signs nothing and exits 2 (INCONCLUSIVE), a failure here.
         # websockets, declared once in slack-communication's: without it watch.test.py
         # section 19q, the Socket Mode client against a real local server, has NO VERDICT.
+        # PyMySQL, declared once in process-statistics': without it store_mysql.test.py
+        # has NO VERDICT.
         run: >-
           python3 -m pip install -r .claude/skills/google-spreadsheet/installation/requirements.txt
           -r .claude/skills/slack-communication/installation/requirements.txt
+          -r .claude/skills/process-statistics/installation/requirements.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
