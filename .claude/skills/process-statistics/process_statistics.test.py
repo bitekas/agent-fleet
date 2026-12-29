@@ -1847,6 +1847,9 @@ class Fill(Case):
                 with contextlib.closing(connect(self.path)) as db:
                     db.execute("ALTER TABLE steps ADD COLUMN findings INTEGER")
                     db.execute("CREATE TABLE releases (name TEXT) STRICT")
+                    db.execute("ALTER TABLE questions ADD COLUMN asked_agent TEXT")
+                    db.executemany("INSERT INTO questions (assignment, asked_agent, asked_at, wait_ended_at, agent) VALUES ('ada/with', 'ben', ?, ?, 'ada')",
+                                   [("2027-01-11 11:10:00", "2027-01-11 11:20:00"), ("2027-01-11 11:30:00", None)])
                 store_later("ada/with", *later)
             self.steps(d, "12:00 code declined", "13:00 code ready", "14:00 code accepted")
         store_later("ada/with", (190, "attack accepted", "15:00"))
@@ -1865,6 +1868,8 @@ class Fill(Case):
         shown = self.do("show", "7F3")
         self.assertTrue(all(step in shown for _, step, _ in later), shown)
         self.assertNotIn("None of this goes to the tracker", shown)
+        self.assertIn("no person was asked", self.do("record", "answer", "--question", 2, "--dropped"))
+        self.assertEqual(self.rows("SELECT asked_agent, wait_ended_at FROM questions WHERE question_id = 2"), [("ben", "2027-01-11 16:00:00")])
         only = self.folder("only", "7F5")
         self.assertIn("(7F5)", self.step("15:00", "code started", only))        # the first step that this version knows is a start
         store_later("ada/only", (290, "code paused", "15:01"))

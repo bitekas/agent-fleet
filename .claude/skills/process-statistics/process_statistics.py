@@ -21,8 +21,8 @@ calculated and what it does not mean. This header holds what the code must keep 
     the wrong ticket, and at the start of the work a new folder costs nothing.
   * ONE CLOCK PER SUBJECT. replay() is the only place that turns steps into hours and rounds. The plan
     and the code have a clock each, because building often starts while the plan is still in review.
-  * AN OLDER VERSION GOES ON WORKING ON WHAT A LATER ONE HAS STORED: it skips what it does not know, here with clocked(), and
-    nothing it does not know is lost.
+  * AN OLDER VERSION GOES ON WORKING ON WHAT A LATER ONE HAS STORED: it skips what it does not know, a step with
+    clocked() and a question to nobody in add_questions(), and nothing it does not know is lost.
   * THE LINE OF STEPS HAS NO SILENT GAP. in_order() cuts the time from the first record to the last at every
     change, so each moment stands in it once: under what was measured then, or as "not measured".
   * HOURS ARE ADDED UP OVER THE ASSIGNMENTS of a ticket, also when they ran side by side. Inside one
@@ -817,6 +817,8 @@ def availability(*argv):
 
 def working_time(person, start, end):
     """(the parts of the wait inside the person's working hours as text, None), or (None, why it is not known)."""
+    if person is None:
+        return None, "no person was asked"
     if end <= start:
         return ("none", None) if end == start else (None, "the wait ends before it starts")
     code, lines = availability("worked", person, "--from", start.isoformat(), "--until", end.isoformat())
@@ -1083,6 +1085,8 @@ def add_test_runs(measured, assignment, runs, tickets):
 
 def add_questions(measured, assignment, questions):
     for question in questions:
+        if question["person_chat_id"] is None:
+            continue
         measured.count["questions"] += 1
         asked, answered = moment(question["asked_at"]), question["wait_ended_at"] and moment(question["wait_ended_at"])
         if answered is None:
