@@ -876,6 +876,18 @@ class Pieces(Case):
                     self.assertEqual((s["steps_in_order"], s["implementation_hours"], s["code_review_hours"]), (line, 2, 2))
                     self.assertIn(f"{words}: the start before 2027-01-11 {when} UTC is missing.", s["measurement_notes"])
 
+    def test_an_end_before_its_start_is_saved_and_named_and_covers_no_time(self):
+        for what, words in (("attack", "attack"), ("tests", "writing tests")):
+            with self.subTest(what):
+                d, code = self.folder(what, f"7{what}"), f"7{what}".upper()
+                self.steps(d, "10:00 code started", "12:00 code ready", f"12:40 {what} started")
+                self.assertIn("The end at 2027-01-11 12:20 UTC is before its start.", self.steps(d, f"12:20 {what} ready"))     # the host's clock went back
+                self.steps(d, "14:00 code accepted")
+                self.assertEqual(self.rows("SELECT count(*) FROM steps WHERE step = ?", f"{what} ready"), [(1,)])
+                s = self.of(code)
+                self.assertEqual((s["steps_in_order"], s["implementation_hours"], s["code_review_hours"]), ("implementation 2h - review 2h", 2, 2))
+                self.assertIn(f"{words}: the end at 2027-01-11 12:20 UTC is before its start.", s["measurement_notes"])
+
     def test_one_runs_at_a_time_and_a_second_start_changes_nothing(self):
         d = self.folder("a")
         self.steps(d, "10:00 code started", "12:00 code ready", "12:20 attack started")
@@ -900,6 +912,21 @@ class Pieces(Case):
         for wrong in (["--received"], ["--engineer", ENGINEER]):
             self.do("record", "attack-ready", "--in", d, *wrong, code=2)
         self.do("record", "attack-accepted", "--in", d, code=2)
+
+    def test_an_attacker_in_his_own_folder_is_sent_to_the_one_he_attacks(self):
+        d, own = self.folder("dark-mode"), self.folder("my-attack", None)
+        self.steps(d, "10:00 code started", "12:00 code ready")
+        self.be("ben")
+        for when, what, number in (("12:10", "started", 3), ("12:15", "started", 3), ("12:20", "ready", 4)):       # the second is not saved
+            said = self.steps(own, f"{when} attack {what}")
+            self.assertIn("It is for no ticket. An attack names the folder it attacks: where that is another one, take this back (`record withdraw "
+                          f"--step {number} --reason \"wrong folder\"`) and record it there.", said)
+            self.assertNotIn("add a line", said)
+        for number in (4, 3):
+            self.do("record", "withdraw", "--step", number, "--reason", "wrong folder")
+        self.assertNotIn("no ticket", self.steps(d, "12:30 attack started", "13:00 attack ready", "14:00 code accepted"))
+        self.assertEqual(self.of()["steps_in_order"], "implementation 2h - review 2h (in it: attack 30m)")
+        self.assertIn("add a line like", self.steps(own, "15:00 tests started"), "tests can begin a work, so their folder may need the line")
 
     def test_tests_are_a_start_and_an_attack_is_none(self):
         self.steps(self.folder("a", "7F1"), "09:00 tests started", "09:30 tests ready", "10:00 code started")
@@ -1091,6 +1118,9 @@ class Tests(Case):
         self.assertNotEqual(one, two)
         self.assertEqual(len(two), 16)
 
+    def test_a_run_in_which_nothing_ran_is_neither_green_nor_red(self):
+        self.assertEqual([ps.result_of(n) for n in (0, 1, 2, 75, 137, None)], ["green", "red", "red", "no result", "red", "no result"])
+
     def test_only_the_end_carries_a_result_and_only_a_number_is_one(self):
         d, run = self.folder("a"), f"{int(at('10:00').timestamp())}-1"
         self.addCleanup(os.environ.pop, "PROCESS_STATISTICS_RESULT", None)
@@ -1102,7 +1132,7 @@ class Tests(Case):
             self.assertEqual(self.rows("SELECT exit_code FROM test_runs WHERE test_run_id = ?", run), [(None,)])
             self.call("ended", run, "10:10", d)
             self.assertEqual(self.rows("SELECT exit_code FROM test_runs WHERE test_run_id = ?", run), [(want,)], result)
-        self.assertIn("  test runs: 1 green, 2 red, 5 no result\n", self.do("show", "7F3") + self.steps(d, "11:00 code started") + self.do("show", "7F3"))
+        self.assertIn("  test runs: 1 green, 1 red, 6 no result\n", self.do("show", "7F3") + self.steps(d, "11:00 code started") + self.do("show", "7F3"))
 
     def test_a_service_unit_has_no_agent_and_the_folder_says_whose_it_is(self):
         d = self.folder("a", agent="ada")
@@ -1925,6 +1955,44 @@ class Tokens(Case):
         self.assertEqual(self.of()["tokens_used"], (255 + 512) * 1111)
         self.count("23:00")
         self.assertEqual(self.of()["tokens_used"], 255 * 1111)
+
+    def test_tests_that_somebody_else_writes_take_no_tokens_of_the_engineer(self):
+        TESTER, e = "a0000000000000009", "engineer"
+        for n, (began, ended, engineers, testers) in enumerate((
+                (TESTER, TESTER, {"code started": 1 + 2 + 4}, {"tests started": 16 + 128, "code started": 32}),
+                (TESTER, ENGINEER, {"code started": 1 + 2 + 4}, {"tests started": 16 + 128, "code started": 32}),     # his, whoever says that they are through
+                (None, TESTER, {"code started": 1 + 4, "tests started": 2}, {"tests started": 16 + 128, "code started": 32}))):     # nobody knows whose
+            with self.subTest(n):
+                # An answer is divided among all folders so far, which have the same hours: each has what one alone would have.
+                d = self.folder(f"a{n}", f"7F{n}")
+                self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 tests started", began), ("12:00 tests ready", ended), ("13:00 code ready", ENGINEER),
+                              ("13:30 code accepted", self.EXPERT))
+                for who, when, number in ((ENGINEER, "10:30", 1), (ENGINEER, "11:30", 2), (ENGINEER, "12:30", 4), (TESTER, "11:30", 16), (TESTER, "12:30", 32)):
+                    self.answer(who, when, number, id=f"{n}-{who}-{when}")
+                self.answer(self.HELPER, "11:40", 128, parent=TESTER, id=f"{n}-helper")
+                self.count()
+                got = self.output(f"ada/a{n}")
+                self.assertEqual({s: v for (s, who, _), v in got.items() if who == ENGINEER}, engineers)
+                self.assertEqual({s: sum(v for (t, who, _), v in got.items() if t == s and who in (TESTER, self.HELPER)) for s in testers}, testers)
+
+    def test_the_gap_after_somebody_elses_tests_is_not_theirs(self):
+        TESTER, d = "a0000000000000009", self.folder("dark-mode")
+        self.recorded(d, ("10:00 plan started", ENGINEER), ("10:20 plan ready", ENGINEER), ("10:30 plan accepted", self.EXPERT), ("10:40 tests started", TESTER),
+                      ("11:00 tests ready", TESTER), ("12:00 code started", ENGINEER), ("13:00 code ready", ENGINEER), ("13:30 code accepted", self.EXPERT))
+        self.answer(ENGINEER, "11:30", 1)
+        self.answer(TESTER, "11:30", 2)
+        self.count()
+        self.assertEqual({k[:2]: v for k, v in self.output().items() if v is not None}, {("plan accepted", ENGINEER): 1, ("tests ready", TESTER): 2})
+        # The end is taken back after somebody else began again: they are still the tests of the first. The next ones are his own.
+        self.recorded(d, ("14:00 tests started", TESTER), ("14:10 tests ready", TESTER), ("14:20 tests started", ENGINEER))
+        self.do("record", "withdraw", "--step", 10, "--reason", "too early")
+        self.recorded(d, ("15:00 tests ready", TESTER), ("15:10 tests started", ENGINEER), ("15:30 tests ready", ENGINEER))
+        self.answer(ENGINEER, "14:30", 4)
+        self.answer(TESTER, "14:30", 8)
+        self.answer(ENGINEER, "15:20", 16)
+        self.count()
+        self.assertEqual({k[:2]: v for k, v in self.output().items() if v is not None}, {
+            ("plan accepted", ENGINEER): 1, ("tests ready", TESTER): 2, ("code accepted", ENGINEER): 4, ("tests started", TESTER): 8, ("tests started", ENGINEER): 16})
 
     def test_an_attack_that_goes_on_after_the_nightly_count_is_counted_again(self):
         ATTACKER, d = "a0000000000000008", self.folder("dark-mode")

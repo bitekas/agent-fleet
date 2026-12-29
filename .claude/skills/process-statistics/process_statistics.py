@@ -389,6 +389,10 @@ def seen(target):
             "tickets_line": line and line.group(1), "tickets": wanted}
 
 
+NO_TICKET = ("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
+             "Work that had begun before it was recorded counts for none: `tickets: none`.")
+
+
 def named(db, work, starting=False):
     """(assignment or None for `tickets: none`, sentences to say) for what seen() found."""
     name, wanted, line, said = work["assignment"], work["tickets"], work["tickets_line"], []
@@ -408,9 +412,14 @@ def named(db, work, starting=False):
         moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
     if not wanted and not db.tickets_of(name):
-        said.append("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
-                    "Work that had begun before it was recorded counts for none: `tickets: none`.")
+        said.append(NO_TICKET)
     return name, said
+
+
+def where_an_attack_belongs(said, number):
+    """The same sentences for a step of an attack. An attacker who names his own folder needs another one, and no line in this."""
+    return [s if s != NO_TICKET else "It is for no ticket. An attack names the folder it attacks: where that is another one, take this back (`record withdraw "
+            f"--step {number} --reason \"wrong folder\"`) and record it there." for s in said]
 
 
 def label(db, assignment):
@@ -747,7 +756,7 @@ def save_step(db, facts, clock=None):
                 if subject in CLOCKS and last["step"].endswith("started") and last["agent"] != agent:
                     line.append(f"{last['agent']} started it. If you took over, all is well. If you work beside {last['agent']}, "
                                 "take a folder of your own: only then do your hours add up.")
-                said.append(" ".join(line + extra))
+                said.append(" ".join(line + (where_an_attack_belongs(extra, before.step) if subject == "attack" else extra)))
                 continue
             saved.append(work)
             findings = work.get("findings")         # a step that waited may come from a version that asked for none
@@ -765,7 +774,7 @@ def save_step(db, facts, clock=None):
                 line.append(f"The hand-over was {other} at {short(after.since)} UTC, and that time counts.")
             if not work["engineers"] and step in ("declined", "accepted") and not any(e["model"] for e in db.engagements_of(assignment)):
                 line.append("Its model is unknown: name the engineer with --engineer at the next verdict.")
-            said.append(" ".join(line + extra))
+            said.append(" ".join(line + (where_an_attack_belongs(extra, row) if subject == "attack" else extra)))
     if clock:
         print("\n".join(said), flush=True)      # the step is saved, whatever follows
     for work in done:
@@ -1024,6 +1033,11 @@ def record_test(args):
 def fingerprint(command):
     """What tells whether two runs ran the same command, and not which one."""
     return hashlib.sha256(command.encode("utf-8", "surrogateescape")).hexdigest()[:16] if command else None
+
+
+def result_of(exit_code):
+    """What a run's saved number says. With 75 a script says that nothing ran, so nothing was judged."""
+    return "no result" if exit_code in (None, 75) else "red" if exit_code else "green"
 
 
 def save_test_run(db, facts):
@@ -1442,7 +1456,7 @@ def show_ticket(db, code):
         for q in db.questions_of(assignment):
             print(f"  question {q['question_id']}  {q['asked_at']}  until {q['wait_ended_at'] or 'open'}  {q['agent'] or '-'}"
                   + (f"  to {q['asked_agent']}" if q["asked_agent"] is not None else ""))
-        results = collections.Counter("no result" if r["exit_code"] is None else "red" if r["exit_code"] else "green" for r in db.test_runs_of(assignment))
+        results = collections.Counter(result_of(r["exit_code"]) for r in db.test_runs_of(assignment))
         if results:
             print("  test runs: " + ", ".join(f"{results[k]} {k}" for k in ("green", "red", "no result") if results[k]))
 
@@ -1642,6 +1656,19 @@ def in_attack(row):
     return row["step"].startswith("attack")
 
 
+def without_tests_of_others(rows, person):
+    """These steps as this person's tokens see them. Tests are written by whoever recorded that they began, and by his helpers; where
+    nobody knows who did, by everybody."""
+    kept, whose, going = [], None, False
+    for r in rows:
+        if r["step"] == "tests started" and not going:
+            whose, going = r["recorded_by_subagent_id"], True
+        if not r["step"].startswith("tests") or whose in (None, person):
+            kept.append(r)
+        going = going and r["step"] != "tests ready"
+    return kept
+
+
 def with_helpers(person, folder, people, since):
     """[(subagent, its log, whether it is a helper)] of a person and of everybody it started since then, whom those started
     too. Who has a part in a ticket himself is nobody's helper. A log that is not there is None."""
@@ -1663,7 +1690,8 @@ def with_helpers(person, folder, people, since):
 def span_at(when, rows, entries, side):
     """The step whose span an answer at this time belongs to, or None outside the work. It belongs to one span only: an
     engineer's to the tests it writes or else to the work, an expert's to the review, and to what runs beside it when there is none. An
-    attacker's belong to the attack, and nobody else's do. In a gap between two spans it is the last step before it."""
+    attacker's belong to the attack, and nobody else's do. In a gap between two spans it is the last step before it. `rows` are his,
+    without_tests_of_others()."""
     attacks = side == "attacker"
     rows = [r for r in rows if in_attack(r) == attacks]
     there = [e for e in entries if (e.words == PIECES["attack"]) == attacks and e.start <= when and (e.end is None or when < e.end)]
@@ -1687,12 +1715,13 @@ def count_tokens(db):
     people = people_of(db, every)
     logs = {log.stem.removeprefix("agent-"): log for log in Path(os.path.realpath(os.path.expanduser(
         paths.host()["agents_root"]))).glob("*/.claude/projects/*/*/subagents/agent-*.jsonl")}
-    entries = {a: spans(rows) + [e for p in pieces(rows).values() for e in p.entries + p.running()] for a, rows in every.items()}
     seen, used_per_step, gone = set(), {}, []
     for person, sides in people.items():
         if not todo.intersection(sides):
             continue
         since = min(moment(every[a][0]["happened_at"]) for a in sides)
+        his = {a: without_tests_of_others(every[a], person) for a in sides}
+        entries = {a: spans(rows) + [e for p in pieces(rows).values() for e in p.entries + p.running()] for a, rows in his.items()}
         team = with_helpers(person, logs[person].parent, people, since) if person in logs else [(person, None, False)]
         for subagent, log, helper in team:
             role = {a: side + "'s helper" * helper for a, side in sides.items()}
@@ -1705,7 +1734,7 @@ def count_tokens(db):
                 if message in seen:
                     continue            # a copy of a conversation holds the answers it began with
                 seen.add(message)
-                places = {a: step for a, side in sides.items() if (step := span_at(when, every[a], entries[a], side))}
+                places = {a: step for a, side in sides.items() if (step := span_at(when, his[a], entries[a], side))}
                 for a, step in places.items():
                     sums = used_per_step[a, subagent, role[a]].setdefault(step, [0] * len(TOKENS))
                     for n, number in enumerate(numbers):
