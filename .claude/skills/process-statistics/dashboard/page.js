@@ -191,11 +191,12 @@ function E(x, unit, more = {}) {
     n: Math.round(raw / q),
     bars: (x.bars || []).map(v => (v == null ? null : v / f)),
     first: x.first == null ? null : dnum(x.first),
+    last: x.last == null ? null : dnum(x.last),
     left: x.left_out || [],
     ...more
   };
 }
-const none = x => ({total: x.total == null ? null : 0, before: x.before == null ? null : 0, bars: x.bars.map(v => (v == null ? null : 0)), first: x.first});
+const none = x => ({total: x.total == null ? null : 0, before: x.before == null ? null : 0, bars: x.bars.map(v => (v == null ? null : 0)), first: x.first, last: x.last});
 const ev = (name, unit, part) => {
   const x = D.numbers.numbers[name];
   return E(part === undefined ? x : x.parts.find(p => p.name === part) || none(x), unit, {name, part});
@@ -1466,7 +1467,13 @@ function sec(k, name, heads, body, o = {}) {
     }
     return html`<div class="hl"><span class="hn">${h.lab ? html`<span class="lab">${h.lab}</span>` : NONE}${cell(h.num)}</span><div class="cw">${h.chg}${vs ? ib(K, what + ', compared') : NONE}</div></div>`;
   });
-  const pt = o.first != null && o.first > V.a && o.first <= V.b ? html`<small>recorded since ${fD(o.first)}</small>` : NONE,
+  const late = o.first != null && o.first > V.a && o.first <= V.b,
+    ended = o.last != null && o.last < V.b && o.last >= V.a, // its source stopped answering
+    pt = ended
+      ? html`<small>recorded ${late && o.first < o.last ? fD(o.first) + ' to' : 'until'} ${fD(o.last)}</small>`
+      : late
+        ? html`<small>recorded since ${fD(o.first)}</small>`
+        : NONE,
     more = o.smt
       ? [['The small chart', o.smt]]
       : o.ch && CH[o.ch]
@@ -1475,16 +1482,18 @@ function sec(k, name, heads, body, o = {}) {
   return html`<section class="sec" id="sec-${k}"><div class="row ${heads.length > 1 ? 'two' : ''}"><div class="name"><h2><button type="button" class="tog" aria-expanded="${String(op)}" aria-controls="b-${k}" data-k="${k}">${CHEV}<span>${name}${pt}</span></button></h2>${ib(k, name)}</div>${o.sm || (o.ch ? small(o.ch, o.cap) : NONE)}${hs}</div>${ex(k, '', more)}${cs.map(c => ex(c))}<div class="body ${o.cls || ''}" id="b-${k}" ${op ? NONE : html`hidden`}>${o.figs || NONE}${body}</div></section>`;
 }
 const HNR = {num: html`<span class="off nr">not recorded</span>`, chg: X0};
-const NOTE = (what, first) =>
-  html`<p class="note nrl">Not recorded for these days. ${what} ${first == null ? "aren't recorded yet" : 'are recorded since ' + fDY(first)}.</p>`;
+const NOTE = (what, first, last) => {
+  const when = first == null ? "aren't recorded yet" : last != null && last < V.a ? `are recorded from ${fDY(first)} to ${fDY(last)}` : 'are recorded since ' + fDY(first);
+  return html`<p class="note nrl">Not recorded for these days. ${what} ${when}.</p>`;
+};
 /* begins before the recording, and nothing since: not a zero */
 const NOTE0 = (what, first) => html`<p class="note nrl">Nothing since ${fDY(first)}. ${what} were not recorded before that day.</p>`;
 /* a section that has nothing to show, or null */
 const empty = (k, name, what, e) =>
   e.nr
-    ? sec(k, name, [HNR], NOTE(what, e.first))
+    ? sec(k, name, [HNR], NOTE(what, e.first, e.last))
     : e.first != null && e.first > V.a && !e.raw
-      ? sec(k, name, [HNR], NOTE0(what, e.first), {first: e.first})
+      ? sec(k, name, [HNR], NOTE0(what, e.first), {first: e.first, last: e.last})
       : null;
 /* what couldn't be counted, in words */
 const LEFT = {
@@ -1709,7 +1718,7 @@ function sTasks() {
       {lab: 'bugs fixed', num: sumNum('h-bugs', fixed, 'Bugs fixed', how), chg: evChg(fixed, 'more', 1)}
     ],
     h,
-    {first: tasks.first, ch: 'c-tasks', cap: 'Tasks finished', figs: [figs('c-tasks'), figs('c-new', 'c-fix')]}
+    {first: tasks.first, last: tasks.last, ch: 'c-tasks', cap: 'Tasks finished', figs: [figs('c-tasks'), figs('c-new', 'c-fix')]}
   );
 }
 
@@ -1736,6 +1745,7 @@ function sLines() {
   ];
   return sec('s2', 'Lines of code', [{num: sumNum('h-lines', all, 'Lines of code', how), chg: evChg(all, null, 1)}], h, {
     first: all.first,
+    last: all.last,
     ch: 'c-lines',
     figs: figs('c-lines')
   });
@@ -1757,7 +1767,7 @@ function sTokens() {
   ].map(
     ([k, l]) => html`<button type="button" role="radio" aria-checked="${String(by === k)}" tabindex="${by === k ? 0 : -1}" data-by="${k}">${l}</button>`
   )}</div>`;
-  if (all.nr) return sec('s3', 'Tokens', [HNR], [seg, NOTE('Tokens by ' + by, all.first)], {cls: 'tk'});
+  if (all.nr) return sec('s3', 'Tokens', [HNR], [seg, NOTE('Tokens by ' + by, all.first, all.last)], {cls: 'tk'});
   const [A, B] = split(all, [ev('new_by_' + by, 'tokens'), ev('read_by_' + by, 'tokens')]),
     list = {step: Object.keys(TSTEP), agent: AGENTS, model: D.start.models}[by],
     keys = by === 'model' ? ordered('tokens_by_model', list) : by === 'agent' ? [...list, ...partsOf('tokens_by_agent').filter(x => !list.includes(x))] : list;
@@ -1863,6 +1873,7 @@ function sTokens() {
   }
   return sec('s3', 'Tokens', [{num: sumNum('h-tok', all, 'Tokens', how), chg: evChg(all, null, 1)}], [h, html`<div class="apart">${per}</div>`], {
     first: all.first,
+    last: all.last,
     cls: 'tk',
     ch: 'c-tok'
   });
@@ -1919,7 +1930,7 @@ function sTime() {
       steps.map(([k, l, e]) => line(l, 'at-' + k, e, {title: 'Agentic time, ' + l, judge: k === 'repairs' ? 'less' : null, how})),
       html`<div class="apart">${ag}</div>`
     ],
-    {first: all.first, ch: 'c-time', figs: figs('c-time')}
+    {first: all.first, last: all.last, ch: 'c-time', figs: figs('c-time')}
   );
 }
 
@@ -2064,6 +2075,7 @@ function sBlocked() {
   ];
   return sec('s6', 'Blocked time', [{num: sumNum('h-bl', A, 'Blocked time, all hours', HA), chg: evChg(A, 'less', 1)}], h, {
     first: A.first,
+    last: A.last,
     cls: 'bl',
     ch: 'c-bl',
     figs: figs('c-bl')
@@ -2260,6 +2272,7 @@ function sAccounts() {
     h.push(html`<p class="note">A switch belongs to an agent, not to a ticket, so the version and ticket filters change nothing here.</p>`);
   return sec('s8', 'Accounts', [{lab: 'switches', num: sumNum('h-sw', all, 'Account switches', how), chg: evChg(all, 'less', 1)}], h, {
     first: all.first,
+    last: all.last,
     ch: 'c-sw',
     figs: figs('c-sw')
   });

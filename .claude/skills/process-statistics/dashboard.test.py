@@ -476,6 +476,17 @@ class ThePage(Case):
         self.assertEqual(b.text("#from b"), "Mar 12, 2027")
         self.assertEqual(b.errors, [])
 
+    def test_a_source_that_stopped_answering(self):
+        """The example's account switches: their copy stopped in the morning of March 13. What was before stays, and after it is no 0."""
+        b = self.open()
+        self.assertIn("recorded Mar 8 to Mar 13", b.text("#sec-s8"))
+        b.run(f"S.a={example_day(2027, 3, 14)};S.b={example_day(2027, 3, 16)};load()")
+        b.until(READY)
+        self.assertIn("not recorded", b.text("#sec-s8 .row"))
+        b.click('[data-k="s8"]')
+        self.assertIn("Account switches are recorded from Mar 8, 2027 to Mar 13, 2027.", b.text("#sec-s8"))
+        self.assertEqual(b.errors, [])
+
     def test_any_days_and_any_filters(self):
         """The rare ones: a day with nothing in it, days without any before them, filters that leave nothing, weeks instead of days."""
         b = self.open()
@@ -619,6 +630,7 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "if (e.status === 403) {\n      V = null;", "if (e.status === 4030) {\n      V = null;", "test_whoever_is_taken_off_the_list_sees_nothing_any_more"),
     ("dashboard/page.js", "const wh = r => {\n", "const wh = r => {\n  return r - new Date().getTimezoneOffset() / 60;\n", "test_the_clock_of_the_reader_changes_nothing"),
     ("dashboard/page.js", "$('#pa').textContent = adds;", "$('#pa').textContent = r.text;", "test_the_rows_make_the_sum_above_them"),
+    ("dashboard/page.js", "last: x.last == null ? null : dnum(x.last),", "last: null,", "test_a_source_that_stopped_answering"),
     ("dashboard/page.js", "  $(ret)?.focus({preventScroll: true});\n", "", "test_keys"),
 ]
 
