@@ -1097,11 +1097,11 @@ If the first line prints nothing the pattern is blind, and the silence of the
 second means nothing: fix the pattern before trusting it. Run the second line
 over each filled unit file the same way - for the stall-watchdog unit with
 `'<[A-Za-z][A-Za-z0-9 -]*>'`, whose `<state dir>` holds a space. A
-filled plist is proved by `plutil -lint <file>` instead, which refuses a placeholder left outside a comment, an unclosed tag to the XML
-parser (the render steps named above run it); its first check is the same
-command over the unfilled example, which must fail. Then read each
-`config.json` against its example: a placeholder
-value there is a string such as `your-restart-command` or
+filled plist is proved by `plutil -lint <file>` instead, which refuses a
+placeholder left outside a comment, an unclosed tag to the XML parser (the
+render steps named above run it); its first check is the same command over the
+unfilled example, which must fail. Then read each `config.json` against its
+example: a placeholder value there is a string such as `your-restart-command` or
 `<absolute path to the pool file>`, which no single pattern finds. An `<agent>`
 token that the example's comment says the reading script or agent fills
 (agent-revive's `fleet` block, restart's `service.unit` and
