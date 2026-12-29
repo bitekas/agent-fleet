@@ -40,7 +40,8 @@ db = store.open_store(json.loads(sys.argv[1]))
 for n in range(times):
     before = time.time_ns()
     if how == "early":
-        time.sleep(0.002)
+        print("read", flush=True)
+        sys.stdin.readline()
     with store.writing(db):
         at = before if how == "early" else time.time_ns()
         db.add_step(assignment=name, step="code started", happened_at=f"{at:020}")
@@ -73,15 +74,17 @@ class Contract:
 
     def worker(self, how, name, times):
         return subprocess.Popen([sys.executable, "-B", "-c", WORKER, json.dumps(self.where), how, name, str(times)],
-                                stdout=subprocess.PIPE, text=True)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
-    def eight(self, how):
-        workers = [self.worker(how, f"ada/{how}-{n}", 50) for n in range(8)]
-        self.assertEqual([w.wait(timeout=240) for w in workers], [0] * 8)
+    def end(self, *workers):
+        """Let them go on, and wait for all of them."""
         for w in workers:
-            w.stdout.close()
-        rows = [r for r in self.db.all_rows("steps") if r["assignment"].startswith(f"ada/{how}")]
-        return [r["happened_at"] for r in sorted(rows, key=lambda r: r["step_id"])]
+            w.communicate("go\n", timeout=240)
+        self.assertEqual({w.returncode for w in workers}, {0})
+
+    def times(self):
+        """In the order of the steps' numbers."""
+        return [r["happened_at"] for r in sorted(self.db.all_rows("steps"), key=lambda r: r["step_id"])]
 
     def everything(self, db):
         return {t: sorted(db.all_rows(t), key=lambda r: json.dumps(r, sort_keys=True)) for t in store.TABLES}
@@ -290,11 +293,18 @@ class Contract:
     # -------------------------------------------------------------- several at once
 
     def test_eight_writers_lose_nothing_and_their_numbers_are_in_the_order_of_their_times(self):
-        times = self.eight("turn")
+        self.end(*(self.worker("turn", f"ada/turn-{n}", 50) for n in range(8)))
+        times = self.times()
         self.assertEqual((len(times), times), (400, sorted(times)))
-        early = self.eight("early")
-        self.assertEqual(len(early), 400)
-        self.assertNotEqual(early, sorted(early), "the control: a clock that is read before the turn gives another order")
+
+    def test_the_control_of_their_order(self):
+        """A clock that is read before the turn gives another order as soon as somebody else has a turn in between."""
+        early = self.worker("early", "ada/early", 1)
+        self.assertEqual(early.stdout.readline(), "read\n")
+        self.end(self.worker("turn", "ada/turn", 1))
+        self.end(early)
+        times = self.times()
+        self.assertEqual((len(times), times), (2, sorted(times, reverse=True)))
 
     def test_a_writer_that_waited_sees_what_the_one_before_it_saved(self):
         seen = {}
@@ -339,8 +349,7 @@ class Contract:
         w = self.worker("killed", "ada/killed", 1)
         self.assertEqual(w.stdout.readline(), "written\n")
         w.send_signal(signal.SIGKILL)
-        w.wait()
-        w.stdout.close()
+        w.communicate()
         began = time.monotonic()
         self.add("ada/next")
         self.assertLess(time.monotonic() - began, store.BUSY_SECS)
@@ -537,6 +546,14 @@ class Sqlite(Contract, _testkit.IsolatedTest):
         self.addCleanup(db.close)
         self.assertTrue(db.damage())
 
+    def test_a_reader_and_a_writer_never_wait_for_each_other_after_a_restore_either(self):
+        """That is what the WAL is for. The control is a backup: it is one file for good."""
+        self.filled()
+        backup = self.tmp / "monday.sqlite3"
+        self.db.backup(backup)
+        put, _ = store.put(self.where, self.kept(store.connect(backup, "ro")), "until-now")
+        mode = lambda db: db.database.execute("PRAGMA journal_mode").fetchone()[0]  # noqa: E731
+        self.assertEqual((mode(self.kept(put)), mode(self.kept(store.connect(backup)))), ("wal", "delete"))
 
     def test_one_with_something_that_runs_by_itself_is_not_of_this_skill(self):
         self.assertTrue(self.db.is_of_this_skill())
