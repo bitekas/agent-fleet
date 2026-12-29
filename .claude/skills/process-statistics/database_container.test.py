@@ -43,7 +43,7 @@ from fleetlib import EnvironmentFault, _testkit  # noqa: E402
 
 MYSQL_FILE, JOURNAL_FILE, APT_FILE, UPDATES_FILE = dc.FILES
 TIMER_FILE = "/etc/systemd/system/security-updates.timer"
-PAGE_UNIT, PAGE_UPDATES = dc.PAGE_FILES
+PAGE_UNIT, _, PAGE_UPDATES = dc.PAGE_FILES
 NOW = int(time.time())
 CHANGES = ("init", "config", "start", "stop", "delete")
 
@@ -79,7 +79,7 @@ class Fake:
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
                           "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
                           "timer": None, "updated": None, "mirrors": True, "program": {}, "shown": "", "page": None, "page_at_start": False, "network": False, "page_state": "empty",
-                          "dead": False, "page_dead": False}      # a proxy: its socket file is there and nobody answers
+                          "dead": False, "page_dead": False, "read_later": False}      # a proxy: its socket file is there and nobody answers
 
     def config(self, verb, *args):
         if verb == "set":
@@ -133,6 +133,8 @@ class Fake:
             return "".join(f"LISTEN 0 4096 {where} 0.0.0.0:*\n" for where in c["listens"])
         if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
             return "up"
+        if program == "systemctl" and args[0] == "show":
+            return "yes\n\nyes\n" if "NoNewPrivileges=yes\nPrivateNetwork=yes\n" in c["files"].get(dc.WALLS, "") and not c["read_later"] else "no\n\nno\n"
         if program == "systemctl":
             if args[1] == "mysql" and (args[0] == "restart" or not c["up"]):
                 self.server_starts(c)
@@ -670,6 +672,7 @@ WRONG_WITH_THE_PAGE = {
     "another program": (lambda t: t.box()["program"].update({".claude/skills/process-statistics/dashboard.py": "0" * 64}), "the page's program in it is another one"),
     "a file too many in its program": (lambda t: t.box()["program"].update({"more.py": "0" * 64}), "the page's program in it is another one"),
     "its unit": (lambda t: t.box()["files"].update({PAGE_UNIT: dc.PAGE_FILES[PAGE_UNIT].replace("RestrictAddressFamilies=AF_UNIX\n", "")}), f"{PAGE_UNIT} in it"),
+    "without its walls": (lambda t: t.box()["files"].pop(dc.WALLS), f"{dc.WALLS} in it"),
     "it keeps an old Python": (lambda t: t.box()["files"].pop(PAGE_UPDATES), f"{PAGE_UPDATES} in it"),
     "it does not start with the container": (lambda t: t.box().update(page_at_start=False), "the page does not start with the container"),
     "it does not run": (lambda t: t.box().update(page=None), "the page does not answer"),
@@ -762,6 +765,13 @@ class Page(Case):
                 self.do("page")
                 self.do("check")
 
+    def test_an_image_that_takes_its_walls_away(self):
+        """With a file of its own that systemd reads after ours. No run of `page` can repair this, so `page` has to say it, too."""
+        self.do("page")
+        self.box()["read_later"] = True
+        for mode in ("check", "page"):
+            self.assertIn("the page runs without two of its walls", self.do(mode, code=1))
+
     def test_what_the_page_says_of_itself(self):
         self.do("page")
         self.box()["network"] = True
@@ -853,10 +863,14 @@ class Page(Case):
 
     def test_what_its_unit_keeps_from_it(self):
         unit = dc.PAGE_FILES[PAGE_UNIT].splitlines()
-        for line in ("TemporaryFileSystem=/run:ro", "BindPaths=/run/statistics-page", "User=statistics_page", "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "MemoryMax=400M", "TasksMax=16"):
+        for line in ("TemporaryFileSystem=/run:ro", "BindPaths=/run/statistics-page", "User=statistics_page", "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "CapabilityBoundingSet=", "MemoryMax=400M", "TasksMax=16"):
             self.assertIn(line, unit)
         kept = next(x for x in unit if x.startswith("InaccessiblePaths=")).split("=", 1)[1].split()
         self.assertIn("-/var/lib/mysql", kept)
+        # Only the last file by its name counts against the one of the container's image, which switches these two off for every service
+        self.assertGreater(os.path.basename(dc.WALLS), "zzz-lxc-service.conf")
+        for line in ("NoNewPrivileges=yes", "PrivateNetwork=yes"):
+            self.assertIn(line, dc.PAGE_FILES[dc.WALLS].splitlines())
 
     def test_a_folder_of_something_else_is_refused(self):
         """It would be opened for everybody, and a later --remove would delete in it."""

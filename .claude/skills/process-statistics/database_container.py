@@ -152,6 +152,7 @@ PAGE_FOLDER = "user.agent-fleet.page-folder"    # kept there like the mark: whic
 GIVEN = "statistics-page-numbers"               # the device that shows it
 PAGE_USER, PAGE_UID = "statistics_page", "801"
 PROGRAM, SHOWN, PAGE_SOCKET = f"/opt/{PAGE}", f"/srv/{PAGE}", f"/run/{PAGE}/page.sock"
+WALLS = f"/etc/systemd/system/{PAGE}.service.d/zzzz-{PAGE}.conf"
 PAGE_FILES = {
     f"/etc/systemd/system/{PAGE}.service": f"""[Unit]
 Description=The page of the statistics, which only reads
@@ -164,18 +165,17 @@ RuntimeDirectory={PAGE}
 RuntimeDirectoryMode=0700
 Restart=always
 RestartSec=5
-# The one that keeps it off every network. PrivateNetwork does nothing in such a container and says nothing about it, so
-# the program tries at its start whether it could open a connection, and does not serve when it can.
+# Off every network, twice: no socket for one can be made, and there is none to reach (PrivateNetwork, in a file of its own).
+# The program tries at its start whether it could open a connection, and does not serve when it can.
 RestrictAddressFamilies=AF_UNIX
 # With no way to the server, whoever took the page over could ask it nothing, not even a query that fills the disk. All of /run is
 # hidden, because hiding /run/mysqld alone ends with the server's next start, which makes that folder anew.
 TemporaryFileSystem=/run:ro
 BindPaths=/run/{PAGE}
-InaccessiblePaths=-/var/lib/mysql -/var/lib/mysql-files -/etc/mysql
+InaccessiblePaths=-/var/lib/mysql -/var/lib/mysql-files -/etc/mysql -/dev/shm -/dev/mqueue
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-NoNewPrivileges=yes
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
@@ -190,6 +190,16 @@ CPUWeight=20
 
 [Install]
 WantedBy=multi-user.target
+""",
+    # The container's image switches these off for every service in it, without a word (service.d/zzz-lxc-service.conf). Of all such files
+    # the last one by its name counts, whatever folder it is in. So these stand in one of their own, and `check` asks for what holds.
+    WALLS: """[Service]
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
 """,
     # After the nightly updates it runs with the new Python, also when one of the unit's checks found something missing.
     f"/etc/systemd/system/{UPDATES}.service.d/{PAGE}.conf": f"[Service]\nExecStopPost=-/usr/bin/systemctl try-restart {PAGE}\n",
@@ -609,6 +619,8 @@ def findings_of_page(box):
     out += [f"{path} in it is not as it should be: run `page`" for path, text in PAGE_FILES.items() if box.read(path) != text]
     if box.do("sh", "-c", f"systemctl is-enabled {PAGE} || :").strip() != "enabled":
         out.append("the page does not start with the container: run `page`")
+    if box.do("systemctl", "show", "--value", "-p", "NoNewPrivileges", "-p", "PrivateNetwork", PAGE).split() != ["yes", "yes"]:
+        out.append(f"the page runs without two of its walls, and something in the container is read after {WALLS}: run `page`")
     if not open_way(box.page_socket):
         out.append(f"{box.page_socket} is not there with mode 600, for its owner alone, or leads nowhere: run `page`")
     said = health(box)
@@ -633,7 +645,7 @@ def remove_page(box):
                     incus("config", "device", "remove", box.name, name)
             if found["status"] == "Running":
                 box.do("sh", "-c", f"systemctl disable -q --now {PAGE} 2>/dev/null; rm -rf {PROGRAM} {PROGRAM}.new {' '.join(PAGE_FILES)}; "
-                                   f"rmdir --ignore-fail-on-non-empty /etc/systemd/system/{UPDATES}.service.d 2>/dev/null; systemctl daemon-reload; userdel {PAGE_USER} 2>/dev/null; :")
+                                   f"rmdir --ignore-fail-on-non-empty /etc/systemd/system/{UPDATES}.service.d {os.path.dirname(WALLS)} 2>/dev/null; systemctl daemon-reload; userdel {PAGE_USER} 2>/dev/null; :")
         page_files_away(box)
         box.page_socket.unlink(missing_ok=True)
         if found and box.page_folder:       # last, because it says where the rest is

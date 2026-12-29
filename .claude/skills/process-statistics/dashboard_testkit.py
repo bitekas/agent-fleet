@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dashboard  # noqa: E402
 import statistics_example as example  # noqa: E402
+import store  # noqa: E402
 
 PERSON, DEVICE = "dana@example.com", "192.0.2.7"        # one that the invented settings let in
 
@@ -86,7 +87,8 @@ def filled(folder, settings=None, change=()):
         for statement in change:
             db.execute(*statement)
         db.commit()
-    os.replace(file, folder / dashboard.NUMBERS)
+    with contextlib.closing(store.open_to_read({"kind": "sqlite", "file": file})) as db:
+        db.backup(folder / dashboard.NUMBERS, 0o644)        # as the hourly backup does it: one file that a folder without the right to write can be read from
     shutil.rmtree(made)
     (folder / dashboard.SETTINGS).write_text(json.dumps(settings or example.SETTINGS))
     return folder
