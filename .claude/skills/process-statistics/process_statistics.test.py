@@ -891,6 +891,12 @@ class Pieces(Case):
         self.assertIn("ada/a (7F3): attack ready, 2027-01-11 13:00 UTC (step 6). How many findings", self.steps(d, "13:00 attack ready"))
         self.assertIn("ada/a: step 6 no longer counts. ".replace("ada/a", "ada/a (7F3)"), said := self.do("record", "withdraw", "--step", 6, "--reason", "too early"))
         self.assertIn("code handed over, round 1; attack is running since 2027-01-11 12:20 UTC.", said)
+        # An end between two starts is taken back: it is one attack, and it runs since the first of them.
+        for when, what in (("13:10", "attack ready"), ("13:20", "attack started")):
+            self.steps(d, f"{when} {what}")
+        self.assertIn("attack is running since 2027-01-11 12:20 UTC.", self.do("record", "withdraw", "--step", 7, "--reason", "too early"))
+        self.steps(d, "13:40 attack ready", "14:00 code accepted")
+        self.assertIn("review 2h (in it: attack 1h 20m, writing tests 10m)", self.of()["steps_in_order"])
         for wrong in (["--received"], ["--engineer", ENGINEER]):
             self.do("record", "attack-ready", "--in", d, *wrong, code=2)
         self.do("record", "attack-accepted", "--in", d, code=2)
@@ -1919,6 +1925,16 @@ class Tokens(Case):
         self.assertEqual(self.of()["tokens_used"], (255 + 512) * 1111)
         self.count("23:00")
         self.assertEqual(self.of()["tokens_used"], 255 * 1111)
+
+    def test_an_attack_that_goes_on_after_the_nightly_count_is_counted_again(self):
+        ATTACKER, d = "a0000000000000008", self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 code ready", ENGINEER), ("11:30 code accepted", self.EXPERT), ("12:00 attack started", ATTACKER))
+        self.answer(ATTACKER, "12:10", 1)
+        self.count("13:00")
+        self.answer(ATTACKER, "13:10", 2)
+        self.count("14:00")
+        self.assertEqual(self.output(), {("attack started", ATTACKER, "attacker"): 3, ("code started", ENGINEER, "engineer"): None,
+                                         ("code started", self.EXPERT, "expert"): None})
 
     def test_who_also_had_another_part_is_no_attacker(self):
         d = self.folder("dark-mode")
