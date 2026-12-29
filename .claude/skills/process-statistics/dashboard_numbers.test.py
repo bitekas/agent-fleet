@@ -247,6 +247,26 @@ class OneTicket(Case):
         self.assertEqual(t["link"], "https://chat.example.com/archives/c1/p1800000006000100")
 
 
+class TheEnd(Case):
+    """Where a history ends when the tracker knows only the day of the merge. 7F3's last commit with implementation is of March 9, 05:30 UTC,
+    and its code was accepted at 11:00 UTC. Midnight in Toronto is at 05:00 UTC."""
+
+    def of_7f3(self, merged, *more):
+        h = self.ticket("7F3", self.with_rows(sql=[f"UPDATE tickets SET merged_at = '{merged}' WHERE code = '7F3'"], landed_lines=list(more)))["history"]
+        return {d["day"]: {k: n for k, n in zip(self.program.MINUTES, d["sums"]) if k in ("idle", "finished") and n} for d in h["days"]}
+
+    def test_a_document_or_a_test_that_came_later(self):
+        without = self.of_7f3("2027-03-09")
+        self.assertEqual((max(without), without["2027-03-09"]["finished"]), ("2027-03-09", 18 * 60))
+        for kind in ({"documents_and_plans": (3, 0)}, {"unit_tests": (30, 0)}):
+            self.assertEqual(self.of_7f3("2027-03-09", *example.lines("9", "2027-03-14 15:00:00", "cy", None, "7F3", **kind)), without)
+
+    def test_the_wait_for_the_merge(self):
+        h = self.of_7f3("2027-03-12")
+        self.assertEqual((h.get("2027-03-10"), h.get("2027-03-11")), ({"idle": 24 * 60}, {"idle": 24 * 60}), "accepted, and not in yet")
+        self.assertNotIn("idle", h.get("2027-03-12", {}))
+
+
 class Machines(Case):
     def looks(self, points=9000, of=None):
         db = store.open_to_read(of.where if of else self.where)
@@ -390,6 +410,43 @@ class WhatNobodyKnows(Case):
         x = self.numbers(day(13), self.with_rows(sql=["UPDATE tickets SET merged_at = NULL, live_at = NULL WHERE code = '7B31'"]))
         self.assertEqual((x["merged"]["tickets"], x["merged"]["left_out"]), ([], [{"why": "without a day", "count": 1}]), "said also where none is in the list")
 
+    def test_finished_tasks_none_of_which_has_a_day(self):
+        """Three tasks are out, and nobody wrote down when. So how many were finished in these days is not known, and isn't 0."""
+        of = self.with_rows(sql=["UPDATE tickets SET merged_at = NULL WHERE code IN ('7F3', '7F20', '7F9')"])
+        x = self.numbers(of=of)
+        self.assertEqual([x["tasks"][k] for k in ("total", "before", "left_out")], [None, None, [{"why": "without a day", "count": 3}]])
+        self.assertIsNone(x["for_a_task"])
+        self.assertEqual((x["fixed"]["total"], len(x["merged"]["tickets"]), x["merged"]["recorded"]), (2, 2, True), "the bugs have their days")
+        self.assertEqual([self.numbers(WEEK, o)["merged"]["recorded_before"] for o in (of, None)], [False, True], "a task of the days before would be missing in the comparison")
+        self.assertEqual(x["merged"]["left_out"][0]["count"], 3)
+
+    def test_fixed_bugs_some_of_which_have_no_day(self):
+        """The first day that somebody wrote down is March 10. Two others are out without one, so before it nobody knows."""
+        of = self.with_rows(sql=["UPDATE tickets SET merged_at = NULL WHERE code IN ('7B5', '7B6')"])
+        x, whole = self.numbers(WEEK, of), self.numbers(WEEK)
+        self.assertEqual([x["fixed"][k] for k in ("total", "before", "first")], [2, None, "2027-03-10"])
+        self.assertEqual((whole["fixed"]["before"], whole["merged"]["recorded_before"], x["merged"]["recorded_before"]), (0, True, False))
+        self.assertIsNone(self.numbers((date(2027, 3, 1), date(2027, 3, 9)), of)["fixed"]["total"])
+        self.assertEqual((x["open"]["total"], x["reported"]["first"]), (whole["open"]["total"], whole["reported"]["first"]), "how many are open today is known")
+
+    def test_what_went_live_is_a_ticket_and_a_release(self):
+        """The first release is of February 1, the first ticket that is left of March 1. What went live in between has no ticket."""
+        of = self.with_rows(sql=["DELETE FROM tickets WHERE asked_at < '2027-03-01' OR code IS NULL"])
+        self.assertEqual([(x["first"], x["recorded_before"]) for x in (self.numbers((date(2027, 3, 8), MARCH_16), o)["live"] for o in (of, self.of))], [("2027-03-01", False), ("2027-02-01", True)])
+
+    def test_a_kind_of_step_that_nobody_has_recorded_yet(self):
+        """Then the tokens of tests and the hours of writing them stand under another kind, so theirs is not known. The sum is."""
+        of = self.with_rows(sql=["DELETE FROM step_tokens WHERE step_id IN (9, 10, 13, 14)", "DELETE FROM steps WHERE step LIKE 'attack %' OR step LIKE 'tests %'"])
+        x, week = self.numbers(of=of), self.numbers((date(2027, 3, 13), MARCH_16), of)
+        parts = lambda x, n: {p["name"]: p["total"] for p in x[n]["parts"]}      # noqa: E731
+        self.assertEqual((parts(x, "tokens_by_step")["tests"], parts(x, "time")["writing tests"], parts(x, "time")["attack"]), (None, None, 135 * 60), "who attacks is known by his kind")
+        self.assertEqual((x["time"]["total"], x["tokens_by_step"]["total"]), (OF_THE_MONTH["time"][0], OF_THE_MONTH["tokens_by_agent"][0]))
+        self.assertEqual((week["time"]["before"], week["tokens_by_step"]["before"]), (OF_THE_MONTH["time"][0] - 3 * H - 300, 14001 + 90000 + 7000 - 7000), "a part that is missing changes nothing in the sum")
+        # with such steps, but the first of them only in the days before
+        self.assertEqual(self.numbers((date(2027, 3, 13), MARCH_16))["time"]["before"], OF_THE_MONTH["time"][0] - 3 * H - 300)
+        firsts = {n: {p["name"]: p["first"] for p in self.numbers()[n]["parts"]} for n in ("time", "tokens_by_step")}
+        self.assertEqual((firsts["time"]["writing tests"], firsts["time"]["attack"], firsts["tokens_by_step"]["tests"]), ("2027-03-10", "2027-03-09", "2027-03-09"), "that day is in it")
+
     def test_bugs_that_were_fixed_on_a_day_nobody_wrote_down(self):
         """7B31 is out. Whether it was still open on March 13, nobody knows. Today it isn't."""
         of = self.with_rows(sql=["UPDATE tickets SET merged_at = NULL WHERE code = '7B31'"])
@@ -474,7 +531,16 @@ PLANTED = [
     ('r[f] if r[f] and self.index(r[f]) < len(self.days) else None for f in ("server', 'r[f] for f in ("server', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
     ('r[f] if r[f] and self.index(r[f]) < len(self.days) else None for f in ("merged_at"', 'r[f] for f in ("merged_at"', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
     ('there = first is not None and max(lo, first) <= min(hi, last)', 'there = True', "WhatNobodyKnows.test_times_to_the_merge_before_anything_was_recorded"),
-    ('self.first["releases" if live else "tickets"]', 'self.first["tickets"]', "WhatNobodyKnows.test_times_to_the_merge_before_anything_was_recorded"),
+    ('of = [self.first["live"]] if live else', 'of =', "WhatNobodyKnows.test_times_to_the_merge_before_anything_was_recorded"),
+    ('max(self.first["releases"], self.first["tickets"])', 'self.first["releases"]', "WhatNobodyKnows.test_what_went_live_is_a_ticket_and_a_release"),
+    ('if whole else max(0, min(written)) if written else None', '', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
+    ('max(0, min(written)) if written else None', 'None', "WhatNobodyKnows.test_fixed_bugs_some_of_which_have_no_day"),
+    ('None not in of and max(of) <= 2 * lo', 'first <= 2 * lo', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
+    ('self.first["tokens"], self.first["finished_tasks"]', 'self.first["tokens"], self.first["tickets"]', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
+    ('elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):', 'elif False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
+    ('if name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
+    ('for x in lines if x["kind"] == LINES_OF_CODE[0]] or', 'for x in lines] or', "TheEnd.test_a_document_or_a_test_that_came_later"),
+    ('last += [self.midnight(date.fromisoformat(merged))] if merged and len(merged) == 10 else []', 'pass', "TheEnd.test_the_wait_for_the_merge"),
     ('"before": None if before is None or unknown(lo - 1) else len(before),', '"before": None if before is None else len(before),', "WhatNobodyKnows.test_bugs_that_were_fixed_on_a_day_nobody_wrote_down"),
     ('return 0 if n == len(self.days) - 1 else sum(', 'return sum(', "WhatNobodyKnows.test_bugs_that_were_fixed_on_a_day_nobody_wrote_down"),
     ('name = "by_tests" if part == "tests" else "by_review"', 'name = "by_tests"', "WhatNobodyKnows.test_mistakes_whose_parts_began_on_different_days"),

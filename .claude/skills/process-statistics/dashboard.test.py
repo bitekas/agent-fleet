@@ -285,6 +285,15 @@ class TheFile(Case):
         self.assertTrue(self.numbers.look())
         self.assertIn(b"Night mode", self.ask("/start")[2])
 
+    def test_in_a_folder_it_may_not_write_into(self):
+        """As the container shows it. A file in the form of one that is written to (WAL) could not be opened there, so nothing may bring it one."""
+        kit.filled(self.folder)
+        self.folder.chmod(0o555)
+        self.addCleanup(self.folder.chmod, 0o755)
+        numbers = dashboard.Folder(self.folder)
+        numbers.look()
+        self.assertEqual((numbers.state, sorted(os.listdir(self.folder))), ("there", [dashboard.SETTINGS, dashboard.NUMBERS]))
+
     def test_a_file_that_cannot_be_read_leaves_the_old_numbers(self):
         self.serve()
         (self.folder / dashboard.NUMBERS).write_bytes(b"SQLite format 3\0" + b"broken" * 1000)
@@ -529,10 +538,32 @@ class ThePage(Case):
             return b.text("#sec-s1")
         said = on((2027, 3, 13), (2027, 3, 13))
         self.assertIn("1 finished bug has no day of the merge, so nobody knows if it was still open then.", said)
-        self.assertRegex(said, r"From request to merged\s+i\s+nothing merged\s+1 older ticket has no day, so it isn't in it\.")
+        self.assertRegex(said, r"From request to merged\s+i\s+nothing merged\s+1 finished ticket has no day, so it isn't in it\.")
         self.assertNotIn("still open then", on((2027, 3, 16), (2027, 3, 16)), "today it is known")
         self.assertRegex(on((2027, 1, 25), (2027, 1, 31)), r"From request to live\s+i\s+not recorded")
         self.assertEqual(b.errors, [])
+
+    def test_finished_tickets_whose_day_nobody_wrote_down(self):
+        b = self.open(change=[("UPDATE tickets SET merged_at = NULL WHERE code IN ('7F3', '7F20', '7F9', '7B5', '7B6')",), ("DELETE FROM steps WHERE step LIKE 'tests %'",)])
+        self.assertRegex(b.text("#sec-s1 .row"), r"tasks finished\s+not recorded\s+bugs fixed\s+2\s+nothing to compare with\s+nothing recorded before Mar 10")
+        b.click("#all")
+        said = b.text("#sec-s1")
+        self.assertRegex(said, r"Fixed\s+recorded since Mar 10")
+        self.assertIn("3 finished tasks have no day of the merge, so they aren't in it.", said)
+        self.assertIn("5 finished tickets have no day, so they aren't in the list.", said)
+        self.assertRegex(b.text("#sec-s4"), r"Writing tests\s+i\s+not recorded")
+        self.assertRegex(b.text("#sec-s3"), r"Per finished task\s+i\s+not recorded")
+        self.assertNotRegex(b.text("#list"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_a_number_that_had_none_before(self):
+        """On February 24 three tickets went live, and on the 23rd none."""
+        b = self.open()
+        b.click("#all")
+        b.run(f"S.a=S.b={example_day(2027, 2, 24)};await load()")
+        b.until(READY)
+        self.assertIn("there were none", b.text("#k-dl"))
+        self.assertNotIn("none, the same", b.text("#k-dl"))
 
     def test_any_days_and_any_filters(self):
         """The rare ones: a day with nothing in it, days without any before them, filters that leave nothing, weeks instead of days."""

@@ -1373,14 +1373,14 @@ const X0 = html`<span class="chg x0"></span>`,
   NYT = html`<span class="off">not yet</span>`;
 const two = (cls, w, sm, vs, judge) => Object.assign(html`<span class="chg ${cls}"><span class="c1">${w}</span><small>${sm}</small></span>`, {vs, judge});
 function chg(c, p, o = {}) {
-  /* o: unit, judge 'more'|'less' = which one is better, cmp, why, now, top */
+  /* o: unit, judge 'more'|'less' = which one is better, cmp, why, now, top, some: there is something now, also when it took no time */
   const y = o.why || 'not all days before were recorded',
     D = BEF(),
     J = o.judge;
   if (!o.cmp) return o.top ? two('nc', 'nothing to compare with', y, noT(y), J) : Object.assign(html`<span class="chg x0"></span>`, {vs: noT(y)});
   if (c == null) return X0;
   const vs = vsT(o.now || as(c, o.unit), as(p, o.unit)),
-    nothing = () => two('', c ? 'there were none' : 'none, the same', (c ? 'from ' : 'as ') + D, vs, J);
+    nothing = () => (c || o.some ? two('', 'there were none', 'from ' + D, vs, J) : two('', 'none, the same', 'as ' + D, vs, J));
   if (p == null) return nothing();
   const d = c - p,
     u = o.unit;
@@ -1504,6 +1504,8 @@ const empty = (k, name, what, e) =>
 /* a line whose own recording began after the first chosen day */
 const begun = (name, first) =>
   first != null && first > V.a && first <= V.b ? html`${name}<span class="oldq">recorded since ${fD(first)}</span>` : name;
+/* the same for a part whose sum began earlier */
+const late = (name, e, sum) => (e.first !== sum.first ? begun(name, e.first) : name);
 /* the parts of a sum that nobody recorded for all of the chosen days. first: a day, or null for never */
 const gaps = parts => {
   const late = parts.filter(p => p.first == null || p.first > V.a),
@@ -1537,14 +1539,15 @@ function dur(id, w, name, word) {
     p = w.before;
   const nd = w.left_out.reduce((s, l) => s + l.count, 0),
     gone = where =>
-      nd ? html`<p class="${where ? 'nd' : 'note un'}">${nd} older ${plural(nd, 'ticket has', 'tickets have')} no day, so ${plural(nd, "it isn't", "they aren't")} in ${where || 'it'}.</p>` : NONE,
+      nd ? html`<p class="${where ? 'nd' : 'note un'}">${nd} finished ${plural(nd, 'ticket has', 'tickets have')} no day, so ${plural(nd, "it isn't", "they aren't")} in ${where || 'it'}.</p>` : NONE,
     first = w.first == null ? null : dnum(w.first);
   if (!w.recorded) return row(name, [cell(NR), X0], {info: id});
   if (!c.length) return [row(begun(name, first), [html`<span class="val off">nothing ${word}</span>`, X0], {info: id, it: name}), gone()];
   const cd = (k, top) => {
     const pair = w.compared[k];
-    return chg(pair ? pair[0] / 3600 : 0, pair ? pair[1] / 3600 : null, {
+    return chg(pair ? pair[0] / 3600 : (k === 'middle' ? m : x).seconds / 3600, pair ? pair[1] / 3600 : null, {
       unit: 'dur',
+      some: true,
       judge: 'less',
       cmp: w.recorded_before,
       why: why({first}),
@@ -1576,8 +1579,8 @@ function sTasks() {
   const tasks = ev('tasks', 'count'),
     fixed = ev('fixed', 'count'),
     nw = ev('reported', 'count');
-  if (tasks.nr) return empty('s1', 'Tasks', 'Tickets', tasks);
-  const open = E({...N.open, first: N.fixed.first}, 'count'),
+  if (nw.nr) return empty('s1', 'Tasks', 'Tickets', nw);
+  const open = E({...N.open, first: N.reported.first}, 'count'),
     vs = ordered(
       'tasks',
       VERS.map(v => v.name)
@@ -1638,7 +1641,8 @@ function sTasks() {
     openN = (id, t) =>
       open.nr ? NR : num(id, shown(open), {type: 'open', items: N.open.list, title: t, how: 'Reported, and not merged yet.', cg: () => evChg(open, 'less', 1)});
   const h = [
-    line('Tasks finished', 'tasks', tasks, {
+    line(begun('Tasks finished', tasks.first), 'tasks', tasks, {
+      title: 'Tasks finished',
       judge: 'more',
       how,
       row: vs.length ? {id: 'k-tasks', kids: vs.map((v, i) => line(label(v), 'tasks-' + v, tv[i], {title: 'Tasks finished, ' + label(v), how}))} : {}
@@ -1673,7 +1677,7 @@ function sTasks() {
             ? vsT(`${fixed.n} fixed, ${nw.n} reported, ${open.n} open at the end`, `${fixed.prev} fixed, ${nw.prev} reported, ${open.prev} open at the end`)
             : noT(fixed.cmp && nw.cmp ? open.why || why(open) : why(fixed)),
         kids: [
-          line('Fixed', 'bfix', fixed, {title: 'Bugs fixed', judge: 'more', how}),
+          line(begun('Fixed', fixed.first), 'bfix', fixed, {title: 'Bugs fixed', judge: 'more', how}),
           newRow,
           row('Still open ' + ended, [cell(openN('bopen', 'Bugs still open ' + ended)), evChg(open, 'less')], {info: 'bopen'}),
           unsure
@@ -1742,7 +1746,7 @@ function sTasks() {
       {lab: 'bugs fixed', num: sumNum('h-bugs', fixed, 'Bugs fixed', how), chg: evChg(fixed, 'more', 1)}
     ],
     h,
-    {first: tasks.first, last: tasks.last, ch: 'c-tasks', cap: 'Tasks finished', figs: [figs('c-tasks'), figs('c-new', 'c-fix')]}
+    {first: nw.first, last: nw.last, ch: 'c-tasks', cap: 'Tasks finished', figs: [figs('c-tasks'), figs('c-new', 'c-fix')]}
   );
 }
 
@@ -1832,7 +1836,7 @@ function sTokens() {
     g.e.n = g.a.n + g.b.n;
     g.e.q = all.q;
   });
-  chart('c-tok', {title: 'Tokens by ' + by, unit: 'tokens', tot: all, parts: ge.map(g => ({name: g.l, c: g.c, e: g.e}))});
+  chart('c-tok', {title: 'Tokens by ' + by, unit: 'tokens', tot: all, parts: ge.filter(g => !g.e.nr).map(g => ({name: g.l, c: g.c, e: g.e}))});
   const pair = (a, b) => html`<span class="parts"><span class="cell" data-l="New">${a}</span><span class="cell" data-l="Read again">${b}</span></span>`;
   const three = (id, info, title, name, e, a, b, cls = '') =>
     row(
@@ -1842,13 +1846,13 @@ function sTokens() {
         cell(sumNum(id, e, title, how)),
         evChg(e)
       ],
-      {cls, info}
+      {cls, info, it: title}
     );
   const h = [
     seg,
     figs('c-tok'),
     html`<div class="row head"><div class="name"></div><span class="parts"><span class="cell">New${ib('tk-n', 'New')}</span><span class="cell"><span>Read again <br>from the cache</span>${ib('tk-c', 'Read again from the cache')}</span></span><span class="cell" style="grid-column:5">Both${ib('tk-b', 'Both')}</span></div>${ex('tk-n')}${ex('tk-c')}${ex('tk-b')}`,
-    ge.map((g, i) => three('tk' + i, g.info, 'Tokens, ' + g.l, g.l, g.e, g.a, g.b)),
+    ge.map((g, i) => three('tk' + i, g.info, 'Tokens, ' + g.l, late(g.l, g.e, all), g.e, g.a, g.b)),
     three('tk-all', 'tk-all', 'Tokens', 'Together', all, A, B, 'tot'),
     by === 'step' ? html`<p class="note">Code includes the repairs after a "no". Tests include the penetration testing.</p>` : NONE,
     left(all)
@@ -1923,7 +1927,7 @@ function sTime() {
     all,
     steps.map(s => s[2])
   );
-  chart('c-time', {title: 'Agentic time by step', unit: 'hours', tot: all, parts: steps.map(([k, l, e]) => ({name: l, c: COL[k], e}))});
+  chart('c-time', {title: 'Agentic time by step', unit: 'hours', tot: all, parts: steps.filter(([, , e]) => !e.nr).map(([k, l, e]) => ({name: l, c: COL[k], e}))});
   const c = D.numbers.numbers.together,
     n = c.now,
     p = c.before,
@@ -1951,7 +1955,7 @@ function sTime() {
     'Agentic time',
     [{num: sumNum('h-time', all, 'Agentic time', how), chg: evChg(all, null, 1)}],
     [
-      steps.map(([k, l, e]) => line(l, 'at-' + k, e, {title: 'Agentic time, ' + l, judge: k === 'repairs' ? 'less' : null, how})),
+      steps.map(([k, l, e]) => line(late(l, e, all), 'at-' + k, e, {title: 'Agentic time, ' + l, judge: k === 'repairs' ? 'less' : null, how})),
       html`<div class="apart">${ag}</div>`
     ],
     {first: all.first, last: all.last, ch: 'c-time', figs: figs('c-time')}

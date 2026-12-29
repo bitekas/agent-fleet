@@ -10,6 +10,8 @@ over, and the page only draws them.
 WHAT HOLDS FOR EVERY NUMBER
   * NOT RECORDED IS None AND NEVER 0. Each number has a first day, and what is copied has a last one. A day outside is None, a total
     is the sum of the days that were recorded, and `before` is None unless all the days before were.
+  * A DAY THAT SOMEBODY SHOULD HAVE WRITTEN DOWN. While a finished ticket has no day of its merge, nobody knows what was finished before
+    the first day that is written down. So its kind, task or bug, is recorded from that day on.
   * ONE LIST OF FACTS. A fact is (day, whose, part, value, more). The total, the parts, the bars, the days before and the list behind
     a number all come from the same facts, so they cannot say different things.
   * ONE END. No number knows anything after `until`, the time up to which the newest copy is complete.
@@ -196,6 +198,12 @@ class Numbers:
                 self._fact("reported", t["asked_at"], k, t["found_by"] or "", 1)
                 if t["found_by"] in ("tester", "user"):
                     self._fact("found_after", t["asked_at"], k, t["found_by"], 1)
+        for name, bug in (("finished_tasks", False), ("finished_bugs", True)):
+            written = [n for t in self.tickets.values() if t["bug"] is bug and t["merged_at"] and (n := self.index(t["merged_at"])) < len(self.days)]
+            whole = all(t["merged_at"] or t["status"] not in s["finished_statuses"] for t in self.tickets.values() if t["bug"] is bug)
+            self.first[name] = self.first["tickets"] if whole else max(0, min(written)) if written else None
+        # What went live is a ticket and a release, so both have to be there
+        self.first["live"] = max(self.first["releases"], self.first["tickets"]) if None not in (self.first["releases"], self.first["tickets"]) else None
         named = [self.index(t["asked_at"]) for t in self.tickets.values() if t["bug"] and t["found_by"] and t["asked_at"]]
         self.first["finders"] = min(named, default=None)
 
@@ -236,6 +244,10 @@ class Numbers:
                     turns.append((r["happened_at"], turns[-2][1]))      # tests written beside the code: from here on it is the code again
             if turns:
                 self.work_steps[work] = [*zip(*sorted(turns))]
+        # Work that nobody gave its own steps stands under another kind. So these two kinds begin with the first such step, or with the
+        # first of their rows where it is older.
+        self.first_of_kind = {"tests": min((n >> 40 for n in kind_of.values() if n & 0xFF in (KINDS_OF_WORK.index("attack"), KINDS_OF_WORK.index("writing tests"))), default=None),
+                              "writing tests": min((n >> 40 for n in kind_of.values() if n & 0xFF == KINDS_OF_WORK.index("writing tests")), default=None)}
         self.tokens, self.used, models = {}, {}, set()
         for number, model, role, *four in db.every("step_tokens", "step_id", "model", "role", *store.TOKENS):
             if number not in kind_of:
@@ -246,6 +258,8 @@ class Numbers:
                 self.small["lost_logs"].append((day, key, None, 1, None))
                 continue
             kind = "review" if (role or "").startswith("expert") else "attack" if (role or "").startswith("attacker") else kind
+            if TOKENS_OF[kind] == "tests":
+                self._begun("tests", day)
             new, written, read, out = (n or 0 for n in four)
             self.tokens.setdefault(day, array("q")).extend((key, self.names(TOKENS_OF[kind]), self.names(model or ""), new + written + out, read))
             models.add(model)
@@ -255,6 +269,9 @@ class Numbers:
                 used[1] += read
 
         self.models = sorted(filter(None, models))
+
+    def _begun(self, kind, day):
+        self.first_of_kind[kind] = day if self.first_of_kind[kind] is None else min(day, self.first_of_kind[kind])
 
     def _last_yes(self, own, accepted):
         """How many of these steps stand before the yes before this one, that one included."""
@@ -363,6 +380,8 @@ class Numbers:
                     step, then = turns[1][then], then + 1
         self.times, self.first_work = {}, first
         for k, n in sums.items():
+            if KINDS_OF_WORK[k & 0xFF] == "writing tests":
+                self._begun("writing tests", k >> 40)
             self.times.setdefault(k >> 40, array("i")).extend((k >> 8 & 0xFFFFFFFF, k & 0xFF, n))
         self.together, self.at_work = {}, {}
         while together:         # one day after the other, because a set takes ten times the room of a list
@@ -461,7 +480,7 @@ class Numbers:
         found = {n: "tests" for n in kinds}
         everything = {n: None for n in kinds}
         self.of = {
-            "tasks": ("tickets", "tickets", None, "", None), "fixed": ("tickets", "tickets", None, "", None), "reported": ("tickets", "tickets", None, "", None),
+            "tasks": ("finished_tasks", "tickets", None, "", None), "fixed": ("finished_bugs", "tickets", None, "", None), "reported": ("tickets", "tickets", None, "", None),
             "found_after": ("finders", "tickets", ("tester", "user"), "", None),
             "lines": ("landed_lines", "landed_lines", LINES_OF_CODE, "", ("lines", 4, 1, code, (2,))),
             "lines_documents": ("landed_lines", "landed_lines", None, "", ("lines", 4, 1, documents, (2,))),
@@ -541,7 +560,12 @@ class Numbers:
         if name == "mistakes":
             name = "by_tests" if part == "tests" else "by_review"
         first, table = self.of[name][:2]
-        return self.logs_first.get(part) if name == "standstill" and part is not None else self.first.get(first), self.last_day(table)
+        begun = self.first.get(first)
+        if name == "standstill" and part is not None:
+            begun = self.logs_first.get(part)
+        elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):
+            begun = None if begun is None or self.first_of_kind[part] is None else max(begun, self.first_of_kind[part])
+        return begun, self.last_day(table)
 
     def bars(self, lo, hi):
         if hi - lo + 1 < WEEKS_FROM:
@@ -562,8 +586,11 @@ class Numbers:
             made = [self._part(None, [0] * (2 * n), lo, hi, *self.recorded(name))]
         there = [p for p in made if p["total"] is not None]
         first = min((p["first"] for p in made if p["first"]), default=None)
+        before = [p["before"] for p in there]
+        if name not in ("mistakes", "standstill"):      # what a part lacks before its own first day stands in another part, so the sum is known
+            before = [self._part(None, [sum(v) for v in zip(*days.values())] or [0] * (2 * n), lo, hi, *self.recorded(name))["before"]]
         return {"total": sum(p["total"] for p in there) if there else None,
-                "before": sum(p["before"] for p in there) if there and all(p["before"] is not None for p in there) else None,
+                "before": sum(before) if there and None not in before else None,
                 "bars": [sum(v for v in bar if v is not None) if any(v is not None for v in bar) else None for bar in zip(*(p["bars"] for p in made))],
                 "parts": [p for p in made if p["name"] is not None], "not_recorded": [p["name"] for p in made if p["total"] is None and p["name"] is not None],
                 "first": first, "last": max(p["last"] for p in made),
@@ -683,7 +710,8 @@ class Numbers:
         """How long tickets took from the request. Where one of the two is only a day, whole days count, and so they do in a comparison
         with such a one."""
         live = field == "live_at"
-        fits, (first, last) = self.fits(chosen), (self.first["releases" if live else "tickets"], self.last_day("tickets"))
+        of = [self.first["live"]] if live else [self.first["finished_tasks"], self.first["finished_bugs"]]      # the two kinds can begin on different days
+        fits, first, last = self.fits(chosen), min((n for n in of if n is not None), default=None), self.last_day("tickets")
 
         def those(a, b):
             found = []
@@ -696,7 +724,7 @@ class Numbers:
                                   "asked": asked.isoformat(), "done": done.isoformat()})
             return sorted(found, key=lambda x: (x["seconds"], x["code"]))
         there = first is not None and max(lo, first) <= min(hi, last)
-        now, before = those(max(lo, first), hi) if there else [], those(2 * lo - hi - 1, lo - 1) if there and first <= 2 * lo - hi - 1 else None
+        now, before = those(max(lo, first), hi) if there else [], those(2 * lo - hi - 1, lo - 1) if there and None not in of and max(of) <= 2 * lo - hi - 1 else None
         compared = {}
         for which, of in (("middle", lambda x: x[(len(x) + 1) // 2 - 1]), ("slowest", lambda x: x[-1])):
             if now and before:
@@ -798,8 +826,8 @@ class Numbers:
 
     def for_a_task(self, lo, hi, chosen):
         """All tokens of the tasks that were finished in these days, also those from before. A task that began before the recording is left out."""
-        first, n, fits = self.first["tokens"], hi - lo + 1, self.fits(chosen)
-        if first is None or first > hi:
+        first, dated, n, fits = self.first["tokens"], self.first["finished_tasks"], hi - lo + 1, self.fits(chosen)
+        if first is None or dated is None or max(first, dated) > hi:
             return None
         begun, used = {}, self.used
         for work, at in self.first_step.items():
@@ -811,7 +839,7 @@ class Numbers:
             whole = [c for c in done if begun.get(c, "~") != "~" and self.index(begun[c]) >= first and c in used]
             return {"new": sum(used[c][0] for c in whole), "read": sum(used[c][1] for c in whole), "tokens": sum(map(sum, (used[c] for c in whole))),
                     "of": len(whole), "codes": [[c, *used[c]] for c in whole], "left_out": len(done) - len(whole)}
-        now, before = those(lo, hi), those(lo - n, lo - 1) if first <= lo - n else None
+        now, before = those(lo, hi), those(lo - n, lo - 1) if max(first, dated) <= lo - n else None
         return now | {"before": before and {k: before[k] for k in ("new", "read", "tokens", "of")}, "first": self.days[first].isoformat(),
                       "left_out": [{"why": "tasks begun before", "count": now["left_out"]}] if now["left_out"] else []}
 
@@ -968,9 +996,12 @@ class Numbers:
         if begun is None:
             return None
         now, read, recorded = minute(self.until), minute(min(self.until, self.copied.get("working_times", self.until))), minute(self.recorded_from() or self.until)
-        # A commit has the time at which it was saved, which is before its review. So the end is the merge where its time is known, and
-        # otherwise the last commit or step, whichever is later.
-        last = [x["committed_at"] for x in lines] + [x["happened_at"] for own in steps.values() for x in own] or [x["ended_at"] for x in times]
+        # A commit has the time at which it was saved, which is before its review and its merge. So the end is the merge where its time is
+        # known, and otherwise the latest of three: the last commit with implementation (a note or a test can come weeks later), the last
+        # step, and the first minute of the day of the merge.
+        saved = [x["committed_at"] for x in lines if x["kind"] == LINES_OF_CODE[0]] or [x["committed_at"] for x in lines]
+        last = saved + [x["happened_at"] for own in steps.values() for x in own] or [x["ended_at"] for x in times]
+        last += [self.midnight(date.fromisoformat(merged))] if merged and len(merged) == 10 else []
         over = merged if merged and len(merged) == 19 else max(last, default=None)
         start, end = minute(begun), min(now, max(minute(over), minute(begun) + 1)) if finished and over else now
         if end <= recorded:
