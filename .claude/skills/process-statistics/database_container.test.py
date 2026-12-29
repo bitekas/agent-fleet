@@ -90,7 +90,7 @@ class Fake:
         path = Path(self.box[name]["devices"][device]["listen"].removeprefix("unix:"))
         path.unlink(missing_ok=True)
         self.box[name]["dead"] = False
-        os.mknod(path, 0o600 | stat.S_IFSOCK) if sys.platform == "linux" else _bind(path)
+        os.mknod(path, 0o600 | stat.S_IFSOCK)
 
     def start(self, name):
         c = self.box[name]
@@ -122,11 +122,6 @@ class Fake:
         if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
             return "up"
         if program == "systemctl":
-            if args == ("start", "security-updates.service"):
-                if not c["mirrors"]:
-                    raise EnvironmentFault("Job for security-updates.service failed")
-                c["updated"] = NOW
-                self.server_starts(c)
             if args[1] == "mysql" and (args[0] == "restart" or not c["up"]):
                 self.server_starts(c)
             return ""
@@ -141,6 +136,11 @@ class Fake:
             return "active\n" if c["up"] else "failed\n"
         if script.startswith("systemctl is-active security-updates.timer"):
             return "active\nenabled\n" if c["timer"] else "inactive\ndisabled\n"
+        if script.startswith("systemctl start security-updates.service"):
+            if c["mirrors"]:
+                c["updated"] = NOW
+                self.server_starts(c)
+            return ""
         if script.startswith("systemctl daemon-reload"):
             c["timer"] = c["files"][TIMER_FILE]
             return ""
@@ -186,18 +186,6 @@ class Fake:
             e.number = 1698
             raise e
         return io.StringIO()
-
-
-def _bind(path):
-    """A socket file where mknod cannot make one."""
-    here = os.getcwd()
-    os.chdir(path.parent)
-    try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.bind(path.name)
-        os.chmod(path.name, 0o600)
-    finally:
-        os.chdir(here)
 
 
 class Case(_testkit.IsolatedTest):
@@ -262,7 +250,7 @@ class Setup(Case):
         self.do("setup")
         self.assertEqual(self.state(), before)
         self.assertEqual(self.box()["started"], 1)
-        self.assertEqual([c for c in self.fake.calls if c[0] in CHANGES or c[-2:] in (("restart", "mysql"), ("start", "security-updates.service")) or dc.PACKAGES in c], [])
+        self.assertEqual([c for c in self.fake.calls if c[0] in CHANGES or c[-2:] == ("restart", "mysql") or c[-1].startswith("systemctl start") or dc.PACKAGES in c], [])
 
     def test_the_next_one_finishes_what_was_cut_anywhere(self):
         self.do("setup")
@@ -315,8 +303,10 @@ class Setup(Case):
     def test_updates_that_do_not_come_in(self):
         self.do("setup")
         self.box().update(updated=NOW - 15 * 86400, mirrors=False)
-        self.assertIn("security-updates.service failed", self.do("setup", code=3))
-        self.do("check", code=1)
+        for mode in ("setup", "check"):
+            said = self.do(mode, code=1)
+            self.assertIn("-- journalctl -u security-updates -n 60", said)
+            self.assertNotIn("installed the security updates", said)
         self.box()["mirrors"] = True
         self.do("setup")
 
@@ -357,6 +347,7 @@ WRONG = {
     "apt file": (lambda t: t.box()["files"].pop(APT_FILE), f"{APT_FILE} in it"),
     "updates file": (lambda t: t.box()["files"].update({UPDATES_FILE: "[Service]\n"}), f"{UPDATES_FILE} in it"),
     "a timer at another hour than its setting": (lambda t: t.box()["files"].update({TIMER_FILE: dc.TIMER % 2}), f"{TIMER_FILE} in it"),
+    "an hour there is not": (lambda t: t.box()["config"].update({dc.HOUR: "24"}), "update-hour is '24' and not '1'"),
     "the timer is off": (lambda t: t.box().update(timer=None), "their timer is off"),
     "no updates ever": (lambda t: t.box().update(updated=None), "its security updates were never all in: run `setup`"),
     "too long without updates": (lambda t: t.box().update(updated=NOW - dc.LATE_DAYS * 86400 - 1), "the last day on which every security update was in is"),
@@ -421,7 +412,8 @@ class Updates(Case):
             "apt says nothing": {},
             "apt fails at the end": {"apt_get": simulated % "exit 100"},
             "no package server": {"apt_get": f'case "$*" in *update) exit 100;; esac; echo "{self.ALL_IN}"'},
-            "the upgrade fails": {"apt_get": f'case "$*" in *upgrade) test "$1" = -s || exit 100;; esac; echo "{self.ALL_IN}"'},
+            "the upgrade fails": {"apt_get": 'case "$*" in *upgrade) test "$1" = -s || exit 100;; esac; '
+                                             'echo "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."'},
             "one is half installed": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit || echo "libssl3t64 is half configured"'},
             "dpkg cannot say": {"apt_get": f"echo '{self.ALL_IN}'", "dpkg": 'test "$1" != --audit'},
             "the server does not start": {"apt_get": f"echo '{self.ALL_IN}'", "systemctl": "exit 1"},
@@ -430,7 +422,7 @@ class Updates(Case):
                 ran, done = self.run_unit(**says)
                 self.assertFalse(done)
                 # What could come in is in, and the server has it, whatever is still missing.
-                self.assertEqual("systemctl" in ran, name not in ("no package server", "the upgrade fails"), ran)
+                self.assertEqual("systemctl" in ran, name != "no package server", ran)
 
     def test_a_run_that_was_killed_is_finished_by_the_next(self):
         """dpkg cannot finish a package that is half installed, and apt does it only by name (tried in the container)."""

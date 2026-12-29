@@ -81,9 +81,10 @@ stopped half-way, run it again: it finishes what is missing.
 
 ## 4. Updates
 
-**It installs Ubuntu's security updates by itself**, those alone, every night at 01:00 UTC, and
+**It installs Ubuntu's security updates by itself**, those alone, every night at 01:30 UTC, and
 starts the server again so that it runs with them. Nobody has to do anything. Another hour is one
-command, and later runs of `setup` leave it as it is; take a quiet one that is not the nightly run's:
+command, always at half past, and later runs of `setup` leave it as it is. Take a quiet one that is not
+the nightly run's:
 
 ```bash
 python3 "$SERVER" setup --update-hour 4
@@ -103,10 +104,11 @@ python3 "$SERVER" setup --update-hour 4
 - **The server is away for some seconds.** A step recorded in that moment waits in a file beside
   the data, with its right time, and is saved with the next one.
 - **The container itself is never restarted**, because that moves the host's other containers to
-  other CPUs. So its small system services keep an old library until the host's next start. None of
-  them can be reached from outside.
+  other CPUs. So its small system services keep an old library until the host's next start. `check`
+  looks each time that nothing in it listens on a TCP port.
 - **There is no snapshot to go back to.** When an update breaks the server, a new one would get the
-  same update: put the last backup back into SQLite, as the third row of section 5 says.
+  same update: put the last backup back into SQLite, as section 5 says for a server that never comes
+  back.
 
 ## 5. When something is wrong
 

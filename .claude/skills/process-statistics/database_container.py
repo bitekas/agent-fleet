@@ -57,6 +57,7 @@ AT_START = {"security.privileged": "false", "security.nesting": "true", "securit
 # One CPU as a share of time: a second one, beside CI containers that leave the host two, is too many for `ci-ceilings`.
 SETTINGS = {**AT_START, "security.guestapi": "false", "boot.autostart": "true", "limits.memory": "1GiB",
             "limits.memory.swap": "false", "limits.cpu.allowance": "100ms/100ms", "limits.processes": "500"}
+HOURS = [str(h) for h in range(24)]
 HOUR = "user.agent-fleet.update-hour"       # kept there like the mark, so that a later setup without --update-hour leaves it alone
 DEVICE = "statistics"
 USER, UID = "process_statistics", "800"     # the account, and the operating system user of the same name in the container
@@ -98,13 +99,13 @@ Nice=19
 # Such a unit has no time limit of its own, and one that hangs would never be started again.
 TimeoutStartSec=1h
 Environment=DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
-# The first line that fails ends the run. Only this one may: a package that a killed run left half installed is not dpkg's to
-# finish, and apt installs it again only by its name. Without that, no update would ever come in again.
+# A line with a minus may fail, and any other one ends the run. What installs may: whether everything is in is asked further
+# down, and MySQL has to run with whatever did come in. A package that a killed run left half installed is not dpkg's to finish,
+# and apt installs it again only by its name: without that, no update would ever come in again.
 ExecStart=-/usr/bin/dpkg --force-confdef --force-confold --configure -a
 ExecStart={APT} update
-ExecStart=/bin/sh -c "exec {APT} --reinstall -f install $$(dpkg-query -W -f '$${{db:Status-Eflag}} $${{binary:Package}}\\\\n' | sed -n 's/^reinstreq //p')"
-ExecStart={APT} --with-new-pkgs upgrade
-# Before the two questions: one package that cannot come in must not leave the server with the old libraries of the others.
+ExecStart=-/bin/sh -c "exec {APT} --reinstall -f install $$(dpkg-query -W -f '$${{db:Status-Eflag}} $${{binary:Package}}\\\\n' | sed -n 's/^reinstreq //p')"
+ExecStart=-{APT} --with-new-pkgs upgrade
 ExecStart=/usr/bin/systemctl restart mysql
 # Nothing is left: not kept back, not on hold, not half installed. apt has to say so, because a failure is silent too.
 ExecStart=/bin/sh -c 'said=$$(apt-get -s --ignore-hold dist-upgrade); echo "$$said"; echo "$$said" | grep -q "^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded"'
@@ -113,12 +114,12 @@ ExecStart=-/usr/bin/apt-get clean
 ExecStart=/usr/bin/touch {UPDATED}
 """,
 }
-# Never at another hour: a night that was missed is not made up for by day.
-TIMER = f"""[Unit]
+# At half past, because the hourly backup runs on the hour. Never at another hour: a night that was missed is not made up for by day.
+TIMER = """[Unit]
 Description=Install the security updates once a day, at a quiet hour
 
 [Timer]
-OnCalendar=*-*-* %02d:00:00 UTC
+OnCalendar=*-*-* %02d:30:00 UTC
 
 [Install]
 WantedBy=timers.target
@@ -179,7 +180,8 @@ class Box:
             raise Refused(f"the container {self.name} has its folder at {own}: leave --folder out")
         self.folder = Path(own or asked or self.claims / "mysql")
         self.socket, self.connection = self.folder / "mysql.sock", self.folder / "connection.json"
-        hour = config.get(HOUR, "1") if args.update_hour is None else str(args.update_hour)
+        kept = config.get(HOUR)
+        hour = args.update_hour or (kept if kept in HOURS else "1")
         self.settings = {**SETTINGS, HOUR: hour}
         self.files = {**FILES, f"/etc/systemd/system/{UPDATES}.timer": TIMER % int(hour)}
 
@@ -350,8 +352,8 @@ def updates(box):
     """The timer as its file says, and the updates at once when they were never all in, or not for long."""
     box.do("sh", "-c", f"systemctl daemon-reload && systemctl enable -q {UPDATES}.timer && systemctl restart {UPDATES}.timer")
     if late(box.updated()):
-        box.do("systemctl", "start", f"{UPDATES}.service", what="installing the security updates")
-        print("installed the security updates")
+        box.do("sh", "-c", f"systemctl start {UPDATES}.service || :", what="installing the security updates")
+        print("tried to install the security updates" if late(box.updated()) else "installed the security updates")     # check says why
 
 
 def account(box):
@@ -513,10 +515,10 @@ def main(argv=None):
     ap.add_argument("mode", choices=("setup", "check", "remove"))
     ap.add_argument("--name", default=NAME, help=f"the container (default: {NAME})")
     ap.add_argument("--folder", help="what the host keeps of it (default: process-statistics/mysql in the claims directory)")
-    ap.add_argument("--update-hour", type=int, choices=range(24), metavar="0..23",
-                    help="with setup: when it installs its security updates and starts the server again, in UTC (default: as it is, and 1 for a new one)")
+    ap.add_argument("--update-hour", choices=HOURS, metavar="0..23",
+                    help="with setup: at half past which hour it installs its security updates and starts the server again, in UTC (default: as it is, and 1 for a new one)")
     args = ap.parse_args(argv)
-    if args.update_hour is not None and args.mode != "setup":
+    if args.update_hour and args.mode != "setup":
         ap.error("--update-hour goes with setup")
     try:
         return {"setup": setup, "check": check, "remove": remove}[args.mode](Box(args))
