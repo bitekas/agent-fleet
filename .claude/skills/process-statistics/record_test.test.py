@@ -141,6 +141,11 @@ class Runs(Case):
         self.assertIn(queue, (2, 3, 4))
         self.assertIn(running, (1, 2))
 
+    def test_a_check_for_another_folder_belongs_to_that_one(self):
+        other = self.folder("other", tickets="7F9")
+        self.run_it(self.script("lane.sh"), self.tmp / "place", "env", "-C", other, "true", "probe")
+        self.settled([("other", 1, 1)], "assignment, started_at IS NOT NULL, ended_at IS NOT NULL")
+
     def test_the_last_start_of_the_scripts_inside_counts(self):
         outer, inner = self.script("outer.sh"), self.script("inner.sh")
         self.hold(self.tmp / "second", 2.5)
@@ -215,7 +220,8 @@ class Stopped(Case):
 
     def test_stopped_while_it_waits_and_while_it_runs(self):
         lane = self.script("lane.sh")
-        plain = self.script("plain.sh", LANE, self.without(program="import sys\n"))
+        today = self.script("today.sh", "\n".join(x for x in LANE.split("\n") if "record_test" not in x and not x.startswith(". ")))
+        self.assertNotIn("trap", Path(today).read_text())
         for name in ("waits", "runs"):
             with self.subTest(name):
                 self.db().execute("DELETE FROM test_runs")
@@ -223,12 +229,14 @@ class Stopped(Case):
                 if name == "waits":
                     self.hold(place, 20)
                 codes = []
-                for script in (lane, plain):    # `plain` has a recorder that does nothing: today's exit code
+                for script in (lane, today):    # the same script with nothing of ours in it
                     p = self.start(script, place, "bash", "-c", "sleep 8", "probe")
                     time.sleep(2.2)
+                    begun = time.monotonic()
                     os.kill(p.pid, signal.SIGTERM)
                     codes.append(p.wait(timeout=20))
-                    os.killpg(p.pid, signal.SIGKILL) if name == "runs" else None
+                    self.assertLess(time.monotonic() - begun, 3, "it does not wait for the check it started")
+                    self.stop(p)
                 self.assertEqual(codes[0], codes[1])
                 self.assertIn(codes[0], (143, -15))
                 self.settled([("probes", int(name == "runs"), 1)])

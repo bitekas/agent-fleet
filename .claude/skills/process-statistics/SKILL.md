@@ -174,8 +174,9 @@ record_test gave-up              # instead: where it says that nothing ran
   while it runs. Write the new one beside it and `mv` it over the old one.
 - **The kind of test** is the first pattern of `test_phases` (`config.json`) found
   in the command. The command itself is not stored.
-- **Which assignment a run tests** is the worktree it was started in. A run started
-  elsewhere has none, and the nightly list counts it.
+- **Which assignment a run tests** is the worktree it was started in, or for `env -C
+  <folder> <command>` that folder. A run started elsewhere has none, and the nightly
+  list counts it.
 
 ## 6. The nightly run
 

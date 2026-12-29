@@ -24,6 +24,8 @@
 #     place in the queue for the next one, and an open output would keep its reader waiting.
 #   * "ended" STAYS IN THE FOREGROUND. What is still in the background when a service unit's command ends is killed, and
 #     that run would have no end.
+#   * `env -C <folder> <command>` IS A TEST OF THAT FOLDER, and not of the one the script was started in. Without it the
+#     hours of a check started from somewhere else would count on another ticket, or on none.
 #   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
 #     end with the same code.
 #
@@ -33,13 +35,14 @@
 
 record_test_program="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/process_statistics.py"
 record_test_command=""
+record_test_folder=""
 
 record_test_send() {
   local fd
   for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     eval "exec $fd>&-"
   done
-  exec python3 "$record_test_program" record test "$1" --run="$PROCESS_STATISTICS_RUN" --at="$2" --in="$PWD" \
+  exec python3 "$record_test_program" record test "$1" --run="$PROCESS_STATISTICS_RUN" --at="$2" --in="${record_test_folder:-$PWD}" \
     --command="$record_test_command"
 }
 
@@ -53,6 +56,7 @@ record_test() {
       [ -z "${PROCESS_STATISTICS_RUN:-}" ] || return 0
       export PROCESS_STATISTICS_RUN="$at-$$"
       record_test_command="$*"
+      if [ "${1:-}" = env ] && [ "${2:-}" = -C ]; then record_test_folder="${3:-}"; fi
       ;;
     started)
       [ "${PROCESS_STATISTICS_STARTED:-}" != "$$" ] || return 0
