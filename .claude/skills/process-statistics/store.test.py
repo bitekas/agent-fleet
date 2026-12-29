@@ -378,6 +378,21 @@ class Contract:
         self.assertEqual((self.kept(new).assignments(), len([f for f in kept if f.endswith("3")])), (["ben/restored"], 1), "the control: with room it works")
         self.assertIn("ada/next", self.kept(store.connect(kept[0])).assignments())
 
+    def test_what_killed_copies_left_goes_even_when_the_next_one_fails(self):
+        """They may be what has filled the disk."""
+        self.filled()
+        old, young = self.tmp / ".2027-01-11T05.sqlite3.77.tmp", self.tmp / ".2027-01-11T09.sqlite3.78.tmp"
+        for file in (old, young):
+            file.write_text("")
+        os.utime(old, (time.time() - 3700,) * 2)
+        limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (20_000, limit[1]))
+        try:
+            self.assertRaises(store.failures(), self.db.backup, self.tmp / "backup.sqlite3")
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+        self.assertEqual((old.exists(), young.exists(), (self.tmp / "backup.sqlite3").exists()), (False, True, False))
+
     def test_a_writer_waits_so_long_and_no_longer(self):
         db = self.other()
         with store.writing(self.db):
@@ -434,6 +449,12 @@ class Contract:
         store.TABLES["steps"] = old
         self.assertEqual(self.everything(self.db), before, "no row is another one")
         self.assertTrue(self.add(step="code accepted"), "and the version before goes on writing")
+
+    def test_an_index_of_a_later_version_is_added_in_place(self):
+        self.addCleanup(store.INDEXED.pop, "tickets_by_merged_at", None)
+        store.INDEXED["tickets_by_merged_at"] = ("tickets", "merged_at")
+        self.assertTrue(self.db.database.lacks(store.TABLES, store.INDEXED))
+        self.assertFalse(self.other().database.lacks(store.TABLES, store.INDEXED))
 
     def test_the_version_before_keeps_what_a_later_one_added(self):
         """While a host changes over both write, and later fields are not the older one's to lose."""

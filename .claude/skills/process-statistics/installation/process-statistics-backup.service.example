@@ -1,0 +1,16 @@
+# One backup of the process statistics. process-statistics-backup.timer starts it every hour.
+# A TEMPLATE: installation/INSTRUCTION.md, section 5, fills in the two values marked REPLACE.
+
+[Unit]
+Description=Back up the process statistics
+
+[Service]
+Type=oneshot
+# REPLACE: the home of the agent that runs the nightly `fill`. The copies go to state/process-statistics in it, where that run
+# looks how old the newest is. No agent's session starts this unit, so nothing else says whose home it is.
+Environment=CLAUDE_CONFIG_DIR=<agent-home>/.claude
+# REPLACE: the fleet checkout.
+ExecStart=/usr/bin/python3 <fleet>/.claude/skills/process-statistics/process_statistics.py backup
+Nice=19
+# Such a unit has no time limit of its own, and one that hangs would never be started again.
+TimeoutStartSec=15min

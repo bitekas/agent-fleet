@@ -1092,6 +1092,11 @@ by `/adding-an-agent` section 5 step 7, through the skill's `installation/render
 - [ ] `<rendered>`, `<uid>` stay: they are only in the opening comment's
       commands, which the rendered file does not keep
 
+**The unit of the process statistics' hourly backup**, from `.claude/skills/process-statistics/installation/process-statistics-backup.service.example`,
+by the `sed` in its `installation/INSTRUCTION.md` section 5:
+
+- [ ] `<agent-home>`, `<fleet>`
+
 **Each agent's web-hierarchy-server unit**, from `.claude/skills/web-hierarchy-server/installation/web-hierarchy-server.service.example`,
 by the `sed` in its `installation/INSTRUCTION.md` step 3:
 
