@@ -55,6 +55,10 @@ RUN = 12                # numbers in one entry of a day's test runs; their place
 KEY, PHASE, RUNS, WAITED, RAN, FIRST, GREEN, REPEATS, SAVED, GONE, STOPPED, UNKNOWN = range(RUN)
 
 
+# What a row of a ticket in progress holds of ticket()'s answer. No name and no words of a person: those are asked for one by one.
+OF_A_TICKET = ("code", "step", "last_at", "finished", "started_at", "start_recorded", "together_with", "leads", "hours_of_agents", "found", "size")
+
+
 class NoNumbers(Exception):
     """Nobody has filled this database yet."""
 
@@ -106,6 +110,7 @@ class Numbers:
             self._test_runs(db)
             self._working_times(db)
             self._small(db)
+            self._in_progress(db)
         self._numbers()
 
     # ---------------------------------------------------------------- days
@@ -146,6 +151,13 @@ class Numbers:
         if len(text) == 19:
             return bisect_right(self.midnights, text) - 1 if text <= self.until else len(self.days)
         return min((date.fromisoformat(text) - self.days[0]).days, len(self.days))
+
+    def is_finished(self, status, merged_at):
+        return bool(self.if_it_came(merged_at)) or status in self.settings["finished_statuses"]
+
+    def if_it_came(self, text):
+        """A day that hasn't come yet says nothing."""
+        return text if text and self.index(text) < len(self.days) else None
 
     def last_day(self, table):
         """The last day of which something is there."""
@@ -447,6 +459,28 @@ class Numbers:
             if any(live.values()):
                 self.releases.append(r | live | {"at": max(filter(None, live.values()))})
 
+    def _in_progress(self, db):
+        """The tickets that somebody has begun and nobody has finished, with what ticket() says about each: so a number here is the same one
+        as in the ticket itself, and has one calculation. A ticket that makes ticket() fail costs its own row and nothing else, because
+        without that no number of any section would come any more."""
+        at_work = {}
+        for work in {**self.first_step, **self.first_work}:
+            for code in self.tickets_of.get(work) or ():
+                at_work.setdefault(code, set()).add(work.split("/", 1)[0])
+        self.in_progress, self.not_worked_out = [], []      # (its keys, its row); what kind of mistake
+        for code in sorted(at_work.keys() & self.counted.keys()):
+            if self.is_finished(self.tickets[code]["status"], self.tickets[code]["merged_at"]):
+                continue
+            try:
+                t = self.ticket(db, code)
+                if t["started_at"] and not t["finished"]:
+                    row, h = {k: t[k] for k in OF_A_TICKET}, t["history"]
+                    row["history"] = h and {k: h[k] for k in ("all", "since_before", "questions_recorded", "questions_since", "results_recorded", "results_since")}
+                    self.in_progress.append(([self.key(agent, (code,)) for agent in at_work[code]], row))
+            except Exception as e:
+                self.not_worked_out.append(type(e).__name__)
+        self.in_progress.sort(key=lambda x: x[1]["last_at"], reverse=True)
+
     def waited_until(self, q):
         """Up to when a question is known to have waited. One from an agent's own list, when nobody could read that list any more: an hour
         after it was last seen there, which is how process_statistics.py ends one that has gone from its list."""
@@ -681,7 +715,15 @@ class Numbers:
                 "numbers": numbers | {"open": self.open_bugs(lo, hi, chosen), "merged": self.waits("merged_at", lo, hi, chosen), "live": self.waits("live_at", lo, hi, chosen),
                     "releases": self.released(lo, hi, chosen), "versions": self.days_of_versions(lo, hi, chosen),
                     "green": self.share("first_green", "first_runs", lo, hi, chosen, asks, merged), "accepted": self.reviews(lo, hi, chosen),
-                    "together": self.at_once(lo, hi, chosen), "for_a_task": self.for_a_task(lo, hi, chosen), "oldest": self.oldest(hi, chosen)}}
+                    "together": self.at_once(lo, hi, chosen), "for_a_task": self.for_a_task(lo, hi, chosen), "oldest": self.oldest(hi, chosen),
+                    "in_progress": self.now_in_progress(chosen)}}
+
+    def now_in_progress(self, chosen):
+        """At the end of these numbers, whatever days are chosen. For an agent: the tickets he worked on, whoever owns them."""
+        fits = self.fits(chosen)
+        rows = [row for keys, row in self.in_progress if any(fits[k] for k in keys)]
+        bugs = sum(self.tickets[row["code"]]["bug"] for row in rows)
+        return {"tasks": len(rows) - bugs, "bugs": bugs, "not_worked_out": len(self.not_worked_out), "list": rows}
 
     def _counted(self, name, lo, hi, chosen, part=...):
         fits = self.fits(chosen)
@@ -962,17 +1004,21 @@ class Numbers:
         r, t, s = rows[0], self.tickets.get(code) or {}, self.settings
         works = [w for w, codes in self.tickets_of.items() if code in codes]
         steps = {w: [x for x in ps.known_steps(db.steps_of(w)) if x["happened_at"] < self.until] for w in works}
-        runs = [x for w in works for x in db.test_runs_of(w) if (x["started_at"] or x["joined_queue_at"]) < self.until]
+        runs = [x for w in works for x in db.test_runs_of(w) if (x["started_at"] or x["joined_queue_at"] or x["ended_at"] or "~") < self.until]
         times = [x for w in works for x in db.working_times_of(w) if x["began_at"] < self.until]
         asked = [x for w in works for x in db.questions_of(w) if x["asked_at"] < self.until]
         lines = db.landed_lines_of(code)
-        begun = min([x["happened_at"] for own in steps.values() for x in own] + [x["began_at"] for x in times], default=None)
-        merged, live = (r[f] if r[f] and self.index(r[f]) < len(self.days) else None for f in ("merged_at", "live_at"))     # a day still to come says nothing yet
-        finished = bool(merged) or r["status"] in s["finished_statuses"]
+        saved = sorted((x["happened_at"], x["step_id"], x["step"]) for own in steps.values() for x in own)
+        begun = min([x["began_at"] for x in times] + [at for at, _, _ in saved[:1]], default=None)
+        worked_in = [w for w in works if steps[w] or any(x["assignment"] == w for x in times)]
+        merged, live = self.if_it_came(r["merged_at"]), self.if_it_came(r["live_at"])
+        finished = self.is_finished(r["status"], r["merged_at"])
         size = {k: sum(x[f] or 0 for x in lines if x["kind"] in kinds) if lines else None
                 for k, f, kinds in (("lines", "lines_added", LINES_OF_CODE), ("documents", "lines_added", (DOCUMENTS,)), ("deleted", "lines_removed", LINES_OF_CODE))}
         tokens = [[x[f] for f in store.TOKENS] for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is not None]
         size |= {"new": sum((a or 0) + (b or 0) + (d or 0) for a, b, _, d in tokens), "read": sum(c or 0 for _, _, c, _ in tokens)} if tokens else {"new": None, "read": None}
+        on_branches = [[x for x in own if x["branch_lines_added"] is not None][-1:] for own in steps.values()]     # a step knows all lines of its branch up to it
+        size["branch_lines"] = sum(x["branch_lines_added"] + (x["branch_test_lines_added"] or 0) for own in on_branches for x in own) if any(on_branches) else None
         size["lost_logs"] = sum(1 for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is None)
         yes = {subject: max((ps.replay(own)[subject].rounds for own in steps.values() if any(x["step"] == f"{subject} accepted" for x in own)), default=None)
                for subject in ("plan", "code")}
@@ -981,7 +1027,7 @@ class Numbers:
             for x in own:
                 if x["step"] in ps.FINDINGS:
                     by["without_a_number" if x["findings"] is None else "attack" if x["step"].startswith("attack") else "expert"] += 1 if x["findings"] is None else x["findings"]
-        saved = sum(row[i + SAVED] for row in self.runs.values() for i in range(0, len(row), RUN) if row[i + SAVED] and code in (self.keys.all[row[i]][1] or ()))
+        by_tests = sum(row[i + SAVED] for row in self.runs.values() for i in range(0, len(row), RUN) if row[i + SAVED] and code in (self.keys.all[row[i]][1] or ()))
         people = {}
         for x in times:
             people.setdefault((x["agent_kind"], x["subagent_id"]), []).append((ps.moment(x["began_at"]), ps.moment(min(x["ended_at"], self.until))))
@@ -992,13 +1038,27 @@ class Numbers:
         return {"code": code, "name": r["name"], "bug": bool(t.get("bug")), "version": r["version"], "status": r["status"], "owner": r["owner"],
                 "asked_by": r["requested_by"], "asked_at": r["asked_at"], "words": r["request_wording"], "link": only_https(r["request_link"]),
                 "page": only_https(s["ticket_link"].format(notion_page_id=r["notion_page_id"].replace("-", ""))) if s.get("ticket_link") else None,
-                "started_at": begun, "merged_at": merged, "live_at": live, "finished": finished, "released": r["status"] in s["released_statuses"],
-                "leads": sorted({s["agents"].get(w.split("/", 1)[0], w.split("/", 1)[0]) for w in works if steps[w] or any(x["assignment"] == w for x in times)}),
+                "started_at": begun, "start_recorded": self._start_recorded(begun, saved, r["asked_at"]), "step": saved[-1][2] if saved else None,
+                "last_at": self._last_of(saved, times, runs), "together_with": sorted({c for w in worked_in for c in self.tickets_of[w]} - {code}), "merged_at": merged, "live_at": live, "finished": finished, "released": r["status"] in s["released_statuses"],
+                "leads": sorted({s["agents"].get(w.split("/", 1)[0], w.split("/", 1)[0]) for w in worked_in}),
                 "worked": {k: n for k, n in roles.items() if k not in s["reviewing_agent_kinds"] and k not in s["attacking_agent_kinds"]},
                 "reviewed": {k: n for k, n in roles.items() if k in s["reviewing_agent_kinds"] or k in s["attacking_agent_kinds"]},
-                "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": saved} if steps and any(steps.values()) or runs else None,
+                "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": by_tests} if steps and any(steps.values()) or runs else None,
                 "size": size, "hours_of_agents": sum(seconds(x["began_at"], min(x["ended_at"], self.until)) for x in times) if times else None,
                 "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": self.history(begun, merged, finished, steps, runs, times, asked, lines)}
+
+    def _start_recorded(self, begun, saved, asked_at):
+        """Whether the first thing we know of a ticket is its start. Work that was under way when the recording began has a first record too."""
+        if begun is None:
+            return None
+        asked = self.midnight(date.fromisoformat(asked_at)) if asked_at and len(asked_at) == 10 else asked_at
+        return bool(saved and saved[0][0] == begun and saved[0][2] in ps.STARTS or asked and asked > self.recorded_from())
+
+    def _last_of(self, saved, times, runs):
+        """When something of a ticket last happened. A run that goes on counts until now. One that waits for a place counts from when it began
+        to wait, because in a long queue nothing happens for hours, and so does one that is gone."""
+        ends = [x["ended_at"] or (self.until if x["started_at"] and not x["found_gone_at"] else x["started_at"] or x["joined_queue_at"]) for x in runs]
+        return min(self.until, max([*ends, *(x["ended_at"] for x in times), *(at for at, _, _ in saved[-1:])])) if ends or times or saved else None
 
     def history(self, begun, merged, finished, steps, runs, times, asked, lines):
         """Every minute of a ticket once, for the first of MINUTES that is true, in pieces and by days. Minutes are counted from 1970 in UTC.

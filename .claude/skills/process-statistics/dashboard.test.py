@@ -29,6 +29,7 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -433,6 +434,60 @@ class ThePage(Case):
                 self.assertNotRegex(text, WRONG)
         self.assertEqual(b.errors, [])
 
+    def test_what_is_in_progress(self):
+        """The one ticket of the example, and eleven more: the k-th of them was last worked on k * 12 hours before the copy."""
+        change = []
+        for k in range(1, 12):
+            at = (datetime.fromisoformat("2027-03-16 17:10:00") - timedelta(hours=12 * k)).strftime("%Y-%m-%d %H:%M:%S")
+            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, ?, 'In work', '1.3', '2027-03-01 15:00:00')", (f"more-{k}", f"9F{k}", f"Number {k}")),
+                       ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"cy/more-{k}", f"9F{k}")),
+                       ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (?, ?, 'plan declined', ?, 'cy')", (100 + k, f"cy/more-{k}", at))]
+        b = self.open(change=change)
+        self.assertEqual([self.value("now-tasks"), b.text("#sec-now h2")], ["12", "In progress\nfor all dates, at Mar 16, 1:10 pm"])
+        b.click('[data-k="now"]')
+        rows = b.run("return [...document.querySelectorAll('#fl-now li')].map(x=>x.innerText.replace(/\\s+/g,' '))")
+        self.assertEqual(len(rows), 10)
+        for words in ("8F1 Offline lists Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
+            self.assertIn(words, rows[0])
+        self.assertNotIn("nothing for", rows[1], "twelve hours are no day")
+        self.assertRegex(rows[2], "9F2 Number 2 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
+        self.assertIn("nothing for 4 days", rows[9])
+        self.assertIn("2 more", b.text("#sec-now"))
+        b.click('[data-k="now-more"]')
+        self.assertEqual(b.run("return [...document.querySelectorAll('#fl-now-more [data-tk]')].map(x=>x.dataset.tk)"), ["9F10", "9F11"])
+        # the ticket opens, says the same, and the focus comes back to this very row
+        b.click('#fl-now [data-tk="9F2"]')
+        b.until("document.querySelector('#tvs')")
+        text = b.text("#tv")
+        for words in ("In work: plan sent back", "First recorded\nMar 15, 1:10 pm", "New lines on its branch, at the last step\nnot recorded"):
+            self.assertIn(words, text)
+        b.key("Escape")
+        self.assertEqual(b.run("return [document.activeElement.dataset.tk,!!document.activeElement.closest('#fl-now')]"), ["9F2", True])
+        # other days change nothing, a filter does
+        self.choose('[data-p="today"]')
+        self.assertEqual(self.value("now-tasks"), "12")
+        self.ticket("7F3")
+        self.choose("#ton")
+        self.assertIn("Nothing is in progress for these filters.", b.text("#sec-now"))
+        self.assertEqual(b.errors, [])
+
+    def test_an_older_server_than_the_page(self):
+        """A tab stays open while the program of the server is changed."""
+        answer = dashboard.dashboard_numbers.Numbers.answer
+        for change, words in ((lambda now: now.pop("in_progress"), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
+            def other(numbers, *asked, change=change):
+                found = answer(numbers, *asked)
+                change(found["numbers"])
+                return found
+            with self.subTest(str(words)), mock.patch.object(dashboard.dashboard_numbers.Numbers, "answer", other):
+                b = self.open()
+                b.click("#all")
+                self.assertEqual(b.errors, [])
+                names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
+                self.assertEqual((names[0], names[-1], "In progress" in names), ("Tasks", "Machines", bool(words)))
+                if words:
+                    self.assertIn(words, b.text("#sec-now"))
+
     def test_what_somebody_wrote_is_only_text(self):
         """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
         among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of test runs and of lines (phase, kind) and who found a
@@ -738,7 +793,7 @@ class ThePage(Case):
         b = self.stack.enter_context(kit.Browser())
         b.say("Page.navigate", url=front.address)
         b.until("document.querySelector('#list .sec')")
-        self.assertRegex(b.text("#list"), r"^Tasks\s+Lines of code\s+Tokens")
+        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+Lines of code\s+Tokens")
         self.assertNotRegex(b.text("#list"), r"\d")
         self.assertTrue(b.run("return document.querySelector('#state').hidden"), "the server is still reading, which is no mistake")
         self.numbers.look()
@@ -849,9 +904,14 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "last: answer.last == null ? null : dayNumber(answer.last),", "last: null,", "test_a_source_that_stopped_answering"),
     ("dashboard/page.js", "  find(backTo)?.focus({preventScroll: true});\n", "", "test_keys"),
     ("dashboard/page.js", "if (missing.includes(numberMissing[finder]))", "if (false)", "test_some_mistakes_without_a_number"),
-    ("dashboard/page.js", "!history.questions_recorded\n        ? NOT_RECORDED\n        :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "ticket.history.questions_recorded ? minutesOrNone(ticket.history.all.sums[BLOCKED_KIND]) : NOT_RECORDED", "minutesOrNone(ticket.history.all.sums[BLOCKED_KIND])", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none'", "'none'", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded", "found.without_a_number", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "quietDays >= 1 ?", "quietDays >= 3 ?", "test_what_is_in_progress"),
+    ("dashboard/page.js", "list.slice(SHOWN_AT_ONCE)", "list.slice(SHOWN_AT_ONCE + 1)", "test_what_is_in_progress"),
+    ("dashboard/page.js", "ticket.start_recorded === false ? 'First recorded' :", "", "test_what_is_in_progress"),
+    ("dashboard/page.js", "now.not_worked_out\n        ?", "false\n        ?", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "((betterWhen === 'more') === more ? 'better' : 'worse')", "((betterWhen === 'more') === more ? 'worse' : 'better')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "(Math.abs(percent)) + (more ? ' more' : fewer)", "(Math.abs(percent)) + (more ? fewer : ' more')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "(more ? ' longer' : ' shorter')", "(more ? ' shorter' : ' longer')", "test_what_a_comparison_says"),

@@ -204,6 +204,15 @@ figcaption h3{color:var(--ink)}.ft{display:flex;align-items:center;gap:8px}
 .fl small{margin-left:10px;font-size:12.5px;color:var(--accent);white-space:nowrap}
 .fl .v{grid-column:3;grid-row:1;justify-self:end;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
 .fl .dd{grid-column:4;grid-row:1;color:var(--soft);font-size:13px;white-space:nowrap}
+/* the tickets in progress: a row with six numbers */
+.run button,.names{grid-template-columns:minmax(0,1fr) 82px repeat(5,66px) 16px;column-gap:10px}
+.names{display:grid;align-items:end;color:var(--soft);font-size:13px;line-height:16px;text-align:right;padding-bottom:6px}
+.run .nm{grid-column:1;grid-row:1}
+.run .mt{grid-column:1;grid-row:2;display:flex;flex-wrap:wrap;gap:0 14px;color:var(--soft);font-size:13px;line-height:18px}
+.run .nu{grid-row:1/3;text-align:right;font-weight:500;font-variant-numeric:tabular-nums;font-size:13px}
+.run .nu .off{white-space:normal;font-weight:400}
+.run .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.run svg{grid-row:1/3;align-self:start;margin-top:2px;color:var(--accent)}
 .rlt{grid-column:4}
 .rl1 .wh{color:var(--soft);font-size:14px}
 .rl1{grid-template-columns:minmax(0,1fr) 200px 104px 208px}
@@ -432,6 +441,12 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .fl button{grid-template-columns:22px minmax(0,1fr) auto;column-gap:10px;padding:9px 24px 9px 0}
   .fl .v{grid-column:3}.fl .dd{grid-column:2;grid-row:2}.fl .dd svg{top:11px}
   .fl small{display:block;margin:0}
+  .names{display:none}
+  .run button{display:flex;flex-wrap:wrap;gap:2px 16px;padding:10px 24px 10px 0}
+  .run .nm,.run .mt{flex:1 1 100%}
+  .run .nu{color:var(--ink);text-align:left}.run .nu .off{white-space:nowrap}
+  .run .lb{position:static;width:auto;height:auto;clip-path:none;color:var(--soft);font-weight:400}
+  .run svg{position:absolute;right:0;top:11px;margin:0}
   .rl1 .wh{grid-column:1;grid-row:2;margin:-12px 0 8px 24px}.rlt{grid-column:2;grid-row:2;justify-self:end;margin:-14px 0 0}
 }
 .gr .name>span,.gr .n{color:var(--faint)}

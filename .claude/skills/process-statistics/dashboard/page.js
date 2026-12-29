@@ -2,7 +2,7 @@
 /* The statistics page. dashboard.py hands over every number; this file draws them and never adds rows up.
 
    1  markup, words, the clock        5  one zoom for the machines and the history of a ticket
-   2  what the server says            6  the nine sections
+   2  what the server says            6  the ten sections
    3  the (i) of every line           7  the pane: behind a number, and one ticket
    4  charts                          8  loading, controls, keys
 
@@ -310,8 +310,28 @@ function fixedTexts() {
     s1: [
       'What was finished in the chosen days: tasks, bugs, how long tickets took, and releases.',
       'Each line has its own rule, behind its own (i). Mostly it is the day a ticket was merged, that means its work was added to the branch of its release.',
-      'Work that is still going on.',
+      'Work that is still going on. It is under "In progress".',
       filledFromBoth
+    ],
+    now: [
+      ['What it counts', "Tickets that agents have worked on and that aren't merged yet. Those that were dropped aren't in it."],
+      ['For which days', 'The state right now, whatever dates are chosen above. All numbers of a ticket are those of its whole life until now.'],
+      [
+        'The numbers',
+        'Agentic time counts every agent by itself, so two agents make twice the time. Tests counts each minute once, however many ran in it. Blocked counts only the minutes in which nothing else of the ticket went on. New lines are the lines on its branch when its last step was saved.'
+      ],
+      ['Work on several tickets', '"Together with" names the others. Such work counts in full at each of them.'],
+      ['With an agent chosen', "Every ticket that agent worked on, whoever it belongs to. Its numbers are still those of the whole ticket, so other agents' work is in them."],
+      [
+        "What isn't in it",
+        'Work from before the recording began. And tickets whose status says that somebody has begun, while no work on them is recorded.'
+      ],
+      [
+        'Recorded since',
+        DATA.start.recorded_from
+          ? `${dateAndTime(DATA.start.recorded_from)}.${DATA.start.first_days.questions ? ` Questions to people: ${longDate(dayNumber(DATA.start.first_days.questions))}.` : ''}`
+          : 'Not recorded yet.'
+      ]
     ],
     tasks: [
       "Finished tasks. A task is every ticket that isn't a bug: new functions and chores.",
@@ -1467,7 +1487,7 @@ document.addEventListener('focusout', event => {
 });
 addEventListener('resize', hideZoomTip);
 
-/* ---------- 6. the nine sections ---------- */
+/* ---------- 6. the ten sections ---------- */
 const icon = (width, height, path, strokeWidth) =>
   html`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const arrow = up => icon(9, 10, up ? 'M4.5 9V1.4M1 4.8 4.5 1.3 8 4.8' : 'M4.5 1v7.6M1 5.2l3.5 3.5L8 5.2', 1.5),
@@ -1630,7 +1650,9 @@ function section(key, name, heads, body, options = {}) {
       ? html`<small>recorded ${startsLate && options.first < options.last ? shortDate(options.first) + ' to' : 'until'} ${shortDate(options.last)}</small>`
       : startsLate
         ? html`<small>recorded since ${shortDate(options.first)}</small>`
-        : NOTHING,
+        : options.small
+          ? html`<small>${options.small}</small>`
+          : NOTHING,
     more = options.smt
       ? [['The small chart', options.smt]]
       : options.ch && CHARTS[options.ch]
@@ -1972,6 +1994,80 @@ function tasksSection() {
     ],
     rows,
     {first: reported.first, last: reported.last, ch: 'c-tasks', cap: 'Tasks finished', figs: [figures('c-tasks'), figures('c-new', 'c-fix')]}
+  );
+}
+
+/* ---- in progress: tickets that agents have begun and nobody has finished, whatever days are chosen ---- */
+const STEP_WORDS = {
+    'plan started': 'planning',
+    'plan ready': 'plan in review',
+    'plan received': 'plan in review',
+    'plan declined': 'plan sent back',
+    'plan accepted': 'plan accepted',
+    'code started': 'building',
+    'code ready': 'code in review',
+    'code received': 'code in review',
+    'code declined': 'code sent back',
+    'code accepted': 'code accepted',
+    'tests started': 'writing tests',
+    'tests ready': 'tests written',
+    'attack started': 'attack running',
+    'attack ready': 'attack finished'
+  },
+  stepWords = step => STEP_WORDS[step] || step;
+const SHOWN_AT_ONCE = 10;
+const NUMBERS_OF_A_TICKET = [
+  ['Agentic time', ticket => agentHours(ticket)],
+  ['Tests', ticket => testTime(ticket)],
+  ['Blocked', ticket => blockedTime(ticket)],
+  ['Tokens', ticket => tokensOf(ticket)],
+  ['New lines', ticket => branchLines(ticket)],
+  ['Mistakes', ticket => mistakesOf(ticket)]
+];
+function progressRow(ticket) {
+  const last = realHourOf(ticket.last_at),
+    quietDays = Math.floor((NUMBERS_END - last) / 24 + 1e-9),
+    others = ticket.together_with,
+    facts = [
+      joinedWords(ticket.leads),
+      ticket.step ? stepWords(ticket.step) : 'no step recorded',
+      `last active ${dayOf(ticket.last_at) === dayOf(DATA.start.until) ? clockTime(wallHour(last)) : dateAndTime(ticket.last_at)}`,
+      quietDays >= 1 ? `nothing for ${quietDays} ${plural(quietDays, 'day')}` : '',
+      others.length ? `together with ${others.length > 2 ? others.length + ' others' : joinedWords(others)}` : ''
+    ].filter(Boolean);
+  return html`<li class="fl run"><button type="button" data-tk="${ticket.code}"><span class="nm"><span>${ticket.code}</span> ${TICKET_BY_CODE[ticket.code]?.name}</span><span class="mt">${facts.map(fact => html`<span>${fact}</span> `)}</span>${NUMBERS_OF_A_TICKET.map(([name, value]) => html`<span class="nu"><span class="lb">${name} </span>${value(ticket)}</span> `)}${CHEVRON}</button></li>`;
+}
+function progressSection() {
+  const now = DATA.numbers.numbers.in_progress;
+  if (!now) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const list = now.list,
+    more = list.length - SHOWN_AT_ONCE,
+    names = html`<div class="run names" aria-hidden="true"><span></span>${NUMBERS_OF_A_TICKET.map(([name]) => html`<span>${name}</span>`)}</div>`,
+    rowsOf = (id, tickets) => html`<ol id="${id}">${tickets.map(progressRow)}</ol>`,
+    counted = (id, word, bugs) => {
+      const codes = list.filter(t => TICKET_BY_CODE[t.code]?.bug === bugs).map(t => t.code);
+      return {
+        lab: word,
+        num: codes.length
+          ? numberButton(id, String(now[word]), {type: 'codes', codes, ik: 'now', title: `${bugs ? 'Bugs' : 'Tasks'} in progress`, how: 'Right now, whatever dates are chosen.'})
+          : html`<span class="off">none</span>`,
+        chg: NO_CHANGE
+      };
+    };
+  return section(
+    'now',
+    'In progress',
+    [counted('now-tasks', 'tasks', false), counted('now-bugs', 'bugs', true)],
+    [
+      list.length
+        ? html`<div class="full">${names}${rowsOf('fl-now', list.slice(0, SHOWN_AT_ONCE))}</div>`
+        : html`<p class="note nrl">Nothing is in progress${VIEW.agents.size || VIEW.versions.size || VIEW.tickets.size ? ' for these filters' : ''}.</p>`,
+      more > 0 ? row(`${more} more`, [], {id: 'now-more', it: 'the other tickets', kids: html`<div class="full">${rowsOf('fl-now-more', list.slice(SHOWN_AT_ONCE))}</div>`}) : NOTHING,
+      now.not_worked_out
+        ? html`<p class="note un">${now.not_worked_out} ${plural(now.not_worked_out, 'ticket')} couldn't be worked out, so ${plural(now.not_worked_out, "it isn't", "they aren't")} in it.</p>`
+        : NOTHING
+    ],
+    {small: `for all dates, at ${numbersTime()}`}
   );
 }
 
@@ -3287,6 +3383,9 @@ function makeTicketInfo(ticket) {
       'What it shows',
       `When ${ticket.bug ? 'the bug was reported' : 'somebody asked for the ticket'}, when the work began, when it was merged into the branch of its release, and when it was live. In between stands how long it took.`
     ],
+    ...(ticket.start_recorded === false
+      ? [['First recorded', "The first work on it that we know of. Nobody recorded when it really began, so there can be work from before that isn't in the numbers."]]
+      : []),
     ["What isn't in it", 'Why it took that long. That is in the history below.'],
     ['Recorded since', ticketsSince + ' Some of them have no times.']
   ];
@@ -3339,9 +3438,25 @@ const agentKinds = counts =>
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${n} ${k ? k.replace(/-/g, ' ') : 'agent'}${n > 1 ? 's' : ''}`)
     .join(', ');
+/* What a number of one ticket says, in its row under "In progress" and in the pane: the number in words, "none", or why there is none.
+   Work from before the recording is missing where the first thing we know of a ticket isn't its start. */
+const missesTheBeginning = ticket => ticket.start_recorded === false || !!ticket.history?.since_before,
+  noNumber = ticket => (ticket.finished ? NOT_RECORDED : NOT_YET),
+  minutesOrNone = minutes => (minutes ? minutesText(minutes) : 'none'),
+  agentHours = ticket => (ticket.history ? minutesOrNone((ticket.hours_of_agents || 0) / 60) : noNumber(ticket)),
+  testTime = ticket => (ticket.history ? minutesOrNone(ticket.history.all.sums.reduce((x, m, i) => (MINUTE_KINDS[i][2] === 't' ? x + m : x), 0)) : noNumber(ticket)),
+  blockedTime = ticket =>
+    !ticket.history ? noNumber(ticket) : ticket.history.questions_recorded ? minutesOrNone(ticket.history.all.sums[BLOCKED_KIND]) : NOT_RECORDED,
+  tokensOf = ticket => (ticket.size.new != null ? inUnit(ticket.size.new + ticket.size.read, 'tokens') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
+  branchLines = ticket => (ticket.size.branch_lines != null ? withCommas(ticket.size.branch_lines || 'none') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
+  mistakesOf = ticket => {
+    const found = ticket.found,
+      mistakes = found && found.expert + found.attack + found.tests;
+    return !found ? noNumber(ticket) : mistakes ? withCommas(mistakes) : found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none';
+  };
 function ticketMarkup(ticket) {
   const {bug, merged_at: merged, live_at: live, started_at: started, history: history} = ticket,
-    recordedInPart = !!history && history.since_before,
+    recordedInPart = missesTheBeginning(ticket),
     sinceWords = `since ${DATA.start.recorded_from ? dateAndTime(DATA.start.recorded_from) : ''}`,
     over = merged || ticket.finished,
     beganBefore = (!started && over) || recordedInPart;
@@ -3352,7 +3467,7 @@ function ticketMarkup(ticket) {
       : ticket.finished
         ? [ticket.status, 'm']
         : started
-          ? ['In work', 'w']
+          ? ['In work' + (ticket.step ? ': ' + stepWords(ticket.step) : ''), 'w']
           : [ticket.status || 'Not started yet', 'n'];
   /* asked for */
   const whoAndWhen = pairList([
@@ -3377,7 +3492,7 @@ function ticketMarkup(ticket) {
   /* when */
   const steps = [
       [bug ? 'Reported' : 'Asked', ticket.asked_at],
-      ['Started', started, !started && over],
+      [started && ticket.start_recorded === false ? 'First recorded' : 'Started', started, !started && over],
       ['Merged', merged, !merged && ticket.finished],
       ['Live', live, !live && ticket.released]
     ],
@@ -3403,14 +3518,8 @@ function ticketMarkup(ticket) {
       workMinutes = ORDER.reduce((x, q, i) => (q[2] === 'y' ? x : x + minutes[i]), 0),
       allMinutes = minutes.reduce((x, m, i) => (outsideOfWork(i) ? x : x + m), 0),
       waitingFor = history.all.people.map((m, k) => (m ? `${personName(history.people[k])} ${minutesText(m)}` : '')).filter(Boolean),
-      minutesOrNone = m => (m ? minutesText(m) : 'none'),
-      agentSeconds = ticket.hours_of_agents,
       blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
-      blocked = !history.questions_recorded
-        ? NOT_RECORDED
-        : blockedDetails
-          ? withSmall(minutesOrNone(minutes[BLOCKED_KIND]), blockedDetails)
-          : minutesOrNone(minutes[BLOCKED_KIND]);
+      blocked = history.questions_recorded && blockedDetails ? withSmall(blockedTime(ticket), blockedDetails) : blockedTime(ticket);
     historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.code}, one bar for each day. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
 <p class="lgh">Whole ticket</p><ul class="lg">${MINUTE_KINDS.map((q, i) => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
     timePart = pairList([
@@ -3422,14 +3531,11 @@ function ticketMarkup(ticket) {
         'Together',
         withSmall(
           minutesText(allMinutes),
-          `from ${recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
+          `from ${ticket.start_recorded === false ? 'the first recorded work' : recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
         ),
         'sumr'
       ],
-      [
-        'Hours of all agents, one by one',
-        agentSeconds ? (recordedInPart ? withSmall(minutesText(agentSeconds / 60), sinceWords) : minutesText(agentSeconds / 60)) : 'none'
-      ]
+      ['Hours of all agents, one by one', ticket.hours_of_agents && recordedInPart ? withSmall(agentHours(ticket), sinceWords) : agentHours(ticket)]
     ]);
   }
   /* reviews and size */
@@ -3446,7 +3552,7 @@ function ticketMarkup(ticket) {
           : NOT_YET;
   };
   const found = ticket.found,
-    mistakes = found ? found.expert + found.attack + found.tests : 0,
+    mistakes = mistakesOf(ticket),
     withoutNumber = found ? found.without_a_number : 0,
     testsRecorded = !!history && history.results_recorded,
     foundBy = found
@@ -3469,29 +3575,22 @@ function ticketMarkup(ticket) {
     ['Reviews of the code', roundsOf('code')],
     [
       'Mistakes found before the merge',
-      !found
-        ? over
-          ? NOT_RECORDED
-          : NOT_YET
-        : !mistakes && (withoutNumber || !testsRecorded)
-          ? NOT_RECORDED
-          : foundBy.length || recordedInPart
-            ? withSmall(mistakes || 'none', [...foundBy, recordedInPart ? sinceWords : ''].filter(Boolean).join(', '))
-            : 'none'
+      !(mistakes instanceof Markup) && (foundBy.length || recordedInPart)
+        ? withSmall(mistakes, [...foundBy, recordedInPart ? sinceWords : ''].filter(Boolean).join(', '))
+        : mistakes
     ]
   ]);
   const sizePart = pairList([
       ['New lines of code', linesText(size.lines)],
       ['Lines in documents and plans', linesText(size.documents)],
       ['Deleted lines', linesText(size.deleted)],
+      started && !over && size.branch_lines !== undefined ? ['New lines on its branch, at the last step', branchLines(ticket)] : null,
       [
         'Tokens',
         size.new == null
-          ? started || over
-            ? NOT_RECORDED
-            : NOT_YET
+          ? tokensOf(ticket)
           : withSmall(
-              inUnit(size.new + size.read, 'tokens'),
+              tokensOf(ticket),
               `${inUnit(size.new, 'tokens')} new, ${inUnit(size.read, 'tokens')} read again from the cache${size.lost_logs ? `, the logs of ${size.lost_logs} ${plural(size.lost_logs, 'step')} are gone` : ''}${recordedInPart ? ', ' + sinceWords : ''}`
             )
       ]
@@ -3656,6 +3755,7 @@ function closePanel(back = true) {
 /* before the first numbers: the gray blocks with their headings, at the height they have later */
 const SECTION_NAMES = [
   ['Tasks', 2],
+  ['In progress', 2],
   ['Lines of code', 1],
   ['Tokens', 1],
   ['Agentic time', 1],
@@ -3802,7 +3902,7 @@ function draw() {
   SPAN = {n: numbers.days, pre: before, bins: points, week: points.some(b => b.b > b.a), cmpAll: before.a >= FIRST};
   fixedTexts();
   takeMachines(DATA.machines);
-  const sections = [tasksSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
+  const sections = [tasksSection, progressSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
     f => f()
   );
   put(find('#list'), html`${sections}`);

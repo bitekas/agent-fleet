@@ -245,7 +245,7 @@ class OneTicket(Case):
         self.assertEqual((t["rounds"], t["found"]), ({"plan": 2, "code": 1}, {"expert": 3, "attack": 2, "tests": 1, "without_a_number": 0}))
         self.assertEqual((t["size"]["lost_logs"], h["results_recorded"], h["results_since"]), (1, True, None), "the log of the attack was gone")
         self.assertEqual((t["words"], t["asked_by"]), ("could it be dark at night please", "Dana"))
-        self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0, "lost_logs": 1})
+        self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0, "branch_lines": None, "lost_logs": 1})
         self.assertEqual(t["size"]["read"], 300_000 + 100_000 + 4_000_000 + 10_000)         # of all days, March 8 too
 
     def test_each_minute_counts_once(self):
@@ -564,6 +564,107 @@ class WhatNobodyKnows(Case):
         self.assertEqual(there, {"expert": 22, "attack": 22, "tests": 4}, "before its own first day a part is None and not 0")
 
 
+class InProgress(Case):
+    TICKETS = [example.ticket(20, "9F1", "Only hours", "To do", "1.4", "Ada", "2027-03-01 15:00:00"),
+               example.ticket(21, "9F2", "Dropped: a sound", "In work", None, "Ada", "2027-03-01 15:00:00"),
+               example.ticket(22, "9F3", "Merged on a day to come", "In work", "1.4", "Ada", "2027-03-11 15:00:00", merged_at="2027-08-01"),
+               example.ticket(23, "9F4", "Merged on a day nobody wrote down", "Merged", None, "Ada", "2027-03-01 15:00:00"),
+               example.ticket(24, "9F5", "Nobody has begun", "In work", None, "Ada", "2027-03-01 15:00:00"),
+               example.ticket(25, "9B6", "Of somebody else", "In work", "1.3", "Ada", "2027-03-02")]
+    WORK = [("ada/hours", "9F1"), ("ada/sound", "9F2"), ("ada/to-come", "9F3"), ("ada/no-day", "9F4"), ("cy/two", "9B6"), ("cy/two", "9F3"), ("ben/two", "9B6"), ("ben/empty", "9B6"), ("ben/empty", "9F5")]
+    STEPS = [example.step(50, "ada/sound", "code started", "2027-03-12 15:00:00", "ada"), example.step(51, "ada/to-come", "code started", "2027-03-12 15:00:00", "ada"),
+             example.step(52, "ada/no-day", "code started", "2027-03-12 15:00:00", "ada"),
+             example.step(53, "cy/two", "plan declined", "2027-03-12 15:00:00", "ben", findings=2, branch_lines_added=500, branch_test_lines_added=0),
+             example.step(54, "cy/two", "code ready", "2027-03-14 15:00:00", "cy", branch_lines_added=30, branch_test_lines_added=12),
+             example.step(55, "cy/two", "code received", "2027-03-14 15:10:00", "ben"),
+             example.step(56, "ben/two", "tests started", "2027-03-13 15:00:00", "ben", branch_lines_added=100, branch_test_lines_added=None)]
+
+    def more(self, **tables):
+        given = {"tickets": self.TICKETS, "assignment_tickets": [{"assignment": w, "ticket_code": c} for w, c in self.WORK], "steps": self.STEPS,
+                 "working_times": [example.work("ada/hours", "d1", "software-engineer", "2027-03-12 15:00:00", "2027-03-12 16:00:00")]}
+        return self.with_rows(**{table: given.get(table, []) + tables.get(table, []) for table in {**given, **tables}})
+
+    def rows(self, of, **chosen):
+        now = self.numbers(of=of, **chosen)["in_progress"]
+        self.assertEqual(now["bugs"], sum("B" in r["code"] for r in now["list"]))
+        self.assertEqual(now["tasks"], len(now["list"]) - now["bugs"])
+        return {r["code"]: r for r in now["list"]}
+
+    def test_which_tickets(self):
+        self.assertEqual([*self.rows(self.of)], ["8F1"])
+        self.assertEqual([*self.rows(self.more())], ["8F1", "9B6", "9F3", "9F1"], "the last thing that happened first")
+
+    def test_the_filters_and_the_days(self):
+        of = self.more()
+        for chosen, codes in (({"agents": ["ada"]}, ["9F3", "9F1"]), ({"agents": ["cy"]}, ["9B6", "9F3"]), ({"agents": ["ben"]}, ["8F1", "9B6"]), ({"versions": ["1.3"]}, ["8F1", "9B6"]),
+                              ({"tickets": ["9F1"]}, ["9F1"]), ({"tickets": ["7F3"]}, []), ({"agents": ["ada"], "versions": ["1.3"]}, [])):
+            with self.subTest(str(chosen)):
+                self.assertEqual([*self.rows(of, **chosen)], codes)
+        self.assertEqual(self.numbers(day(9), of)["in_progress"], self.numbers(of=of)["in_progress"], "whatever days are chosen")
+
+    def test_a_row_is_what_the_ticket_says(self):
+        of = self.more()
+        for code, row in self.rows(of).items():
+            with self.subTest(code):
+                t = self.ticket(code, of)
+                self.assertEqual({k: v for k, v in row.items() if k != "history"}, {k: t[k] for k in row if k != "history"})
+                self.assertEqual(row["history"], {k: t["history"][k] for k in row["history"]})
+                self.assertFalse({"name", "words", "link", "asked_by", "owner", "tested_by"} & row.keys(), "what a person wrote")
+
+    def test_what_a_row_says(self):
+        rows = self.rows(self.more())
+        self.assertEqual({c: r["step"] for c, r in rows.items()}, {"8F1": "plan started", "9B6": "code received", "9F3": "code received", "9F1": None})
+        self.assertEqual({c: r["size"]["branch_lines"] for c, r in rows.items()}, {"8F1": None, "9B6": 142, "9F3": 42, "9F1": None}, "the last step of each folder that knows it")
+        self.assertEqual({c: r["together_with"] for c, r in rows.items()}, {"8F1": [], "9B6": ["9F3"], "9F3": ["9B6"], "9F1": []}, "a folder without work joins nothing")
+        self.assertEqual((rows["9B6"]["leads"], rows["9F1"]["hours_of_agents"]), (["Ben", "Cy"], 3600))
+
+    def test_when_something_last_happened(self):
+        self.assertEqual(self.rows(self.of)["8F1"]["last_at"], "2027-03-16 17:05:00", "what began after the copy is not there yet")
+        runs = lambda *rows: self.rows(self.more(test_runs=[example.run(60 + n, "ada/hours", "unit tests", *r[:3], "ada", **r[3]) for n, r in enumerate(rows)]))["9F1"]["last_at"]      # noqa: E731
+        waits, starts = "2027-03-14 15:00:00", "2027-03-14 16:00:00"
+        self.assertEqual(runs((waits, None, None, {})), waits, "in the queue nothing happens")
+        self.assertEqual(runs((waits, starts, None, {})), "2027-03-16 17:10:00", "it runs")
+        self.assertEqual(runs((waits, starts, None, {"found_gone_at": "2027-03-15 10:00:00"})), starts, "it is gone, and nobody knows since when")
+        self.assertEqual(runs((waits, starts, "2027-03-14 16:30:00", {})), "2027-03-14 16:30:00")
+
+    def test_a_start_that_nobody_recorded(self):
+        """The recording is complete from March 8, 14:00."""
+        rows = self.rows(self.more())
+        self.assertEqual({c: r["start_recorded"] for c, r in rows.items()}, {"8F1": True, "9B6": False, "9F3": True, "9F1": False})
+        # its hours are older than its first step, so that step is not where it began
+        of = self.more(working_times=[example.work("ada/late", "d2", "software-engineer", "2027-03-12 15:00:00", "2027-03-12 16:00:00")], steps=[example.step(57, "ada/late", "code started", "2027-03-12 15:30:00", "ada")],
+                       assignment_tickets=[{"assignment": "ada/late", "ticket_code": "9F5"}])
+        self.assertIs(self.rows(of)["9F5"]["start_recorded"], False)
+        for asked, known in (("2027-03-08", False), ("2027-03-09", True)):       # a day, and it counts from its first minute
+            of = self.with_rows(sql=[f"UPDATE tickets SET asked_at = '{asked}' WHERE code = '8B2'"], assignment_tickets=[{"assignment": "ben/x", "ticket_code": "8B2"}],
+                                working_times=[example.work("ben/x", "d3", None, "2027-03-12 15:00:00", "2027-03-12 16:00:00")])
+            self.assertIs(self.rows(of)["8B2"]["start_recorded"], known, asked)
+        self.assertEqual([self.ticket(c)["start_recorded"] for c in ("7F3", "8B2")], [True, None], "a finished one too, and one that nobody has begun")
+
+    def test_a_ticket_that_cannot_be_worked_out(self):
+        class Fails(self.program.Numbers):
+            def ticket(self, db, code):
+                if code == "9B6":
+                    raise ValueError(code)
+                return super().ticket(db, code)
+        whole = self.more()
+        with contextlib.closing(store.open_to_read(whole.where)) as db:
+            try:
+                of = Fails(db, example.SETTINGS)
+            except ValueError:
+                self.fail("one ticket takes all numbers away")
+        found, good = self.numbers(of=of), self.numbers(of=whole)
+        self.assertEqual((found["in_progress"]["not_worked_out"], [r["code"] for r in found["in_progress"]["list"]]), (1, ["8F1", "9F3", "9F1"]))
+        self.assertEqual({k: v for k, v in found.items() if k != "in_progress"}, {k: v for k, v in good.items() if k != "in_progress"}, "all others are there")
+        self.assertEqual(of.not_worked_out, ["ValueError"], "the kind of mistake, and no ticket")
+
+    def test_a_run_of_which_only_the_end_is_known(self):
+        run = {"test_run_id": "1804863600-99", "assignment": "ada/hours", "phase": "unit tests", "ended_at": "2027-03-14 16:30:00", "agent": "ada"}
+        row = self.rows(self.more(test_runs=[run])).get("9F1")
+        self.assertEqual(row and row["last_at"], "2027-03-14 16:30:00")
+        self.assertIn("9F1", self.rows(self.more(test_runs=[run | {"ended_at": None}])), "and one of which nothing is")
+
+
 class Together(Case):
     def test_the_bars_the_parts_and_the_rows_behind_make_the_total(self):
         tried = 0
@@ -631,7 +732,23 @@ PLANTED = [
     ('if r["found_by"] in FINDERS else None', '', "WhatNobodyKnows.test_a_finder_nobody_knows"),
     ('(date.fromisoformat(text) - self.days[0]).days, len(self.days))', '(date.fromisoformat(text) - self.days[0]).days, len(self.days) - 1)', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
     ('r[f] if r[f] and self.index(r[f]) < len(self.days) else None for f in ("server', 'r[f] for f in ("server', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
-    ('r[f] if r[f] and self.index(r[f]) < len(self.days) else None for f in ("merged_at"', 'r[f] for f in ("merged_at"', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
+    ('text if text and self.index(text) < len(self.days) else None', 'text', "WhatNobodyKnows.test_a_day_that_has_not_come_yet"),
+    ('return bool(self.if_it_came(merged_at)) or', 'return bool(merged_at) or', "InProgress.test_which_tickets"),
+    ('return bool(self.if_it_came(merged_at)) or status in self.settings["finished_statuses"]', 'return bool(self.if_it_came(merged_at))', "InProgress.test_which_tickets"),
+    ('at_work.keys() & self.counted.keys()', 'at_work.keys() & self.tickets.keys()', "InProgress.test_which_tickets"),
+    ('in {**self.first_step, **self.first_work}:', 'in self.first_step:', "InProgress.test_which_tickets"),
+    ('self.in_progress.sort(key=lambda x: x[1]["last_at"], reverse=True)', '', "InProgress.test_which_tickets"),
+    ('[self.key(agent, (code,)) for agent in at_work[code]]', '[self.tickets[code]["key"]]', "InProgress.test_the_filters_and_the_days"),
+    ('            except Exception as e:\n', '            except KeyError as e:\n', "InProgress.test_a_ticket_that_cannot_be_worked_out"),
+    ('or x["joined_queue_at"] or x["ended_at"] or "~")', 'or x["joined_queue_at"] or "~")', "InProgress.test_a_run_of_which_only_the_end_is_known"),
+    ('(self.until if x["started_at"] and not x["found_gone_at"] else', '(self.until if not x["found_gone_at"] else', "InProgress.test_when_something_last_happened"),
+    ('"step": saved[-1][2]', '"step": saved[0][2]', "InProgress.test_what_a_row_says"),
+    ('][-1:] for own in steps.values()]', '] for own in steps.values()]', "InProgress.test_what_a_row_says"),
+    ('+ (x["branch_test_lines_added"] or 0)', '', "InProgress.test_what_a_row_says"),
+    ('for w in worked_in for c in self.tickets_of[w]} - {code}', 'for w in works for c in self.tickets_of[w]} - {code}', "InProgress.test_what_a_row_says"),
+    ('saved[0][2] in ps.STARTS or', 'saved[0][2] or', "InProgress.test_a_start_that_nobody_recorded"),
+    ('saved[0][0] == begun and', '', "InProgress.test_a_start_that_nobody_recorded"),
+    ('or asked and asked > self.recorded_from())', ')', "InProgress.test_a_start_that_nobody_recorded"),
     ('there = first is not None and max(lo, first) <= min(hi, last)', 'there = True', "WhatNobodyKnows.test_times_to_the_merge_before_anything_was_recorded"),
     ('of = [self.first["live"]] if live else', 'of =', "WhatNobodyKnows.test_times_to_the_merge_before_anything_was_recorded"),
     ('max(self.first["releases"], self.first["tickets"])', 'self.first["releases"]', "WhatNobodyKnows.test_what_went_live_is_a_ticket_and_a_release"),
