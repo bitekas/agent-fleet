@@ -76,7 +76,7 @@ VALUES = {
     "fleet": "/tmp/fleet-fixture/agents/fleet", "project-dir": "work",
     "watch-job": "slack-watch", "watch-config-env": "SLACK_WATCH_CONFIG", "auth-mode": "token",
     "launchd-prefix": "com.agent-fleet-test", "uid": "501",
-    "agent": "ada", "user": "ada", "checkout": "/tmp/fleet-fixture/agents/ada/work",
+    "agent": "ada", "user": "ada", "agent-home": "/tmp/fleet-fixture/agents/ada", "checkout": "/tmp/fleet-fixture/agents/ada/work",
     "state dir": "/tmp/fleet-fixture/agents/ada/state/stall-watchdog",
     "tmux-dir": "/tmp/fleet-fixture/agents/run/claude-tmux-ada",
     "python": "/tmp/fleet-fixture/bin/python3", "path": "/tmp/fleet-fixture/bin:/usr/bin:/bin:/usr/sbin:/sbin",

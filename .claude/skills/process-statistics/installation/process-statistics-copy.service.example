@@ -1,0 +1,17 @@
+# One copy of what others know into the process statistics, for a page of them: process-statistics-copy.timer starts it every hour.
+# It writes nothing in the tracker, and no agent has a part in it, so it costs no tokens.
+# A TEMPLATE: installation/INSTRUCTION.md, section 7, fills in the two values marked REPLACE.
+
+[Unit]
+Description=Copy what a page of the process statistics shows
+
+[Service]
+Type=oneshot
+# REPLACE: the home of the agent that runs the nightly `fill`. Its checkout is the one that asks Git and GitHub.
+Environment=CLAUDE_CONFIG_DIR=<agent-home>/.claude
+# REPLACE: the fleet checkout.
+ExecStart=/usr/bin/python3 <fleet>/.claude/skills/process-statistics/process_statistics.py fill
+Nice=19
+IOSchedulingClass=idle
+# The first one reads the whole past, which can take a quarter of an hour, and the next ones a minute or two.
+TimeoutStartSec=50min

@@ -102,6 +102,13 @@ class Database:
     def executemany(self, statement, rows):
         return self._run("executemany", statement, rows, rows)
 
+    def stream(self, statement):
+        """The rows one after another as plain tuples, while they are read: they stay in the server until their turn."""
+        pymysql = driver()
+        with plain_errors(pymysql), self.server.cursor(pymysql.cursors.SSCursor) as cursor:
+            cursor.execute(statement)
+            yield from cursor
+
     def close(self):
         with contextlib.suppress(driver().MySQLError):      # it was closed already
             self.server.close()
@@ -138,10 +145,14 @@ class Database:
     def fields(self, table):
         return {field for of, field in self._known("column_name", "columns") if of == table}
 
+    def only_read(self):
+        """From now on every write is refused."""
+        self.execute("SET SESSION TRANSACTION READ ONLY")
+
     def lacks(self, tables, indexed):
-        """Whether a table, a field or an index of this version is missing."""
-        return bool({(t, f.split()[0]) for t, fields in tables.items() for f in fields} - {*self._known("column_name", "columns")}
-                    or {*indexed} - {index for _, index in self._known("index_name", "statistics")})
+        """The fields and indexes of this version that are missing."""
+        return sorted({*indexed} - {index for _, index in self._known("index_name", "statistics")}) + sorted(
+            f"{t}.{f}" for t, f in {(t, f.split()[0]) for t, fields in tables.items() for f in fields} - {*self._known("column_name", "columns")})
 
     def complete(self, tables, indexed):
         for table, fields in tables.items():

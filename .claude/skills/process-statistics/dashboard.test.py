@@ -1,0 +1,901 @@
+#!/usr/bin/env python3
+"""Regression guard for dashboard.py, the server of the statistics page, and for the page itself in a real browser.
+
+THE SERVER runs in this process on a socket in a temporary folder, with the invented numbers of statistics_example.py. Every refusal
+stands beside the same request with one thing put right, which has to be answered: a server that refused everything would pass otherwise.
+PLANTED takes one rule at a time out of the program, and the test of that rule has to fail.
+
+THE PAGE is opened in Chrome (dashboard_testkit.py says which one). A machine without a browser FAILS these tests, because nothing was
+tried: that is no verdict on the page and must never look like one.
+
+WHAT THIS CANNOT SAY: whether Tailscale writes the two lines as it should, and whether the service in the container keeps the program
+off the network and the database. technical/dashboard.md says how both are tried.
+
+Run: python3 .claude/skills/process-statistics/dashboard.test.py [-k <name>]
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE))
+import dashboard  # noqa: E402
+import dashboard_testkit as kit  # noqa: E402
+import database_container  # noqa: E402
+import statistics_example as example  # noqa: E402
+
+WHO = [(dashboard.NAME, kit.PERSON), (dashboard.ADDRESS, kit.DEVICE)]
+SAME, OPENS = [("Sec-Fetch-Site", "same-origin")], [("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+GOOD = [*WHO, *SAME]
+MARCH = "from=2027-02-15&to=2027-03-16"
+
+
+class Case(unittest.TestCase):
+    program = dashboard
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="dashboard-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.said = io.StringIO()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(contextlib.redirect_stdout(self.said))
+        self.stack = stack
+
+    def serve(self, start=True, **filled):
+        kit.filled(self.folder, **filled)
+        self.socket, self.numbers = self.stack.enter_context(kit.served(self.folder, start, self.program))
+
+    def ask(self, path, headers=GOOD, method="GET", body=None):
+        return kit.ask(self.socket, path, headers, method, body)
+
+    def status(self, *args, **more):
+        return self.ask(*args, **more)[0]
+
+
+class WhoGetsIn(Case):
+    def setUp(self):
+        super().setUp()
+        self.serve()
+
+    def test_each_wrong_line(self):
+        name, address = WHO
+        for why, headers in {
+                "nobody is named": [address], "a name that isn't on the list": [(dashboard.NAME, "mallory@example.com"), address], "an empty name": [(dashboard.NAME, " "), address],
+                "a name with something that only looks like a space": [(dashboard.NAME, kit.PERSON + "\u00a0"), address], "a device with a zone": [name, (dashboard.ADDRESS, "2001:db8::7%eth0")], "and in the other version": [name, (dashboard.ADDRESS, f"::ffff:{kit.DEVICE}%x")],
+                "two names": [name, name, address], "a second name": [name, (dashboard.NAME, "mallory@example.com"), address],
+                "no address": [name], "another device": [name, (dashboard.ADDRESS, "192.0.2.8")], "no address at all": [name, (dashboard.ADDRESS, "localhost")],
+                "two addresses in one line": [name, (dashboard.ADDRESS, f"{kit.DEVICE}, 192.0.2.8")], "the line twice": [name, address, address],
+                "a device whose address only begins like it": [name, (dashboard.ADDRESS, kit.DEVICE + "7")]}.items():
+            for path in ("/", "/page.js", "/start", f"/numbers?{MARCH}", "/ticket?code=7F3", "/nowhere", "/look/logo.svg"):
+                with self.subTest(f"{why} {path}"):
+                    self.assertEqual(self.status(path, [*headers, *SAME]), 403)
+        self.assertEqual(self.status("/start"), 200, "the same with nothing wrong")
+
+    def test_the_same_person_and_device_in_other_spellings(self):
+        for name, address in ((kit.PERSON.upper(), kit.DEVICE), (kit.PERSON, f"::ffff:{kit.DEVICE}"), (kit.PERSON, "2001:0DB8:0:0::7")):
+            self.assertEqual(self.status("/start", [(dashboard.NAME, name), (dashboard.ADDRESS, address), *SAME]), 200)
+
+    def test_whoever_is_taken_off_the_list_is_out_at_once(self):
+        settings = self.folder / dashboard.SETTINGS
+        self.assertEqual(self.status("/start"), 200)
+        for text in (json.dumps({**example.SETTINGS, "may_open": {}}), json.dumps({**example.SETTINGS, "may_open": {kit.PERSON: []}}), "{", "[]", json.dumps({"may_open": "everybody"})):
+            settings.write_text(text)
+            with self.subTest(text[:20]):
+                self.assertEqual(self.status("/start"), 403)
+        settings.unlink()
+        self.assertEqual(self.status("/start"), 403)
+        settings.write_text(json.dumps(example.SETTINGS))
+        self.assertEqual(self.status("/start"), 200)
+
+    def test_another_website_gets_nothing(self):
+        for headers in ([], [("Sec-Fetch-Site", "cross-site")], [("Sec-Fetch-Site", "same-site")], [("Sec-Fetch-Site", "none")], SAME * 2):
+            for path in ("/start", "/page.js", f"/numbers?{MARCH}"):
+                self.assertEqual(self.status(path, [*WHO, *headers]), 403, (path, headers))
+        link = [("Sec-Fetch-Site", "cross-site"), *OPENS[1:]]
+        self.assertEqual((self.status("/", [*WHO, *OPENS]), self.status("/", [*WHO, *link])), (200, 200), "typed in, or a link in a message")
+        self.assertEqual(self.status("/", [*WHO, link[0], link[1], ("Sec-Fetch-Dest", "iframe")]), 403)
+        self.assertEqual(self.status("/start", [*WHO, *link]), 403, "only the page itself can be opened")
+
+    def test_what_it_says_to_somebody_who_isnt_let_in(self):
+        status, headers, body = self.ask("/", [WHO[0], (dashboard.ADDRESS, "192.0.2.8"), *OPENS])
+        self.assertEqual((status, headers["Content-Type"]), (403, "text/html; charset=utf-8"))
+        self.assertIn(b"<b>192.0.2.8</b>", body)
+        for headers in ([(dashboard.NAME, "mallory@example.com"), (dashboard.ADDRESS, "192.0.2.8")], [WHO[0], (dashboard.ADDRESS, "<script>")], [WHO[0], (dashboard.ADDRESS, "fe80::1%<script>")]):
+            body = self.ask("/", [*headers, *OPENS])[2]
+            self.assertNotRegex(body, rb"192\.0\.2\.8|<script>|mallory")
+        self.assertNotIn(b"<i>", self.program.refusal({"address": "<i>"}))
+
+    def test_the_hosts_own_question(self):
+        status, _, body = self.ask("/health", [])
+        said = json.loads(body)
+        self.assertEqual((status, said["state"], said["until"], said["people"]), (200, "there", "2027-03-16 17:10:00", 1))
+        self.assertTrue(said["network"], "this process has a network, and the service must not")
+        self.assertNotRegex(body, rb"dana|192\.0|7F3")
+        self.assertEqual(database_container.health(types.SimpleNamespace(page_socket=self.socket)), {k: said[k] for k in ("until", "state", "network")}, "as `check` reads it")
+        for line in (WHO[0], WHO[1], ("Tailscale-User-Name", "x"), ("X-Forwarded-Host", "x"), ("Forwarded", "for=1")):
+            self.assertEqual(self.status("/health", [line]), 403, line)
+
+
+class WhatItAnswers(Case):
+    def setUp(self):
+        super().setUp()
+        self.serve()
+
+    def test_only_reading(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "PROPFIND", "NONSENSE"):
+            status, headers, _ = self.ask("/start", method=method, body=b"x" * 100)
+            self.assertEqual((status, headers["Connection"]), (405, "close"), method)
+        self.assertEqual(self.status("/start"), 200)
+
+    def test_values_that_are_wrong(self):
+        good = {"/start": "", "/numbers": MARCH, "/behind": f"number=time&{MARCH}", "/ticket": "code=7F3", "/machines": MARCH + "&points=100"}
+        for path, query in good.items():
+            self.assertEqual(self.status(f"{path}?{query}"), 200, path)
+        for path, query in (
+                ("/start", "x=1"), ("/numbers", ""), ("/numbers", "from=2027-02-15"), ("/numbers", MARCH + "&from=2027-02-15"), ("/numbers", MARCH + "&debug=1"),
+                ("/numbers", "from=2027-02-30&to=2027-03-16"), ("/numbers", "from=20270215&to=20270316"), ("/numbers", "from=2027-W07-1&to=2027-03-16"), ("/numbers", "from=%D9%A2027-02-15&to=2027-03-16"),
+                ("/numbers", "from=2027-03-16&to=2027-02-15"), ("/numbers", "from=0001-01-01&to=0001-01-02"), ("/numbers", MARCH + "&agent=eve"), ("/numbers", MARCH + "&agent=Ada"),
+                ("/numbers", MARCH + "&version=9.9"), ("/numbers", MARCH + "&ticket=9F9"), ("/numbers", MARCH + "&ticket=7F3&ticket=%00"), ("/numbers", MARCH + "&ticket=7F3" * 300),
+                ("/numbers", MARCH + "&agent=%ff"), ("/numbers", MARCH + "&agent"), ("/behind", MARCH), ("/behind", f"number=nothing&{MARCH}"), ("/behind", f"number=__class__&{MARCH}"),
+                ("/ticket", ""), ("/ticket", "code=9F9"), ("/ticket", "code=7F3&code=7F3"), ("/ticket", "code=7F3' OR 1=1 --"),
+                ("/machines", MARCH + "&points=0"), ("/machines", MARCH + "&points=-5"), ("/machines", MARCH + "&points=99999"), ("/machines", MARCH + "&points=1e3")):
+            with self.subTest(f"{path}?{query[:60]}"):
+                self.assertEqual(self.status(f"{path}?{query.replace(' ', '%20')}"), 400)
+
+    def test_a_part_that_isnt_there_has_no_rows(self):
+        self.assertEqual(json.loads(self.ask(f"/behind?number=time&part=sleeping&{MARCH}")[2])["with_ticket"], [])
+
+    def test_files_that_are_none_of_its(self):
+        look = self.folder / dashboard.LOOK
+        self.assertEqual(self.ask("/look/look.css")[2], b"", "without a look of its own")
+        look.mkdir()
+        (look / "logo.svg").write_text("<svg/>")
+        (look / "notes.txt").write_text("x")
+        (self.folder / "beside.svg").write_text("x")
+        (look / "out.svg").symlink_to(self.folder / dashboard.SETTINGS)
+        self.assertEqual(self.ask("/look/logo.svg")[2], b"<svg/>")
+        for path in ("/look/../settings.json", "/look/..%2Fsettings.json", "/look//etc/passwd", "/look/", "/look/notes.txt", "/look/../beside.svg", "/look/out.svg", "/look/%2e%2e/statistics.sqlite3",
+                     "/settings.json", "/statistics.sqlite3", "/dashboard.py", "/page.html", "/start/", "/../start", "/favicon.ico", "//start/x"):
+            with self.subTest(path):
+                self.assertEqual(self.status(path), 404)
+        self.assertEqual(self.status("/page.js?x"), 400)
+
+    def test_what_every_answer_forbids(self):
+        for path, headers in (("/", [*WHO, *OPENS]), ("/start", GOOD), ("/page.js", GOOD), ("/start", []), ("/nowhere", GOOD), ("/numbers", GOOD), ("/health", [])):
+            found = self.ask(path, headers)[1]
+            rules = found["Content-Security-Policy"]
+            for rule in ("default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'", "require-trusted-types-for 'script'"):
+                self.assertIn(rule, rules, path)
+            self.assertNotRegex(rules, r"script-src[^;]*unsafe|\*|https?:")
+            self.assertEqual([found[h] for h in ("X-Content-Type-Options", "Cache-Control", "Referrer-Policy", "X-Frame-Options")], ["nosniff", "no-store", "no-referrer", "DENY"], path)
+
+    def test_the_log_names_nobody_and_nothing(self):
+        self.ask(f"/numbers?{MARCH}&ticket=7F3&agent=ada")
+        self.ask("/ticket?code=7F3")
+        self.ask("/ticket?code=secret-words")
+        self.ask("/secret-path/7F3")
+        self.ask("/start", [(dashboard.NAME, "mallory@example.com"), WHO[1], *SAME])
+        log = self.said.getvalue()
+        self.assertNotRegex(log, r"7F3|ada|dana|mallory|192\.0|secret|2027-02-15|dark")
+        for line in ("200 /numbers", "200 /ticket", "400 /ticket: a ticket that isn't there", "404 an unknown address", "403 /start: this person isn't on the list"):
+            self.assertIn(line, log)
+
+    def test_a_mistake_of_its_own_says_nothing(self):
+        with mock.patch.object(self.numbers.numbers, "start", side_effect=ValueError("dark mode for Dana")):
+            status, _, body = self.ask("/start")
+        self.assertEqual((status, b"dark" in body, "dark" in self.said.getvalue(), "500 /start: ValueError" in self.said.getvalue()), (500, False, False, True))
+
+    def test_nothing_is_written(self):
+        def sums():
+            return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in self.folder.iterdir() if p.is_file()}
+        before = sums()
+        for path in ("/start", f"/numbers?{MARCH}", f"/behind?number=time&{MARCH}", "/ticket?code=7F3", f"/machines?{MARCH}"):
+            self.assertEqual(self.status(path), 200)
+        self.assertEqual(sums(), before, "neither a file changed nor a new one beside it")
+        db = self.numbers.open()
+        try:
+            with self.assertRaisesRegex(Exception, "readonly|read.only"):
+                db.insert_rows("tickets", [example.ticket(99, "9F1", "x", "To do", None, None, "2027-03-01 00:00:00")])
+        finally:
+            db.close()
+
+    def test_what_isnt_http(self):
+        for text in (b"GET /start\r\n", b"nonsense\r\n\r\n", b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n\r\n", b"GET http://[ HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in GOOD).encode() + b"\r\n", b"\x00\xff\r\n\r\n"):
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(10)
+                s.connect(str(self.socket))
+                s.sendall(text)
+                said = b"".join(iter(lambda: s.recv(65536), b""))
+            self.assertRegex(said, rb"^HTTP/1\.[01] 400 ", text[:20])
+            self.assertNotIn(b"nonsense", said)
+        self.assertEqual(self.status("/start"), 200, "and it goes on")
+
+
+class ManyAtOnce(Case):
+    def test_four_at_a_time_and_the_others_wait(self):
+        self.serve()
+        at_once, most, lock = 0, 0, threading.Lock()
+        real = self.numbers.numbers.answer
+
+        def slow(*args):
+            nonlocal at_once, most
+            with lock:
+                at_once += 1
+                most = max(most, at_once)
+            time.sleep(0.1)
+            with lock:
+                at_once -= 1
+            return real(*args)
+        found = []
+        with mock.patch.object(self.numbers.numbers, "answer", slow):
+            threads = [threading.Thread(target=lambda: found.append(self.status(f"/numbers?{MARCH}"))) for _ in range(20)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual((found, most), ([200] * 20, dashboard.AT_ONCE))
+
+    def test_somebody_who_says_nothing_holds_a_place_for_a_while_only(self):
+        with mock.patch.object(self.program.Handler, "timeout", 0.5):
+            self.serve()
+            idle = [socket.socket(socket.AF_UNIX) for _ in range(dashboard.AT_ONCE)]
+            try:
+                for s in idle:
+                    s.connect(str(self.socket))
+                    s.sendall(b"GET / HT")
+                began = time.monotonic()
+                self.assertEqual(self.status("/start"), 200)
+                self.assertGreater(time.monotonic() - began, 0.2, "there was a place, so nobody was let go")
+            finally:
+                for s in idle:
+                    s.close()
+
+
+class TheFile(Case):
+    def test_from_nothing_to_new_numbers(self):
+        self.serve(start=False)
+        (self.folder / dashboard.NUMBERS).rename(self.folder / "aside")
+        self.numbers.look()
+        status, _, body = self.ask("/start")
+        self.assertEqual((status, json.loads(body)["state"]), (503, "empty"))
+        (self.folder / "aside").rename(self.folder / dashboard.NUMBERS)
+        self.assertTrue(self.numbers.look())
+        self.assertEqual(json.loads(self.ask("/start")[2])["until"], "2027-03-16 17:10:00")
+        self.assertFalse(self.numbers.look(), "the same file is not read again")
+        kit.filled(self.folder, change=[("UPDATE tickets SET name = 'Night mode' WHERE code = '7F3'",)])
+        self.assertIn(b"Dark mode", self.ask("/start")[2], "the old ones until the new ones are read")
+        self.assertTrue(self.numbers.look())
+        self.assertIn(b"Night mode", self.ask("/start")[2])
+
+    def test_in_a_folder_it_may_not_write_into(self):
+        """As the container shows it. A file in the form of one that is written to (WAL) could not be opened there, so nothing may bring it one."""
+        kit.filled(self.folder)
+        self.folder.chmod(0o555)
+        self.addCleanup(self.folder.chmod, 0o755)
+        numbers = dashboard.Folder(self.folder)
+        with contextlib.closing(numbers.open()) as db:
+            self.assertEqual(db.database.execute("PRAGMA temp_store").fetchone()[0], 2, "and it has no other folder to sort in")
+        numbers.look()
+        self.assertEqual((numbers.state, sorted(os.listdir(self.folder))), ("there", [dashboard.SETTINGS, dashboard.NUMBERS]))
+
+    def test_a_file_that_cannot_be_read_leaves_the_old_numbers(self):
+        self.serve()
+        (self.folder / dashboard.NUMBERS).write_bytes(b"SQLite format 3\0" + b"broken" * 1000)
+        self.numbers.look()
+        self.assertEqual((self.status("/start"), self.numbers.state), (200, "failed"))
+        self.assertEqual(json.loads(self.ask("/health", [])[2])["state"], "failed")
+        self.assertEqual(self.status("/start"), 200)
+        kit.filled(self.folder)
+        self.assertTrue(self.numbers.look(), "and the next good one is taken")
+
+    def test_one_that_nobody_has_filled(self):
+        self.serve(start=False, change=[("DELETE FROM copies",)])
+        self.numbers.look()
+        self.assertEqual((self.status("/start"), self.numbers.state), (503, "empty"))
+
+    def test_new_settings_are_new_numbers(self):
+        self.serve()
+        (self.folder / dashboard.SETTINGS).write_text(json.dumps({**example.SETTINGS, "agents": {**example.SETTINGS["agents"], "ada": "Augusta"}}))
+        self.assertTrue(self.numbers.look())
+        self.assertIn(b"Augusta", self.ask("/start")[2])
+
+    def test_numbers_of_long_ago_are_called_late(self):
+        self.serve()
+        for hours, late in ((1, False), (3, True)):
+            with mock.patch.object(self.program.time, "time", lambda: 1805217000 + hours * 3600):      # 2027-03-16 17:10 UTC
+                self.assertIs(json.loads(self.ask("/start")[2])["late"], late)
+
+
+class TheProgram(unittest.TestCase):
+    def test_it_does_not_serve_where_there_is_a_network(self):
+        with tempfile.TemporaryDirectory(prefix="dashboard-") as folder:
+            kit.filled(folder)
+            done = subprocess.run([sys.executable, "-B", str(HERE / "dashboard.py"), "serve", "--folder", folder, "--socket", f"{folder}/page.sock"], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, Path(f"{folder}/page.sock").exists()), (3, False))
+            self.assertIn("RestrictAddressFamilies", done.stdout)
+
+    def test_the_socket_is_for_its_owner_and_an_old_one_is_replaced(self):
+        with tempfile.TemporaryDirectory(prefix="dashboard-") as folder, contextlib.redirect_stdout(io.StringIO()):
+            kit.filled(folder)
+            with socket.socket(socket.AF_UNIX) as old:
+                old.bind(f"{folder}/page.sock")
+            with kit.served(folder) as (file, _):
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(kit.ask(file, "/start", GOOD)[0], 200)
+
+
+EVIL = """<img src=x onerror="window.itRan='name'"><b>bold</b>"""
+READY = "document.querySelector('.sec')&&!document.querySelector('.wait')&&document.querySelector('#list').getAttribute('aria-busy')==='false'"
+
+
+WRONG = r"undefined|NaN|null|\[object|Infinity"
+
+
+class ThePage(Case):
+    """In a browser, over the way Tailscale would bring it."""
+
+    def open(self, width=1280, height=900, ready=READY, **more):
+        browser = {k: more.pop(k) for k in ("dark", "phone") if k in more}
+        self.serve(**more)
+        self.front = self.stack.enter_context(kit.Front(self.socket))
+        self.b = self.stack.enter_context(kit.Browser(width, height, **browser))
+        self.b.open(self.front.address, ready)
+        return self.b
+
+    def choose(self, selector):
+        self.b.click(selector)
+        self.b.until(READY)
+
+    def ticket(self, code):
+        self.b.run(f"const q=document.querySelector('#tq');q.value={json.dumps(code)};q.dispatchEvent(new Event('input'))")
+        self.b.click("[data-t]")
+        self.b.until("document.querySelector('#tvs')")
+        return self.b.text("#tv")
+
+    def value(self, number):
+        return self.b.text(f'[data-n="{number}"]')
+
+    def test_it_shows_the_numbers(self):
+        b = self.open()
+        self.assertEqual([self.value(n) for n in ("h-tasks", "h-bugs", "h-lines", "h-run", "h-bl", "h-sw")], ["2", "2", "315", "5 h 52 min", "95 h", "1"])
+        self.assertIn("Feb 15, 2027", b.text("#from"))
+        self.assertIn("nothing recorded before Mar 9", b.text("#list"))
+        self.assertEqual(b.errors, [])
+        self.assertEqual([p for p in self.front.seen if p.startswith("/ticket")], [], "nobody's words travel before somebody opens a ticket")
+
+    def test_every_number_opens_what_is_behind_it(self):
+        b = self.open()
+        b.click("#all")
+        numbers = b.run("return [...document.querySelectorAll('#list [data-n]')].map(x=>x.dataset.n)")
+        self.assertGreater(len(numbers), 100)
+        for number in numbers:
+            b.click(f'[data-n="{number}"]')
+            b.until("document.querySelector('#pt').textContent&&!/^Loading/.test(document.querySelector('#pl').innerText)")
+            with self.subTest(number):
+                shown, rows = b.text("#pv"), b.text("#pl")
+                self.assertEqual(shown, self.value(number))
+                self.assertTrue(rows.strip())
+                self.assertNotIn("Couldn't", rows)
+                self.assertNotRegex(b.text("#panel"), WRONG)
+                if not re.search(r"[1-9]", shown):
+                    self.assertIn("Nothing in these dates", rows)
+        self.assertNotRegex(b.text("#list"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_the_rows_make_the_sum_above_them(self):
+        b = self.open()
+        b.click('[data-n="h-run"]')
+        b.until("document.querySelectorAll('#pl li').length>3")
+        self.assertIn("add up to 5 h 52 min", b.text("#pa"))
+        minutes = lambda text: sum(int(n) * (60 if unit == "h" else 1) for n, unit in re.findall(r"(\d+) (h|min)", text))       # noqa: E731
+        self.assertEqual(sum(minutes(x) for x in b.run("return [...document.querySelectorAll('#pl .v')].map(x=>x.innerText)")), 5 * 60 + 52)
+
+    def test_every_explanation_opens(self):
+        b = self.open()
+        b.click("#all")
+        for i in b.run("return [...document.querySelectorAll('#list [data-i],#cmpi [data-i]')].map(x=>x.dataset.i)"):
+            b.click(f'[data-i="{i}"]')
+            text = b.run(f"const x=document.getElementById('i-'+{json.dumps(i)});return x.hidden?'':x.innerText")
+            with self.subTest(i):
+                self.assertGreater(len(text), 40)
+                self.assertNotRegex(text, WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_tickets(self):
+        b = self.open()
+        for code, there, away in (("7F3", ("could it be dark at night please", "8 d 1 h", "4 software engineers", "Dana 3 h", "3 by the expert, 2 by the attack, 1 by tests"), "Reported by"),
+                                  ("7B12", ("1 test run has no recorded end", "bugs have no plan", "Merged\nMar 10", "the same day"), "Asked for by"),
+                                  ("8F1", ("In work", "not yet", "Still to come"), "\nFinished"), ("7F9", ("Not recorded before Mar 8", "Merged, not live yet"), "not yet\nLive"),
+                                  ("8B2", ("No work on it is recorded.", "To do"), "Idle\n0")):
+            text = self.ticket(code)
+            with self.subTest(code):
+                for words in there:
+                    self.assertIn(words, text)
+                self.assertNotIn(away, text)
+                self.assertNotRegex(text, WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_what_somebody_wrote_is_only_text(self):
+        """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
+        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of test runs and of lines (phase, kind) and who found a
+        bug, which only choose among the words of the page, and a person's address in the chat, which only finds his name. They are changed,
+        too, and must not come up anywhere."""
+        settings = {**example.SETTINGS, "agents": {a: EVIL + a for a in example.SETTINGS["agents"]}, "people": {p: EVIL + n for p, n in example.SETTINGS["people"].items()}, "zone_name": EVIL}
+        b = self.open(settings=settings, change=[
+            ("UPDATE tickets SET name = ? || name, request_wording = ?, requested_by = ?, acceptance_tester = ?, status = status, request_link = 'javascript:window.itRan=1'", (EVIL,) * 4),
+            ("UPDATE tickets SET version = version || ?", ("<i>",)), ("UPDATE releases SET name = name || ?, link = 'javascript:window.itRan=1'", (EVIL,)), ("UPDATE releases SET version = version || ?", ("<i>",)),
+            ("UPDATE machine_measurements SET machine = ? || machine", (EVIL,)), ("UPDATE step_tokens SET model = ? WHERE model IS NOT NULL", (EVIL,)),
+            ("UPDATE working_times SET agent_kind = ? WHERE agent_kind = 'software-engineer'", (EVIL,)), ("UPDATE questions SET question_address = ?", ('chat:channel:"><b>:1.2',)),
+            # of these only some, because the others have to go on being what they are
+            ("UPDATE tickets SET owner = ?, request_link = ? WHERE code = '8F1'", (EVIL + "nowhere", 'https://example.com/"onfocus="window.itRan=1"autofocus="')),
+            ("UPDATE tickets SET code = code || ?, status = ? || status WHERE code = '8B2'", (EVIL, EVIL)), ("UPDATE releases SET link = ? WHERE name LIKE '1.1%'", ('https://example.com/"onfocus="window.itRan=1"autofocus="',)),
+            ("UPDATE test_runs SET agent = ? WHERE assignment IS NULL", (EVIL + "tests",)), ("UPDATE working_times SET assignment = ? WHERE assignment IS NULL", ("<i>times/x",)),
+            ("UPDATE landed_lines SET agent = ? WHERE assignment IS NULL", (EVIL + "lines",)), ("UPDATE account_switches SET agent = ? WHERE agent = 'ada'", (EVIL + "switch",)),
+            ("UPDATE questions SET agent = ? WHERE question_id = 3", (EVIL + "asks",)), ("UPDATE questions SET asked_agent = ? WHERE question_id = 2", (EVIL + "asked",)),
+            ("UPDATE questions SET person_chat_id = ? WHERE question_id = 5", (EVIL + "nowhere",)), ("UPDATE steps SET agent = ?", (EVIL + "nowhere",)),
+            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "nowhere",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
+            ("UPDATE tickets SET found_by = ? WHERE code = '7B31'", (EVIL + "nowhere",))])
+        with contextlib.closing(sqlite3.connect(self.folder / dashboard.NUMBERS)) as db:
+            for table, field in (("test_runs", "phase"), ("landed_lines", "kind"), ("landed_lines", "agent"), ("questions", "asked_agent"), ("account_switches", "agent"), ("tickets", "found_by")):
+                self.assertTrue(db.execute(f"SELECT count(*) FROM {table} WHERE {field} LIKE '<img%'").fetchone()[0], f"{table}.{field} was not changed, so this says nothing about it")
+        seen = []
+        b.click("#all")
+        for by in ("agent", "model"):
+            b.click(f'[data-by="{by}"]')
+        for number in ("tasks", "h-time", "rel", "h-bl", "oldest", "h-mach", "h-sw", "agw", "h-run", "ln-docs", "bopens"):
+            b.click(f'[data-n="{number}"]')
+            b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
+            seen.append(b.text("#panel"))
+        for menu in ("m-agent", "m-ver", "m-span"):
+            b.click(f'[data-menu="{menu}"]')
+        self.assertIn(EVIL, self.ticket("7F3"))
+        seen += [self.ticket(code) for code in ("8F1", "7B31", "8B2" + EVIL)]
+        seen.append(b.text("#list"))
+        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", "8B2" + EVIL):
+            self.assertIn(words, "\n".join(seen))
+        self.assertNotIn("nowhere", "\n".join(seen))
+        time.sleep(0.3)
+        self.assertEqual(b.run("return [window.itRan||'',document.querySelectorAll('img,script:not([src]),#list b b,h2 b,[href^=\"javascript\"]').length]"), ["", 0])
+        self.assertIn(EVIL, b.text("#list"))
+        # the same words do run where nobody looks after them, so the silence above says something
+        b.say("Page.navigate", url="about:blank")
+        b.until("location.href==='about:blank'")
+        b.run(f"document.body.innerHTML={json.dumps(EVIL)}")
+        b.until("window.itRan==='name'")
+
+    def test_the_browser_keeps_to_the_rules(self):
+        b = self.open()
+        self.assertEqual(b.run("const f=[];for(const t of [()=>{document.body.innerHTML='<i>'},()=>eval('1'),()=>new Function('1')(),()=>trustedTypes.createPolicy('other',{createHTML:x=>x})])"
+                               "{try{t();f.push('went')}catch(e){f.push(e.name)}}return f"), ["TypeError", "EvalError", "EvalError", "TypeError"])
+        self.assertEqual(b.run("try{await fetch('http://127.0.0.1:9/x');return 'went'}catch(e){return e.name}"), "TypeError")
+        self.assertTrue(any("violates the following Content Security Policy" in e for e in b.errors), "and not only because nobody answered there")
+
+    def test_the_clock_of_the_reader_changes_nothing(self):
+        b, said = self.open(), []
+        for zone in ("America/Toronto", "Asia/Tokyo", "Pacific/Honolulu"):
+            b.say("Emulation.setTimezoneOverride", timezoneId=zone)
+            b.open(self.front.address, READY)
+            said.append((b.text("#list"), self.ticket("7F3"), b.text("#from"), b.text("#to")))
+        self.assertEqual(said[1:], said[:1] * 2)
+        self.assertEqual(b.run("return new Date(0).getHours()"), 14, "the reader's clock is another one")
+
+    def test_other_days_and_filters(self):
+        b = self.open()
+        self.choose('[data-p="d7"]')
+        self.assertEqual((b.text("#from b"), self.value("h-lines"), self.value("h-run")), ("Mar 10, 2027", "35", "3 h 35 min"))
+        self.assertIn("Compared with Mar 3 to Mar 9", b.text("#cmp"))
+        self.choose('[data-menu="m-agent"]')
+        self.choose('[data-f="agents"][data-v="ben"]')
+        self.assertEqual((self.value("h-run"), b.run("return document.querySelectorAll('.chip').length")), ("1 h 30 min", 1))
+        self.choose("[data-rm]")
+        self.assertEqual(self.value("h-run"), "3 h 35 min")
+        b.click("#from")
+        self.choose('#cal [data-d="' + str((example_day(2027, 3, 12))) + '"]')
+        self.assertEqual(b.text("#from b"), "Mar 12, 2027")
+        self.assertEqual(b.errors, [])
+
+    def test_a_source_that_stopped_answering(self):
+        """The example's account switches: their copy stopped in the morning of March 13. What was before stays, and after it is no 0."""
+        b = self.open()
+        self.assertIn("recorded Mar 8 to Mar 13", b.text("#sec-s8"))
+        b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};load()")
+        b.until(READY)
+        self.assertIn("not recorded", b.text("#sec-s8 .row"))
+        b.click('[data-k="s8"]')
+        self.assertIn("Account switches are recorded from Mar 8, 2027 to Mar 13, 2027.", b.text("#sec-s8"))
+        self.assertEqual(b.errors, [])
+
+    def test_what_nobody_wrote_down_is_said_and_no_zero(self):
+        """Parts that began on different days, times before anything was recorded, a fixed bug without its day, and a list that nobody could read."""
+        b = self.open(change=[("UPDATE tickets SET merged_at = NULL, live_at = NULL WHERE code = '7B31'",),
+                              ("UPDATE questions SET last_seen_in_blockers_at = '2027-03-15 14:00:00' WHERE question_id = 3",)])
+        b.click("#all")
+        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the attack before Mar\u00a09", b.text("#sec-s7"))
+        self.assertRegex(b.text("#k-k-mis"), r"By the expert\s+recorded since Mar 9[^$]+By tests\s+recorded since Feb 19")
+        self.assertEqual(b.run("const c=CHARTS['c-mis'],at=d=>pointNumbers(c,SPAN.bins.findIndex(x=>x.b===dayNumber(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
+        b.click('[data-n="oldest"]')
+        self.assertIn("last seen Mar 15, 10:00 am", b.text("#pl"))
+
+        def on(first, last):
+            b.run(f"CONTROLS.a={example_day(*first)};CONTROLS.b={example_day(*last)};await load()")
+            b.until(READY)
+            return b.text("#sec-s1")
+        said = on((2027, 3, 13), (2027, 3, 13))
+        self.assertIn("1 finished bug has no day of the merge, so nobody knows if it was still open then.", said)
+        self.assertRegex(said, r"From request to merged\s+i\s+nothing merged\s+1 finished ticket has no day, so it isn't in it\.")
+        self.assertNotIn("still open then", on((2027, 3, 16), (2027, 3, 16)), "today it is known")
+        self.assertRegex(on((2027, 1, 25), (2027, 1, 31)), r"From request to live\s+i\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_finished_tickets_whose_day_nobody_wrote_down(self):
+        b = self.open(change=[("UPDATE tickets SET merged_at = NULL WHERE code IN ('7F3', '7F20', '7F9', '7B5', '7B6')",), ("DELETE FROM steps WHERE step LIKE 'tests %'",)])
+        self.assertRegex(b.text("#sec-s1 .row"), r"tasks finished\s+not recorded\s+bugs fixed\s+2\s+nothing to compare with\s+nothing recorded before Mar 10")
+        b.click("#all")
+        said = b.text("#sec-s1")
+        self.assertRegex(said, r"Fixed\s+recorded since Mar 10")
+        self.assertIn("3 finished tasks have no day of the merge, so they aren't in it.", said)
+        self.assertIn("5 finished tickets have no day, so they aren't in the list.", said)
+        self.assertRegex(b.text("#sec-s4"), r"Writing tests\s+i\s+not recorded")
+        self.assertRegex(b.text("#sec-s3"), r"Per finished task\s+i\s+not recorded")
+        self.assertNotRegex(b.text("#list"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_a_no_without_its_number_of_mistakes(self):
+        b = self.open(change=[("UPDATE steps SET findings = NULL",), ("DELETE FROM test_runs WHERE assignment = 'ada/dark-mode'",), ("DELETE FROM questions WHERE asked_at < '2027-03-10'",)])
+        b.run("await openTicket('7F3')")
+        b.until("document.querySelector('#tvs')")
+        said = b.text("#panel")
+        self.assertRegex(said, r"Mistakes found before the merge\s+not recorded")
+        self.assertRegex(said, r"Blocked on a person\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_what_tests_found_and_the_stores_before_anybody_recorded_it(self):
+        b = self.open(change=[("UPDATE test_runs SET exit_code = NULL",), ("UPDATE releases SET stores_live_at = NULL",)])
+        b.click("#all")
+        self.assertIn("Since when a version is in the stores isn't recorded yet.", b.text("#sec-s1"))
+        seen = {}
+        for code in ("7F3", "7B12"):
+            b.run(f"await openTicket('{code}')")
+            b.until(f"document.querySelector('#tv').dataset.c==='{code}'")
+            seen[code] = b.text("#panel")
+        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the attack, tests not recorded")
+        self.assertRegex(seen["7F3"], r"read again from the cache, the logs of \d+ steps? are gone")
+        self.assertRegex(seen["7B12"], r"Mistakes found before the merge\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_some_mistakes_without_a_number(self):
+        b = self.open(change=[("UPDATE steps SET findings = NULL WHERE step = 'plan declined'",),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (50, 'ada/dark-mode', 'code declined', '2027-03-11 15:00:00', 'ben')",)])
+        b.click("#all")
+        self.assertIn('1 "no" of the expert doesn\'t say how many mistakes it found, so it isn\'t in it.', b.text("#sec-s7"))
+        b.run("await openTicket('7F3')")
+        b.until("document.querySelector('#tvs')")
+        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
+        self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
+        b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        # the 11th to the 13th have the "no" without a number, so neither the sum nor the expert's line is compared with them
+        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the attack\s+i\s+0\s+none, the same")
+        self.assertEqual(b.errors, [])
+
+    def test_a_number_that_had_none_before(self):
+        """On February 24 three tickets went live, and on the 23rd none."""
+        b = self.open()
+        b.click("#all")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 2, 24)};await load()")
+        b.until(READY)
+        self.assertIn("there were none", b.text("#k-dl"))
+        self.assertNotIn("none, the same", b.text("#k-dl"))
+
+    def test_what_a_comparison_says(self):
+        """Counted by hand from the invented rows. The arrow goes the way the words say, and green stands for better alone, red for worse alone."""
+        b = self.open()
+        b.click("#all")
+        up, down = True, False
+        for first, last, comparisons in (
+                ((2027, 3, 10), (2027, 3, 10), {
+                    "h-lines": ("86% fewer", "than Mar 9", down),                      # 35 against 250
+                    "ln-del": ("20% more", "than Mar 9", up),                          # 30 against 25
+                    "h-wait": ("95% less, better", "than Mar 9", down),                # 1 minute against 20
+                    "h-run": ("45% less", "than Mar 9", down),                         # 35 minutes against 63
+                    "ag-avg": ("0.1 more", "than Mar 9", up),                          # 1.2 against 1.1
+                    "bopen": ("1 fewer, better", "than Mar 9", down),                  # one open bug against two
+                    "h-bugs": ("there were none", "from Mar 9", None),
+                    "bnew": ("none, the same", "as Mar 9", None)}),
+                ((2027, 2, 24), (2027, 3, 16), {
+                    "dm-mid": ("2 d longer, worse", "than Feb 3 to Feb 23", up),       # 8 days against 6
+                    "dm-max": ("2 d shorter, better", "than Feb 3 to Feb 23", down),   # 8 against 10
+                    "bnew": ("2 more, worse", "than Feb 3 to Feb 23", up),             # 3 against 1
+                    "ts-unit-r": ("33 times as much", "as Feb 3 to Feb 23", up),       # 67 minutes against 2
+                    "h-tasks": ("the same", "as Feb 3 to Feb 23", None)}),             # 1 and 1
+                ((2027, 3, 9), (2027, 3, 16), {
+                    "green": ("50 points higher, better", "than Mar 1 to Mar 8", up)}),     # all against one of two
+                ((2027, 3, 13), (2027, 3, 16), {
+                    "h-tasks": ("1 fewer, worse", "than Mar 9 to Mar 12", down)})):
+            b.run(f"CONTROLS.a={example_day(*first)};CONTROLS.b={example_day(*last)};await load()")
+            b.until(READY)
+            for number, (words, days, arrow) in comparisons.items():
+                with self.subTest(f"{number}, {first} to {last}"):
+                    look = "good" if words.endswith("better") else "bad" if words.endswith("worse") else ""
+                    self.assertEqual(b.run(f"const x=document.querySelector('[data-n=\"{number}\"]').closest('.hl,.pair,.row').querySelector('.chg'),way=x.querySelector('path')?.getAttribute('d');"
+                                           "return [x.querySelector('.c1').innerText,x.querySelector('small').innerText,way?way.startsWith('M4.5 9'):null,['good','bad'].filter(k=>x.classList.contains(k)).join()]"),
+                                     [words, days, arrow, look])
+
+    def test_the_words_of_a_change(self):
+        """The page's own function, over every unit and every border of its words. The days before are January 16 to February 14."""
+        b = self.open()
+        cases = (  # now, before, unit, which one is better, and what it has to say
+            (80, 82.4, "points", "more", "2 points lower, worse", "than"), (51, 50, "points", "less", "1 point higher, worse", "than"), (50.4, 50, "points", "more", "about the same", "as"),
+            (30, 5, "dur", "less", "1 d 1 h longer, worse", "than"), (1, 1.75, "dur", "less", "45 min shorter, better", "than"), (5.4, 5, "dur", "less", "about the same", "as"),
+            (1.25, 1.5, "rounds", "less", "0.2 fewer, better", "than"), (2, 1.5, "rounds", None, "0.5 more", "than"), (1.51, 1.49, "rounds", "less", "about the same", "as"),
+            (3, 5, "count", "less", "2 fewer, better", "than"), (1019, 19, "count", None, "1,000 more", "than"), (0, 25, "count", "more", "25 fewer, worse", "than"),
+            (30, 20, "count", "more", "50% more, better", "than"), (80, 20, "count", None, "4 times as many", "as"), (1001, 1000, "count", None, "about the same", "as"),
+            (399, 100, "lines", None, "299% more", "than"), (400, 100, "lines", None, "4 times as many", "as"), (1, 2, "lines", None, "50% fewer", "than"),
+            (1, 250, "lines", None, "over 99% fewer", "than"), (0, 250, "lines", None, "100% fewer", "than"), (100, 99.6, "points", "more", "about the same", "as"),
+            (15, 60, "hours", "less", "75% less, better", "than"), (4e6, 1e6, "tokens", None, "4 times as much", "as"), (5, 5, "hours", "less", "the same", "as"),
+            (5, 0, "count", "less", "there were none", "from"), (0, 0, "hours", "less", "none, the same", "as"), (7, None, "dur", "less", "there were none", "from"))
+        said = b.run("return " + json.dumps(cases) + """.map(([now,before,unit,judge])=>{
+            const x=document.createElement('div');put(x,change(now,before,{unit,judge,cmp:true}));return [x.querySelector('.c1').innerText||x.querySelector('.c1').textContent,x.querySelector('small').textContent]})""")
+        for (now, before, unit, judge, words, link), got in zip(cases, said, strict=True):
+            with self.subTest(f"{now} against {before} {unit}, better is {judge}"):
+                self.assertEqual(got, [words, f"{link} Jan 16 to Feb 14"])
+        self.assertEqual(b.run("return [change(5,null,{unit:'count',top:1,why:'nobody wrote it down'}),change(5,3,{unit:'count'}),change(null,3,{unit:'count',cmp:true})].map(x=>x.text.replace(/<[^>]*>/g,'|').replace(/\\|+/g,'|'))"),
+                         ["|nothing to compare with|nobody wrote it down|", "|", "|"], "without the days before there is nothing to say, and never a word of more or fewer")
+
+    def test_a_share_that_is_nearly_all_or_nearly_nothing(self):
+        b = self.open()
+        self.assertEqual(b.run("return [0,0.3,0.6,99.4,99.6,100].map(percentText)"), ["0%", "under 1%", "1%", "99%", "over 99%", "100%"])
+        self.assertEqual(b.run("return [299,1,300].map(good=>share('green',{good,of:300},null,'','').num.text.match(/>([^<]*)</)[1])"), ["over 99%", "under 1%", "100%"])
+        self.assertIn("16 to Feb 14: under 1%. These days: over 99%.", b.run("return change(299/3,1/3,{unit:'points',cmp:true}).vs"))
+
+    def test_a_ticket_of_one_day(self):
+        """Where only the days are known, it took "same day" and no minutes."""
+        b = self.open(change=[("UPDATE tickets SET asked_at = '2027-03-10' WHERE code = '7B12'",)])
+        b.click("#all")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 10)};await load()")
+        b.until(READY)
+        self.assertEqual(self.value("dm-mid"), "same day")
+
+    def test_the_parts_make_the_sum_beside_them(self):
+        """As the page shows them, each in the step of its sum."""
+        b = self.open()
+        b.click("#all")
+        size = {"min": 1, "h": 60, "M": 1_000_000, "": 1}
+        shown = lambda text: 0 if text.startswith("under") else sum(round(float(n.replace(",", "")) * size[unit]) for n, unit in re.findall(r"([\d.,]+) ?(min|h|M|)", text))       # noqa: E731
+        for total, parts, most in (("h-lines", "ln-impl ln-pen ln-e2e ln-unit", 315), ("h-time", "[data-n^=at-]", 11 * 60), ("ts-all-w", "[data-n^=ts-][data-n$=-w]", 201),
+                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
+                                   ("tk-all", "tk0 tk1 tk2 tk3", 110_000), ("tk-all", "tk-all-n tk-all-c", None), ("mis", "[data-n^=mis-]", 4)):
+            selector = parts if parts.startswith("[") else ",".join(f"[data-n={n}]" for n in parts.split())
+            with self.subTest(f"{total}: {parts}"):
+                found = [shown(x) for x in b.run(f"return [...document.querySelectorAll('{selector}')].filter(x=>x.dataset.n!=='{total}').map(x=>x.innerText)")]
+                self.assertGreater(len(found), 1)
+                self.assertEqual(sum(found), shown(self.value(total)))
+                if most is not None:
+                    self.assertEqual(sum(found), most)
+        self.assertEqual(b.run("return [[[1,1,1],100],[[5,3,2],4],[[1,0],1],[[0,0],3],[[999,1],10]].map(([parts,whole])=>sharedOut(parts,whole))"),
+                         [[34, 33, 33], [2, 1, 1], [1, 0], [0, 0], [10, 0]], "whole numbers that add up, as close to the shares as they can be")
+
+    def test_any_days_and_any_filters(self):
+        """The rare ones: a day with nothing in it, days without any before them, filters that leave nothing, weeks instead of days."""
+        b = self.open()
+        b.click("#all")
+        for a, z in ((0, 0), (1, 1), (4, 4), (6, 0), (13, 7), (20, 12), (29, 28), (58, 0), (59, 0), (90, 60), (135, 0), (135, 134)):
+            for chosen in ({}, {"agents": ["ben"]}, {"versions": ["1.0"]}, {"tickets": ["8B2"]}, {"agents": ["cy"], "versions": ["1.2"]}):
+                b.errors.clear()
+                b.run(f"CONTROLS.a=Math.max(FIRST,LAST-{a});CONTROLS.b=Math.max(FIRST,LAST-{z});for(const k of FILTERS)CONTROLS[k]=new Set(({json.dumps(chosen)})[k]||[]);await load()")
+                with self.subTest(f"{a} to {z} days ago, {chosen}"):
+                    self.assertNotRegex(b.text("#list") + b.text(".top"), WRONG)
+                    self.assertEqual((b.errors, b.run("return document.querySelector('#state').hidden")), ([], True))
+
+    def test_only_the_last_choice_is_shown(self):
+        b = self.open()
+        real, self.front.slow = kit.ask, 0
+
+        def ask(file, path, *rest):
+            time.sleep(1 if "from=2027-03-10" in path else 0)
+            return real(file, path, *rest)
+        with mock.patch.object(kit, "ask", ask):
+            b.click('[data-p="d7"]')
+            b.click('[data-p="today"]')
+            b.until("document.querySelector('#from b').textContent==='Mar 16, 2027'&&" + READY)
+            before = b.text("#list")
+            time.sleep(1.3)
+            self.assertEqual((b.text("#list"), b.text("#from b")), (before, "Mar 16, 2027"))
+        self.assertTrue(any("from=2027-03-10" in p for p in self.front.seen), "the slow one was asked for")
+
+    def test_when_new_numbers_do_not_come(self):
+        b = self.open()
+        self.front.broken = True
+        b.click('[data-p="d7"]')
+        b.until("!document.querySelector('#state').hidden")
+        self.assertIn("Couldn't load new numbers. These are from Mar 16, 1:10 pm.", b.text("#state"))
+        self.assertEqual((b.text("#from b"), self.value("h-lines")), ("Feb 15, 2027", "315"), "the days above the numbers are theirs")
+        self.front.broken = False
+        self.choose("[data-again]")
+        self.assertTrue(b.run("return document.querySelector('#state').hidden"))
+
+    def test_when_nothing_comes_at_first(self):
+        self.serve(start=False)
+        front = self.stack.enter_context(kit.Front(self.socket))
+        b = self.stack.enter_context(kit.Browser())
+        b.say("Page.navigate", url=front.address)
+        b.until("document.querySelector('#list .sec')")
+        self.assertRegex(b.text("#list"), r"^Tasks\s+Lines of code\s+Tokens")
+        self.assertNotRegex(b.text("#list"), r"\d")
+        self.assertTrue(b.run("return document.querySelector('#state').hidden"), "the server is still reading, which is no mistake")
+        self.numbers.look()
+        b.until(READY)
+        front.broken = True
+        b.say("Page.navigate", url=front.address)
+        b.until("document.querySelector('#state')&&!document.querySelector('#state').hidden")
+        self.assertIn("Couldn't load the numbers.", b.text("#state"))
+        front.broken = False
+        b.click("[data-again]")
+        b.until(READY)
+
+    def test_whoever_is_taken_off_the_list_sees_nothing_any_more(self):
+        b = self.open()
+        self.ticket("7F3")
+        self.front.device = "192.0.2.99"
+        b.run("document.querySelector('[data-p=\"d7\"]').click()")
+        b.until("!document.querySelector('#state').hidden")
+        self.assertIn("192.0.2.99", b.text("#state"))
+        self.assertNotRegex(b.text("#list"), r"\d")
+        self.assertNotIn("dark at night", b.run("return document.body.textContent"))
+
+    def test_keys(self):
+        b = self.open()
+        b.run("document.querySelector('[data-n=\"h-run\"]').focus()")
+        b.key("Enter", "\r")
+        b.until("document.querySelectorAll('#pl [data-tk]').length")
+        b.run("document.querySelector('#pl [data-tk=\"7F3\"]').focus()")
+        b.key("Enter", "\r")
+        b.until("document.querySelector('#tvs')")
+        b.key("Escape")
+        self.assertEqual(b.run("return [document.querySelector('#lv').hidden,document.activeElement.dataset.tk]"), [False, "7F3"], "back to the list")
+        b.key("Escape")
+        self.assertEqual(b.run("return [document.querySelector('#panel').hidden,document.activeElement.dataset.n]"), [True, "h-run"])
+
+    def test_a_field_does_not_make_a_phone_zoom_in(self):
+        """An iPhone zooms in on a field whose text is smaller than 16 pixels. No iPhone's browser runs here, so only the size is looked at."""
+        size = "return Math.min(...[...document.querySelectorAll('input')].map(x=>parseFloat(getComputedStyle(x).fontSize)))"
+        self.assertGreaterEqual(self.open(390, 844, phone=True).run(size), 16)
+
+    def test_nothing_is_wider_than_the_screen(self):
+        for width, phone in ((320, True), (393, True), (768, True), (1024, False), (1600, False)):
+            with self.subTest(width), kit.Browser(width, 800, phone=phone) as b:
+                if not hasattr(self, "socket"):
+                    self.serve()
+                with kit.Front(self.socket) as front:
+                    b.open(front.address, READY)
+                    b.click("#all")
+                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth-innerWidth"), 0)
+                    b.click('[data-n="h-run"]')
+                    b.until("document.querySelectorAll('#pl [data-tk]').length")
+                    b.click('#pl [data-tk="7F3"]')
+                    b.until("document.querySelector('#tvs')")
+                    self.assertLessEqual(b.run("const p=document.querySelector('#tvs');return Math.max(p.scrollWidth-p.clientWidth,document.documentElement.scrollWidth-innerWidth)"), 0)
+
+
+def example_day(*day):
+    """How the page counts days: from 1970."""
+    from datetime import date
+    return (date(*day) - date(1970, 1, 1)).days
+
+
+# One line of the program, what stands there instead, and the test that has to fail then.
+PLANTED = [
+    ("return found[0].strip(\" \\t\") or None if len(found) == 1 else None", "return found[0].strip(\" \\t\") or None if found else None", "WhoGetsIn.test_each_wrong_line"),
+    ("return found[0].strip(\" \\t\") or None", "return found[0].strip() or None", "WhoGetsIn.test_each_wrong_line"),
+    ("not in [one_address(a) for a in allowed if isinstance(a, str)]", "is None", "WhoGetsIn.test_each_wrong_line"),
+    ("if not isinstance(allowed, list) or not allowed:", "if False:", "WhoGetsIn.test_each_wrong_line"),
+    ("        if site != \"same-origin\" and not opens:", "        if site == \"cross-site\" and not opens:", "WhoGetsIn.test_another_website_gets_nothing"),
+    ("path == \"/\" and self.one(\"Sec-Fetch-Mode\")", "self.one(\"Sec-Fetch-Mode\")", "WhoGetsIn.test_another_website_gets_nothing"),
+    (" and self.one(\"Sec-Fetch-Dest\") == \"document\"", "", "WhoGetsIn.test_another_website_gets_nothing"),
+    ("if mark != self.settings_seen:", "if self.settings_seen is None:", "WhoGetsIn.test_whoever_is_taken_off_the_list_is_out_at_once"),
+    ("getattr(found, \"ipv4_mapped\", None) or found", "found", "WhoGetsIn.test_the_same_person_and_device_in_other_spellings"),
+    ("None if getattr(found, \"scope_id\", None) else", "", "WhoGetsIn.test_each_wrong_line"),
+    ("html.escape(facts['address'])", "facts['address']", "WhoGetsIn.test_what_it_says_to_somebody_who_isnt_let_in"),
+    ("(\"tailscale-\", \"x-forwarded-\", \"forwarded\")", "(\"tailscale-\",)", "WhoGetsIn.test_the_hosts_own_question"),
+    ("if self.command != \"GET\":\n            raise", "if False:\n            raise", "WhatItAnswers.test_only_reading"),
+    ("elif name in found:", "elif False:", "WhatItAnswers.test_values_that_are_wrong"),
+    ("if name not in must and name not in may:", "if False:", "WhatItAnswers.test_values_that_are_wrong"),
+    ("if any(v not in known[name] for v in found.get(name, ())):", "if False:", "WhatItAnswers.test_values_that_are_wrong"),
+    ("r\"\\d{4}-\\d\\d-\\d\\d\", found[name], re.ASCII", "r\".*\", found[name], re.ASCII", "WhatItAnswers.test_values_that_are_wrong"),
+    ("max_num_fields=200, ", "", "WhatItAnswers.test_values_that_are_wrong"),
+    ("if re.fullmatch(r\"[a-z0-9-]+\\.[a-z0-9]+\", name) else None", "", "WhatItAnswers.test_files_that_are_none_of_its"),
+    ("or file.is_symlink()", "", "WhatItAnswers.test_files_that_are_none_of_its"),
+    ("*ALWAYS, *([(", "*(ALWAYS if status == 200 else ()), *([(", "WhatItAnswers.test_what_every_answer_forbids"),
+    ("log(f\"{status} {known}{': ' + why if why else ''}\")", "log(f\"{status} {self.path}{': ' + why if why else ''}\")", "WhatItAnswers.test_the_log_names_nobody_and_nothing"),
+    ("status, why, kind, body = 500, type(e).__name__,", "status, why, kind, body = 500, str(e),", "WhatItAnswers.test_a_mistake_of_its_own_says_nothing"),
+    ("script-src 'self';", "script-src 'self' 'unsafe-inline';", "WhatItAnswers.test_what_every_answer_forbids"),
+    ("threading.BoundedSemaphore(AT_ONCE)", "threading.BoundedSemaphore(20)", "ManyAtOnce.test_four_at_a_time_and_the_others_wait"),
+    ("        except Exception as e:      # whatever is wrong with this file", "        except KeyError as e:      # whatever is wrong with this file", "TheFile.test_a_file_that_cannot_be_read_leaves_the_old_numbers"),
+    ("if mark == self.seen:", "if False:", "TheFile.test_from_nothing_to_new_numbers"),
+    ("\"late\": old > dashboard_numbers.LATE_SECONDS", "\"late\": False", "TheFile.test_numbers_of_long_ago_are_called_late"),
+]
+
+
+# The same for the page: the file, the line, what stands there instead, and the test in the browser that has to fail then.
+PLANTED_IN_THE_PAGE = [
+    ("dashboard/page.js", ".replace(/[&<>\"']/g, c => SIGNS[c])", "", "test_what_somebody_wrote_is_only_text"),
+    ("dashboard.py", " require-trusted-types-for 'script';", "", "test_the_browser_keeps_to_the_rules"),
+    ("dashboard.py", "connect-src 'self';", "connect-src *;", "test_the_browser_keeps_to_the_rules"),
+    ("dashboard/page.js", "ask('/machines', days)]);\n    if (mine !== LOAD_NUMBER) return;\n", "ask('/machines', days)]);\n", "test_only_the_last_choice_is_shown"),
+    ("dashboard/page.js", "Object.assign(CONTROLS, {a: VIEW.a, b: VIEW.b", "Object.assign({}, {a: VIEW.a, b: VIEW.b", "test_when_new_numbers_do_not_come"),
+    ("dashboard/page.js", "if (error.status === 403) {\n      VIEW = null;", "if (error.status === 4030) {\n      VIEW = null;", "test_whoever_is_taken_off_the_list_sees_nothing_any_more"),
+    ("dashboard/page.js", "const wallHour = realHourValue => {\n", "const wallHour = realHourValue => {\n  return realHourValue - new Date().getTimezoneOffset() / 60;\n", "test_the_clock_of_the_reader_changes_nothing"),
+    ("dashboard/page.js", "find('#pa').textContent = adds;", "find('#pa').textContent = behind.text;", "test_the_rows_make_the_sum_above_them"),
+    ("dashboard/page.js", "(chart.gone[p][index] ? 'not recorded' : stepsText(k, chart.vals[p][index]))", "stepsText(k, chart.vals[p][index])", "test_what_nobody_wrote_down_is_said_and_no_zero"),
+    ("dashboard/page.js", "if (!times.recorded) return", "if (false) return", "test_what_nobody_wrote_down_is_said_and_no_zero"),
+    ("dashboard/page.js", "last: answer.last == null ? null : dayNumber(answer.last),", "last: null,", "test_a_source_that_stopped_answering"),
+    ("dashboard/page.js", "  find(backTo)?.focus({preventScroll: true});\n", "", "test_keys"),
+    ("dashboard/page.js", "if (missing.includes(numberMissing[finder]))", "if (false)", "test_some_mistakes_without_a_number"),
+    ("dashboard/page.js", "!history.questions_recorded\n        ? NOT_RECORDED\n        :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "((betterWhen === 'more') === more ? 'better' : 'worse')", "((betterWhen === 'more') === more ? 'worse' : 'better')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "(Math.abs(percent)) + (more ? ' more' : fewer)", "(Math.abs(percent)) + (more ? fewer : ' more')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "(more ? ' longer' : ' shorter')", "(more ? ' shorter' : ' longer')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "${arrow(more)}<span>", "${arrow(true)}<span>", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "dateRange(SPAN.pre.a, SPAN.pre.b),\n  whyNot", "dateRange(SPAN.pre.a - 1, SPAN.pre.b),\n  whyNot", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "whole === 100 && percent < 100", "false", "test_the_words_of_a_change"),
+    ("dashboard/page.js", "!whole && percent > 0", "false", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
+    ("dashboard/page.js", "numberButton(id, percentText(percent)", "numberButton(id, Math.round(percent) + '%'", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
+    ("dashboard/page.js", "(ticket.whole_days ?", "(false ?", "test_a_ticket_of_one_day"),
+    ("dashboard/page.js", "    k.n = steps[i];\n", "", "test_the_parts_make_the_sum_beside_them"),
+]
+
+
+class Planted(unittest.TestCase):
+    def test_every_mistake_in_the_page_is_found(self):
+        for file, old, new, test in PLANTED_IN_THE_PAGE:
+            with self.subTest(f"{file} {old}"), tempfile.TemporaryDirectory(prefix="planted-") as folder:
+                source = (HERE / file).read_text(encoding="utf-8")
+                self.assertEqual(source.count(old), 1, "this line isn't there once any more, so this mistake proves nothing: write it anew")
+                shutil.copytree(HERE / "dashboard", f"{folder}/dashboard")
+                shutil.copy(HERE / "dashboard.py", folder)
+                Path(folder, file).write_text(source.replace(old, new), encoding="utf-8")
+                program = types.ModuleType("dashboard")
+                program.__file__ = f"{folder}/dashboard.py"
+                exec(compile(Path(folder, "dashboard.py").read_text(encoding="utf-8"), "planted", "exec"), program.__dict__)
+                result = unittest.TestResult()
+                unittest.TestSuite([type("ThePage", (ThePage,), {"program": program})(test)]).run(result)
+                self.assertEqual(result.testsRun, 1, "the test did not run, so it found nothing")
+                self.assertTrue(result.failures and not result.errors, f"not found by {test}: {[e[1][-600:] for e in result.errors]}")
+
+    def test_every_mistake_is_found(self):
+        source = (HERE / "dashboard.py").read_text(encoding="utf-8")
+        for old, new, test in PLANTED:
+            with self.subTest(old):
+                self.assertEqual(source.count(old), 1, "this line isn't there once any more, so this mistake proves nothing: write it anew")
+                program = types.ModuleType("dashboard")
+                program.__file__ = str(HERE / "dashboard.py")
+                exec(compile(source.replace(old, new), "planted", "exec"), program.__dict__)
+                kind, name = test.split(".")
+                result = unittest.TestResult()
+                unittest.TestSuite([type(kind, (globals()[kind],), {"program": program})(name)]).run(result)
+                self.assertEqual(result.testsRun, 1, "the test did not run, so it found nothing")
+                self.assertTrue(result.failures or result.errors, f"not found by {test}")
+
+
+if __name__ == "__main__":
+    unittest.main()

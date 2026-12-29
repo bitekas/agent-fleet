@@ -114,7 +114,8 @@ class Notion(HTTPServer):
     def add_row(self, d, code, archived=False, field="Code"):
         r = self.id()
         props = self.dbs[d]["source"]["properties"]
-        self.rows[r] = {"id": r, "url": f"https://www.notion.com/x/{r}", "db": d, "archived": archived, "properties": {
+        self.rows[r] = {"id": r, "url": f"https://www.notion.com/x/{r}", "db": d, "archived": archived, "blocks": [],
+                        "created_time": "2027-01-04T10:20:00.000Z", "last_edited_time": "2027-01-04T10:20:00.000Z", "properties": {
             n: {"type": p["type"], p["type"]: [] if p["type"] in ("title", "rich_text", "multi_select", "people", "relation")
                 else None}
             for n, p in props.items()}}
@@ -148,6 +149,8 @@ class Notion(HTTPServer):
     def answer(self, method, path, query, body):
         parts = path.strip("/").split("/")[1:]
         if method == "GET" and parts[0] == "blocks":
+            if parts[1] in self.rows:
+                return {"results": self.rows[parts[1]]["blocks"][:int(query["page_size"][0])], "has_more": False, "next_cursor": None}
             return self.page_of(self.blocks, query.get("start_cursor", [None])[0])
         if method == "POST" and parts == ["databases"]:
             return self.dbs[self.add_db(body["title"][0]["text"]["content"], body["initial_data_source"]["properties"])]

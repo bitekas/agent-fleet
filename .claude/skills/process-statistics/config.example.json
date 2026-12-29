@@ -5,8 +5,17 @@
     "The names of the fields this skill fills on a ticket are not here: they are",
     "`statistics_fields` in the config.json of task-tracker, which creates them.",
     "",
+    "machines are those whose processor, memory and storage are measured every 5 minutes; without",
+    "it none is. name is what people read on a graph, so it is a name for people and no host name,",
+    "and another name begins another line. storage_path is a folder on the disk that is meant. ssh is",
+    "the target that `ssh` takes, for a user without administrator's rights; without it it's this host.",
+    "",
+    "server_releases and landed_work are what the hourly copy asks GitHub and Git for; without",
+    "them nothing about releases or commits is copied, and a page of statistics says so.",
+    "",
     "Every _comment key is documentation; leave them in your config.json or delete them."
   ],
+  "_optional": ["machines"],
   "report_after_days": 3,
   "copied_fields": {
     "_optional": true,
@@ -16,6 +25,11 @@
     "readiness": "How near",
     "product_roadmap": "Roadmap entry"
   },
+  "finder_of_a_bug": {
+    "_optional": true,
+    "_comment": "The tracker's field that says who found a bug: a tester, an agent or a user. It is copied in small letters and only read.",
+    "found_by": "Found by"
+  },
   "lines_of_code": {
     "_optional": true,
     "_comment": "Without this block no lines are counted. long_lived_branches: every branch that work is cut from or lands on, as the remote has it (`git branch -r`); origin/release stands for all of origin/release/*. A branch's own lines are those since it left the nearest of them. Only files with the ending of source code count. tests and not_counted are regular expressions searched in a file's path: tests are counted apart, and generated code not at all.",
@@ -23,8 +37,48 @@
     "tests": ["(^|/)tests?/", "\\.(test|spec)\\."],
     "not_counted": ["\\.generated\\."]
   },
+  "landed_work": {
+    "_optional": true,
+    "_comment": "branch: where finished work lands, as the remote has it. kinds: what kind of file a path is; the first pattern that is found in it counts, and a file without one is implementation. A kind is one of implementation, penetration testing, e2e tests, unit tests, documents and plans, not counted. agent_in_first_line: where the install's commits name their agent in the first line, a regular expression with a group for the name; null where they don't, and then a commit is its author's. In which work a commit was made is only known where lines_of_code names the long-lived branches.",
+    "branch": "origin/main",
+    "agent_in_first_line": "^([A-Za-z0-9-]+): ",
+    "kinds": [
+      { "pattern": "(^|/)package-lock\\.json$|\\.generated\\.", "kind": "not counted" },
+      { "pattern": "^e2e/", "kind": "e2e tests" },
+      { "pattern": "(^|/)tests?/|\\.(test|spec)\\.", "kind": "unit tests" },
+      { "pattern": "\\.md$|^docs/", "kind": "documents and plans" }
+    ]
+  },
+  "page": {
+    "_optional": true,
+    "_comment": "What a page of these statistics cannot see for itself; `page-settings` prints it with the agents, the people and the time zone. bug_code_pattern: the codes of bugs. dropped_name_pattern: the names of tickets that nobody will do, because they were dropped or another one took their place; they are in no number that counts tickets. kinds_of_tests: which phases of test_phases belong to each of the four kinds; every other one is 'other checks'. planted_mistakes: phases that are meant to be red. reviewing_agent_kinds and attacking_agent_kinds: the subagent types whose hours are the review and the attack. ticket_link and message_link: the addresses of a ticket and of a chat message. may_open: who may open the page, and the addresses of his devices; nobody named, nobody gets in.",
+    "bug_code_pattern": "^[0-9]+B",
+    "dropped_name_pattern": "^Dropped:",
+    "kinds_of_tests": { "e2e": ["end-to-end"], "unit": ["unit tests"], "phones": [], "attacks": [] },
+    "planted_mistakes": [],
+    "reviewing_agent_kinds": ["technical-expert"],
+    "attacking_agent_kinds": ["pentest-engineer"],
+    "ticket_link": "https://tracker.example.com/{notion_page_id}",
+    "message_link": "https://chat.example.com/archives/{channel}/p{digits}",
+    "may_open": [{ "name": "ada@example.com", "devices": ["192.0.2.7", "2001:db8::7"] }]
+  },
+  "server_releases": {
+    "_optional": true,
+    "_comment": "A deploy of the live server, as GitHub Actions knows it: the workflow's file, the branch it runs on, and the name of the job that deploys the server. version_file is a JSON file of the repository, and version and name are made from its keys. files: regular expressions for the paths that go live with the server; a ticket that changed nothing else is live with the server and not with the stores.",
+    "workflow": "release.yml",
+    "branch": "origin/production",
+    "job": "Deploy the server",
+    "version_file": "version.json",
+    "version": "{major}.{minor}",
+    "name": "{major}.{minor}.{build}",
+    "files": ["^server/"]
+  },
   "test_phases": [
     { "pattern": "your-end-to-end-runner", "phase": "end-to-end" },
     { "pattern": "your-unit-test-command", "phase": "unit tests" }
+  ],
+  "machines": [
+    { "name": "The server", "storage_path": "/home" },
+    { "name": "The build Mac", "ssh": "builder@build-mac.example.com", "storage_path": "/Users" }
   ]
 }

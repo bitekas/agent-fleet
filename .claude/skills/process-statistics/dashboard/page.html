@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Development statistics</title>
+<meta name="robots" content="noindex"><link rel="icon" href="data:,"><link rel="stylesheet" href="/page.css"><link rel="stylesheet" href="/look/look.css">
+<script src="/page.js" defer></script></head><body>
+<!-- Everything inside #list, the panes and the menus is drawn by page.js from the server's numbers. -->
+<div class="page">
+<div class="top"><div class="wrap">
+  <header class="bar">
+    <div class="titleline"><div class="brand"><span class="logo" aria-hidden="true"></span><h1>Development statistics</h1></div>
+      <button type="button" class="ctl fbtn" id="fbtn" aria-expanded="false" aria-controls="tools">Filters</button></div>
+    <div class="dates">
+      <div class="pick"><button type="button" class="ctl" id="from" aria-haspopup="dialog" aria-expanded="false"><span class="k">From</span> <b></b></button></div>
+      <div class="pick"><button type="button" class="ctl" id="to" aria-haspopup="dialog" aria-expanded="false"><span class="k">To</span> <b></b></button></div>
+      <p class="ny" id="zone"></p>
+    </div>
+  </header>
+  <div class="tools" id="tools">
+    <div class="presets" role="group" aria-label="Quick choices">
+      <button type="button" class="ctl" data-p="today">Today</button>
+      <button type="button" class="ctl" data-p="d7">Last 7 days</button>
+      <button type="button" class="ctl" data-p="d30">Last 30 days</button>
+      <div class="pick"><button type="button" class="ctl" data-menu="m-span" id="dv" aria-haspopup="menu" aria-expanded="false"><span>Dates of a version</span></button>
+        <div class="pop menu right" id="m-span" role="menu" aria-label="Dates of a version" hidden></div></div>
+    </div>
+    <div class="filters" role="group" aria-label="Filters">
+      <div class="pick"><button type="button" class="ctl" data-menu="m-agent" aria-haspopup="menu" aria-expanded="false">Agent</button>
+        <div class="pop menu" id="m-agent" role="menu" aria-label="Agent" hidden></div></div>
+      <div class="pick"><button type="button" class="ctl" data-menu="m-ver" aria-haspopup="menu" aria-expanded="false">Version</button>
+        <div class="pop menu" id="m-ver" role="menu" aria-label="Version" hidden></div></div>
+      <div class="pick"><input class="ctl" id="tq" type="text" role="combobox" aria-expanded="false" aria-controls="tl" aria-autocomplete="list" autocomplete="off"
+          spellcheck="false" placeholder="Ticket code or name" aria-label="Ticket: type a code or a name">
+        <div class="pop right tlist" id="tl" role="listbox" aria-label="Tickets" hidden></div></div>
+    </div>
+  </div>
+  <div class="sub"><div class="cmpl"><p class="cmp" id="cmp" aria-live="polite"></p><span id="cmpi"></span></div><div class="chips" id="chips" hidden></div>
+    <button type="button" class="txt" id="all">Open all</button><button type="button" class="txt" id="none">Close all</button></div>
+  <div id="cmpx"></div>
+</div></div>
+<main class="wrap"><div class="state" id="state" role="status" hidden></div><div id="list"></div></main>
+</div>
+<aside class="panel" id="panel" role="dialog" aria-labelledby="pt" hidden>
+  <div class="vw" id="lv"><div class="ph"><div class="l1"><div class="ttl"><h2 id="pt" tabindex="-1"></h2><span id="pi"></span></div>
+    <button type="button" class="close" id="pc">Close</button></div>
+  <div class="big" id="pv"></div><div id="pg"></div><div id="px"></div><p id="pd"></p><p id="ph"></p><p class="adds" id="pa"></p></div>
+  <div class="pl" id="plw"><ul id="pl"></ul></div></div>
+  <div class="vw" id="tv" hidden></div>
+</aside>
+<div class="toast" id="toast" role="status" hidden></div><div class="tip" id="tip" aria-hidden="true" hidden></div><p class="vh" id="say" role="status"></p>
+<noscript><p class="wrap">This page draws its numbers with a script, and scripts are turned off.</p></noscript>
+</body></html>

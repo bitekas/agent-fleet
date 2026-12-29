@@ -8,9 +8,13 @@ where the numbers are in MySQL.
     process_statistics.py record question --in FOLDER (--person CHAT-ID --message ADDRESS | --agent NAME [--message ADDRESS])
     process_statistics.py record answer --question N [--message ADDRESS | --dropped]
     process_statistics.py record withdraw (--step N | --question N) --reason TEXT
+    process_statistics.py record release VERSION --live-at (DAY | TIME) --commit COMMIT [--link ADDRESS]
+    process_statistics.py record folder-tickets --from FILE [--dry-run]
     process_statistics.py show TICKET
     process_statistics.py fill [--apply] [--accept-smaller CODE ...]
     process_statistics.py backup
+    process_statistics.py measure [--dry-run]
+    process_statistics.py page-settings [--give]
 
 STEP is plan-started, plan-ready, plan-declined, plan-accepted, or the same four for code, or tests-started,
 tests-ready, attack-started, attack-ready. Test runs are recorded by record_test.sh, never by hand. SKILL.md
@@ -49,9 +53,17 @@ code must keep true.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
   * A GOOD BACKUP IS NEVER LOST TO A BAD ONE. back_up() is only called with a database that passed its own check
     (undamaged()), and it deletes old copies after the new one is there: only files with the name it gives, never another.
+  * A LOOK AT THE MACHINES CANNOT BE REPEATED. measure() saves each row as soon as its machine has answered, or keeps it in a
+    file as a step is kept, and only then brings in what waits. Its clock ends it after MEASURING_SECS, whatever hangs: a timer
+    starts no second run beside one that never ends. machines.py says how a look works.
+  * WHAT IS COPIED FOR A PAGE HAS NO PART IN THE TRACKER'S FIELDS, and its working hours and folder tickets never give a ticket
+    numbers there. Each source is copied for itself (copy_sources()): one that fails is named and the others go on, and only
+    what was read in full moves its time in `copies`. A page would show anything else as 0.
+  * A PAGE GETS A COPY AND NO WAY IN (hand_to_the_page()): whoever takes it over can change nothing and fill up nothing.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
-    of an agent's log nothing is kept but the model, the effort, the numbers of tokens and the id of who ran a
-    recorded step. To find that one, the shell commands in the log and their times are read.
+    of an agent's log nothing is kept but the model, the effort, the numbers of tokens, the id of who ran a
+    recorded step, when an agent worked and in which folder, and when its account was used up. To find these, the
+    shell commands, the paths and the times in the log are read. sources.py says what each reader takes.
 
 Exit codes: 0 done; 1 a finding, which the line names; 2 refused, nothing written; 3 no verdict or an
 environment fault.
@@ -59,8 +71,11 @@ environment fault.
 
 import argparse
 import collections
+import contextlib
+import fcntl
 import functools
 import hashlib
+import ipaddress
 import itertools
 import json
 import os
@@ -79,15 +94,21 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.dont_write_bytecode = True      # the fleet checkout stays as it was checked out
 sys.path.insert(0, str(HERE.parent / "task-tracker"))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "availability"))
+import availability as working_hours  # noqa: E402
+import machines  # noqa: E402
 import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
+import sources  # noqa: E402
 import waiting  # noqa: E402
 from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, services, transports  # noqa: E402
+from sources import STAMP, UTC, stamp  # noqa: E402
 from store import BRANCH_LINES, LINES  # noqa: E402
 
 SKILL = "process-statistics"
 AVAILABILITY = HERE.parent / "availability" / "availability.py"
 RECORDER_SECS = 5       # a call from a test's script stops itself after this
+MEASURING_SECS = 90     # and a look at the machines after this
 LOOKING_SECS = 10       # for the folder's commit; a step is saved without it after that
 CALL_SECS = 600         # a call without a result ran no longer than this: its subagent died in it
 NAMED_DAYS = 3          # so long fill looks in the logs for the subagent that recorded a step
@@ -97,12 +118,18 @@ LARGEST = 1024 * 1024   # a new file over this is no source file
 SOURCE_ENDINGS = frozenset(".astro .bash .c .cc .cjs .clj .cpp .cs .css .dart .ex .exs .go .gradle .graphql .h .hpp .html .java .js .jsx .kt "
                  ".kts .less .lua .m .mjs .mm .php .pl .proto .ps1 .py .r .rb .rs .rules .sass .scala .scss .sh .sql .svelte .swift .tf "
                  ".ts .tsx .vue .zsh".split())
-UTC = timezone.utc
-STAMP = "%Y-%m-%d %H:%M:%S"
 HOUR = "%Y-%m-%dT%H"    # a backup's name, in UTC, before its ending
 KEPT_HOURS, KEPT_DAYS = 24, 14      # the newest backups that stay, and the newest days whose first one stays
+COPY_WAITS_SECS = 1800  # the nightly run waits so long for an hourly copy that is still running
+GIT_SECS = 600          # for one answer of Git about the history of a whole branch
+LOOKED_BACK_DAYS = 14   # so far back the deploys are asked for again: one that was red can turn green later
+SAVED_AT_ONCE = 50      # summaries in one write; each needs a question to the tracker
+SUMMARY_CHARACTERS = 500
+NAMED_FOLDERS = 5       # of the folders without a ticket the nightly list names so many of each agent, those with the most hours
 LATE_HOURS = 3          # where the hourly backup is installed, a newest one of this age is named every night
-TIMER = "process-statistics-backup.timer"
+TIMER, COPY_TIMER = "process-statistics-backup.timer", "process-statistics-copy.timer"
+COPY_LATE_HOURS = 2     # where the hourly copy is installed, one that is older has stopped
+PAGE_NUMBERS, PAGE_SETTINGS = "statistics.sqlite3", "settings.json"      # in folder_of_the_page()
 
 CLOCKS = ("plan", "code")
 STEPS = ("started", "ready", "received", "declined", "accepted")
@@ -116,7 +143,9 @@ FINDINGS = {"plan declined": 1, "code declined": 1, "attack ready": 0}      # wh
 
 TOKENS = dict(zip(store.TOKENS, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")))   # ours -> the log's name
 
-# column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in copied_fields.
+OTHER_PHASE = "other"           # of a test whose command fits no pattern of test_phases
+OWN_FIELDS = ("copied_fields", "finder_of_a_bug")      # the blocks of config.json with fields that only this install's tracker has
+# column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in OWN_FIELDS.
 COPIED = {"code": "code", "name": "short_description", "status": "status", "version": "target_version", "owner": "owner",
           "complexity": "complexity", "effort": "effort", "impact": "impact", "requested_by": "requested_by",
           "approved_by": "approved_by", "acceptance_tester": "acceptance_tester", "request_wording": "request_wording",
@@ -133,10 +162,6 @@ def now():
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def stamp(t):
-    return t.strftime(STAMP)
-
-
 def moment(text):
     return datetime.strptime(text, STAMP).replace(tzinfo=UTC)
 
@@ -148,9 +173,14 @@ def short(t, day=True):
 
 # ------------------------------------------------------------------ the install and its database
 
+def agents_root():
+    """The folder in which every agent has its home."""
+    return Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
+
+
 def owner(folder):
     """The home of the agent in whose home the folder lies, or None."""
-    root = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
+    root = agents_root()
     here = Path(os.path.realpath(os.path.expanduser(folder)))
     return root / here.relative_to(root).parts[0] if root in here.parents else None
 
@@ -217,12 +247,83 @@ def config_findings(cfg, tracker):
                 re.compile(pattern)
         except (TypeError, re.error):
             found.append(f"lines_of_code.{name} is not a list of regular expressions")
-    own = [n for f, n in (cfg.get("copied_fields") or {}).items() if not f.startswith("_") and n is not None]
+    if "machines" in cfg:
+        found += machines.findings(cfg["machines"])
+    if not found:
+        found += source_findings(cfg) + page_findings(cfg)
+    own = [n for block in OWN_FIELDS for f, n in (cfg.get(block) or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
-        found.append("copied_fields gives a name that is neither a text nor null")
+        found.append(f"{' or '.join(OWN_FIELDS)} gives a name that is neither a text nor null")
     ours = tt.statistics_names(tracker).values()
     found += [f"{n!r} is a statistics field and also copied from the tracker: it would be written over"
               for n in ours if n in [*tt.mapped(tracker).values(), *own]]
+    return found
+
+
+def source_findings(cfg):
+    """What is wrong in what the hourly copy needs to know."""
+    found = []
+
+    def patterns(name, some, groups=0):
+        try:
+            if not isinstance(some, list):
+                raise TypeError
+            if any(re.compile(p).groups < groups for p in some):
+                found.append(f"{name} has no group for the name")
+        except (TypeError, re.error):
+            found.append(f"{name} is not " + ("a regular expression" if groups else "a list of regular expressions"))
+    work, deployed = cfg.get("landed_work"), cfg.get("server_releases")
+    for name, block in (("landed_work", work), ("server_releases", deployed)):
+        if block and not re.fullmatch(r"[\w.-]+/[\w./-]+", str(block["branch"])):
+            found.append(f"{name}.branch is not a name like origin/main")
+    if work:
+        try:
+            wrong = [k for k in work["kinds"] if set(k) != {"pattern", "kind"} or k["kind"] not in sources.KINDS]
+            patterns("landed_work.kinds", [k["pattern"] for k in work["kinds"]])
+        except (TypeError, KeyError):
+            wrong = [work["kinds"]]
+        if wrong:
+            found.append(f"landed_work.kinds is not a list of {{\"pattern\": a regular expression, \"kind\": one of {', '.join(sources.KINDS)}}}")
+        if work["agent_in_first_line"] is not None:
+            patterns("landed_work.agent_in_first_line", [work["agent_in_first_line"]], groups=1)
+    if deployed:
+        patterns("server_releases.files", deployed["files"])
+        found += [f"server_releases.{k} is not a text" for k in ("workflow", "job", "version_file", "version", "name") if not isinstance(deployed[k], str) or not deployed[k].strip()]
+    return found
+
+
+def page_findings(cfg):
+    """What is wrong in what a page needs to know."""
+    page, found = cfg.get("page"), []
+    if not page:
+        return found
+
+    def texts(some):
+        return isinstance(some, list) and all(isinstance(t, str) and t.strip() for t in some)
+    for key in ("bug_code_pattern", "dropped_name_pattern"):
+        try:
+            re.compile(page[key])
+        except (TypeError, re.error):
+            found.append(f"page.{key} is not a regular expression")
+    found += [f"page.{k} is not a list of names" for k in ("planted_mistakes", "reviewing_agent_kinds", "attacking_agent_kinds") if not texts(page[k])]
+    found += [f"page.kinds_of_tests.{k} is not a list of names" for k, some in page["kinds_of_tests"].items() if not texts(some)]
+    if not found:
+        phases = [OTHER_PHASE, *(p["phase"] for p in cfg["test_phases"])]
+        named = [p for some in (*page["kinds_of_tests"].values(), page["planted_mistakes"]) for p in some]
+        found += [f"page names {p!r}, which is no phase of test_phases" for p in dict.fromkeys(named) if p not in phases]
+        found += [f"page.kinds_of_tests names {p!r} twice" for p, n in collections.Counter(p for some in page["kinds_of_tests"].values() for p in some).items() if n > 1]
+    for key, parts in (("ticket_link", ("{notion_page_id}",)), ("message_link", ("{channel}", "{digits}"))):
+        link = page[key]
+        if not isinstance(link, str) or not link.startswith("https://") or sorted(re.findall(r"\{[^{}]*\}", link)) != sorted(parts):
+            found.append(f"page.{key} is not an address that begins with https:// and holds {' and '.join(parts)}")
+    try:
+        names = [entry["name"].lower() for entry in page["may_open"]]
+        good = len({*names}) == len(names) and all(names) and all({*entry} == {"name", "devices"} and [*map(ipaddress.ip_address, entry["devices"])]
+                                                                  and texts(entry["devices"]) for entry in page["may_open"])
+    except (TypeError, KeyError, AttributeError, ValueError):
+        good = False
+    if not good:
+        found.append('page.may_open is not a list of {"name": a name that no other entry has, "devices": [the addresses of his devices]}')
     return found
 
 
@@ -301,6 +402,7 @@ def move(args):
 
 TICKETS = re.compile(r"^tickets:[ \t]*(.*?)[ \t]*$", re.M | re.I)
 CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,19}")
+FOLDER_NAME = r"\w[\w.-]*"      # what copy_working_times() finds in a log as the name of a folder; one of another form never has hours
 
 
 def codes(text):
@@ -695,7 +797,7 @@ def record_step(args):
         facts["happened_at"] = facts["happened_at"] or stamp(now())     # its turn never came
         file = keep(facts, e)
         print(f"KEPT: {subject} {step}, {short(moment(facts['happened_at']))} UTC, for {', '.join(w['assignment'] for w in facts['work'])}. The database cannot take it now "
-              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step or the nightly run brings it in.")
+              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step, the next look at the machines or the nightly run brings it in.")
 
 
 def keep(facts, error):
@@ -714,7 +816,7 @@ def bring_in(db):
     for file in waiting.files(data_file()):
         try:
             facts = waiting.facts_in(file)
-            {"step": save_step, "test run": save_test_run}[facts["kind"]](db, facts)
+            {"step": save_step, "test run": save_test_run, "measurement": save_measurement}[facts["kind"]](db, facts)
             waiting.done(file)
             said += [f"BROUGHT IN: {facts['step']}, {facts['happened_at']} UTC."] if facts["kind"] == "step" else []
         except Exception as e:      # noqa: BLE001 - whatever a file holds, it stops no recorder
@@ -803,7 +905,7 @@ def in_findings(n):
 def engage(db, assignment, engineer):
     """Save which models and efforts the engineer ran on, read from its log now; the answer in words."""
     found = {}
-    root = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
+    root = agents_root()
     for log in sorted(root.glob(f"*/.claude/projects/*/*/subagents/agent-{engineer}.jsonl")):
         for pair in models(log):
             found[(log.relative_to(root).parts[0], *pair)] = None
@@ -830,8 +932,8 @@ def models(log):
                 try:
                     r = json.loads(line)
                     model, effort = (r["message"]["model"], r.get("effort")) if r["type"] == "assistant" else (None, None)
-                except (ValueError, KeyError, TypeError):
-                    continue        # a line cut off or filled with zero bytes by a crash
+                except sources.ODD_LINE:
+                    continue        # also a line cut off or filled with zero bytes by a crash
                 if isinstance(model, str) and model != "<synthetic>":
                     found[model, effort if isinstance(effort, str) else None] = None
     except OSError:
@@ -861,8 +963,7 @@ def sent_at(address, at):
 
 def agents():
     """The names of the agents that have a home on this host."""
-    root = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"])))
-    return sorted(d.name for d in root.iterdir() if paths.AGENT_NAME.fullmatch(d.name) and (d / ".claude").is_dir())
+    return sorted(d.name for d in agents_root().iterdir() if paths.AGENT_NAME.fullmatch(d.name) and (d / ".claude").is_dir())
 
 
 def record_question(args):
@@ -903,10 +1004,11 @@ def record_answer(args):
             raise Refused(f"there is no question {args.question}, or it was withdrawn")
         if not address and not args.dropped and q["asked_agent"] is None:
             raise Refused("a person's answer needs --message, because the wait ends when the person wrote, or --dropped when it is no longer needed")
-        first = q["wait_ended_at"] is None
+        # Where the copy ended a question, because its row in blockers.md was gone, it only knew the hour. The answer itself is better.
+        first = q["wait_ended_at"] is None or address is not None and q["answer_address"] is None and q["last_seen_in_blockers_at"] is not None
         if first:
             ended = sent_at(address, now()) if address else now()
-            db.change_question(args.question, answer_address=args.message, wait_ended_at=stamp(ended))
+            db.change_question(args.question, answer_address=args.message, wait_ended_at=stamp(ended), working_time_during_wait=None)
     if not first and (q["working_time_during_wait"] is not None or q["asked_agent"] is not None):
         print(f"question {args.question} ended at {q['wait_ended_at']} UTC already; nothing was changed")
         return
@@ -987,6 +1089,99 @@ def record_withdraw(args):
     print(f"{name}: {kind} {n} no longer counts. " + "; ".join(where(c) for c in clocks) + ".")
 
 
+def record_release(args):
+    """The day or the time on which a version was out in the stores, with the commit it was built from. Nobody else knows that day. Said
+    again with another one, it corrects it, and the tickets that had gone live with the old one are asked for anew by the next copy."""
+    if not sources.NAME.fullmatch(args.version):
+        raise Refused(f"{args.version!r} is no version")
+    try:
+        at = args.live_at if re.fullmatch(r"\d{4}-\d\d-\d\d", args.live_at) and datetime.fromisoformat(args.live_at) else None
+        if at is None:
+            when = datetime.fromisoformat(args.live_at)
+            if when.tzinfo is None:
+                raise ValueError
+            at = stamp(when.astimezone(UTC))
+    except ValueError:
+        raise Refused(f"--live-at {args.live_at!r} is neither a day like 2027-01-28 nor a time with its zone like 2027-01-28T16:20Z") from None
+    if at > stamp(now()):
+        raise Refused(f"--live-at {args.live_at} is still to come")
+    if args.link and not re.fullmatch(r"https://[^\s\"'<>]{1,290}", args.link):
+        raise Refused("--link is no address that begins with https://")
+    try:
+        commit = asking(paths.install_root())("rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.commit}^{{commit}}")
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"--commit {args.commit!r} is no commit of {paths.install_root()}. Fetch first when it is new") from None
+    db = open_database()
+    with store.writing(db):
+        old = next((r for r in db.releases() if r["git_commit"] == commit), None)
+        if old and old["version"] not in (None, args.version):
+            raise Refused(f"the release of commit {commit[:9]} is there as {old['version']}, not as {args.version}")
+        other = [r for r in db.releases() if r["version"] == args.version and r["stores_live_at"] and r["git_commit"] != commit]
+        db.save_store_release(commit, {"version": args.version, "stores_live_at": at, **({"link": args.link} if args.link else {})}, args.version)
+        if old and old["stores_live_at"] not in (None, at):
+            db.forget_live(args.version, old["stores_live_at"])
+    print(f"{args.version}: out in the stores since {at}{' UTC' if len(at) > 10 else ''}, commit {commit[:9]}"
+          + (f". Before it stood there as {old['stores_live_at']}" if old and old["stores_live_at"] not in (None, at) else "")
+          + (f". This version was in the stores before, from another commit ({', '.join(r['git_commit'][:9] for r in other)}): both stay" if other else ""))
+
+
+def record_folder_tickets(args):
+    """Which tickets past work was for, from a file that somebody filled in: {"ada/dark-mode": ["7F3"], "ada/tools": [], "ben/x": null},
+    [] for no ticket and null where nobody has looked yet. For the page alone. Every mistake is named, and with one of them nothing is saved.
+    A folder that is gone and under whose name nothing is recorded is taken too: copy_working_times() counts the hours of a deleted folder
+    only when the database knows its name, and reads a log that has ended once. Nothing else shows a typing mistake there, so these names
+    are printed."""
+    def once(pairs):
+        twice = [name for name, n in collections.Counter(name for name, _ in pairs).items() if n > 1]
+        wrong.extend(f"{name}: it stands there twice" for name in twice)
+        return dict(pairs)
+    wrong = []
+    try:
+        said = json.loads(Path(args.file).read_text(encoding="utf-8"), object_pairs_hook=once)
+    except (OSError, ValueError) as e:
+        raise Refused(f"{args.file} cannot be read ({type(e).__name__})") from None
+    if not isinstance(said, dict):
+        raise Refused(f"{args.file} does not hold one object")
+    db = open_database()
+    with store.reading(db):
+        known, in_tracker = db.folders(), {(r["code"] or "").upper() for r in db.tickets()}
+        copied = {r["copied_table"]: r["complete_until"] for r in db.copies()}.get("working_times")
+        wanted, gone, homes = {}, [], agents()
+        for folder, some in said.items():
+            root = folder_of(folder)
+            agent, _, name = folder.partition("/")
+            if folder not in known and (agent not in homes or not re.fullmatch(FOLDER_NAME, name, re.A) or name.endswith(".")):
+                wrong.append(f"{folder}: that is no `<agent>/<folder>` of an agent with a home here")
+            elif folder not in known and not (agents_root() / agent / "workspaces" / name).is_dir():
+                gone.append(folder)
+            if some is None:
+                continue
+            if not isinstance(some, list) or not all(isinstance(c, str) and CODE.fullmatch(c) for c in some):
+                wrong.append(f"{folder}: neither a list of ticket codes, nor [], nor null")
+                continue
+            wanted[folder] = mine = list(dict.fromkeys(c.upper() for c in some))
+            wrong += [f"{folder}: the tracker has no ticket {c}" for c in mine if c not in in_tracker]
+            line = TICKETS.search(workspace(root)[1] or "") if root else None
+            place, there = next(((place, there) for place, there in (
+                ("a step or a test was recorded for", db.tickets_of(folder)), ("its workspace.md says", codes(line[1]) if line else None)) if there), (None, mine))
+            if sorted(there) != sorted(mine):
+                wrong.append(f"{folder}: the file says {', '.join(mine) or 'no ticket'}, but {place} {', '.join(there)}, and that counts")
+    if wrong:
+        raise tt.Finding("\n".join([f"{len(wrong)} mistakes in {args.file}, so nothing was saved:", *wrong]))
+    if not args.dry_run:
+        with store.writing(db):
+            db.set_folder_tickets(wanted)
+    print(f"{'WOULD SAVE' if args.dry_run else 'SAVED'}: {sum(map(bool, wanted.values()))} folders with tickets, {sum(not c for c in wanted.values())} for no ticket. "
+          f"{len(said) - len(wanted)} are still open")
+    if gone:
+        print(f"{len(gone)} of these names have no folder any more and nothing recorded under them. A typing mistake looks the same, so read them:")
+    for folder in gone:
+        print(f"  {folder}: " + ("still open, so its hours will count for the folder named before it. [] keeps them apart" if folder not in wanted else
+                                 ", ".join(wanted[folder]) or "for no ticket"))
+    if gone and copied:
+        print(f"The hours were copied before, last at {copied} UTC. A log that has not grown since is not read again, so its hours stay where they are")
+
+
 def record_test(args):
     """One call of record_test.sh: `joined`, `started`, `gave-up` or `ended`. The calls of a run arrive in any order,
     and any of them can be lost: the first one says when it joined, because that time is the run's number."""
@@ -1003,7 +1198,7 @@ def record_test(args):
         wanted = []
     phase = None
     if args.command:
-        phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
+        phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), OTHER_PHASE)
     # The result comes in the environment, where an older version of this program beside a script that still runs overlooks it. As an
     # option that one does not know, it would cost the run its end.
     result = os.environ.get("PROCESS_STATISTICS_RESULT", "") if args.event == "ended" else ""
@@ -1052,6 +1247,71 @@ def save_test_run(db, facts):
                          started_at=facts["happened_at"] if event in ("started", "gave-up") else None,
                          ended_at=facts["happened_at"] if event == "ended" else None, agent=facts["agent"],
                          exit_code=facts.get("exit_code"), command_fingerprint=facts.get("command_fingerprint"))     # an older version kept neither
+
+
+# ------------------------------------------------------------------ the machines
+
+def measure(args):
+    """One look at every machine of the config. A timer calls this every 5 minutes."""
+    cfg = config()
+    wrong = config_findings(cfg, tracker_config())
+    if wrong:
+        raise Refused("config.json: " + "; ".join(wrong))
+    if "machines" not in cfg:
+        raise Refused("config.json names no machines, so there is nothing to measure (installation/INSTRUCTION.md, section 6)")
+    db, away, before = None, None, []
+    try:
+        db = open_database()
+        before = measured_since(db, timedelta(seconds=machines.LONGEST_SECS))
+    except store.failures() as e:
+        away = e
+    for row in machines.look_at(cfg["machines"], stamp(now())):
+        if not args.dry_run and not away:
+            try:
+                save_measurement(db, row)
+            except store.failures() as e:
+                away = e        # and the other rows do not try: each could wait some seconds for an answer
+        if not args.dry_run and away:
+            keep({"kind": "measurement", **row}, away)
+        print(machines.in_words(row, before), flush=True)       # its own clock may end this process at any moment
+    if args.dry_run:
+        print("NOTHING WAS SAVED")
+        return
+    if not away:
+        try:
+            for line in bring_in(db):
+                print(line)
+        except store.failures() as e:       # it went away just now, and what waits still waits
+            away = e
+    if away:
+        print(f"The database cannot be had now ({store.said(away)}). What it did not take waits in {waiting.folder_of(data_file())} for a later run")
+
+
+def save_measurement(db, facts):
+    with store.writing(db):
+        db.add_measurements([{f: v for f, v in facts.items() if f != "kind"}])
+
+
+def measured_since(db, ago):
+    return db.measurements(stamp(now() - ago), stamp(now() + timedelta(seconds=1)))
+
+
+def measuring_stopped(cfg, rows):
+    """Whether this install measures its machines and has no row of the last minutes: nothing else would say so."""
+    newest = max((r["measured_at"] for r in rows), default="")
+    if "machines" not in cfg or newest > stamp(now() - timedelta(seconds=machines.LONGEST_SECS)):
+        return []
+    return [f"measuring the machines has stopped: the newest row is {f'of {newest} UTC' if newest else 'older than a day, or there is none'}"]
+
+
+def machines_without_numbers(cfg, rows):
+    """The machines that did not answer once in these rows of a day."""
+    out = []
+    for name in [m["name"] for m in cfg.get("machines", [])]:
+        reasons = [r["not_measured_because"] for r in rows if r["machine"] == name]
+        if None not in reasons:
+            out.append(f"{name} has no numbers of the last day: " + (", ".join(sorted({*reasons})) or "nobody looked"))
+    return out
 
 
 # ------------------------------------------------------------------ the numbers of one ticket
@@ -1255,7 +1515,7 @@ def add_questions(measured, assignment, questions):
 
 
 def tokens_of(db, assignment):
-    """[(step, subagent, role, its four numbers)] of an assignment; the numbers are None when the log is gone."""
+    """[(step, subagent, role, its four numbers)] of an assignment, one for each model; the numbers are None when the log is gone."""
     return [(r["step_id"], r["subagent_id"], r["role"], None if r["output_tokens"] is None else [r[f] for f in TOKENS]) for r in db.tokens_of(assignment)]
 
 
@@ -1382,7 +1642,7 @@ def statistics(db, code):
         "waiting_for_people_working_hours": measured.hours("waiting in working hours"),
         "tests_by_phase": "\n".join([*by_phase, ELSEWHERE]) if names else None,
         "steps_in_order": "\n".join([line for _, line in sorted(lines)] + [
-            f"merge: {day}, the time is not measured" for day in merged[:1]]) if lines else None,
+            f"merge: {short(moment(at))} UTC" if len(at) > 10 else f"merge: {at}, the time is not measured" for at in merged[:1]]) if lines else None,
         "lines_of_code_changed": changed, "tokens_used": spent,
         "measurement_notes": " ".join([*notes_about(measured, len(names), unknown, {"lines of code": changed, "tokens": spent}),
                                        *about_lines, *about_tokens]) if names else None,
@@ -1461,23 +1721,22 @@ def show_ticket(db, code):
             print("  test runs: " + ", ".join(f"{results[k]} {k}" for k in ("green", "red", "no result") if results[k]))
 
 
-def shell_calls(log):
-    """{id: [when, until when, the command]} of every shell call in one log, None as long as it has no result."""
+def shell_calls(log, since=None):
+    """{id: [when, until when, the command]} of every shell call in one log since then, None as long as it has no result."""
     calls = {}
-    with log.open("rb") as f:
-        for line in f:
-            if b'"tool_use"' not in line and b'"tool_result"' not in line:
-                continue
-            try:
-                r = json.loads(line)
-                when, content = datetime.fromisoformat(r["timestamp"]), r["message"]["content"]
-            except (ValueError, KeyError, TypeError):
-                continue
+    for line in sources.lines_of(log, since):
+        if b'"tool_use"' not in line and b'"tool_result"' not in line:
+            continue
+        try:
+            r = json.loads(line)
+            when, content = datetime.fromisoformat(r["timestamp"]), r["message"]["content"]
             for part in content if isinstance(content, list) else ():
                 if part.get("name") == "Bash":      # a brief that quotes the command is none
                     calls[part.get("id")] = [when, None, str((part.get("input") or {}).get("command"))]
                 elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
                     calls[part["tool_use_id"]][1] = when
+        except sources.ODD_LINE:
+            continue
     return calls
 
 
@@ -1486,13 +1745,14 @@ def name_recorders(db):
     step and its folder. No variable says it to the command itself, and its log does not yet: a call may start seconds before
     its own line is written. The main sessions' logs are asked too, and where two fit, or a main session, the field stays empty."""
     rows = known_steps(db.steps_without_recorder(stamp(now() - timedelta(days=NAMED_DAYS))))
-    root, found = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))), {}
+    root, found = agents_root(), {}
     for agent in {r["agent"] for r in rows}:
         mine = [r for r in rows if r["agent"] == agent]
-        first = min(moment(r["happened_at"]) for r in mine).timestamp()
+        first = min(moment(r["happened_at"]) for r in mine)
         for log in root.glob(f"{agent}/.claude/projects/*/**/*.jsonl"):
             try:
-                calls = shell_calls(log).values() if log.stat().st_mtime >= first else ()
+                # A call that runs longer in the foreground than an hour is none: the harness ends it long before.
+                calls = shell_calls(log, first - timedelta(hours=1)).values() if log.stat().st_mtime >= first.timestamp() else ()
             except OSError:
                 continue
             for r in mine:
@@ -1512,7 +1772,7 @@ def name_recorders(db):
 def folder_of(assignment):
     """The worktree of an assignment, or None when it is gone."""
     home, _, name = assignment.rpartition("/")
-    folder = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))) / home / "workspaces" / name
+    folder = agents_root() / home / "workspaces" / name
     return folder if home and (folder / ".git").exists() else None
 
 
@@ -1622,8 +1882,8 @@ def lines_between(root, start, last, counted, until):
 # ------------------------------------------------------------------ tokens
 
 def answers(log):
-    """{message id: (when, its four numbers of tokens)}. An answer stands in the log once per part. It belongs where its first
-    part stands: the last one is often the call that records the next step."""
+    """{message id: (when, its four numbers of tokens, its model)}. An answer stands in the log once per part. It belongs
+    where its first part stands: the last one is often the call that records the next step."""
     found = {}
     with log.open("rb") as f:
         for line in f:
@@ -1632,8 +1892,12 @@ def answers(log):
             try:
                 r = json.loads(line)
                 usage, message, when = r["message"]["usage"], r["message"]["id"], datetime.fromisoformat(r["timestamp"])
-                found[message] = found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()]
-            except (ValueError, KeyError, TypeError, AttributeError):
+                model = r["message"].get("model")
+                if model == "<synthetic>":
+                    continue            # the harness wrote it, and nobody answered
+                found[message] = (found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()],
+                                  model if isinstance(model, str) else "not in its log")       # and not None, or it is counted again every hour
+            except sources.ODD_LINE:
                 continue
     return found
 
@@ -1678,7 +1942,7 @@ def with_helpers(person, folder, people, since):
             if meta.stat().st_mtime >= since.timestamp():
                 started.setdefault(json.loads(meta.read_text(encoding="utf-8")).get("parentAgentId"), []).append(
                     meta.name.removeprefix("agent-").removesuffix(".meta.json"))
-        except (OSError, ValueError, AttributeError):
+        except (OSError, *sources.ODD_LINE):
             continue
     team = [person]
     for one in team:        # it grows while it is read
@@ -1705,16 +1969,17 @@ def span_at(when, rows, entries, side):
 def count_tokens(db):
     """Save what each subagent used in each span. Who has a part in an assignment that is not finished and counted is read, for
     all his assignments. An answer counts once, by its id. When it falls into several assignments of one subagent, each
-    gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name."""
+    gets an even part. Whose log is gone keeps what was read before, or gets a row without numbers, which the notes name.
+    Numbers from before the model was kept are counted once more, as long as their log is there."""
     every = {a: rows for a in db.assignments() if (rows := known_steps(db.steps_of(a)))}
     counted = db.tokens_counted_at()
     limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
-    todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and not (
+    logs = sources.subagent_logs(agents_root())
+    without_model = {a for a, subagent in db.counted_without_a_model() if subagent in logs}
+    todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and (a in without_model or not (
         all(c.state is None for c in replay(rows).values()) and not any(p.goes_on() for p in pieces(rows).values())
-        and counted.get(a, "") > rows[-1]["happened_at"])}
+        and counted.get(a, "") > rows[-1]["happened_at"]))}
     people = people_of(db, every)
-    logs = {log.stem.removeprefix("agent-"): log for log in Path(os.path.realpath(os.path.expanduser(
-        paths.host()["agents_root"]))).glob("*/.claude/projects/*/*/subagents/agent-*.jsonl")}
     seen, used_per_step, gone = set(), {}, []
     for person, sides in people.items():
         if not todo.intersection(sides):
@@ -1730,20 +1995,381 @@ def count_tokens(db):
                 continue
             for a in sides:         # the finished ones too: their part gets smaller when a new one had some of it
                 used_per_step[a, subagent, role[a]] = {}
-            for message, (when, numbers) in answers(log).items():
+            for message, (when, numbers, model) in answers(log).items():
                 if message in seen:
                     continue            # a copy of a conversation holds the answers it began with
                 seen.add(message)
                 places = {a: step for a, side in sides.items() if (step := span_at(when, his[a], entries[a], side))}
                 for a, step in places.items():
-                    sums = used_per_step[a, subagent, role[a]].setdefault(step, [0] * len(TOKENS))
+                    sums = used_per_step[a, subagent, role[a]].setdefault((step, model), [0] * len(TOKENS))
                     for n, number in enumerate(numbers):
                         sums[n] += number / len(places)
     with store.writing(db):
         for (a, subagent, role), sums in used_per_step.items():
-            db.set_tokens(a, subagent, role, {step: [*map(round, numbers)] for step, numbers in sums.items()}, at)
+            db.set_tokens(a, subagent, role, {place: [*map(round, numbers)] for place, numbers in sums.items()}, at)
         for a, subagent, role in gone:
             db.keep_tokens_of_a_lost_log(a, subagent, role, every[a][0]["step_id"], at)
+
+
+# ------------------------------------------------------------------ what only the page shows, copied every hour
+
+def asking(root):
+    """Git in this repository, with time enough for the history of a whole branch."""
+    def ask(*argv, **more):
+        return git(root, *argv, until=time.monotonic() + GIT_SECS, **more)
+    return ask
+
+
+def copy_sources(db, cfg, tracker, rows, begun):
+    """Ask every source for what is new, and say of each table up to when it is complete. A source that does not answer is named
+    and keeps its last values, and the others go on. What is complete is written last and at once: whoever sees it move finds the
+    rows of this copy there. Returns sentences."""
+    def tried(when_it_fails, copy, *more):
+        """What it says, or None when it failed. What others write can raise anything, and it stands there again in an hour: only a database
+        that is away ends the copy."""
+        try:
+            return copy(db, *more) or []
+        except Exception as e:      # noqa: BLE001
+            of_the_database = isinstance(e, store.failures())
+            if of_the_database and store.is_away(e):
+                raise
+            said.append(f"{when_it_fails}: {store.said(e) if of_the_database else e if isinstance(e, FleetError) else type(e).__name__}")
+    before = {r["copied_table"]: r["complete_until"] for r in db.copies()}
+    said, complete = [], {"tickets": begun}
+    for table, copy in (("tickets", copy_pages), ("releases", copy_releases), ("landed_lines", copy_landed_lines), ("account_switches", copy_switches),
+                        ("standstills", copy_standstills), ("working_times", copy_working_times), ("questions", copy_questions), ("step_tokens", count_tokens)):
+        at = stamp(now())
+        some = tried(f"`{table}` is not complete", copy, *(() if copy is count_tokens else (cfg, before.get(table), tracker, rows)))
+        if some is None:
+            complete.pop(table, None)
+        elif some is not NOT_ASKED:
+            complete.setdefault(table, at)
+            said += some
+    tried("the working hours of the waits are not known", add_working_hours)
+    tried("nobody could say which tickets went live", save_live, cfg, tracker)
+    tried("nobody could say which test runs are gone", note_gone)
+    with store.writing(db):
+        for table, at in complete.items():
+            db.set_copied(table, at)
+    return said
+
+
+NOT_ASKED = object()        # a source that this install does not have; its table then says nothing about completeness
+
+
+def copy_pages(db, cfg, before, tracker, rows):
+    """When each ticket was asked for, and the first paragraph of its page. A page is read again only when it changed since the
+    last copy: each one is a question of its own."""
+    known = {r["notion_page_id"]: r for r in db.tickets()}
+    asked, todo = {}, []
+    for page, got in rows:
+        made, link = sources.utc(page["created_time"]), re.search(r"/p(\d{10})\d{6}(?!\d)", got.get("request_link") or "")
+        first = min(made, stamp(datetime.fromtimestamp(int(link[1]), UTC))) if link else made
+        if known[page["id"]]["asked_at"] != first:
+            asked[page["id"]] = {"asked_at": first}
+        if known[page["id"]]["summary"] is None or before is None or sources.utc(page["last_edited_time"]) >= stamp(moment(before) - timedelta(minutes=5)):
+            todo.append(page["id"])
+    with store.writing(db):
+        db.save_tickets(asked)
+    for n in range(0, len(todo), SAVED_AT_ONCE):
+        found = {page: {"summary": first_paragraph(page)} for page in todo[n:n + SAVED_AT_ONCE]}
+        with store.writing(db):
+            db.save_tickets({page: fields for page, fields in found.items() if fields["summary"] is not None})
+
+
+def first_paragraph(page):
+    """The first paragraph of a ticket's page that has words, "" for a page without one, None when it cannot be read."""
+    try:
+        blocks = tt.call("GET", f"/v1/blocks/{page}/children?page_size=50")["results"]
+    except EnvironmentFault as e:
+        if getattr(e, "status", None) not in (403, 404):
+            raise
+        return None
+    words = ("".join(t["plain_text"] for t in b["paragraph"]["rich_text"]).strip() for b in blocks if b["type"] == "paragraph")
+    return next(filter(None, words), "")[:SUMMARY_CHARACTERS]
+
+
+def copy_releases(db, cfg, before, tracker, rows):
+    """The deploys of the live server. The stores' days are recorded by hand: `record release`."""
+    deployed = cfg.get("server_releases")
+    if not deployed:
+        return NOT_ASKED
+    root = paths.install_root()
+    ask = asking(root)
+    sources.fetched(ask, deployed["branch"])
+    known = {r["git_commit"] for r in db.releases() if r["server_live_at"]}
+    since = before and f"{moment(before) - timedelta(days=LOOKED_BACK_DAYS):%Y-%m-%d}"
+    found = sources.server_releases(root, ask, deployed, known, since)
+    with store.writing(db):
+        db.add_releases(found)
+
+
+def copy_landed_lines(db, cfg, before, tracker, rows):
+    """The lines of every commit that is on the main branch, and which work each commit was made in."""
+    work = cfg.get("landed_work")
+    if not work:
+        return NOT_ASKED
+    ask = asking(paths.install_root())
+    codes_known = {r["code"].upper() for r in db.tickets() if r["code"]}
+    for some in sources.landed_lines(ask, sources.fetched(ask, work["branch"]), db.landed_commits(), agents(), codes_known, work["kinds"],
+                                     work["agent_in_first_line"]):
+        with store.writing(db):
+            db.add_landed_lines(some)
+    limit = stamp(now() - timedelta(days=COUNTED_DAYS))
+    loose, owners, without_clone = db.commits_without_work(limit), {}, {}
+    # The first piece of work that has a commit keeps it: a branch that was cut from another one runs through its commits too. Every step
+    # is asked for in its own folder: an agent can work in more than one repository.
+    for step in db.steps_with_commits(limit) if loose else ():
+        agent = step["assignment"].partition("/")[0]
+        if agent not in loose.values():
+            continue
+        try:
+            own = asking(folder_of(step["assignment"]) or paths.home_project(agents_root() / agent))
+            for commit in sources.own_commits(own, step["git_commit"], step["git_base_commit"]):
+                if loose.get(commit) == agent:
+                    owners.setdefault(commit, step["assignment"])
+        except EnvironmentFault as e:
+            without_clone[agent] = e
+        except subprocess.CalledProcessError:
+            continue            # Git dropped this commit, or it is of another repository: nothing on the main branch holds it
+    with store.writing(db):
+        db.tie_commits(owners)
+    return [f"{agent}: where its folder is gone, nobody can say in which work a commit was made: {e}" for agent, e in without_clone.items()]
+
+
+def copy_switches(db, cfg, before, tracker, rows):
+    """From the ledger that /agent-revive's settings name."""
+    settings = paths.skill_context("agent-revive") / "config.json"
+    ledger = (tt.read_json(settings).get("accounts") or {}).get("handover_ledger_file") if settings.exists() else None
+    if not ledger:
+        return NOT_ASKED
+    found, unread = sources.account_switches(Path(os.path.expandvars(os.path.expanduser(ledger))), agents(), stamp(now() - timedelta(days=1)))
+    with store.writing(db):
+        db.add_account_switches(found)
+    return [f"{unread} rows that are new in the ledger of account switches have a time that cannot be read, so they are not counted"] if unread else []
+
+
+def copy_standstills(db, cfg, before, tracker, rows):
+    """From the agents' own logs. An agent that keeps none is not named anywhere, and page_settings() says since when each does."""
+    said, known = [], db.all_rows("standstills")
+    for agent in agents():
+        logs = sources.main_logs(agents_root(), agent)
+        since = before and moment(before) - timedelta(days=1)       # so that what it cannot read is named in the night too
+        for s in sorted((s for s in known if s["agent"] == agent), key=lambda s: s["account_used_up_at"], reverse=True):
+            if since and moment(s["account_used_up_at"]) <= since and (s["went_on_at"] is None or moment(s["went_on_at"]) >= since):
+                since = moment(s["account_used_up_at"])     # from inside it would seem to begin later
+        found, unknown = sources.standstills([log for log in logs if since is None or log.stat().st_mtime >= since.timestamp()], since)
+        with store.writing(db):
+            db.save_standstills([{"agent": agent, "account_used_up_at": stamp(a), "went_on_at": b and stamp(b)} for a, b in found])
+        if unknown:
+            said.append(f"{agent}: {unknown} answers say that the account is used up in words this program does not know, so they are not counted")
+    return said
+
+
+def copy_working_times(db, cfg, before, tracker, rows):
+    """When every subagent worked and in which folder, since the first recorded step, and which tickets those folders are for. A log
+    that has grown is read again as a whole and its rows are replaced, so that nothing has to be remembered between two copies.
+    Where a log is gone, its rows stay. One that is there and cannot be read is named by every copy: its hours are missing."""
+    began = db.first_recorded()["steps"]
+    if not began:
+        return NOT_ASKED
+    root, known = agents_root(), db.folders()
+    spelled = {str(root), os.path.expanduser(paths.host()["agents_root"]).rstrip("/")}
+    folders = re.compile(rf"(?:{'|'.join(map(re.escape, spelled))})/([\w-]+)/workspaces/({FOLDER_NAME})", re.A)
+    unread = collections.defaultdict(list)
+
+    @functools.lru_cache(None)
+    def is_folder(name):
+        return name in known or (root / name.replace("/", "/workspaces/")).is_dir()
+    for subagent, log in sources.subagent_logs(root).items():
+        try:
+            if before and log.stat().st_mtime < (moment(before) - timedelta(minutes=5)).timestamp() and os.access(log, os.R_OK):
+                continue
+            found = sources.working_times(log, moment(began), folders, is_folder)
+        except FileNotFoundError:
+            continue            # it was packed away
+        except OSError:
+            unread[log.relative_to(root).parts[0]].append(subagent)
+            continue
+        kind = sources.kind_of_agent(log)
+        with store.writing(db):
+            db.replace_working_times(subagent, [{"assignment": folder, "subagent_id": subagent, "agent_kind": kind, "began_at": stamp(a), "ended_at": stamp(b)}
+                                                for folder, a, b in found])
+    return [f"{agent}: {len(some)} logs of its subagents cannot be read, so their hours are missing: {', '.join(sorted(some)[:3])}{' and others' if len(some) > 3 else ''}. "
+            "`touch` each of them when it can be read again" for agent, some in sorted(unread.items())] + copy_folder_tickets(db)
+
+
+def copy_folder_tickets(db):
+    """The tickets of the folders in which nobody recorded a step for one, from the line `tickets:` of their workspace.md. A line
+    that names codes counts for as long as the folder is there, so a line that is corrected is followed. `none` only fills an empty
+    place, and anything else changes nothing: what somebody said by hand stays. Returns the lines that cannot be read."""
+    said, wanted, have = [], {}, db.folder_tickets()
+    in_tracker = {(r["code"] or "").upper() for r in db.tickets()}
+    for folder in sorted(db.folders() - db.assignments_with_a_ticket()):
+        root = folder_of(folder)
+        line = TICKETS.search(workspace(root)[1] or "") if root else None
+        there = codes(line[1]) if line else None
+        if line and there is None:
+            said.append(f"{folder.partition('/')[0]}: the `tickets:` line of {folder} cannot be read: {line[1][:60]!r}")
+        elif there == [] and folder not in have:
+            wanted[folder] = []
+        elif there and sorted(there) != sorted(have.get(folder, [])) and (not have.get(folder) or in_tracker.issuperset(there)):
+            wanted[folder] = there      # a code that the tracker does not know never replaces one: it may have been changed there
+    with store.writing(db):
+        db.set_folder_tickets(wanted)
+    return said
+
+
+def people():
+    """[each person in the table of /availability], with their names and chat ids."""
+    settings, wrong = working_hours.read_config()
+    if settings is None:
+        raise FleetError(wrong[0])
+    rows, bad, wrong = working_hours.read_table(settings.hours_file)
+    if wrong or bad:
+        raise FleetError(wrong[0] if wrong else bad[0].findings[0])
+    return rows
+
+
+def copy_questions(db, cfg, before, tracker, rows):
+    """The questions that nobody recorded, from the rows of the agents' blockers.md: a row that names a ticket and one person or agent
+    is one, and of two in one row nobody can tell which one waits. It began when the copy first saw it, or when its message was sent if that
+    was since the last copy and at most an hour ago: the address alone may be an old thread's, and the last copy that read every list may
+    be long ago. It ended when the row is gone, at most an hour after it was last seen. What somebody recorded always counts
+    more: an open question of that agent, ticket and person takes the row along, and a row that outlives its answer opens nothing."""
+    at, wrong, others = now(), [], []
+    in_tracker = {r["code"].upper() for r in db.tickets() if r["code"]}
+    whom = {name: ("asked_agent", name) for name in agents()}
+    whom.update({p.person.lower(): ("person_chat_id", p.chat_ids[0]) for p in people() if p.chat_ids})
+    same_person = {chat: ("person_chat_id", p.chat_ids[0]) for p in people() for chat in p.chat_ids}
+    for agent in agents():
+        file = agents_root() / agent / "blockers/blockers.md"
+        every = [q for q in db.all_rows("questions") if q["agent"] == agent]
+        try:
+            standing, uncounted = sources.waiting_for(file, in_tracker, whom)
+        except (OSError, ValueError, FleetError) as e:
+            if not isinstance(e, FileNotFoundError) or any(q["last_seen_in_blockers_at"] and not q["wait_ended_at"] for q in every):
+                wrong.append(str(e) if isinstance(e, FleetError) else f"{file} cannot be read ({type(e).__name__})")
+            continue
+        why = collections.Counter(uncounted)
+        others += [f"{agent} {len(uncounted)} ({', '.join(f'{n} with {reason}' for reason, n in sorted(why.items()))})"] if why else []
+        with store.writing(db):
+            every = [q for q in db.all_rows("questions") if q["agent"] == agent]
+            tickets, seen = db.tickets_of_all_assignments(), set()
+            for (code, person), asked in standing.items():
+                same = [q for q in every if code in tickets.get(q["assignment"], ()) and person == (
+                    ("asked_agent", q["asked_agent"]) if q["asked_agent"] else same_person.get(q["person_chat_id"], ("person_chat_id", q["person_chat_id"])))]
+                mine = [q for q in same if not q["wait_ended_at"] and not q["withdrawn_reason"]] or [
+                    q for q in same if before and (q["last_seen_in_blockers_at"] or q["wait_ended_at"] or "") >= before]
+                for q in mine:
+                    db.change_question(q["question_id"], last_seen_in_blockers_at=stamp(at))
+                    seen.add(q["question_id"])
+                if not mine:
+                    # No command can give this name to work: a step recorded with `--ticket` would take the question along otherwise.
+                    name = f"blockers.md {code}"
+                    db.add_question(**{person[0]: person[1]}, assignment=name, agent=agent, last_seen_in_blockers_at=stamp(at),
+                                    asked_at=asked if before and asked and max(before, stamp(at - timedelta(hours=1))) < asked <= stamp(at) else stamp(at))
+                    db.set_folder_tickets({name: [code]})
+            for q in every:
+                if q["last_seen_in_blockers_at"] and not q["wait_ended_at"] and not q["withdrawn_reason"] and q["question_id"] not in seen:
+                    ended = min(stamp(at), stamp(moment(q["last_seen_in_blockers_at"]) + timedelta(hours=1)))
+                    db.change_question(q["question_id"], wait_ended_at=ended, working_time_during_wait=None)
+    if others:
+        print(f"Rows of the agents' blockers.md that count for no ticket: {', '.join(others)}")
+    if wrong:
+        raise FleetError("; ".join(wrong))
+
+
+def add_working_hours(db):
+    """Which part of every wait lay in that person's working hours: of an open question up to now, and once more of one that has ended
+    when /availability could not say it then. It asks before it writes, and an answer that somebody records meanwhile stays."""
+    for q in db.questions_without_working_hours(stamp(now() - timedelta(days=COUNTED_DAYS))):
+        worked, _ = working_time(q["person_chat_id"], moment(q["asked_at"]), moment(q["wait_ended_at"]) if q["wait_ended_at"] else now())
+        with store.writing(db):
+            if worked is not None and db.question(q["question_id"])["wait_ended_at"] == q["wait_ended_at"]:
+                db.change_question(q["question_id"], working_time_during_wait=worked)
+
+
+def save_live(db, cfg, tracker):
+    """When each finished ticket reached people: with the first release that holds its last commit with implementation, because a note or a
+    test after the release would move the day. Only a ticket without any goes by its last commit. One that changed only the server
+    is live with the server's release, every other one with the stores'. The version has to be the ticket's own: where nobody knows
+    the day of a version, the day of the next one would be wrong. A day that nobody can know stays empty."""
+    deployed, kinds, releases = cfg.get("server_releases"), (cfg.get("landed_work") or {}).get("kinds"), db.releases()
+    words = tt.steps(tracker)
+    todo = [t for t in db.tickets() if t["code"] and t["live_at"] is None and t["status"] in (*words["merged"], *words["released"])]
+    in_stores = sorted((r for r in releases if r["stores_live_at"]), key=lambda r: r["stores_live_at"])
+    if not todo or not releases:
+        return
+    ask, tickets, commits_of = asking(paths.install_root()), db.tickets_of_all_assignments(), {}
+    for r in sorted(db.all_rows("landed_lines", ("git_commit", "committed_at", "assignment", "ticket_codes", "kind")), key=lambda r: r["committed_at"]):
+        for code in r["ticket_codes"].split(", ") if r["ticket_codes"] else tickets.get(r["assignment"], ()):
+            of_this = commits_of.setdefault(code, {})       # {commit: whether it holds implementation}, the last one last
+            of_this[r["git_commit"]] = of_this.get(r["git_commit"], False) or r["kind"] == sources.KINDS[0]
+    with_server = first_with(ask, sorted((r for r in releases if r["server_live_at"]), key=lambda r: r["server_live_at"]))
+    with_stores = first_with(ask, in_stores)
+    live = {}
+    for t in todo:
+        commits = commits_of.get(t["code"].upper(), {})
+        same = [r for r in in_stores if r["version"] == t["version"]]
+        if commits:
+            last = ([c for c, implements in commits.items() if implements] or [*commits])[-1]
+            if deployed and kinds is not None and only_server(ask, commits, deployed["files"], kinds):
+                n, release = with_server.get(last, (0, None))
+                at = release["server_live_at"] if n else None       # what the first known release holds may have been live before
+            else:
+                _, release = with_stores.get(last, (0, None))
+                at = release["stores_live_at"] if release and release["version"] == t["version"] else None
+        elif t["merged_at"]:
+            at = next((r["stores_live_at"] for r in same if r["stores_live_at"][:10] >= t["merged_at"][:10]), None)
+        else:
+            at = same[0]["stores_live_at"] if len(same) == 1 and t["status"] in words["released"] else None
+        if at:
+            live[t["notion_page_id"]] = at
+    with store.writing(db):
+        db.set_live(live)
+
+
+def first_with(ask, releases):
+    """{commit: (the place of the first of these releases that holds it, the release)}"""
+    found, before = {}, []
+    for n, release in enumerate(releases):
+        try:
+            commits = ask("rev-list", release["git_commit"], *before).split()
+        except subprocess.CalledProcessError:
+            continue            # its commit is no longer in this repository
+        found.update(dict.fromkeys(commits, (n, release)))
+        before.append(f"^{release['git_commit']}")
+    return found
+
+
+def only_server(ask, commits, patterns, kinds):
+    """Whether these commits changed nothing of the app: all files that count as implementation are the server's."""
+    files = {f.lstrip("\n") for f in ask("log", "--no-walk", "--stdin", "-z", "--name-only", "--format=", given="\n".join(commits).encode()).split("\0")} - {""}
+    code = [f for f in files if next((k["kind"] for k in kinds if re.search(k["pattern"], f)), sources.KINDS[0]) == sources.KINDS[0]]
+    return all(any(re.search(p, f) for p in patterns) for f in code)
+
+
+def note_gone(db):
+    """Note that the process of a run is gone and nobody saved its end. The run's number holds the time it joined and its process. A
+    process that began later has the number of the old one and is another. Where looking fails, nothing is noted."""
+    gone = []
+    for run in db.runs_without_an_end():
+        joined, process = map(int, run["test_run_id"].split("-"))
+        began = services.proc_start(process)
+        if began is None:
+            try:
+                os.kill(process, 0)
+                continue
+            except ProcessLookupError:
+                pass
+            except (OSError, OverflowError):
+                continue
+        elif began <= joined + 2:
+            continue
+        gone.append(run["test_run_id"])
+    with store.writing(db):
+        db.note_gone(gone, stamp(now()))
 
 
 # ------------------------------------------------------------------ the nightly run
@@ -1760,8 +2386,8 @@ def plain(prop, titles):
         return ", ".join(o["name"] for o in v) or None
     if kind == "people":
         return ", ".join(p.get("name") or p["id"] for p in v) or None
-    if kind == "date":
-        return v["start"][:10] if v else None
+    if kind == "date":          # a day, or a time with its zone
+        return None if not v else v["start"] if len(v["start"]) == 10 else sources.utc(v["start"])
     if kind == "relation":
         if prop.get("has_more"):
             raise Unreadable("it links to more pages than Notion returns with a ticket")
@@ -1779,7 +2405,7 @@ def read_tracker(cfg, tracker):
     """(the schema, [(page, {column: value})], what could not be read) of every ticket."""
     _, source = tt.database(tracker["notion"]["database_id"])
     names = {c: tt.mapped(tracker).get(f) for c, f in COPIED.items()}
-    names.update({c: n for c, n in (cfg.get("copied_fields") or {}).items() if not c.startswith("_")})
+    names.update({c: n for block in OWN_FIELDS for c, n in (cfg.get(block) or {}).items() if not c.startswith("_")})
     names = {c: n for c, n in names.items() if n not in (None, tt.BODY)}
     said = [f"the tracker has no field {n!r} any more ({c}): the last values stay"
             for c, n in names.items() if n not in source["properties"]]
@@ -1809,6 +2435,8 @@ def read_tracker(cfg, tracker):
         for c, n in names.items():
             try:
                 got[c] = plain(page["properties"][n], title)
+                if c == "found_by" and got[c]:
+                    got[c] = got[c].lower()
             except (Unreadable, KeyError) as e:
                 why = str(e) if isinstance(e, Unreadable) else "it is of a type this script cannot read"
                 said.append(f"{n!r} keeps its last value on {page['id']}: {why}")
@@ -1901,9 +2529,14 @@ def loss(have, want, may_shrink=False):
 
 
 def undamaged():
-    """The database, when its own check of itself passes."""
-    db = open_database(store.WHOLE_SECS)
-    bad = db.damage()
+    """The database, when its own check of itself passes. One whose list of tables is damaged cannot even be opened."""
+    try:
+        db = open_database(store.WHOLE_SECS)
+        bad = db.damage()
+    except store.failures() as e:
+        if not store.is_damaged(e):
+            raise
+        bad = store.said(e)
     if bad:
         raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
                                f"Put the last good copy back with `create --from` ({backups()[0]})")
@@ -1934,6 +2567,38 @@ def back_up(db):
     for hour in outlived(backups()[1]):
         (folder / f"{hour}.sqlite3").unlink(missing_ok=True)
     print(f"BACKED UP to {file}")
+    hand_to_the_page(file)
+
+
+def folder_of_the_page():
+    """All that a page of these statistics is given: PAGE_NUMBERS and PAGE_SETTINGS. It stands beside the database and is made together with
+    the page, so an install without one has no page. The folders above it are closed to everybody else, so what is in it can be readable."""
+    return Path(data_file()).with_suffix(".page")
+
+
+def hand_to_the_page(kept):
+    """A page reads a copy of the newest backup and has no way to the database: whoever took it over could read that copy, and change
+    or fill up nothing. A backup counts as made also when this fails."""
+    folder = folder_of_the_page()
+    if not folder.is_dir():
+        return
+    try:
+        with contextlib.closing(store.open_to_read({"kind": "sqlite", "file": str(kept)})) as db:
+            db.backup(folder / PAGE_NUMBERS, 0o644)
+    except (OSError, *store.failures()) as e:
+        print(f"THE PAGE KEEPS THE NUMBERS IT HAD: {folder} did not get the new ones: {store.said(e)}")
+
+
+def page_behind():
+    """Whether a page is here and has old numbers. It says so itself, but only to somebody who opens it."""
+    folder = folder_of_the_page()
+    if not folder.is_dir():
+        return []
+    file = folder / PAGE_NUMBERS
+    came = datetime.fromtimestamp(file.stat().st_mtime, timezone.utc) if file.exists() else None
+    if came and came > now() - timedelta(hours=LATE_HOURS):
+        return []
+    return [f"the page {f'got its last numbers at {stamp(came)} UTC' if came else 'has no numbers'}, and each backup should bring it new ones: `process_statistics.py backup` says why it does not"]
 
 
 def backup(args):
@@ -1949,6 +2614,77 @@ def backups_stopped():
             f"`systemctl --user status {TIMER.replace('timer', 'service')}` says why"]
 
 
+def copies_stopped(db):
+    """Whether the hourly copy is installed here and makes none any more. The page itself says up to when its numbers are."""
+    newest = max((r["complete_until"] for r in db.copies()), default="")
+    if not (services.unit_dir() / COPY_TIMER).exists() or newest > stamp(now() - timedelta(hours=COPY_LATE_HOURS)):
+        return []
+    return [f"the hourly copy has stopped: the newest is {f'of {newest} UTC' if newest else 'none at all'}. "
+            f"`systemctl --user status {COPY_TIMER.replace('timer', 'service')}` says why"]
+
+
+# ------------------------------------------------------------------ what the page cannot see for itself
+
+def kept_settings():
+    """The settings that the page has now, or {}."""
+    try:
+        return json.loads((folder_of_the_page() / PAGE_SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def settings_of_the_page(cfg, tracker):
+    """What a page needs beside the rows. It may run where it can read neither these settings nor the agents' logs."""
+    page, words, everybody = {k: v for k, v in cfg["page"].items() if not k.startswith("_")}, tt.steps(tracker), people()
+    zone = working_hours.read_config()[0].default_hours.zone
+    return {**page, "time_zone": zone, "zone_name": zone.rpartition("/")[2].replace("_", " "),
+            "agents": {name: name.capitalize() if name.isalpha() else name for name in agents()},
+            "people": {chat: person.person for person in everybody for chat in person.chat_ids},
+            "finished_statuses": [*words["merged"], *words["released"]], "released_statuses": words["released"],
+            "may_open": {entry["name"].lower(): entry["devices"] for entry in page["may_open"]}}
+
+
+def logs_begin():
+    """{agent: since when its own logs say when its account was used up}. Old logs are packed away, and what was read from them
+    stays: the first day that was ever known counts."""
+    known, found = kept_settings().get("logs_begin") or {}, {}
+    for agent in agents():
+        begins = [stamp(at) for log in sources.main_logs(agents_root(), agent) if (at := sources.begins_at(log))] + ([known[agent]] if agent in known else [])
+        if begins:
+            found[agent] = min(begins)
+    return found
+
+
+def page_settings(args):
+    """Print them as JSON. --give also puts them where the page finds them, and from then on `check` says when they have changed."""
+    cfg, tracker = config(), tracker_config()
+    if found := config_findings(cfg, tracker):
+        raise Refused("config.json: " + "; ".join(found))
+    if "page" not in cfg:
+        raise Refused("config.json has no `page`: config.example.json says what belongs there")
+    text = json.dumps({**settings_of_the_page(cfg, tracker), "logs_begin": logs_begin()}, indent=2, ensure_ascii=False)
+    if args.give:
+        if not folder_of_the_page().is_dir():
+            raise Refused(f"there is no page here: {folder_of_the_page()} is made together with it")
+        store.write_whole(folder_of_the_page() / PAGE_SETTINGS, text, 0o644)
+    print(text)
+
+
+def page_changed(cfg, tracker):
+    """Whether the page has other settings than config.json and the other skills say now. An install that never gave it any has no page.
+    When the first logs begin is no setting, and reading that takes longer than a check may."""
+    has = kept_settings()
+    has.pop("logs_begin", None)
+    if not has or "page" not in cfg:
+        return []
+    try:
+        now_there = settings_of_the_page(cfg, tracker)
+    except FleetError:
+        return []       # the table of working hours cannot be read, and the check of /availability says so
+    other = sorted(k for k in {*has, *now_there} if has.get(k) != now_there.get(k))
+    return [f"the page has other settings than this install: {', '.join(other)}. `process_statistics.py page-settings --give` gives it the new ones"] if other else []
+
+
 def fill(args):
     tracker = tracker_config()
     cfg = config()
@@ -1956,10 +2692,40 @@ def fill(args):
     if wrong:
         raise Refused("config.json: " + "; ".join(wrong))
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
+    alone = copying_alone(args.apply)
+    if not alone:
+        print("another copy is running, so this one did nothing")
+        return
+    with alone:
+        fill_alone(args, cfg, tracker, accepted)
+
+
+def copying_alone(waits):
+    """The file that one copy holds as long as it runs, or None when another one has it. Two at once would read every source twice and
+    save every new row twice. The nightly run waits, because it only comes once a day."""
+    file = open(Path(data_file()).with_suffix(".copying"), "a", encoding="utf-8")
+    until = time.monotonic() + (COPY_WAITS_SECS if waits else 0)
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return file
+        except BlockingIOError:
+            if time.monotonic() < until:
+                time.sleep(2)
+                continue
+            file.close()
+            if waits:
+                raise EnvironmentFault(f"another copy has been running for more than {COPY_WAITS_SECS // 60} minutes, so nothing was done") from None
+            return None
+
+
+def fill_alone(args, cfg, tracker, accepted):
     db = undamaged()
     waited = bring_in(db)
+    begun = stamp(now())
     source, rows, said = read_tracker(cfg, tracker)
-    said += backups_stopped() + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
+    looks = measured_since(db, timedelta(days=1))       # after the tracker, which can take minutes: they would count as missed looks
+    said += backups_stopped() + copies_stopped(db) + page_behind() + (measuring_stopped(cfg, looks) or machines_without_numbers(cfg, looks)) + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
@@ -1967,7 +2733,7 @@ def fill(args):
         folder = folder_of(assignment)
         if folder:
             count_lines(db, assignment, folder, time.monotonic() + LOOKING_SECS)
-    count_tokens(db)
+    said += copy_sources(db, cfg, tracker, rows, begun)
     recorded = summed(db)
     with store.writing(db):
         save(db, recorded)
@@ -2054,11 +2820,29 @@ def forgotten(db, cfg):
         if not db.tickets_of(a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
             out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
     for q in db.open_questions(stamp(limit)):
+        if q["last_seen_in_blockers_at"]:
+            continue            # the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
+    # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
+    tickets, unsaid = db.tickets_of_all_assignments(), collections.defaultdict(collections.Counter)
+    for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
+        if folder and folder not in tickets and began >= stamp(limit):
+            unsaid[folder.partition("/")[0]][folder] += (moment(ended) - moment(began)).total_seconds() / 3600
+    for agent, folders in unsaid.items():
+        if sum(folders.values()) >= 1:
+            out.append(f"{agent}: {sum(folders.values()):.0f} hours of work since {short(limit)} UTC are in folders that name no ticket: "
+                       + ", ".join(f"{folder} {hours:.1f}" for folder, hours in folders.most_common(NAMED_FOLDERS)) + ". Add `tickets:` to their workspace.md, also `tickets: none`")
+    # Somebody has to say in the tracker that a ticket is released, and the page goes by it.
+    words, out_there = tt.steps(tracker_config()), {r["version"] for r in db.releases() if r["stores_live_at"]}
+    still = collections.defaultdict(list)
+    for r in db.tickets():
+        if r["code"] and r["status"] in words["merged"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
+            still[r["owner"] or "-"].append(r["code"])
+    out += [f"{agent}: live, and the status does not say so, {len(them)} in all: {', '.join(sorted(them))}" for agent, them in still.items()]
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
     for r in sorted((r for r in db.tickets() if r["code"] is not None and r["merged_at"] is not None), key=lambda r: r["code"]):
         if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):
-            out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at']} with no accepted code recorded")
+            out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at'][:10]} with no accepted code recorded")
     return sorted(out)
 
 
@@ -2089,6 +2873,12 @@ def parser():
     s.add_argument("--accept-smaller", nargs="+", default=[], metavar="CODE")
     s.set_defaults(run=fill)
     sub.add_parser("backup").set_defaults(run=backup)
+    s = sub.add_parser("page-settings", help="what a page of these statistics needs beside the database, as JSON")
+    s.add_argument("--give", action="store_true", help="and put them where the page finds them")
+    s.set_defaults(run=page_settings)
+    s = sub.add_parser("measure")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(run=measure)
     rec = sub.add_parser("record").add_subparsers(dest="what", required=True)
     for name in [*(f"{c}-{s}" for c in CLOCKS for s in STEPS if s != "received"), *(f"{p}-{s}" for p in PIECES for s in ("started", "ready")), "question"]:
         s = rec.add_parser(name)
@@ -2118,6 +2908,16 @@ def parser():
     which.add_argument("--question", type=int, metavar="N")
     s.add_argument("--reason", required=True)
     s.set_defaults(run=record_withdraw)
+    s = rec.add_parser("release", help="the day on which a version was out in the stores")
+    s.add_argument("version")
+    s.add_argument("--live-at", required=True, metavar="DAY|TIME", help="2027-01-28, or 2027-01-28T16:20Z")
+    s.add_argument("--commit", required=True, help="the commit it was built from")
+    s.add_argument("--link", help="where people read about it")
+    s.set_defaults(run=record_release)
+    s = rec.add_parser("folder-tickets", help="which tickets past work was for, from a file; for the page alone")
+    s.add_argument("--from", dest="file", required=True, metavar="FILE")
+    s.add_argument("--dry-run", action="store_true", help="only look for mistakes")
+    s.set_defaults(run=record_folder_tickets)
     s = rec.add_parser("test", help="record_test.sh calls this")
     s.add_argument("event", choices=("joined", "started", "gave-up", "ended"))
     s.add_argument("--run", dest="number", required=True)
@@ -2131,8 +2931,8 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if getattr(args, "what", None) == "test":
-            signal.setitimer(signal.ITIMER_REAL, RECORDER_SECS)     # its default action ends this process, whatever hangs
+        limit = RECORDER_SECS if getattr(args, "what", None) == "test" else MEASURING_SECS if args.mode == "measure" else 0
+        signal.setitimer(signal.ITIMER_REAL, limit)     # its default action ends this process, whatever hangs; 0 is no clock
         settle_install(getattr(args, "folder", None) or os.getcwd())
         args.run(args)
     except store.failures() as e:       # before FleetError, because a server that is not there is one of those too

@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy what a page of the process statistics shows, every hour
+
+[Timer]
+# Ten minutes before the backup, so that each backup holds a fresh copy, and with it the page, which reads that backup.
+OnCalendar=*:50
+# After the machine was off, one is made at once.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

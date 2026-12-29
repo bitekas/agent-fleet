@@ -9,8 +9,10 @@ description: >
   code each step changed and the tokens it used, and the engineer's model and
   effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
-  its runs, and the nightly run that copies the tickets from Notion and fills
-  seventeen fields there. Load before starting or handing over a plan or code on
+  its runs, the nightly run that copies the tickets from Notion and fills
+  seventeen fields there, and how the processor, memory and storage of the
+  install's machines are measured every 5 minutes, and what an hourly copy adds
+  for a page that shows all of it. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before attacking one or writing its
   tests, before asking a person or another agent something about a ticket's work,
   and before changing a script in which tests queue.
@@ -85,7 +87,8 @@ python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mod
   refused, because it would count twice.
 - **`KEPT` means it is recorded, only not in the database yet.** When the database cannot
   be had, a step waits in a file with its own time, and the next recorded step or the nightly
-  run brings it in. Do not record it again. Test runs are kept the same way. A question, an
+  run brings it in; where machines are measured (section 7), the next look at them does, within
+  5 minutes. Do not record it again. Test runs are kept the same way. A question, an
   answer and a withdrawal are not: run the command again, their times stand in the messages.
 - **A failed command never holds up the work.** `NO VERDICT` says what is broken;
   go on, and tell the agent that looks after the nightly run. A refused start says what
@@ -330,12 +333,12 @@ The agent reports what `check` finds: the server installs its security updates b
 else would notice that they have stopped (`technical/database-container.md`, section 4). `fill` does this:
 
 1. **It checks the database** with the database's own check. When that fails it stops, and
-   every good copy stays as it is. Then it brings in the steps and test runs that
-   waited while the database was away. One that cannot be taken is named every night, until
+   every good copy stays as it is. Then it brings in the steps, test runs and looks at a machine
+   that waited while the database was away. One that cannot be taken is named every night, until
    somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
-   keeps its last values and is listed.
+   keeps its last values and is listed. With them it copies what only a page shows (section 8).
 3. **It backs up** the database, as `backup` does every hour (below).
 4. **It counts** the lines that are still missing, while the folder is there, and the
    tokens. A finished assignment is read once more, and after that only together with a later
@@ -351,8 +354,9 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    --accept-smaller 7F3 7B12` lets those tickets through.
 6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps,
    attacks, the writing of tests and questions open longer than `report_after_days`, new
-   work without a ticket, and tickets recorded from their start that were merged with no
-   accepted code. Work from before is not on it. The agent sends each line to the agent it names.
+   work without a ticket, tickets recorded from their start that were merged with no
+   accepted code, each agent's hours of these days in folders whose ticket nobody has said, and tickets
+   that are live though their status does not say so. Work from before is not on it. The agent sends each line to the agent it names.
 
 **The backup**: `process_statistics.py backup` checks the database and copies all of it into one
 SQLite file, whatever the database is: `state/process-statistics/2027-01-11T09.sqlite3`, named by
@@ -365,8 +369,9 @@ hour (`installation/INSTRUCTION.md`, section 5).
   newest copy is three hours old.
 - **They lie on the same disk as the database**, so they help against a mistake and a broken
   database, not against a broken disk.
-- **Room:** a copy of 2,300 rows has 0.6 MB (measured 2026-12-29). An install that records every
-  test run can reach 100 MB a copy after a year, 3 to 4 GB for all of them (an estimate).
+- **Room:** every test run takes about 240 bytes, and so does every stretch of a subagent's work where
+  the hourly copy runs (section 8; measured 2026-12-29). An install with 5,000 of each a day would have 900 MB a
+  copy after a year and 33 GB for all of them. Nothing is thinned out, so look at the folder's size now and then.
 
 **What nobody notices:** a question nobody recorded, a step recorded late, and a
 merged ticket whose merge date is empty.
@@ -380,6 +385,96 @@ words.
 hand: SQLite would mix the old `-wal` into it. In MySQL the rows that are there go into such a
 file first, and the backup's take their place. After it, run `fill` without `--apply`
 and read what it leaves alone.
+
+## 7. The machines
+
+Where `config.json` names `machines`, a timer runs `process_statistics.py measure` every 5 minutes. It
+looks at all of them at the same time and saves one row for each in `machine_measurements`, with
+the time of the look in UTC. This host is read directly, every other one through ssh. Nothing is
+installed or written there.
+
+| | Linux | macOS |
+|---|---|---|
+| Processor | every kind of time in `/proc/stat` but idle and waiting for a disk, over all cores. Time the host took from a virtual machine ("steal") counts as busy | user, system and nice time of the kernel's own counters, over all cores |
+| Memory used | `MemTotal` minus `MemAvailable` | anonymous minus purgeable, plus wired, plus what the compressor occupies. Every page that caches a file counts as free, and pressure doesn't show |
+| Storage used | size of the disk minus what a program could still write | the same for the whole APFS container, which all volumes share: more than `df` calls used, which is one volume |
+
+- **No percent is stored.** `machines.machine_use(rows, start, seconds_per_point)` makes the points of a
+  graph out of the rows of `store.measurements(start, end)`, for any length of time and any step.
+- **The processor's percent is the average since the look before**, normally of 5 minutes. After a
+  restart it counts from the start of the machine. There is none at the first look, over more than 11
+  minutes, and over less than one.
+- **A machine that did not answer has a row** with the reason (`unreachable`, `timed_out`,
+  `unreadable_answer`) and no numbers. When nobody looked there is no row. Both are a gap in a graph,
+  never a 0. A Mac that sleeps does not answer.
+- **A virtual machine shows what it was given**, not the computer below it.
+- **While the database is away** the rows wait in files, as steps do (section 1).
+- **When the timer has stopped**, `installation/check` is not green after 11 minutes, and the nightly
+  run lists `measuring the machines has stopped`. It also lists each machine that has no numbers of
+  the last day.
+- **Room and time:** 14 MB a year for each machine, in every backup too, and nothing is thinned out.
+  The points of two machines take 2 seconds for a whole year and a tenth of one for 30 days (SQLite,
+  measured 2026-12-29 with invented rows).
+- **From MySQL a backup takes every row through this program**: for each year of two machines about
+  5 seconds and 0.4 GB of memory, for five years 27 seconds and 2.2 GB, and the server's own time on
+  top (measured 2026-12-29 between two SQLite files).
+
+`measure --dry-run` prints what it sees and saves nothing.
+
+## 8. The page
+
+An install can have a page in the browser that shows its statistics over any days, with the tickets behind each number
+and the history of a ticket. `dashboard.py` serves it from inside the container of the MySQL server, and
+`technical/database-container.md` and `technical/dashboard.md` say how it is set up, who gets in and what keeps it
+closed. It only reads: nothing is recorded, changed or decided on it. What such a page needs besides the
+numbers of the tickets is copied by `fill`, with and without `--apply`, and a timer runs `fill`
+every hour. No agent has a part in that run, so it costs no tokens, and nothing of this goes to the tracker.
+
+| Stored in | What | Where it comes from |
+|---|---|---|
+| `tickets` | when it was asked for, the first paragraph of its page, who found a bug, when it was live | the tracker, and for the last one the rule below |
+| `landed_lines` | the lines each commit on the main branch added and removed, by kind of file, with its agent, its tickets and the work it was made in | Git |
+| `releases` | every green deploy of the server; every version in the stores | GitHub Actions; `record release` |
+| `working_times` | when each subagent worked, and for which folder | the subagents' logs |
+| `account_switches`, `standstills` | when an agent got another account, and when one was used up until the agent went on | the ledger `/agent-revive` names; the agents' own logs |
+| `questions` | the ones nobody recorded: a row of an agent's `blockers.md` that names one ticket and one person or agent | those files |
+| `folder_tickets` | the tickets of folders in which no step was recorded for one | the line `tickets:` of their `workspace.md`, or a list somebody fills in |
+| `copies` | up to when each of these tables is complete | the copy itself, last of all |
+
+- **A source that does not answer is named and keeps its last values**, and the others go on. Its time in
+  `copies` stays too, so a page can say from when a number is, and never shows a 0 that is none.
+- **Work is what a log shows:** an agent worked while no more than 5 minutes passed between two lines
+  of its log. A minute belongs to the folder it named last. The hours of the agent that gives out the work are in no log
+  of a subagent, so they are not there.
+- **A ticket is live** with the first release that holds its last commit with implementation: with the server's
+  when it changed nothing but the server, otherwise with the stores', and only when that release has the
+  ticket's own version. A note or a test after the release moves no day, and only a ticket without any implementation goes by
+  its last commit. Without a commit the day of the merge decides, then the only release of its version. When nobody can
+  know the day, there is none.
+- **A question from `blockers.md`** begins when the copy first saw its row, or when its message was sent
+  if that was since the last copy and at most an hour ago, and ends when the row is gone. So it is right to the hour. What somebody
+  recorded counts more. Such a question is in no field of a ticket.
+
+```bash
+python3 "$STATISTICS" record release 1.2.0 --live-at 2027-01-28 --commit v1.2.0 --link <address>
+python3 "$STATISTICS" record folder-tickets --from <file> --dry-run      # then without --dry-run
+```
+
+**`record release`** says since when a version is in the stores, a day or a time with its zone; nothing else can
+know it. The same version once more corrects it.
+
+**`record folder-tickets`** is for work from before anybody wrote `tickets:` into its folder. The file is
+`{"ada/dark-mode": ["7F3"], "ada/tidy-up": []}`; `[]` means for no ticket, on purpose. It is saved as a whole
+or, with one mistake in it, not at all. It takes the name of a deleted folder too, and prints those, because a typing
+mistake looks the same. Such a folder has its hours only when its name was saved before the first copy
+(`installation/INSTRUCTION.md` section 7). Only a page uses it: a ticket's fields in the tracker keep counting
+only what was recorded from its start.
+
+**The page has no way to the database.** Where its folder is there, `<the id>.page` beside the database, each
+backup also puts a copy of itself into it (`statistics.sqlite3`), and `page-settings --give` puts what a page cannot see for itself
+beside it (`settings.json`): the agents, the people, the time zone and the block `page` of `config.json`, which also says who may open
+the page. `installation/check` and the nightly run say when the hourly copy has stopped, when the page's
+numbers are older than three hours, and `check` also when its settings are no longer this install's.
 
 ---
 
@@ -396,11 +491,14 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); beside it, only while something waits, the folder
 `<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
-says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup.
+says so; one scheduled task; on Linux one timer of the user's systemd for the hourly backup; where
+machines are measured, one more timer, or on macOS one LaunchAgent; where a page is wanted, one more timer,
+the folder `<the id>.page`, with a copy of the numbers, and one program in the container of the MySQL server.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database, and says which database is in use
-and how many steps wait for it.
+and how much waits for it. Where machines are measured, it also judges how old the newest look is, and
+where a page is, how old its numbers are.
 
 **SQLite or MySQL:** SQLite is what `create` makes, and it needs nothing else. `move` takes all
 numbers into a MySQL server on the same host and back, whenever the install likes

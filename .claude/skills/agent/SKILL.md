@@ -369,6 +369,9 @@ spanning several asks cannot be resolved, re-addressed or judged stale
 independently, and the per-person most-blocking rule below needs them separated
 to pick which one to ask.
 
+**A row names the ticket's code**, where the work has one: how long a ticket waited is read from these
+rows (`/process-statistics` section 8, where the install lists it), and a deleted row is gone.
+
 **Having opened the row, surface the block to the person you are waiting on
 straight away - do not wait to be asked.** One line naming what you need and what
 it holds up: `I'm blocked on you for <X> - nothing moves until it lands.` The

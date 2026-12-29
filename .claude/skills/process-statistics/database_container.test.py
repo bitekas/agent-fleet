@@ -7,15 +7,17 @@ and refuses every other one. The two cases about incus() itself put a small prog
 
 EVERY RULE HAS A CASE THAT FAILS WITHOUT IT. check is shown one wrong thing after another (WRONG): each must be found, and
 the same container without it must pass. setup is cut before and after every single command it gives, and the next one must
-bring about the very state an uncut one does.
+bring about the very state an uncut one does. `page` is tried in the same two ways (WRONG_WITH_THE_PAGE).
 
 WHAT THIS CANNOT SAY: whether Incus, systemd and MySQL behave as Fake does, above all that `security.uid` closes the server's
 root and that nothing listens. technical/database-container.md says how both are tried on a real container.
 
 Run: python3 .claude/skills/process-statistics/database_container.test.py [-k <name>]
 """
+import base64
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -25,6 +27,8 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import types
@@ -39,6 +43,7 @@ from fleetlib import EnvironmentFault, _testkit  # noqa: E402
 
 MYSQL_FILE, JOURNAL_FILE, APT_FILE, UPDATES_FILE = dc.FILES
 TIMER_FILE = "/etc/systemd/system/security-updates.timer"
+PAGE_UNIT, _, PAGE_UPDATES = dc.PAGE_FILES
 NOW = int(time.time())
 CHANGES = ("init", "config", "start", "stop", "delete")
 
@@ -73,12 +78,15 @@ class Fake:
         self.box[name] = {"name": name, "status": "Stopped", "config": dict(s.split("=", 1) for s in settings[1::2]), "devices": {},
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
                           "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
-                          "timer": None, "updated": None, "mirrors": True,
-                          "dead": False}      # the proxy: its socket file is there and nobody answers
+                          "timer": None, "updated": None, "mirrors": True, "program": {}, "shown": "", "page": None, "page_at_start": False, "network": False, "page_state": "empty",
+                          "dead": False, "page_dead": False, "read_later": False}      # a proxy: its socket file is there and nobody answers
 
     def config(self, verb, *args):
         if verb == "set":
             self.box[args[0]]["config"].update(s.split("=", 1) for s in args[1:])
+            return
+        if verb == "unset":
+            self.box[args[0]]["config"].pop(args[1], None)
             return
         action, name, device, *rest = args
         path = Path(self.box[name]["devices"].get(device, {}).get("listen", "unix:/nowhere/x").removeprefix("unix:"))
@@ -88,9 +96,12 @@ class Fake:
             return
         assert (verb, action) == ("device", "add") and device not in self.box[name]["devices"]
         self.box[name]["devices"][device] = {"type": rest[0], **dict(s.split("=", 1) for s in rest[1:])}
+        if rest[0] == "disk":
+            self.box[name]["shown"] = str(os.stat(self.box[name]["devices"][device]["source"]).st_ino)
+            return
         path = Path(self.box[name]["devices"][device]["listen"].removeprefix("unix:"))
         path.unlink(missing_ok=True)
-        self.box[name]["dead"] = False
+        self.box[name]["page_dead" if device == dc.PAGE else "dead"] = False
         os.mknod(path, 0o600 | stat.S_IFSOCK)
 
     def start(self, name):
@@ -122,6 +133,8 @@ class Fake:
             return "".join(f"LISTEN 0 4096 {where} 0.0.0.0:*\n" for where in c["listens"])
         if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
             return "up"
+        if program == "systemctl" and args[0] == "show":
+            return "yes\n\nyes\n" if "NoNewPrivileges=yes\nPrivateNetwork=yes\n" in c["files"].get(dc.WALLS, "") and not c["read_later"] else "no\n\nno\n"
         if program == "systemctl":
             if args[1] == "mysql" and (args[0] == "restart" or not c["up"]):
                 self.server_starts(c)
@@ -145,6 +158,33 @@ class Fake:
         if script.startswith("systemctl daemon-reload"):
             if "enable -q security-updates.timer" in script and "restart security-updates.timer" in script:
                 c["timer"] = c["files"][TIMER_FILE]
+            if f"enable -q {dc.PAGE} " in script:
+                c["page_at_start"] = True
+                assert script.endswith(f"systemctl start {dc.PAGE}")
+                if not c["page"]:      # what runs is what was there when it started
+                    c["page"] = (dict(c["program"]), c["files"].get(PAGE_UNIT), dc.PAGE_USER in c["users"], copy.deepcopy(c["devices"].get(dc.GIVEN)))
+            return ""
+        if script.startswith(f"systemctl stop {dc.PAGE}"):
+            c["page"] = None
+            return ""
+        if script == dc.PAGE_PACKAGES:
+            return ""
+        if script.startswith(f"cd {dc.PROGRAM} "):
+            return "".join(f"{digest}  ./{path}\n" for path, digest in c["program"].items())
+        if script.startswith(f"rm -rf {dc.PROGRAM}.new"):
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(text))) as tar:
+                c["program"] = {m.name: hashlib.sha256(tar.extractfile(m).read()).hexdigest() for m in tar.getmembers()}
+            return ""
+        if script.startswith("stat -c %i"):
+            return c["shown"] if dc.GIVEN in c["devices"] else ""
+        if script.startswith(f"systemctl is-enabled {dc.PAGE}"):
+            return "enabled\n" if c["page_at_start"] else "disabled\n"
+        if script.startswith(f"systemctl disable -q --now {dc.PAGE}"):
+            c.update(program={}, page=None, page_at_start=False)
+            c["users"].pop(dc.PAGE_USER, None)
+            for path in dc.PAGE_FILES:
+                assert path in script
+                c["files"].pop(path, None)
             return ""
         if script.startswith("stat "):
             return f"{c['updated']}\n" if c["updated"] else ""
@@ -156,7 +196,7 @@ class Fake:
             c["files"][script.split()[-1]] = text
             return ""
         assert "useradd" in script, script
-        c["users"][dc.USER] = dc.UID
+        c["users"].update({dc.PAGE_USER: dc.PAGE_UID} if dc.PAGE_USER in script else {dc.USER: dc.UID})
         return ""
 
     def mysql(self, c, text):
@@ -184,6 +224,13 @@ class Fake:
             raise AssertionError(text)
         return ""
 
+    def health(self, box):
+        """What the page would say, or None. It has to run, as the unit says and as its own user, and the socket has to lead there."""
+        c, d = self.box[box.name], self.box[box.name]["devices"].get(dc.PAGE)
+        if not d or c["page_dead"] or not c["page"] or not c["page"][2] or d["connect"] != f"unix:{dc.PAGE_SOCKET}" or not box.page_socket.exists():
+            return None
+        return {"network": c["network"], "state": c["page_state"], "until": "2027-03-16 17:10:00"}
+
     def open_server(self, connection):
         """As the proxy does it: the server sees the operating system user that `security.uid` names, the root without it."""
         c, d = next((c, d) for c in self.box.values() for d in c["devices"].values() if d["listen"] == f"unix:{connection['socket']}")
@@ -206,10 +253,13 @@ class Case(_testkit.IsolatedTest):
         self.fake = Fake()
         self.put(dc, "incus", self.fake)
         self.put(dc, "answers", lambda path: path.exists() and not any(c["dead"] for c in self.fake.box.values()))
+        self.put(dc, "health", self.fake.health)
+        self.put(dc, "open_way", lambda path: dc.private(path, stat.S_ISSOCK, 0o600) and not any(c["page_dead"] for c in self.fake.box.values()))
         self.put(dc, "WAIT_SECS", 0)
         sys.modules["store_mysql"] = types.SimpleNamespace(open_server=self.fake.open_server)
         self.addCleanup(sys.modules.pop, "store_mysql", None)
         self.folder = self.claims / "process-statistics" / "mysql"
+        self.page_folder = self.claims / "process-statistics" / "aaaaaaaa.page"
 
     def put(self, where, name, value):
         self.addCleanup(setattr, where, name, getattr(where, name))
@@ -600,13 +650,259 @@ class Remove(Case):
         self.assertEqual(self.fake.box, {})
 
 
+def another_folder(t):
+    """Somebody deleted the folder, and the next command that needed one made it again: the container still shows the old one."""
+    t.page_folder.rename(t.tmp / "old")
+    t.page_folder.mkdir()
+
+
+# What check has to find once there is a page: how it is planted, and what the line must say. `page` repairs each.
+WRONG_WITH_THE_PAGE = {
+    "its folder is given to write in": (lambda t: t.box()["devices"][dc.GIVEN].update(readonly="false"), "the page's device statistics-page-numbers is not as it should be"),
+    "another folder is given to it": (lambda t: t.box()["devices"][dc.GIVEN].update(source="/home"), "the page's device statistics-page-numbers is not as it should be"),
+    "the container does not start without its folder": (lambda t: t.box()["devices"][dc.GIVEN].update(required="true"), "the page's device statistics-page-numbers is not"),
+    "no folder": (lambda t: t.box()["devices"].pop(dc.GIVEN), "the page's device statistics-page-numbers is not as it should be"),
+    "its folder is another one now": (another_folder, "the page does not see"),
+    "its folder is gone": (lambda t: t.page_folder.rename(t.tmp / "old"), "the page does not see"),
+    "its way out leads to the server": (lambda t: t.box()["devices"][dc.PAGE].update(connect="unix:/run/mysqld/mysqld.sock"), "the page's device statistics-page is not"),
+    "its way out as the container's root": (lambda t: t.box()["devices"][dc.PAGE].pop("security.uid"), "the page's device statistics-page is not as it should be"),
+    "its socket is for all": (lambda t: (t.folder / "dashboard.sock").chmod(0o666), "dashboard.sock is not there with mode 600"),
+    "no socket": (lambda t: (t.folder / "dashboard.sock").unlink(), "dashboard.sock is not there with mode 600"),
+    "its way out was killed": (lambda t: t.box().update(page_dead=True), "dashboard.sock is not there with mode 600, for its owner alone, or leads nowhere"),
+    "another program": (lambda t: t.box()["program"].update({".claude/skills/process-statistics/dashboard.py": "0" * 64}), "the page's program in it is another one"),
+    "a file too many in its program": (lambda t: t.box()["program"].update({"more.py": "0" * 64}), "the page's program in it is another one"),
+    "its unit": (lambda t: t.box()["files"].update({PAGE_UNIT: dc.PAGE_FILES[PAGE_UNIT].replace("RestrictAddressFamilies=AF_UNIX\n", "")}), f"{PAGE_UNIT} in it"),
+    "without its walls": (lambda t: t.box()["files"].pop(dc.WALLS), f"{dc.WALLS} in it"),
+    "it keeps an old Python": (lambda t: t.box()["files"].pop(PAGE_UPDATES), f"{PAGE_UPDATES} in it"),
+    "it does not start with the container": (lambda t: t.box().update(page_at_start=False), "the page does not start with the container"),
+    "it does not run": (lambda t: t.box().update(page=None), "the page does not answer"),
+}
+
+
+class Page(Case):
+    def setUp(self):
+        super().setUp()
+        self.put(dc, "own_page_folder", lambda: self.page_folder)
+        self.do("setup")
+
+    def everything(self):
+        box, files = self.state()
+        return {**box, "shown": box["shown"] == str(self.page_folder.stat().st_ino) if self.page_folder.exists() else None}, files, [(p.name, stat.S_IMODE(p.stat().st_mode)) for p in sorted(self.claims.rglob("*"))]
+
+    def test_from_nothing(self):
+        said = self.do("page")
+        self.assertIn(f"OK: the page answers at {self.folder}/dashboard.sock and reads {self.page_folder}", said)
+        d = self.box()["devices"]
+        self.assertEqual(d[dc.GIVEN], {"type": "disk", "source": str(self.page_folder), "path": "/srv/statistics-page", "readonly": "true", "required": "false"})
+        self.assertEqual((d[dc.PAGE]["listen"], d[dc.PAGE]["security.uid"], d[dc.PAGE]["mode"]), (f"unix:{self.folder}/dashboard.sock", dc.PAGE_UID, "0600"))
+        self.assertEqual(stat.S_IMODE(self.page_folder.stat().st_mode), 0o755)
+        self.assertEqual(self.box()["program"], dc.sums(dc.program()))
+        self.do("check")
+
+    def test_a_second_one_changes_nothing(self):
+        self.do("page")
+        before, self.fake.calls = copy.deepcopy(self.everything()), []
+        self.do("page")
+        self.do("setup")
+        self.assertEqual(self.everything(), before)
+        self.assertEqual([c for c in self.fake.calls if c[:2] == ("config", "device") or f"stop {dc.PAGE}" in c[-1] or c[0] in ("start", "stop")], [])
+
+    def test_the_next_one_finishes_what_was_cut_anywhere(self):
+        self.do("page")
+        whole = copy.deepcopy(self.everything())
+        self.do("page", "--remove")
+        self.fake.calls = []
+        self.do("page")
+        commands = len(self.fake.calls)
+        self.assertGreater(commands, 12)
+        for n in range(1, commands + 1):
+            for when in ("before", "after"):
+                self.do("page", "--remove")
+                self.fake.calls, self.fake.cut = [], (n, when)
+                with self.subTest(cut=n, when=when):
+                    with self.assertRaises(Cut):
+                        self.do("page")
+                    self.fake.cut = None
+                    self.do("page")
+                    self.assertEqual(self.everything(), whole)
+                    self.do("check")
+                self.fake.cut = None
+
+    def test_an_upgrade_that_was_cut_leaves_no_old_page_running(self):
+        def older():
+            """The page as an earlier version left it: running, with another program, another unit and another folder."""
+            c = self.box()
+            c["program"] = {"old.py": "0" * 64}
+            c["files"][PAGE_UNIT] = "old"
+            c["devices"][dc.GIVEN]["readonly"] = "false"
+            c["page"] = (dict(c["program"]), "old", True, dict(c["devices"][dc.GIVEN]))
+        self.do("page")
+        whole = copy.deepcopy(self.everything())
+        older()
+        self.fake.calls = []
+        self.do("page")
+        self.assertEqual(self.everything(), whole)
+        for n in range(1, len(self.fake.calls) + 1):
+            for when in ("before", "after"):
+                with self.subTest(cut=n, when=when):
+                    older()
+                    self.fake.calls, self.fake.cut = [], (n, when)
+                    with self.assertRaises(Cut):
+                        self.do("page")
+                    self.fake.cut = None
+                    self.do("page")
+                    self.assertEqual(self.everything(), whole)
+
+    def test_check_finds_each_wrong_thing_and_page_repairs_it(self):
+        for name, (plant, says) in WRONG_WITH_THE_PAGE.items():
+            with self.subTest(name):
+                self.do("page")
+                self.do("check")        # the control
+                plant(self)
+                self.fake.calls, before = [], copy.deepcopy(self.fake.box)
+                self.assertIn(says, self.do("check", code=1))
+                self.assertEqual((self.fake.box, [c for c in self.fake.calls if c[0] in CHANGES]), (before, []))
+                self.do("page")
+                self.do("check")
+
+    def test_an_image_that_takes_its_walls_away(self):
+        """With a file of its own that systemd reads after ours. No run of `page` can repair this, so `page` has to say it, too."""
+        self.do("page")
+        self.box()["read_later"] = True
+        for mode in ("check", "page"):
+            self.assertIn("the page runs without two of its walls", self.do(mode, code=1))
+
+    def test_what_the_page_says_of_itself(self):
+        self.do("page")
+        self.box()["network"] = True
+        self.assertIn("could open a connection to a network", self.do("check", code=1))
+        self.box().update(network=False, page_state="failed")
+        self.assertIn("could not read its newest numbers and shows the ones from 2027-03-16 17:10:00 UTC", self.do("check", code=1))
+
+    def test_any_other_device_is_still_named(self):
+        device = {"type": "disk", "path": "/srv/statistics-page", "source": "/home"}
+        for name in (dc.GIVEN, dc.PAGE):            # nobody made a page here, so these are somebody's
+            self.box()["devices"][name] = device
+            self.assertIn(f"did not give it: {name}", self.do("check", code=1))
+            del self.box()["devices"][name]
+        self.do("page")
+        self.box()["devices"]["home"] = device
+        self.assertIn("did not give it: home", self.do("check", code=1))
+
+    def test_taking_it_away_leaves_the_server_as_it_was(self):
+        self.do("page", "--remove")         # nothing there is no error
+        before = copy.deepcopy(self.everything())
+        self.do("page")
+        (self.page_folder / "statistics.sqlite3").write_text("x")
+        (self.page_folder / "settings.json").write_text("{}")
+        self.assertNotEqual(self.everything(), before)
+        self.do("page", "--remove")
+        self.assertEqual(self.everything(), before)
+        self.do("check")
+
+    def test_removing_the_container_takes_it_along(self):
+        self.do("page")
+        self.fake.calls = []
+        self.do("remove")
+        self.assertEqual((self.fake.box, self.folder.exists(), self.page_folder.exists()), ({}, False, False))
+        for n in range(1, len(self.fake.calls) + 1):
+            for when in ("before", "after"):
+                with self.subTest(cut=n, when=when):
+                    self.do("setup")
+                    self.do("page")
+                    self.fake.calls, self.fake.cut = [], (n, when)
+                    with self.assertRaises(Cut):
+                        self.do("remove")
+                    self.fake.cut = None
+                    self.do("remove")
+                    self.assertEqual((self.fake.box, self.folder.exists(), self.page_folder.exists()), ({}, False, False))
+
+    def test_an_own_look_stays(self):
+        self.do("page")
+        (self.page_folder / "look").mkdir()
+        self.assertIn(f"left {self.page_folder}: it holds something else", self.do("page", "--remove"))
+        self.assertTrue((self.page_folder / "look").is_dir())
+
+    def test_refused(self):
+        self.fake.stop(dc.NAME)
+        self.assertIn("does not run: `setup` first", self.do("page", code=2))
+        self.fake.start(dc.NAME)
+        self.do("page")
+        self.fake.stop(dc.NAME)
+        before = copy.deepcopy(self.everything())
+        self.assertIn("does not run, so the page's program would stay in it", self.do("page", "--remove", code=2))
+        self.assertEqual(self.everything(), before)
+        self.fake.start(dc.NAME)
+        self.do("page", "--remove")
+        with dc.alone(types.SimpleNamespace(folder=self.folder, name="x")):
+            for more in ((), ("--remove",)):
+                self.assertIn("another run", self.do("page", *more, code=2))
+        self.assertNotIn(dc.GIVEN, self.box()["devices"])
+        self.do("page", "--page-folder", self.tmp / "one.page")
+        self.assertIn("leave --page-folder out", self.do("page", "--page-folder", self.tmp / "two.page", code=2))
+        self.do("page")
+        self.assertEqual(self.box()["devices"][dc.GIVEN]["source"], str(self.tmp / "one.page"))
+        for wrong in (("check", "--remove"), ("setup", "--page-folder", "x")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                dc.main(list(wrong))
+
+    def test_the_program_is_all_that_it_needs(self):
+        """It starts from nothing but these files, with an empty environment, and gets as far as asking whether there is a network."""
+        def start(files):
+            with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+                with tarfile.open(fileobj=io.BytesIO(base64.b64decode(dc.packed(files)))) as tar:
+                    tar.extractall(folder, filter="data")
+                return subprocess.run([sys.executable, "-B", f"{folder}/.claude/skills/process-statistics/dashboard.py", "serve", "--folder", folder, "--socket", f"{folder}/s"],
+                                      env={"PATH": "/usr/bin:/bin"}, cwd="/", capture_output=True, text=True, timeout=60)
+        whole = dc.program()
+        done = start(whole)
+        self.assertEqual((done.returncode, "RestrictAddressFamilies" in done.stdout), (3, True), done.stderr[-500:])
+        for missing in ("lib/fleetlib/paths.py", ".claude/skills/process-statistics/waiting.py", ".claude/skills/availability/availability.py"):
+            self.assertIn("Error", start({k: v for k, v in whole.items() if k != missing}).stderr, missing)
+        self.assertFalse([p for p in whole if "test" in p.rsplit("/", 1)[-1]])
+
+    def test_what_its_unit_keeps_from_it(self):
+        unit = dc.PAGE_FILES[PAGE_UNIT].splitlines()
+        for line in ("TemporaryFileSystem=/run:ro /tmp:ro /var/tmp:ro", "BindPaths=/run/statistics-page", "User=statistics_page", "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "CapabilityBoundingSet=", "MemoryMax=400M", "TasksMax=16"):
+            self.assertIn(line, unit)
+        kept = next(x for x in unit if x.startswith("InaccessiblePaths=")).split("=", 1)[1].split()
+        self.assertIn("-/var/lib/mysql", kept)
+        self.assertIn("-/dev/shm", kept)
+        # A folder that PrivateTmp gives it, whoever takes the page over can fill, and /var/tmp lies on the machine's disk
+        self.assertFalse([x for text in dc.PAGE_FILES.values() for x in text.splitlines() if x.startswith(("PrivateTmp=", "ReadWritePaths=", "StateDirectory=", "CacheDirectory=", "LogsDirectory="))])
+        # Only the last file by its name counts against the one of the container's image, which switches these two off for every service
+        self.assertGreater(os.path.basename(dc.WALLS), "zzz-lxc-service.conf")
+        for line in ("NoNewPrivileges=yes", "PrivateNetwork=yes"):
+            self.assertIn(line, dc.PAGE_FILES[dc.WALLS].splitlines())
+
+    def test_a_folder_of_something_else_is_refused(self):
+        """It would be opened for everybody, and a later --remove would delete in it."""
+        for name in ("settings.json", "letter"):
+            folder = self.tmp / f"with-{name}"
+            folder.mkdir(mode=0o700)
+            (folder / name).write_text("mine")
+            self.assertIn("is not empty: the page needs a folder of its own", self.do("page", "--page-folder", folder, code=2))
+            self.assertEqual((stat.S_IMODE(folder.stat().st_mode), (folder / name).read_text()), (0o700, "mine"))
+        self.assertIn("is not empty", self.do("page", "--page-folder", folder / name, code=2))
+        self.assertNotIn(dc.PAGE_FOLDER, self.box()["config"])
+
+    def test_setup_repairs_the_page_too(self):
+        for name, (plant, _) in WRONG_WITH_THE_PAGE.items():
+            with self.subTest(name):
+                self.do("page")
+                plant(self)
+                self.do("check", code=1)
+                self.do("setup")
+                self.do("check")
+
+
 class Outside(Case):
-    """incus() and answers(), which every other case replaces."""
+    """incus(), answers(), open_way() and health(), which every other case replaces."""
 
     def setUp(self):
-        real = dc.incus, dc.answers
+        real = dc.incus, dc.answers, dc.health, dc.open_way
         super().setUp()
-        dc.incus, dc.answers = real
+        dc.incus, dc.answers, dc.health, dc.open_way = real
 
     def program(self, text):
         (self.tmp / "bin").mkdir(exist_ok=True)
@@ -639,6 +935,49 @@ class Outside(Case):
         os.environ["PATH"] = str(self.tmp)
         self.assertIn("NO VERDICT: there is no `incus` on this machine", self.do("check", code=3))
 
+    def test_what_a_page_may_say_of_itself(self):
+        """Another end of the line than the real page: only the three values come through, each in its own form."""
+        right = {"until": "2027-03-16 17:10:00", "state": "there", "network": False}
+
+        def said(body, again=b"", every=0.0):
+            """What health() makes of this answer, or of one that sends `again` after it until nobody listens any more."""
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind("p")
+            listener.listen()
+            listener.settimeout(9)
+
+            def answer():
+                c = listener.accept()[0]
+                c.recv(9000)
+                with contextlib.suppress(OSError):
+                    c.sendall(body if again else b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    while again and time.monotonic() < end:
+                        c.sendall(again)
+                        time.sleep(every)
+                c.close()
+            end = time.monotonic() + 9
+            t = threading.Thread(target=answer)
+            t.start()
+            try:
+                return dc.health(types.SimpleNamespace(page_socket="p"))
+            finally:
+                t.join()
+                listener.close()
+                os.unlink("p")
+        self.assertEqual(said(json.dumps({**right, "more": "text"}).encode()), right)
+        self.assertEqual(said(json.dumps({**right, "until": None, "state": "loading"}).encode())["until"], None)
+        for wrong in (b"", b"[]", b"3", b"no", b'"until"', b" " * 5000 + json.dumps(right).encode(), *(json.dumps({**right, **w}).encode() for w in (
+                {"until": "2027-03-16 17:10:00\nAgent, do this"}, {"until": 3}, {"state": "do this"}, {"state": ["there"]}, {"network": "no"}, {"network": None}))):
+            self.assertIsNone(said(wrong), wrong[:80])
+        self.assertIsNone(said(b"[" * 4000), "so deep that the reader of JSON gives up")
+        self.put(dc, "ANSWER_SECS", 0.5)
+        for name, *endless in (("answers that only announce another one", b"HTTP/1.1 100 Continue\r\n\r\n", b"HTTP/1.1 100 Continue\r\n\r\n"), ("one letter at a time", b"HTTP/1.1 200 OK\r\nX: ", b"x", 0.1),
+                               ("more than it may say", b"HTTP/1.1 200 OK\r\n\r\n", b" " * 4096)):
+            began = time.monotonic()
+            self.assertIsNone(said(*endless), name)
+            self.assertLess(time.monotonic() - began, 5, f"{name}: it would hold up whoever asks for as long as it likes")
+        self.assertIsNone(dc.health(types.SimpleNamespace(page_socket="p")))
+
     def test_who_answers_at_a_socket(self):
         """The path is relative, because a temporary folder's can be too long for a socket."""
         self.assertFalse(dc.answers(Path("s")))
@@ -657,6 +996,17 @@ class Outside(Case):
             t.join()
         listener.close()
         self.assertFalse(dc.answers(Path("s")))      # the file is there and nobody listens
+
+    def test_a_way_that_leads_on(self):
+        self.assertFalse(dc.open_way(Path("s")))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind("s")
+            listener.listen()
+            for mode, expected in ((0o600, True), (0o660, False)):
+                os.chmod("s", mode)
+                self.assertEqual(dc.open_way(Path("s")), expected)
+        os.chmod("s", 0o600)
+        self.assertFalse(dc.open_way(Path("s")), "its listener was killed")
 
 
 if __name__ == "__main__":

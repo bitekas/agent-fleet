@@ -12,6 +12,9 @@ python3 "$SERVER" check       # changes nothing
 python3 "$SERVER" remove
 ```
 
+The same container can also serve a page that shows the statistics in a browser: `page` puts it there and `page --remove`
+takes it away (`technical/dashboard.md`). It has no way to the server beside it.
+
 Each takes `--name` (the container, `fleet-statistics-db`) and `--folder` (what the host keeps of
 it, `process-statistics/mysql` in the claims directory). A container knows the folder it was made
 with: later runs need no `--folder`, and another one is refused. Exit codes: `0` done, `1` a
@@ -134,7 +137,7 @@ python3 "$SERVER" setup --update-hour 4
 | the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup`. Once they are full, steps wait in files and come in when there is room again |
 | something in it listens on a network | nobody of ours starts it: look at it with `incus exec fleet-statistics-db -- ss -ltnp </dev/null` before you stop it |
 
-**To take it away**, first move every install's data to SQLite (`process_statistics.py move --to
+**To take it away** (and the page with it, where there is one), first move every install's data to SQLite (`process_statistics.py move --to
 sqlite`), then `remove`. It is refused while a `<id>.database.json` in the claims directory still
 points to this server, and it deletes only a container that this script made. What is in the server
 then is gone.

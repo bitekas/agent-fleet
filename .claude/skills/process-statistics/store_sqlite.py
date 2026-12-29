@@ -14,6 +14,7 @@ from pathlib import Path
 
 ERROR = sqlite3.Error
 REFUSED = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError, sqlite3.InterfaceError)     # this statement; the next may be taken
+DAMAGED = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
 def which(path):
@@ -29,6 +30,15 @@ class Database:
         self.db = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode={mode}", uri=True, timeout=wait, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.execute, self.executemany, self.close = self.db.execute, self.db.executemany, self.db.close
+
+    def stream(self, statement):
+        """The rows one after another as plain tuples, while they are read."""
+        cursor = self.db.cursor()
+        cursor.row_factory = None
+        try:
+            yield from cursor.execute(statement)
+        finally:
+            cursor.close()
 
     def is_current(self):
         """Whether its file is still the one of that name."""
@@ -49,11 +59,15 @@ class Database:
     def fields(self, table):
         return {r["name"] for r in self.execute(f"PRAGMA table_info({table})")}
 
+    def only_read(self):
+        """From now on every write is refused."""
+        self.execute("PRAGMA query_only=ON")
+
     def lacks(self, tables, indexed):
-        """Whether a table, a field or an index of this version is missing."""
+        """The fields and indexes of this version that are missing."""
         have = {r["name"] for r in self.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-        return bool({*indexed} - have) or any(
-            {f.split()[0] for f in fields} - self.fields(table) for table, fields in tables.items())
+        return sorted({*indexed} - have) + sorted(
+            f"{table}.{f}" for table, fields in tables.items() for f in {f.split()[0] for f in fields} - self.fields(table))
 
     def complete(self, tables, indexed):
         for table, fields in tables.items():
@@ -84,7 +98,7 @@ class Database:
 
 
 @contextlib.contextmanager
-def whole_file(target, journal="DELETE", right_before=lambda: None):
+def whole_file(target, journal="DELETE", right_before=lambda: None, mode=0o600):
     """An empty database to fill, which is at `target` once all of it is there. If that fails, on a full disk for one, nothing has
     changed and nothing is left. DELETE makes it one file for good; WAL is for one that is used. What a run left that was killed
     goes first, when it is over an hour old: a younger one may be another's at work. First, because on a disk that such files have
@@ -106,6 +120,7 @@ def whole_file(target, journal="DELETE", right_before=lambda: None):
         finally:
             out.close()
         right_before()
+        os.chmod(tmp, mode)
         os.replace(tmp, target)
     finally:
         for part in parts:

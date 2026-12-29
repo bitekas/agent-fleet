@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  One look at the machines of config.json every 5 minutes, on a macOS host: a
+  LaunchAgent of the agents' user, installed without sudo. The macOS form of
+  process-statistics-measure.service.example and its timer: StartInterval 300 is
+  the timer, and RunAtLoad gives one look at once when the job loads, also after
+  a restart. Until then installation/check says that measuring has stopped.
+  Placeholders, filled by the sed in installation/INSTRUCTION.md section 6:
+
+    <launchd-prefix>    host.json launchd_prefix (default com.agent-fleet)
+    <python>            the interpreter the fleet's daemons run on
+    <fleet>             the fleet checkout
+    <agent-home>        the home of an agent of this install. The config.json of
+                        its checkout is the one that is read
+
+  A placeholder is an XML tag to the parser, so a file with one left in does not
+  load. No double hyphen may appear in this comment: XML ends a comment there.
+
+  launchd has no time limit for a run and starts no second one beside it, so the
+  command ends itself after 90 seconds. Its lines about each look go nowhere,
+  because nothing here makes a log smaller again; what goes wrong is in the log.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string><launchd-prefix>.process-statistics-measure</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string><python></string>
+    <string><fleet>/.claude/skills/process-statistics/process_statistics.py</string>
+    <string>measure</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CLAUDE_CONFIG_DIR</key>
+    <string><agent-home>/.claude</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string><agent-home>/state/process-statistics-measure.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

@@ -153,6 +153,23 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         self.assertFalse(db.database.lacks(store.TABLES, store.INDEXED))
         self.assertEqual(db.all_rows("steps"), [])
 
+    def test_a_whole_table_is_read_without_a_sort_and_not_held(self):
+        """With 200,000 rows a sort fills the server's temporary storage, and the server is gone."""
+        with store.writing(self.db):
+            for n in range(500):
+                self.db.note_test_run(f"{1799679600 + n * 7 % 500}-{n}", assignment="ada/a", joined_queue_at=f"t{n}")
+        for table in store.TABLES:
+            with self.subTest(table):
+                asked = []
+                with unittest.mock.patch.object(self.db.database, "stream", asked.append):
+                    self.db.every(table, store.names(table)[0])
+                self.assertNotIn("filesort", str([*self.db.database.execute("EXPLAIN " + asked[0])]))
+        self.assertIn("filesort", str([*self.db.database.execute("EXPLAIN SELECT phase FROM test_runs ORDER BY joined_queue_at")]), "this is how the server names one")
+        rows = self.db.every("test_runs", "joined_queue_at")
+        next(rows)
+        with self.assertWarnsRegex(UserWarning, "left incomplete"):       # the driver has not taken the rest of them from the server yet
+            self.db.count_rows("test_runs")
+
     def test_only_single_values_reach_the_driver(self):
         for value in (["x"], ("x", "y"), {"a": 1}, b"x", True, {1}):
             with self.assertRaises(TypeError, msg=str(value)), store.writing(self.db):
@@ -278,7 +295,7 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
 
 class TheMove(OnMySql, _testkit.IsolatedTest):
     """From SQLite to MySQL and back."""
-    everything, filled, add, kept = (getattr(the_contract.Contract, f) for f in ("everything", "filled", "add", "kept"))
+    everything, filled, look, add, kept = (getattr(the_contract.Contract, f) for f in ("everything", "filled", "look", "add", "kept"))
 
     def setUp(self):
         super().setUp()
@@ -536,7 +553,7 @@ class TheProgram(OnMySql, the_program.Case):
         self.do("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes")
         self.assertIn("any more: put its last backup back", self.do("fill", code=3))
         code, line = self.check()
-        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps or test calls wait")), (1, 1, 1), line)
+        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps, test calls or looks at a machine wait")), (1, 1, 1), line)
         self.do("create", "--from", backup)
         self.time += the_program.timedelta(minutes=5)
         self.assertIn("BROUGHT IN: code ready", self.do("record", "code-accepted", "--in", d))
@@ -553,7 +570,7 @@ class TheProgram(OnMySql, the_program.Case):
             self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", d))
             self.assertLess(time.monotonic() - began, store.BUSY_SECS)
             code, line = self.check()
-            self.assertEqual((code, line.count("1 recorded steps or test calls wait")), (1, 1), line)
+            self.assertEqual((code, line.count("1 recorded steps, test calls or looks at a machine wait")), (1, 1), line)
         finally:
             SERVER.start()
         self.time = the_program.at("10:00")
