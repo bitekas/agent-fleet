@@ -87,8 +87,13 @@ class Database:
 def whole_file(target, journal="DELETE", right_before=lambda: None):
     """An empty database to fill, which is at `target` once all of it is there. If that fails, on a full disk for one, nothing has
     changed and nothing is left. DELETE makes it one file for good; WAL is for one that is used. What a run left that was killed
-    goes with the next one that ends well, when it is over an hour old: a younger one may be another's at work."""
+    goes first, when it is over an hour old: a younger one may be another's at work. First, because on a disk that such files have
+    filled no copy ends well, and because after os.replace nothing may fail any more: a caller takes an error for `nothing changed`."""
     target = Path(target)
+    for left in target.parent.glob(".*.sqlite3.[0-9]*.tmp*"):
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - left.stat().st_mtime > 3600:
+                left.unlink()
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     parts = [Path(f"{tmp}{end}") for end in ("", "-journal", "-wal", "-shm")]
     parts[0].unlink(missing_ok=True)
@@ -102,10 +107,6 @@ def whole_file(target, journal="DELETE", right_before=lambda: None):
             out.close()
         right_before()
         os.replace(tmp, target)
-        for left in target.parent.glob(".*.sqlite3.[0-9]*.tmp*"):
-            with contextlib.suppress(FileNotFoundError):
-                if time.time() - left.stat().st_mtime > 3600:
-                    left.unlink()
     finally:
         for part in parts:
             part.unlink(missing_ok=True)

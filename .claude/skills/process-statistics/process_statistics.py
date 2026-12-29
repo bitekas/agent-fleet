@@ -77,7 +77,7 @@ sys.path.insert(0, str(HERE))
 import store  # noqa: E402
 import task_tracker as tt  # noqa: E402  (it puts fleetlib on the path)
 import waiting  # noqa: E402
-from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, transports  # noqa: E402
+from fleetlib import EnvironmentFault, FleetError, Refused, configkeys, hostrecord, paths, services, transports  # noqa: E402
 from store import BRANCH_LINES, LINES  # noqa: E402
 
 SKILL = "process-statistics"
@@ -96,7 +96,7 @@ UTC = timezone.utc
 STAMP = "%Y-%m-%d %H:%M:%S"
 HOUR = "%Y-%m-%dT%H"    # a backup's name, in UTC, before its ending
 KEPT_HOURS, KEPT_DAYS = 24, 14      # the newest backups that stay, and the newest days whose first one stays
-LATE_HOURS = 3          # where the hourly backup is installed, an older newest one is named every night
+LATE_HOURS = 3          # where the hourly backup is installed, a newest one of this age is named every night
 TIMER = "process-statistics-backup.timer"
 
 CLOCKS = ("plan", "code")
@@ -1736,9 +1736,11 @@ def undamaged():
 
 
 def backups():
-    """The folder of the backups, and the hour of each one that is there, the oldest first. Other files are nobody's business here."""
+    """The folder of the backups, and the hour of each one that is there, the oldest first. Other files are nobody's business here,
+    and neither is an hour still to come, from a clock that was wrong: such files would count as the newest and cost every real one."""
     folder = paths.agent_home() / "state" / SKILL
-    return folder, sorted(p.stem for p in folder.glob("*.sqlite3") if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d", p.stem))
+    return folder, sorted(p.stem for p in folder.glob("*.sqlite3")
+                          if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d", p.stem) and p.stem <= f"{now():{HOUR}}")
 
 
 def outlived(hours):
@@ -1765,12 +1767,8 @@ def backup(args):
 
 def backups_stopped():
     """Whether the hourly backup is installed here and makes none any more: nothing else would say so."""
-    units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
     folder, hours = backups()
-    if not (units / TIMER).exists():
-        return []
-    # One from the future, made while the clock was wrong, would hide a stopped timer until that day.
-    if hours and timedelta(0) <= now() - datetime.strptime(hours[-1], HOUR).replace(tzinfo=UTC) <= timedelta(hours=LATE_HOURS):
+    if not (services.unit_dir() / TIMER).exists() or hours and hours[-1] > f"{now() - timedelta(hours=LATE_HOURS):{HOUR}}":
         return []
     return [f"the hourly backup has stopped: the newest in {folder} is {hours[-1] + ' UTC' if hours else 'none at all'}. "
             f"`systemctl --user status {TIMER.replace('timer', 'service')}` says why"]
