@@ -77,6 +77,7 @@ class WhoGetsIn(Case):
         name, address = WHO
         for why, headers in {
                 "nobody is named": [address], "a name that isn't on the list": [(dashboard.NAME, "mallory@example.com"), address], "an empty name": [(dashboard.NAME, " "), address],
+                "a name with something that only looks like a space": [(dashboard.NAME, kit.PERSON + "\u00a0"), address], "a device with a zone": [name, (dashboard.ADDRESS, "2001:db8::7%eth0")],
                 "two names": [name, name, address], "a second name": [name, (dashboard.NAME, "mallory@example.com"), address],
                 "no address": [name], "another device": [name, (dashboard.ADDRESS, "192.0.2.8")], "no address at all": [name, (dashboard.ADDRESS, "localhost")],
                 "two addresses in one line": [name, (dashboard.ADDRESS, f"{kit.DEVICE}, 192.0.2.8")], "the line twice": [name, address, address],
@@ -213,7 +214,7 @@ class WhatItAnswers(Case):
             db.close()
 
     def test_what_isnt_http(self):
-        for text in (b"nonsense\r\n\r\n", b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n\r\n", b"GET http://[ HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in GOOD).encode() + b"\r\n", b"\x00\xff\r\n\r\n"):
+        for text in (b"GET /start\r\n", b"nonsense\r\n\r\n", b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n\r\n", b"GET http://[ HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in GOOD).encode() + b"\r\n", b"\x00\xff\r\n\r\n"):
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10)
                 s.connect(str(self.socket))
@@ -592,7 +593,8 @@ def example_day(*day):
 
 # One line of the program, what stands there instead, and the test that has to fail then.
 PLANTED = [
-    ("return found[0].strip() if len(found) == 1 and found[0].strip() else None", "return found[0].strip() if found and found[0].strip() else None", "WhoGetsIn.test_each_wrong_line"),
+    ("return found[0].strip(\" \\t\") or None if len(found) == 1 else None", "return found[0].strip(\" \\t\") or None if found else None", "WhoGetsIn.test_each_wrong_line"),
+    ("return found[0].strip(\" \\t\") or None", "return found[0].strip() or None", "WhoGetsIn.test_each_wrong_line"),
     ("not in [one_address(a) for a in allowed if isinstance(a, str)]", "is None", "WhoGetsIn.test_each_wrong_line"),
     ("if not isinstance(allowed, list) or not allowed:", "if False:", "WhoGetsIn.test_each_wrong_line"),
     ("        if site != \"same-origin\" and not opens:", "        if site == \"cross-site\" and not opens:", "WhoGetsIn.test_another_website_gets_nothing"),

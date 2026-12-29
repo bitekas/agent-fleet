@@ -88,7 +88,7 @@ def network_is_there():
 def one_address(text):
     """An address as an address: the same one in two spellings is the same, and one of version 4 inside version 6 is that of version 4."""
     try:
-        found = ipaddress.ip_address(text.strip())
+        found = ipaddress.ip_address(text)
     except ValueError:
         return None
     return getattr(found, "ipv4_mapped", None) or found
@@ -169,9 +169,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The program's own lines would hold the whole address."""
 
     def one(self, name):
-        """The value of a line that has to come exactly once, or None."""
+        """The value of a line that has to come exactly once, or None. Only what HTTP calls a space is taken off its ends."""
         found = self.headers.get_all(name) or []
-        return found[0].strip() if len(found) == 1 and found[0].strip() else None
+        return found[0].strip(" \t") or None if len(found) == 1 else None
 
     # Everything but reading is refused in the same words, and a body is never read: the connection ends instead.
     def do_GET(self):
@@ -191,6 +191,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def reply(self):
         self.close_connection = True        # a connection that rests would hold one of the few places
+        if self.request_version == "HTTP/0.9":      # it has no lines at all, so nobody is named
+            return self.send_error(400)
         status, why, known = 200, "", "an unknown address"
         try:
             try:
