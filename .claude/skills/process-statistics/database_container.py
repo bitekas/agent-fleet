@@ -69,6 +69,7 @@ FULL = 0.8
 UPDATES = "security-updates"        # the unit and its timer
 UPDATED = "/var/lib/security-updates.done"
 LATE_DAYS = 14
+# Error-Mode=any: without it an update that reached no server counts as done. The last two: never a question about a settings file.
 APT = ("/usr/bin/apt-get -q -y -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any "
        "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold")
 # One tablespace with an end, because Incus could limit the disk only by turning on quotas for a whole btrfs pool.
@@ -108,7 +109,7 @@ ExecStart=-/bin/sh -c "exec {APT} --reinstall -f install $$(dpkg-query -W -f '$$
 ExecStart=-{APT} --with-new-pkgs upgrade
 ExecStart=/usr/bin/systemctl restart mysql
 # Security updates can come in at all: with that pocket shut out, or missing from the sources, apt says that nothing is left, too.
-ExecStart=/bin/sh -c "apt-cache policy | grep -q '^ *500 .*-security/main '"
+ExecStart=/bin/sh -c "apt-cache policy | grep -q '^ *500 .*-security/main ' || {{ echo 'No security update can come in: their pocket is missing from the sources, or a pin shuts it out.'; exit 1; }}"
 # Nothing is left: not kept back, not on hold, not half installed. apt has to say so, because a failure is silent too.
 ExecStart=/bin/sh -c 'said=$$(apt-get -s --ignore-hold dist-upgrade); echo "$$said"; echo "$$said" | grep -q "^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded"'
 ExecStart=/bin/sh -c 'half=$$(dpkg --audit) && echo "$$half" && test -z "$$half"'
@@ -126,14 +127,12 @@ OnCalendar=*-*-* %02d:30:00 UTC
 [Install]
 WantedBy=timers.target
 """
-# Error-Mode=any: without it an update that reached no server counts as done.
-PACKAGES = """set -e
+PACKAGES = f"""set -e
 export DEBIAN_FRONTEND=noninteractive
-apt="nice -n 19 apt-get -qq -o DPkg::Lock::Timeout=300"
 dpkg --configure -a
-$apt -o APT::Update::Error-Mode=any update
-$apt -y install --no-install-recommends mysql-server
-$apt clean
+nice -n 19 {APT} update
+nice -n 19 {APT} --no-install-recommends install mysql-server
+nice -n 19 {APT} clean
 """
 REFUSED = (1045, 1698, 3118)    # MySQL's numbers for a login it does not let in; the last one is a locked account
 WAIT_SECS = 90
