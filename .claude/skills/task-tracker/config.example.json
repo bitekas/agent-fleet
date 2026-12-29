@@ -68,6 +68,8 @@
     "test_running_hours": "Test running hours",
     "tests_by_phase": "Tests by phase",
     "steps_in_order": "Steps in order",
+    "lines_of_code_changed": "Lines of code changed",
+    "tokens_used": "Tokens used",
     "waiting_for_people_hours": "Waiting for people hours",
     "waiting_for_people_working_hours": "Waiting for people working hours",
     "measurement_notes": "Measurement notes"

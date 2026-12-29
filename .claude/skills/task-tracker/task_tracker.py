@@ -108,10 +108,15 @@ STATISTICS = {
     "tests_by_phase": ("rich_text", None),
     "steps_in_order": ("rich_text", "Every measured step in the order it happened, with how long it took. In brackets is what ran "
                                     "beside a step; 'not measured' is time that no step covers. Times are UTC."),
+    "lines_of_code_changed": ("number", "Lines of source code added plus lines removed, without tests, documents and generated files. It is the "
+                                        "difference from the first step to the last, not the sum of the steps. The notes have the parts."),
+    "tokens_used": ("number", "All tokens of the engineers, the experts and their helpers from the first step to the last: new input, written "
+                              "to the cache, read from the cache, and output. The notes have the parts."),
     "waiting_for_people_hours": ("number", CLOCK),
     "waiting_for_people_working_hours": ("number", CLOCK),
     "measurement_notes": ("rich_text", None),
 }
+MAY_SHRINK = ("lines_of_code_changed", "tokens_used")
 LEVELLED = ("complexity", "effort", "impact")
 OPTIONAL = ("request_link", "request_wording")
 OVERVIEW = ("code", "short_description", "target_version", "owner")

@@ -29,7 +29,11 @@ has no database id to name this database by, and `create` says so and stops), an
   leave the block out when it has none of them.
 - `lines_of_code`: `long_lived_branches` are the branches work is cut from or lands on. Each
   step saves which commit the folder has in common with the nearest of them, and nobody
-  can find that out once the work has landed. Leave the block out and nothing is saved.
+  can find that out once the work has landed. `tests` and `not_counted` are regular
+  expressions searched in a file's path: tests are counted apart, and generated code not at
+  all (files without the ending of source code never count). Leave the block out and no lines
+  are counted. It needs Git 2.43 or newer: with an older one the lines of a branch that merged
+  another are not known, and the notes on the ticket name it.
 - `test_phases`: the kinds of tests, in the order they are tried. `pattern` is a regular
   expression searched in the command a queue script was given, `phase` the name on the
   ticket. A command no pattern fits is `other`.
@@ -37,7 +41,7 @@ has no database id to name this database by, and `create` says so and stops), an
 ## 2. The fields in Notion
 
 Put the block `statistics_fields` into the `config.json` of `task-tracker` (its
-`config.example.json` has it), show a person the fifteen names, and after their yes let
+`config.example.json` has it), show a person the seventeen names, and after their yes let
 that skill create them:
 
 ```bash
@@ -46,8 +50,8 @@ python3 "$(dirname "$CLAUDE_SKILL_DIR")/task-tracker/task_tracker.py" setup --da
 
 It prints what it would add and writes nothing; `--apply` adds the fields and reads them
 back. No field that is there is changed. **UNVERIFIED:** that Notion takes the
-description each hour field is created with; its reference names a field's description
-only in answers. Open one hour field in Notion afterwards. When the description is
+description each number field is created with; its reference names a field's description
+only in answers. Open one of them in Notion afterwards. When the description is
 not there, put it there by hand; the numbers do not depend on it.
 
 ## 3. The database

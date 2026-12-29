@@ -389,7 +389,8 @@ class Setup(Case):
         self.run_it("setup", "--database", db, "--apply")
         props = self.server.dbs[db]["source"]["properties"]
         self.assertEqual({f: props[n]["type"] for f, n in MEASURED.items()}, {f: k for f, (k, _) in tt.STATISTICS.items()})
-        self.assertEqual({f for f, n in MEASURED.items() if props[n]["description"]}, {f for f in MEASURED if f.endswith("hours")} | {"steps_in_order"})
+        self.assertEqual({f for f, n in MEASURED.items() if props[n]["description"]}, {f for f in MEASURED if f.endswith("hours")} | {
+            "steps_in_order", "lines_of_code_changed", "tokens_used"})
         self.assertIn("added up over everyone", props["Implementation hours"]["description"])
         self.assertEqual(self.check("--online")[0], 0)
         self.assertIn("nobody types it", self.run_it(*New.ARGS, "code_review_hours=3", code=2))

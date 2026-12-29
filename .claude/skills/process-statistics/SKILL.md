@@ -5,10 +5,11 @@ description: >
   How long each step of a ticket took, measured as it happens and shown on the
   ticket: writing the plan, its review, building, the code's review, tests
   waiting for a place and running, waiting for people, all of them in the order
-  they happened, and the engineer's model and effort. Who records which step with which command, how every number is
+  they happened, with the lines of code each step changed and the tokens it used,
+  and the engineer's model and effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
   its runs, and the nightly run that copies the tickets from Notion and fills
-  fifteen fields there. Load before starting or handing over a plan or code on
+  seventeen fields there. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before asking a person something
   about a ticket's work, and before changing a script in which tests queue.
 requires_install: true
@@ -30,7 +31,7 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 
 | Who | When | Command |
 |---|---|---|
-| whoever makes the worktree | then | the line `tickets: 7F3` in its `workspace.md` (section 2) |
+| whoever makes the worktree | then | a folder name that no work ever had, and the line `tickets: 7F3` in its `workspace.md` (section 2) |
 | the engineer | it starts the plan, it starts the code, and after a declined verdict it starts the changes | `record plan-started`, `record code-started` |
 | the engineer | each time it hands over, **before** it sends the message | `record plan-ready`, `record code-ready` |
 | the expert | a hand-over arrives, **before** it reads it | the same with `--received` |
@@ -50,7 +51,8 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
 - **Read the answer.** It says where the clock stands and names a missing step at
   once: `ada/dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
   missing.` Of a hand-over that both sides recorded it gives the earlier time.
-- **Every step is saved**, whatever came before it. Only a second "started" while
+- **Every step is saved**, whatever came before it, except in a folder whose name
+  belongs to other work (section 2). Only a second "started" while
   that work is running changes nothing. The first one after a declined verdict is
   not a second one: it parts the time for reading the verdict from the changes.
 - **A step recorded by mistake** is taken back: `record withdraw --step 118
@@ -62,7 +64,8 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   the folders named since the last one: `--in <A> --in <B> --engineer <x> --in <C>
   --engineer <y>`; a second one right after it belongs to the same folders.
 - **A failed command never holds up the work.** `NO VERDICT` says what is broken;
-  go on, and tell the agent that looks after the nightly run.
+  go on, and tell the agent that looks after the nightly run. A refused start says what
+  to do instead, and the tests of that folder run as before.
 
 ## 2. The assignment, and its tickets
 
@@ -91,17 +94,21 @@ tickets: 7F3, 7B12
   cannot be read or a folder that is gone changes nothing. **Once the code was
   accepted, nothing moves any more**: a ticket code changed in the tracker is the
   one exception, and the nightly run sees to it.
-- **A folder used again for other work** is a new assignment, `ada/dark-mode 2`, and
-  the old hours stay where they are. That happens by itself when the code was accepted
-  and the line names other tickets; before that, the first command says
-  `--new-assignment`.
+- **A folder's name is for one work, whoever used it.** "Started" in a folder whose name
+  is already in the database is an error that saves nothing: `This folder name was already
+  used for 7F3. Please make a new folder.` It does not matter which agent used it, nor
+  whether that ticket is finished. The same agent goes on in the same folder for the same
+  tickets, after a declined verdict and after an accepted one. A folder in which only
+  tests ran, for no ticket, is not used. Once the code was accepted, no other step is
+  saved there for other tickets either, and a test run there is on no ticket.
 - **No worktree**: `--ticket 7F3` instead of `--in`.
 
 **What a step saves besides its time**, without anybody typing it: a commit of the folder as
 it was, with what nobody had committed yet; the commit where its branch left the nearest
 long-lived one; and, at the next nightly run, the subagent that ran the command, found in
-the logs by that very call, so name the folder in it and not `.`. A step without them counts
-all the same. The commit is on no branch and changes nothing in the worktree. Of the files
+the logs by that very call, so name the folder in it and not `.`. Out of the commits come the
+lines of code, right after the step, and out of the subagents' logs the tokens, at night (section
+3). A step without them counts all the same. The commit is on no branch and changes nothing in the worktree. Of the files
 Git does not know it takes only source code up to 1 MB, never a key or a note.
 
 ## 3. The numbers
@@ -116,6 +123,8 @@ Git does not know it takes only source code up to 1 MB, never a key or a note.
 | Tests by phase | the same two numbers per kind of test, and which tickets share them |
 | Waiting for people hours | from the question to the answer |
 | Waiting for people working hours | the part of that inside the asked person's own hours and outside their absences (`/availability`) |
+| Lines of code changed | added and removed together, without tests |
+| Tokens used | of all four kinds together, by the engineer, the expert and the helpers they started |
 | Engineer models, engineer reasoning effort | every one that built for it |
 | Steps in order | what happened, one after the other, each with its length (below) |
 | Measurement notes | over how many assignments, and what is missing |
@@ -138,6 +147,26 @@ build from 10:00 to 12:00 are 4 hours.
 - **An empty field means "nobody recorded it"**, and the notes say for what. It is
   not 0. A test that did not have to wait is a real 0.00.
 
+**Lines of code and tokens** are measured for every step from its start to its end; the line of
+steps shows them there, and the notes hold what the two numbers are made of.
+
+- **A ticket's lines are the difference between its first step and its last**, not the sum of its
+  steps: what was written and taken out again is no change.
+- **Only what the branch itself changed counts.** What came in by merging a long-lived branch
+  or any other is taken out first. Lines that both had changed count as the branch's own.
+- **Only files with the ending of source code count**: no lock file, no document, no picture, and
+  nothing that `not_counted` names. Tests (`tests`) are counted apart and stand in the notes.
+- **After the landing nothing is left to compare**, so a step recorded only then is "not
+  known", and the ticket keeps the last numbers from before. What is changed later is added.
+- **Tokens have four kinds**: new input, written to the cache, read from it, and output. Reading
+  the cache is most of them and costs least, so the sum is a size and no price.
+- **Each answer counts once**, in the step that ran when it began. What the engineer uses during a
+  review stands beside the expert's, and the notes give both sums.
+- **Nothing counts twice.** What falls into several assignments of one subagent is divided evenly
+  among them, and an assignment's lines and tokens evenly among its tickets; the notes name the
+  others. In the line of steps an assignment has its whole amounts.
+- **A log that is gone is named in the notes** and never counts as 0.
+
 **The steps in order** are worked out from the same records:
 
 ```
@@ -146,6 +175,8 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
 
 - ` - ` parts what came one after the other, ` + ` joins two steps at the same time (the
   plan's review and the building). The parts of a step add up to its hour field.
+- **Its tokens and lines stand behind its length**, once per step: `implementation 2h, 40M tokens,
+  412 lines added, 95 removed`. A step that is still open has none yet.
 - **What ran beside a step stands in its brackets**, each kind once with the time it
   covered there: `implementation 5h (in it: waiting for the e2e resource 30m, e2e 2h,
   lint 3m)`. So sixty checks in a day make one short part.
@@ -172,8 +203,9 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
 **What the numbers do not say.** They are hours on the clock: nights, breaks and
 queues are in them, and an engineer who waits for a test may be working on.
 Waiting for people is time in which a question was open, not time in which work
-stood still. A review or a test run that serves several tickets counts whole on
-each, so a column must not be added up over tickets. Tests on other machines (a
+stood still. The hours of a review or a test run that serves several tickets count whole on
+each, so a column of hours must not be added up over tickets. Tokens of the session that gives out
+the work are on no ticket. Tests on other machines (a
 shared build machine, CI) are not in them.
 
 ## 4. Questions to people
@@ -230,7 +262,8 @@ record_test gave-up              # instead: where it says that nothing ran
   in the command. The command itself is not stored.
 - **Which assignment a run tests** is the worktree it was started in, or for `env -C
   <folder> <command>` that folder. A run started elsewhere has none and is on no
-  ticket.
+  ticket. Neither has one in a folder whose line names other tickets than were recorded
+  for it, until a command by hand has moved them.
 
 ## 6. The nightly run
 
@@ -249,14 +282,18 @@ python3 "$STATISTICS" fill --apply
    keeps its last values and is listed.
 3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
    that agent's home: seven copies, on the same disk.
-4. **It writes the fifteen fields**, only on tickets recorded from their start, and only
+4. **It counts** the lines that are still missing, while the folder is there, and the
+   tokens. A finished assignment is read once more and then never again.
+5. **It writes the seventeen fields**, only on tickets recorded from their start, and only
    what differs; it names the tickets that have records and no numbers. **Never an empty
    value over a value, never a smaller number over a larger one, never a model or a kind
    of test less**: such a ticket is left alone whole, and listed. "Steps in order" and the
-   notes are texts that change with the rest and only must not become empty. When it is
+   notes are texts that change with the rest and only must not become empty, and so are
+   lines and tokens: code is taken out again, and tokens are divided with a later ticket.
+   When it is
    right, because a step was withdrawn or a `tickets:` line corrected, `fill --apply
    --accept-smaller 7F3 7B12` lets those tickets through.
-5. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps
+6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps
    and questions open longer than `report_after_days`, new work without a ticket, and
    tickets recorded from their start that were merged with no accepted code. Work from
    before is not on it. The agent sends each line to the agent it names.
@@ -284,7 +321,7 @@ runs it at night, which patterns name its kinds of tests, and which fields of it
 tracker are copied beside the ones `task-tracker` maps.
 
 **Writes:** `config.json`; `statistics_fields` in the `config.json` of `task-tracker`,
-whose `setup` then adds the fifteen fields in Notion; the database,
+whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); one scheduled task.
 

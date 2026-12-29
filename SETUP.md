@@ -640,7 +640,7 @@ mentions one.
 With `process-statistics`, agents record each step of a ticket as it happens, and a
 nightly run writes the hours, the review rounds and the engineer's model on the ticket.
 It needs a Notion `task-tracker` and `availability`. Set it up after both, by its
-`installation/INSTRUCTION.md`: fifteen fields in the tracker, which a person sees
+`installation/INSTRUCTION.md`: seventeen fields in the tracker, which a person sees
 before they are made, one database per install, a call in every script in which tests
 wait, and one scheduled task of one agent. An install that does not want it leaves the
 skill out of `skills`, and no agent records anything.
@@ -1003,12 +1003,14 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `statistics_fields.test_queue_hours`,
       `statistics_fields.test_running_hours`, `statistics_fields.tests_by_phase`,
       `statistics_fields.steps_in_order`,
+      `statistics_fields.lines_of_code_changed`, `statistics_fields.tokens_used`,
       `statistics_fields.waiting_for_people_hours`,
       `statistics_fields.waiting_for_people_working_hours` and
       `statistics_fields.measurement_notes`
 - [ ] `process-statistics` - `report_after_days`, `test_phases[].pattern`,
-      `test_phases[].phase`, `lines_of_code.long_lived_branches` where lines of code
-      are counted, and where the tracker has them
+      `test_phases[].phase`, where lines of code are counted
+      `lines_of_code.long_lived_branches`, `lines_of_code.tests` and
+      `lines_of_code.not_counted`, and where the tracker has them
       `copied_fields.blocked`, `copied_fields.rank`, `copied_fields.readiness`,
       `copied_fields.product_roadmap`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,

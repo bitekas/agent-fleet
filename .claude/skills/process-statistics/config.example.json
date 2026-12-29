@@ -18,8 +18,10 @@
   },
   "lines_of_code": {
     "_optional": true,
-    "_comment": "Without this block no lines are counted. long_lived_branches: every branch that work is cut from or lands on, as the remote has it (`git branch -r`); origin/release stands for all of origin/release/*. A branch's own lines are those since it left the nearest of them.",
-    "long_lived_branches": ["origin/main"]
+    "_comment": "Without this block no lines are counted. long_lived_branches: every branch that work is cut from or lands on, as the remote has it (`git branch -r`); origin/release stands for all of origin/release/*. A branch's own lines are those since it left the nearest of them. Only files with the ending of source code count. tests and not_counted are regular expressions searched in a file's path: tests are counted apart, and generated code not at all.",
+    "long_lived_branches": ["origin/main"],
+    "tests": ["(^|/)tests?/", "\\.(test|spec)\\."],
+    "not_counted": ["\\.generated\\."]
   },
   "test_phases": [
     { "pattern": "your-end-to-end-runner", "phase": "end-to-end" },

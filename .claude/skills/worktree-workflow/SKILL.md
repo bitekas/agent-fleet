@@ -423,7 +423,8 @@ who may: <the owning agent, or anyone who has verified the conditions>
 - **`tickets`**: when the install lists `process-statistics` (`fleet settings
   skills`), the codes of the tickets this workspace is for, on one line, or `none`.
   The time every step takes is counted on those tickets, so a wrong code counts on
-  somebody else's (`/process-statistics` section 2). An install without that skill
+  somebody else's, and a folder name that other work had is refused, whichever agent
+  used it (`/process-statistics` section 2). An install without that skill
   leaves the line out.
 - **`review`**: name the person or role **and what they must actually see**. A
   bare name is not a review; "<that person>, before/after screenshots at every

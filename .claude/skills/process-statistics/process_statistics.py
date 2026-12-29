@@ -2,7 +2,7 @@
 """How long each step of a ticket took, measured as it happens. Python 3 standard library plus fleetlib.
 
     process_statistics.py create [--from BACKUP]
-    process_statistics.py record STEP (--in FOLDER [--engineer ID ...] ... | --ticket CODE) [--received] [--new-assignment]
+    process_statistics.py record STEP (--in FOLDER [--engineer ID ...] ... | --ticket CODE) [--received]
     process_statistics.py record question --in FOLDER --person CHAT-ID --message ADDRESS
     process_statistics.py record answer --question N (--message ADDRESS | --dropped)
     process_statistics.py record withdraw (--step N | --question N) --reason TEXT
@@ -15,12 +15,16 @@ calculated and what it does not mean. This header holds what the code must keep 
 
   * EVERY STEP THAT HAPPENED IS SAVED, whatever came before it. A refusal would lose the one true time
     there was. What does not fit is a gap: replay() leaves that time out of the sums and names it.
+    The one exception is a folder whose name belongs to other work (refuse_used()): its hours would land on
+    the wrong ticket, and at the start of the work a new folder costs nothing.
   * ONE CLOCK PER SUBJECT. replay() is the only place that turns steps into hours and rounds. The plan
     and the code have a clock each, because building often starts while the plan is still in review.
   * THE LINE OF STEPS HAS NO SILENT GAP. in_order() cuts the time from the first record to the last at every
     change, so each moment stands in it once: under what was measured then, or as "not measured".
   * HOURS ARE ADDED UP OVER THE ASSIGNMENTS of a ticket, also when they ran side by side. Inside one
     assignment, time side by side counts once per agent (hours(), and the keys statistics() gives it).
+  * LINES AND TOKENS COUNT ONCE. What falls to several assignments or tickets is divided. What cannot be known (a landed
+    branch, a log that is gone) is empty and named, never 0. Lines are counted with the step, because the folder is gone soon.
   * WORK THAT BEGAN BEFORE IT WAS RECORDED HAS NO NUMBERS. Half a ticket's hours look like a quick ticket. fill() writes
     only where the ticket's first saved step is a start, and attach() gives no ticket to a folder with older records.
   * THE CLOCK IS READ INSIDE `BEGIN IMMEDIATE`, so the order of the rows is the order of the times. With an
@@ -34,14 +38,15 @@ calculated and what it does not mean. This header holds what the code must keep 
     BUSY_SECS at most: its step would be lost.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
-    of an agent's log nothing is kept but the model, the effort and the id of who ran a recorded step. To
-    find that one, the shell commands in the log and their times are read.
+    of an agent's log nothing is kept but the model, the effort, the numbers of tokens and the id of who ran a
+    recorded step. To find that one, the shell commands in the log and their times are read.
 
 Exit codes: 0 done; 1 a finding, which the line names; 2 refused, nothing written; 3 no verdict or an
 environment fault.
 """
 
 import argparse
+import collections
 import functools
 import itertools
 import json
@@ -71,6 +76,7 @@ RECORDER_SECS = 5       # a call from a test's script stops itself after this
 LOOKING_SECS = 10       # for the folder's commit; a step is saved without it after that
 CALL_SECS = 600         # a call without a result ran no longer than this: its subagent died in it
 NAMED_DAYS = 3          # so long fill looks in the logs for the subagent that recorded a step
+COUNTED_DAYS = 35       # so long after its last step an assignment that was never finished has its tokens counted anew
 LARGEST = 1024 * 1024   # a new file over this is no source file
 # What counts as code. A new file with any other ending never goes into Git here: it may be a key or a note.
 SOURCE_ENDINGS = frozenset(".astro .bash .c .cc .cjs .clj .cpp .cs .css .dart .ex .exs .go .gradle .graphql .h .hpp .html .java .js .jsx .kt "
@@ -85,6 +91,12 @@ STEPS = ("started", "ready", "received", "declined", "accepted")
 KIND = {("plan", "work"): "plan writing", ("plan", "review"): "plan review",
         ("code", "work"): "implementation", ("code", "review"): "code review"}
 
+# What the branch changed from a step to the next one of its clock, and from the first step to this one.
+LINES = ("lines_added", "lines_removed", "test_lines_added", "test_lines_removed")
+BRANCH_LINES = tuple(f"branch_{f}" for f in LINES)
+TOKENS = {"new_input_tokens": "input_tokens", "cache_written_tokens": "cache_creation_input_tokens",
+          "cache_read_tokens": "cache_read_input_tokens", "output_tokens": "output_tokens"}   # ours -> the log's name
+
 # Every stored field. A field that is new in a later version is added in place by complete().
 TABLES = {
     "tickets": ["notion_page_id TEXT PRIMARY KEY", "code TEXT", "name TEXT", "status TEXT", "version TEXT", "owner TEXT",
@@ -95,10 +107,13 @@ TABLES = {
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
                           "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
-                          "tests_by_phase TEXT", "steps_in_order TEXT", "waiting_for_people_hours REAL",
+                          "tests_by_phase TEXT", "steps_in_order TEXT", "lines_of_code_changed INTEGER",
+                          "tokens_used INTEGER", "waiting_for_people_hours REAL",
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
-              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT"],
+              "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT",
+              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES))],
+    "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
                   "started_at TEXT", "ended_at TEXT", "agent TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
@@ -107,7 +122,7 @@ TABLES = {
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
 }
 INDEXED = ("assignment_tickets (assignment)", "assignment_tickets (ticket_code)", "steps (assignment)", "test_runs (assignment)",
-           "questions (assignment)", "engagements (assignment)")
+           "questions (assignment)", "engagements (assignment)", "step_tokens (step_id)", "step_tokens (subagent_id)")
 # column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in copied_fields.
 COPIED = {"code": "code", "name": "short_description", "status": "status", "version": "target_version", "owner": "owner",
           "complexity": "complexity", "effort": "effort", "impact": "impact", "requested_by": "requested_by",
@@ -202,6 +217,12 @@ def config_findings(cfg, tracker):
     branches = (cfg.get("lines_of_code") or {"long_lived_branches": ["-"]})["long_lived_branches"]
     if not isinstance(branches, list) or not branches or not all(isinstance(b, str) and b.strip() for b in branches):
         found.append("lines_of_code.long_lived_branches is not a list of names like origin/main")
+    for name in ("tests", "not_counted"):
+        try:
+            for pattern in (cfg.get("lines_of_code") or {name: []})[name]:
+                re.compile(pattern)
+        except (TypeError, re.error):
+            found.append(f"lines_of_code.{name} is not a list of regular expressions")
     own = [n for f, n in (cfg.get("copied_fields") or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
         found.append("copied_fields gives a name that is neither a text nor null")
@@ -373,24 +394,27 @@ def name_of(folder):
     return (f"{home.name}/" if home else "") + Path(os.path.realpath(os.path.expanduser(folder))).name
 
 
-def newest(db, name, fresh=False, wanted=None):
-    """(the assignment a folder of this name stands for now, whether it is known). A folder used again
-    for other work is `ada/dark-mode 2`. `fresh` gives the next one, and so does a line that names other tickets
-    (`wanted`) once the code was accepted: the hours of a finished ticket never move to the next."""
-    own = re.compile(re.escape(name) + r"(?: (\d+))?")
-    numbers = [0]
-    for table in ("assignment_tickets", "steps", "test_runs", "questions"):
-        for r in db.execute(f"SELECT DISTINCT assignment FROM {table} WHERE substr(assignment, 1, ?) = ?", (len(name), name)):
-            m = own.fullmatch(r[0])
-            if m:
-                numbers.append(int(m.group(1) or 1))
-    called = lambda n: name if n <= 1 else f"{name} {n}"  # noqa: E731
-    n = max(numbers)
-    have = tickets_of(db, called(n))
-    if fresh or have and wanted is not None and sorted(wanted) != have and db.execute(
-            "SELECT 1 FROM steps WHERE assignment = ? AND step = 'code accepted' AND withdrawn_reason IS NULL", (called(n),)).fetchone():
-        n += 1
-    return called(n), max(numbers) > 0
+def finished(db, assignment):
+    return db.execute("SELECT 1 FROM steps WHERE assignment = ? AND step = 'code accepted' AND withdrawn_reason IS NULL",
+                      (assignment,)).fetchone() is not None
+
+
+def refuse_used(db, name, wanted):
+    """Stop the start of a ticket in a folder whose name was used before, whichever agent it was: one name is one work.
+    Going on with the same work is not a start. A folder with test runs and no ticket was not used yet."""
+    have = tickets_of(db, name)
+    if steps_of(db, name) and (wanted is None or sorted(wanted) == have or not have and not finished(db, name)):
+        return
+    folder = name.split("/")[-1]
+    for table in ("steps WHERE withdrawn_reason IS NULL", "questions WHERE withdrawn_reason IS NULL", "assignment_tickets"):
+        for other in [r[0] for r in db.execute(f"SELECT DISTINCT assignment FROM {table} ORDER BY 1") if r[0].split("/")[-1] == folder]:
+            if other != name or wanted is not None and sorted(wanted) != have:
+                raise used(db, name, other)
+
+
+def used(db, name, other):
+    return Refused(f"{name}: This folder name was already used for {', '.join(tickets_of(db, other)) or 'other work'}. "
+                   "Please make a new folder.")
 
 
 def tickets_of(db, assignment):
@@ -411,8 +435,8 @@ def attach(db, assignment, wanted):
     if sorted(wanted) == have:
         return None
     if not have and begun_before(db, assignment):
-        return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins in it, "
-                "start that with --new-assignment")
+        return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins, "
+                "make a new folder for it")
     rows = sum(db.execute(f"SELECT count(*) FROM {t} WHERE assignment = ?", (assignment,)).fetchone()[0]
                for t in ("steps", "test_runs", "questions"))
     db.execute("DELETE FROM assignment_tickets WHERE assignment = ?", (assignment,))
@@ -422,7 +446,7 @@ def attach(db, assignment, wanted):
     return None
 
 
-def named(db, target, fresh=False):
+def named(db, target, starting=False):
     """(assignment or None for `tickets: none`, sentences to say) for one --in or --ticket of a
     command given by hand."""
     flag, value = target
@@ -436,27 +460,29 @@ def named(db, target, fresh=False):
     else:
         root, text = workspace(value)
         name = name_of(root or value)
-        if root is None and not newest(db, name)[1]:
+        if root is None and not any(db.execute(f"SELECT 1 FROM {table} WHERE assignment = ?", (name,)).fetchone()
+                                    for table in ("steps", "test_runs", "questions", "assignment_tickets")):
             raise Refused(f"no assignment: {value} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
         line = TICKETS.search(text or "")
         wanted = codes(line.group(1)) if line else None
         if wanted == []:
-            moved = attach(db, newest(db, name, fresh, [])[0], [])
+            moved = None if finished(db, name) else attach(db, name, [])
             return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
         if text is not None and not line:       # it was taken out; an unreadable line and a folder that is gone change nothing
             wanted = []
+        if starting:
+            refuse_used(db, name, wanted)
+        if wanted is not None and sorted(wanted) != tickets_of(db, name) != [] and finished(db, name):
+            raise used(db, name, name)          # the hours of a finished ticket never move to the next
         said = [f"The `tickets:` line of its workspace.md cannot be read: {line.group(1)!r}."] if line and wanted is None else []
-    assignment, _ = newest(db, name, fresh, wanted)
-    if not fresh and assignment != newest(db, name)[0]:
-        said.append(f"The code of {label(db, newest(db, name)[0])} was accepted, so what is recorded there stays, and this is new work.")
     if wanted is not None:
-        moved = attach(db, assignment, wanted)
+        moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
-    if not wanted and not tickets_of(db, assignment):
+    if not wanted and not tickets_of(db, name):
         said.append("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
                     "Work that had begun before it was recorded counts for none: `tickets: none`.")
-    return assignment, said
+    return name, said
 
 
 def label(db, assignment):
@@ -468,8 +494,9 @@ def label(db, assignment):
 class Entry:
     """One entry of the line of steps, in_order(). Two of them are never equal, also when all they hold is."""
 
-    def __init__(self, start, end, words, kind="step"):
+    def __init__(self, start, end, words, kind="step", step=None):
         self.start, self.end, self.words = start, end, words            # no end: still open
+        self.step, self.last, self.amounts = step, None, ""     # the steps it begins and ends with; its tokens and lines in words
         self.kind = kind        # "step" of a clock, "run" of a test, its "wait" for a place, or "person" who was asked
 
 
@@ -480,6 +507,7 @@ class Clock:
         self.subject, self.state, self.since, self.implied = subject, None, None, False
         self.handed, self.rounds, self.stretches, self.gaps = set(), 0, [], []
         self.declined, self.begun, self.entries = False, None, []   # sent back; when the changes began; for in_order()
+        self.now = self.step = self.begun_step = None       # the ids of the step that is being replayed, of `since` and of `begun`
 
     def close(self, at):
         kind = KIND[self.subject, self.state]
@@ -488,22 +516,25 @@ class Clock:
         else:
             self.stretches.append((kind, self.since, at))
             self.entries += self.running(at)
+            self.entries[-1].last = self.now
+            if self.begun:
+                self.entries[-2].last = self.begun_step
 
     def running(self, at=None):
         """What is running now as Entries, up to `at` or still open. After a declined verdict it is the feedback until the
         changes begin; when nobody recorded that they did, the two stand together."""
         if self.state == "review":
-            return [Entry(self.since, at, "review")]
+            return [Entry(self.since, at, "review", step=self.step)]
         work = "planning" if self.subject == "plan" else "implementing changes" if self.rounds else "implementation"
         if not self.declined:
-            return [Entry(self.since, at, work)]
+            return [Entry(self.since, at, work, step=self.step)]
         if self.unbegun():
-            return [Entry(self.since, at, f"feedback and {work}")]
-        return [Entry(self.since, self.begun, "feedback"), Entry(self.begun, at, work)]
+            return [Entry(self.since, at, f"feedback and {work}", step=self.step)]
+        return [Entry(self.since, self.begun, "feedback", step=self.step), Entry(self.begun, at, work, step=self.begun_step)]
 
     def set(self, state, at, implied=False, declined=False):
         self.state, self.since, self.implied, self.handed = state, at, implied, set()
-        self.declined, self.begun = declined, None
+        self.declined, self.begun, self.step = declined, None, self.now
 
     def unbegun(self):
         return self.declined and self.begun is None
@@ -512,7 +543,7 @@ class Clock:
         if step == "started":
             if self.state == "work" and not self.implied:
                 if self.unbegun():      # the work counts from the verdict on; this parts the feedback from the changes
-                    self.begun = max(at, self.since)
+                    self.begun, self.begun_step = max(at, self.since), self.now
                 return
             if self.state == "review":
                 self.gaps.append(f"the verdict of round {self.rounds} is missing")
@@ -547,6 +578,8 @@ def replay(rows):
     for r in rows:
         subject, step = r["step"].split()
         at = moment(r["happened_at"])
+        for clock in clocks.values():
+            clock.now = r["step_id"]
         clocks[subject].move(step, at)
         # An accepted plan starts the code, but only when nobody has the code: during a code review it
         # would cut that review in two. The start is implied, so one recorded later takes its place, and it is
@@ -554,6 +587,11 @@ def replay(rows):
         if (subject, step) == ("plan", "accepted") and clocks["code"].state is None:
             clocks["code"].set("work", at, implied=True)
     return clocks
+
+
+def spans(rows):
+    """Every span of the two clocks of these steps as an Entry, the open ones too."""
+    return [e for c in replay(rows).values() for e in c.entries + (c.running() if c.state and not c.implied else [])]
 
 
 def steps_of(db, assignment):
@@ -625,14 +663,14 @@ def snapshot(root, until):
             return None
 
 
-def base(root, until):
+def base(root, until, commit="HEAD"):
     """The newest commit that the worktree's branch has in common with a long-lived branch of config.json; None when Git
     cannot say. What the branch itself changed is the difference from here. Once it has landed, everything it changed is
     in common, so this is saved with the step."""
     try:
         branches = (config().get("lines_of_code") or {}).get("long_lived_branches") or []
         known = branches and git(root, "for-each-ref", "--format=%(refname)", *(f"refs/remotes/{b}" for b in branches), until=until).split()
-        return git(root, "merge-base", "HEAD", *known, until=until) if known else None
+        return git(root, "merge-base", commit, *known, until=until) if known else None
     except (OSError, subprocess.SubprocessError, FleetError):
         return None
 
@@ -649,17 +687,17 @@ def record_step(args):
     roots = {value: workspace(value)[0] for (flag, value), _ in targets if flag == "in"}
     git_says = {value: (snapshot(root, until), base(root, until)) for value, root in roots.items() if root}
     db = open_database()
-    agent, said, engineers, done = agent_of(os.getcwd()), [], [], set()
+    agent, said, engineers, done = agent_of(os.getcwd()), [], [], {}
     with writing(db):
         at = now()
         for target, ids in targets:
-            assignment, extra = named(db, target, args.new_assignment)
+            assignment, extra = named(db, target, step == "started")
             if assignment is None:
                 said.append(" ".join(extra))
                 continue
-            if assignment in done:
+            if assignment in done.values():
                 continue            # the same folder named twice
-            done.add(assignment)
+            done[target] = assignment
             before = replay(steps_of(db, assignment))[subject]
             name = label(db, assignment)
             if step == "started" and before.state == "work" and not before.implied and not before.unbegun():
@@ -684,7 +722,13 @@ def record_step(args):
                     "SELECT 1 FROM engagements WHERE assignment = ? AND model IS NOT NULL", (assignment,)).fetchone():
                 line.append("Its model is unknown: name the engineer with --engineer at the next verdict.")
             said.append(" ".join(line + extra))
-    print("\n".join(said))      # the step is saved, whatever the log below says
+    print("\n".join(said), flush=True)      # the step is saved, whatever follows
+    for flag, value in done:
+        if roots.get(value):
+            try:
+                count_lines(db, done[flag, value], roots[value], time.monotonic() + LOOKING_SECS)
+            except Exception:       # noqa: BLE001 - an error here would read as if the step were lost; fill counts again and says why
+                pass
     for assignment, ids in engineers:
         for i in ids:
             try:
@@ -765,7 +809,7 @@ def record_question(args):
     address = chat_id(args.message, "--message", "message")
     db = open_database()
     with writing(db):
-        assignment, said = named(db, targets[0][0], args.new_assignment)
+        assignment, said = named(db, targets[0][0])
         if assignment is not None:
             asked = sent_at(address, now())
             old = db.execute("SELECT question_id FROM questions WHERE assignment = ? AND person_chat_id = ? AND "
@@ -848,6 +892,9 @@ def record_withdraw(args):
         # A verdict that was never given here named an engineer who never worked here.
         if table == "steps" and not any(s["step"].endswith(("declined", "accepted")) for s in steps_of(db, r["assignment"])):
             db.execute("DELETE FROM engagements WHERE assignment = ?", (r["assignment"],))
+        if table == "steps":        # the spans are others now, so their lines and tokens are counted anew
+            db.execute(f"UPDATE steps SET {', '.join(f'{f} = NULL' for f in LINES)} WHERE assignment = ?", (r["assignment"],))
+            db.execute("DELETE FROM step_tokens WHERE step_id IN (SELECT step_id FROM steps WHERE assignment = ?)", (r["assignment"],))
         clocks = replay(steps_of(db, r["assignment"]))
         name = label(db, r["assignment"])
     print(f"{name}: {table[:-1]} {n} no longer counts. " + "; ".join(where(c) for c in clocks.values()) + ".")
@@ -872,11 +919,11 @@ def record_test(args):
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), "other")
     db = open_database()
     with writing(db):
-        assignment = None
-        if text is not None:
-            assignment, _ = newest(db, name_of(root), wanted=wanted)
-            if wanted and not tickets_of(db, assignment):   # a test's call never moves hours: nobody sees its answer
-                attach(db, assignment, wanted)
+        assignment = name_of(root) if text is not None else None
+        if wanted and not tickets_of(db, assignment):       # a test's call never moves hours: nobody sees its answer
+            attach(db, assignment, wanted)
+        elif assignment and wanted is not None and sorted(wanted) != tickets_of(db, assignment):
+            assignment = None       # the folder is used for something else now, and the ticket it was used for keeps its hours
         db.execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (test_run_id) DO UPDATE SET "
                    "assignment = COALESCE(assignment, excluded.assignment), phase = COALESCE(phase, excluded.phase), "
@@ -963,7 +1010,8 @@ def in_order(entries, marks):
         if b - a >= MOMENT or not listed.issuperset(here):      # else it is seconds between two parts, which name it all
             listed.update(here)
             parts.append((a, b, here))
-    out = []
+    out, last = [], {id(e): n for n, (_, _, here) in enumerate(parts) for e in here}
+    ends = {id(here): n for n, (_, _, here) in enumerate(parts)}
     for steps, some in itertools.groupby(parts, key=lambda p: any(e.kind == "step" for e in p[2])):
         some = list(some)
         if not steps and len(some) > MANY:
@@ -975,6 +1023,8 @@ def in_order(entries, marks):
             within = kinds([(a, b, beside(a, b))]) if steps else []
             out.append((" + ".join(dict.fromkeys(e.words for e in here)) or "not measured")
                        + ("" if a == b and any(e.words.endswith(NO_END) for e in here) else f" {length(b - a)}")
+                       + "".join(f", {e.words + ': ' if len(here) > 1 else ''}{e.amounts}" for e in here
+                                 if e.amounts and last[id(e)] == ends[id(here)])
                        + (f" (in it: {', '.join(within)})" if within else ""))
     still, within = [e for e in entries if e.end is None], kinds(opened)
     if still:
@@ -998,108 +1048,236 @@ def length(t):
     return " ".join([f"{h}h"] * (h > 0) + [f"{m}m"] * (m > 0)) or "<1m"
 
 
+class Measured:
+    """What was recorded for the assignments of one ticket, collected by the functions below."""
+
+    def __init__(self):
+        self.stretches = {}         # what was measured -> {(assignment, agent): [(start, end)]}
+        self.rounds = dict.fromkeys(CLOCKS, 0)
+        self.gaps, self.open, self.entries = [], [], []         # `entries` are those of one assignment, for in_order()
+        self.shared = {}            # the kind of test -> the tickets its assignments are for
+        self.count = collections.Counter()
+
+    def add(self, what, assignment, agent, start, end):
+        self.stretches.setdefault(what, {}).setdefault((assignment, agent), []).append((start, end))
+
+    def hours(self, what):
+        return hours(self.stretches.get(what, {}))
+
+
+def add_clocks(measured, assignment, rows, prefix):
+    for clock in replay(rows).values():
+        measured.entries += clock.entries + (clock.running() if clock.state and not clock.implied else [])
+        measured.rounds[clock.subject] += clock.rounds
+        # The clock says nothing about who works beside whom, so its hours belong to the assignment as a whole.
+        for kind, start, end in clock.stretches:
+            measured.add(kind, assignment, None, start, end)
+        measured.gaps += [f"{prefix}{clock.subject}: {gap}." for gap in clock.gaps]
+        if clock.state and not clock.implied:
+            measured.open.append(KIND[clock.subject, clock.state])
+
+
+def add_test_runs(measured, assignment, runs, tickets):
+    for run in runs:
+        measured.count["runs"] += 1
+        joined, started, ended = (run[k] and moment(run[k]) for k in ("joined_queue_at", "started_at", "ended_at"))
+        phase = run["phase"] or "other"
+        if ended is None:
+            measured.count["runs without an end"] += 1
+            measured.entries += entries_of_run(phase, joined, started, None)
+            continue
+        if not joined <= (started or ended) <= ended:
+            measured.count["runs that end too early"] += 1
+            continue
+        measured.entries += entries_of_run(phase, joined, started, ended)
+        measured.shared.setdefault(phase, set()).update(tickets)
+        for what in ("", f" of {phase}"):       # stopped in the queue: it all was queue, and it ran 0 hours
+            measured.add("queue" + what, assignment, run["agent"], joined, started or ended)
+            measured.add("running" + what, assignment, run["agent"], started or ended, ended)
+
+
+def add_questions(measured, assignment, questions):
+    for question in questions:
+        measured.count["questions"] += 1
+        asked, answered = moment(question["asked_at"]), question["wait_ended_at"] and moment(question["wait_ended_at"])
+        if answered is None:
+            measured.open.append("a question")
+            measured.entries.append(Entry(asked, None, ASKED, "person"))
+            continue
+        if answered < asked:
+            measured.count["questions that end too early"] += 1
+            continue
+        measured.add("waiting", assignment, question["agent"], asked, answered)
+        measured.entries.append(Entry(asked, answered, ASKED, "person"))
+        if question["working_time_during_wait"] is None:
+            measured.count["questions without working hours"] += 1
+            continue
+        for start, end in spans_of(question["working_time_during_wait"]) or [(asked, asked)]:
+            measured.add("waiting in working hours", assignment, question["agent"], start, end)
+
+
+def tokens_of(db, assignment):
+    """[(step, subagent, role, its four numbers)] of an assignment; the numbers are None when the log is gone."""
+    return [(r["step_id"], r["subagent_id"], r["role"], None if r["output_tokens"] is None else [r[f] for f in TOKENS]) for r in db.execute(
+        "SELECT step_tokens.* FROM step_tokens JOIN steps USING (step_id) WHERE assignment = ? AND withdrawn_reason IS NULL", (assignment,))]
+
+
+def amounts(entries, rows, tokens):
+    """Give each span its tokens and lines in words: `40M tokens, 412 lines added, 95 removed`."""
+    lines = {r["step_id"]: r for r in rows}
+    for entry in entries:
+        if entry.kind != "step" or entry.end is None:
+            continue
+        spent = sum(sum(numbers) for step, _, _, numbers in tokens if step == entry.step and numbers)
+        entry.amounts = ", ".join([f"{short_number(spent)} tokens"] * (spent > 0) + in_lines(
+            lines[entry.step]["lines_added"], lines[entry.step]["lines_removed"]) * (lines[entry.step]["lines_added"] is not None))
+
+
+def in_lines(added, removed):
+    line = lambda n: f"{n} line{'' if n == 1 else 's'}"  # noqa: E731
+    return ([f"{line(added)} added"] if added else []) + ([f"{removed if added else line(removed)} removed"] if removed else [])
+
+
+def short_number(n):
+    """812, 40k, 3.1M: readable, and at least two digits of it are right."""
+    for size, sign in ((1_000_000, "M"), (1_000, "k")):
+        if n >= size * 0.9995:
+            return f"{n / size:.1f}".removesuffix(".0") + sign
+    return str(n)
+
+
+def lines_changed(db, assignments):
+    """(lines of code added and removed for this ticket, or None; sentences for the notes). It is the difference from
+    the first step to the last, and not the sum of the steps: what was written and taken out again is no change. With
+    several tickets an assignment gives each an even part."""
+    total, notes, unknown, early, late = [0] * 4, [], [], 0, 0
+    for assignment, rows, tickets in assignments:
+        known = [r for r in rows if r["branch_lines_added"] is not None]
+        if not known:
+            unknown.append(assignment)
+            continue
+        early += sum(r["git_commit"] is None for r in rows)
+        late += rows[0]["git_commit"] is None
+        for n, f in enumerate(BRANCH_LINES):
+            total[n] += known[-1][f] / len(tickets)
+    if len(unknown) == len(assignments):
+        return None, []
+    added, removed, tests_added, tests_removed = map(round, total)
+    notes.append(f"Lines of code: {added} added, {removed} removed (tests: {tests_added} added, {tests_removed} removed).")
+    if unknown:
+        notes.append(f"Lines not known for {', '.join(unknown)}.")
+    if early:
+        notes.append(f"{early} step{' was' if early == 1 else 's were'} saved without a commit, so the lines from there to the next step are "
+                     "not known" + (", and the work counts from the last commit before it began." if late else "."))
+    return added + removed, notes
+
+
+def tokens_spent(db, assignments):
+    """(tokens of this ticket, all four kinds, or None; sentences for the notes)."""
+    kinds_, sides, gone, unnamed, elsewhere = [0] * 4, {}, set(), 0, set()
+    for assignment, rows, tickets in assignments:
+        tokens = tokens_of(db, assignment)
+        for _, subagent, role, numbers in tokens:
+            if numbers is None:
+                gone.add(subagent)
+                continue
+            for n, number in enumerate(numbers):
+                kinds_[n] += number / len(tickets)
+            side = role.removesuffix("'s helper")
+            sides[side] = sides.get(side, 0) + sum(numbers) / len(tickets)
+            elsewhere |= {r[0] for r in db.execute("SELECT DISTINCT assignment FROM step_tokens JOIN steps USING (step_id) WHERE subagent_id = ? "
+                                                   "AND assignment <> ?", (subagent, assignment))}
+        unnamed += sum(r["recorded_by_subagent_id"] is None for r in rows)
+    notes = []
+    if sides:
+        written, cached, read, output = (short_number(round(n)) for n in kinds_)
+        notes.append(f"Tokens: {written} new input, {cached} written to the cache, {read} read from it, {output} output ("
+                     + ", ".join(f"{side} {short_number(round(n))}" for side, n in sorted(sides.items())) + ").")
+    if gone:
+        notes.append(f"The log of {len(gone)} subagent{'' if len(gone) == 1 else 's'} is gone, so tokens are missing.")
+    if unnamed and sides:
+        notes.append(f"Nobody is known for {unnamed} step{'' if unnamed == 1 else 's'}, so tokens may be missing.")
+    if elsewhere:
+        notes.append(f"Tokens used at the same time for {', '.join(sorted(elsewhere))} are divided evenly.")
+    return round(sum(kinds_)) if sides else None, notes
+
+
 def statistics(db, code):
     """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded."""
-    mine = [r[0] for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (code,))]
-    groups = {}         # what was measured -> {(assignment, agent): stretches}
-
-    def add(what, assignment, agent, a, b):
-        groups.setdefault(what, {}).setdefault((assignment, agent), []).append((a, b))
-    rounds, gaps, still, shared = dict.fromkeys(CLOCKS, 0), [], [], {}
-    runs = endless = backward = 0
-    questions = no_hours = backward_waits = 0
-    unknown, models_, efforts, lines = [], set(), set(), []
-    several = (lambda a: f"{a}: ") if len(mine) > 1 else (lambda a: "")
-    for a in mine:
-        rows, entries, for_tickets = steps_of(db, a), [], tickets_of(db, a)
-        marks = sorted(moment(r["happened_at"]) for r in rows)
-        for clock in replay(rows).values():
-            entries += clock.entries + (clock.running() if clock.state and not clock.implied else [])
-            rounds[clock.subject] += clock.rounds
-            # The clock says nothing about who works beside whom, so its hours belong to the assignment as a whole.
-            for kind, start, end in clock.stretches:
-                add(kind, a, None, start, end)
-            gaps += [f"{several(a)}{clock.subject}: {g}." for g in clock.gaps]
-            if clock.state and not clock.implied:
-                still.append(KIND[clock.subject, clock.state])
-        for r in db.execute("SELECT * FROM test_runs WHERE assignment = ? ORDER BY test_run_id", (a,)):
-            runs += 1
-            joined, started, ended = (r[k] and moment(r[k]) for k in ("joined_queue_at", "started_at", "ended_at"))
-            if ended is None:
-                endless += 1
-                entries += entries_of_run(r["phase"] or "other", joined, started, None)
-                continue
-            if not joined <= (started or ended) <= ended:
-                backward += 1
-                continue
-            phase = r["phase"] or "other"
-            entries += entries_of_run(phase, joined, started, ended)
-            shared.setdefault(phase, set()).update(for_tickets)
-            for what in ("", f" of {phase}"):       # stopped in the queue: it all was queue, and it ran 0 hours
-                add("queue" + what, a, r["agent"], joined, started or ended)
-                add("running" + what, a, r["agent"], started or ended, ended)
-        for q in db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (a,)):
-            questions += 1
-            if q["wait_ended_at"] is None:
-                still.append("a question")
-                entries.append(Entry(moment(q["asked_at"]), None, ASKED, "person"))
-                continue
-            if moment(q["wait_ended_at"]) < moment(q["asked_at"]):
-                backward_waits += 1
-                continue
-            add("waiting", a, q["agent"], moment(q["asked_at"]), moment(q["wait_ended_at"]))
-            entries.append(Entry(moment(q["asked_at"]), moment(q["wait_ended_at"]), ASKED, "person"))
-            if q["working_time_during_wait"] is None:
-                no_hours += 1
-                continue
-            groups.setdefault("waiting in working hours", {}).setdefault((a, q["agent"]), []).extend(
-                spans_of(q["working_time_during_wait"]) or [(moment(q["asked_at"]),) * 2])
-        engaged = db.execute("SELECT * FROM engagements WHERE assignment = ?", (a,)).fetchall()
-        models_ |= {e["model"] for e in engaged if e["model"]}
+    names = [r[0] for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (code,))]
+    assignments = [(name, steps_of(db, name), tickets_of(db, name)) for name in names]
+    measured, unknown, engineer_models, efforts, lines = Measured(), [], set(), set(), []
+    for assignment, rows, tickets in assignments:
+        prefix = f"{assignment}: " if len(names) > 1 else ""
+        measured.entries = []
+        add_clocks(measured, assignment, rows, prefix)
+        add_test_runs(measured, assignment, db.execute("SELECT * FROM test_runs WHERE assignment = ? ORDER BY test_run_id", (assignment,)), tickets)
+        add_questions(measured, assignment, db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (assignment,)))
+        engaged = db.execute("SELECT * FROM engagements WHERE assignment = ?", (assignment,)).fetchall()
+        engineer_models |= {e["model"] for e in engaged if e["model"]}
         efforts |= {e["reasoning_effort"] for e in engaged if e["reasoning_effort"]}
         if any(s["step"].endswith(("declined", "accepted")) for s in rows) and (
                 not engaged or not all(e["model"] and e["reasoning_effort"] for e in engaged)):
-            unknown.append(a)
-        line = in_order(entries, marks)
+            unknown.append(assignment)
+        amounts(measured.entries, rows, tokens_of(db, assignment))
+        marks = sorted(moment(r["happened_at"]) for r in rows)
+        line = in_order(measured.entries, marks)
         if line:
-            lines.append((min([*marks[:1], *(e.start for e in entries)]), several(a) + line))
-    h = lambda what: hours(groups.get(what, {}))  # noqa: E731
-    out = {
-        "ticket_code": code,
-        "plan_writing_hours": h("plan writing"), "plan_review_hours": h("plan review"),
-        "plan_review_rounds": rounds["plan"] or None,
-        "implementation_hours": h("implementation"), "code_review_hours": h("code review"),
-        "code_review_rounds": rounds["code"] or None,
-        "test_queue_hours": h("queue"), "test_running_hours": h("running"),
-        "waiting_for_people_hours": h("waiting"), "waiting_for_people_working_hours": h("waiting in working hours"),
-    }
-    by_phase = [f"{p}: {h(f'queue of {p}'):.2f} h in queue, {h(f'running of {p}'):.2f} h running"
+            lines.append((min([*marks[:1], *(e.start for e in measured.entries)]), prefix + line))
+    by_phase = [f"{phase}: {measured.hours(f'queue of {phase}'):.2f} h in queue, {measured.hours(f'running of {phase}'):.2f} h running"
                 + (f", shared with {', '.join(sorted(tickets - {code}))}" if tickets - {code} else "")
-                for p, tickets in sorted(shared.items())]
-    out["tests_by_phase"] = "\n".join([*by_phase, ELSEWHERE]) if mine else None
+                for phase, tickets in sorted(measured.shared.items())]
     merged = [r[0] for r in db.execute("SELECT merged_at FROM tickets WHERE upper(code) = ? AND merged_at IS NOT NULL", (code,))]
-    out["steps_in_order"] = "\n".join([line for _, line in sorted(lines)] + [
-        f"merge: {day}, the time is not measured" for day in merged[:1]]) if lines else None
-    n = lambda k, of, one, more: f"{k} of {of} {one if of == 1 else more}"  # noqa: E731
-    notes = [f"Measured over {len(mine)} assignment{'' if len(mine) == 1 else 's'}.", *gaps]
-    if endless:
-        notes.append(n(endless, runs, "test run", "test runs") + (" has no end." if endless == 1 else " have no end."))
-    if backward:
-        notes.append(n(backward, runs, "test run", "test runs") + " ended before it started and is not counted.")
-    if backward_waits:
-        notes.append(n(backward_waits, questions, "question", "questions") + " ended before it was asked and is not counted.")
-    if no_hours:
-        notes.append("The working hours are not known for " + n(no_hours, questions, "question", "questions") + ".")
+    changed, about_lines = lines_changed(db, assignments)
+    spent, about_tokens = tokens_spent(db, assignments)
+    divided = sorted({ticket for _, _, tickets in assignments for ticket in tickets} - {code})
+    if divided and (changed is not None or spent is not None):
+        about_tokens.append(f"Lines and tokens are divided evenly with {', '.join(divided)}.")
+    return {
+        "ticket_code": code,
+        "plan_writing_hours": measured.hours("plan writing"), "plan_review_hours": measured.hours("plan review"),
+        "plan_review_rounds": measured.rounds["plan"] or None,
+        "implementation_hours": measured.hours("implementation"), "code_review_hours": measured.hours("code review"),
+        "code_review_rounds": measured.rounds["code"] or None,
+        "test_queue_hours": measured.hours("queue"), "test_running_hours": measured.hours("running"),
+        "waiting_for_people_hours": measured.hours("waiting"),
+        "waiting_for_people_working_hours": measured.hours("waiting in working hours"),
+        "tests_by_phase": "\n".join([*by_phase, ELSEWHERE]) if names else None,
+        "steps_in_order": "\n".join([line for _, line in sorted(lines)] + [
+            f"merge: {day}, the time is not measured" for day in merged[:1]]) if lines else None,
+        "lines_of_code_changed": changed, "tokens_used": spent,
+        "measurement_notes": " ".join([*notes_about(measured, len(names), unknown, {"lines of code": changed, "tokens": spent}),
+                                       *about_lines, *about_tokens]) if names else None,
+        "engineer_models": sorted(engineer_models), "engineer_reasoning_effort": sorted(efforts, key=effort_rank),
+    }
+
+
+def notes_about(measured, assignments, unknown, others):
+    """What is missing, in sentences, after how many assignments all is measured over."""
+    count = measured.count
+
+    def of_all(what, every):
+        return f"{count[what]} of {count[every]} {every[:-1] if count[every] == 1 else every}"
+    notes = [f"Measured over {assignments} assignment{'' if assignments == 1 else 's'}.", *measured.gaps]
+    if count["runs without an end"]:
+        notes.append(of_all("runs without an end", "runs").replace(" run", " test run") + (
+            " has no end." if count["runs without an end"] == 1 else " have no end."))
+    if count["runs that end too early"]:
+        notes.append(of_all("runs that end too early", "runs").replace(" run", " test run") + " ended before it started and is not counted.")
+    if count["questions that end too early"]:
+        notes.append(of_all("questions that end too early", "questions") + " ended before it was asked and is not counted.")
+    if count["questions without working hours"]:
+        notes.append("The working hours are not known for " + of_all("questions without working hours", "questions") + ".")
     if unknown:
         notes.append(f"Model or effort unknown for {', '.join(unknown)}.")
-    if still:
-        notes.append(f"Still open: {', '.join(dict.fromkeys(still))}.")
-    empty = [name for what, name in [(k, k) for k in KIND.values()] + [("queue", "tests"), ("waiting", "questions")]
-             if h(what) is None and name not in still and not (what == "waiting" and "a question" in still)]
-    if empty:
-        notes.append(f"Nothing recorded for: {', '.join(empty)}.")
-    out["measurement_notes"] = " ".join(notes) if mine else None
-    return {**out, "engineer_models": sorted(models_), "engineer_reasoning_effort": sorted(efforts, key=effort_rank)}
+    if measured.open:
+        notes.append(f"Still open: {', '.join(dict.fromkeys(measured.open))}.")
+    empty_ = [name for what, name in [(k, k) for k in KIND.values()] + [("queue", "tests"), ("waiting", "questions")]
+              if measured.hours(what) is None and name not in measured.open and not (what == "waiting" and "a question" in measured.open)]
+    empty_ += [name for name, number in others.items() if number is None]
+    if empty_:
+        notes.append(f"Nothing recorded for: {', '.join(empty_)}.")
+    return notes
 
 
 def effort_rank(e):
@@ -1182,6 +1360,212 @@ def name_recorders(db):
         db.executemany("UPDATE steps SET recorded_by_subagent_id = ? WHERE step_id = ?", [
             (log.stem.removeprefix("agent-"), step) for step, logs in found.items() if len(logs) == 1 for log in logs
             if log.parent.name == "subagents"])
+
+
+# ------------------------------------------------------------------ lines of code
+
+def folder_of(assignment):
+    """The worktree of an assignment, or None when it is gone."""
+    home, _, name = assignment.rpartition("/")
+    folder = Path(os.path.realpath(os.path.expanduser(paths.host()["agents_root"]))) / home / "workspaces" / name
+    return folder if home and (folder / ".git").exists() else None
+
+
+def count_lines(db, assignment, root, until):
+    """Save what the branch changed in every span that has ended, and up to every step, where that is not known yet. It is
+    asked with every step, because the folder is gone soon after the last one. A step whose commit is its own base says
+    nothing: the branch has either nothing of its own or landed."""
+    counted = config().get("lines_of_code")
+    rows = steps_of(db, assignment)
+    known = {r["step_id"]: r for r in rows if r["git_commit"] and r["git_base_commit"]}
+    if not counted or not known:
+        return
+    found = []
+
+    def save(names, step, numbers):
+        found.append((f"UPDATE steps SET {', '.join(f'{f} = ?' for f in names)} WHERE step_id = ?", (*numbers, step)))
+    try:
+        for span in spans(rows):
+            first, last = known.get(span.step), known.get(span.last)
+            if first and last and first["lines_added"] is None and last["git_commit"] != last["git_base_commit"]:
+                save(LINES, first["step_id"], lines_between(root, first["git_commit"], last, counted, until))
+        # Where the work began. A first step without a commit is from before they were saved: the last one before it then.
+        begin, before = rows[0]["git_commit"], None             # `before`: the last step up to which it is known
+        begin = begin or git(root, "rev-list", "-1", "--first-parent", f"--before={rows[0]['happened_at']} +0000",
+                             next(iter(known.values()))["git_commit"], until=until)
+        for r in known.values():
+            if r["git_commit"] == r["git_base_commit"]:
+                continue
+            numbers = r["branch_lines_added"] is not None and [r[f] for f in BRANCH_LINES]
+            if not numbers and before and landed(root, before[0], r, until):
+                # What it had then is in the base now. The rest is what came after.
+                numbers = [a + b for a, b in zip(before[1], lines_between(root, before[0]["git_commit"], r, counted, until))]
+            if not numbers:
+                numbers = lines_between(root, begin or r["git_base_commit"], r, counted, until)
+            if r["branch_lines_added"] is None:
+                save(BRANCH_LINES, r["step_id"], numbers)
+            before = r, numbers
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass        # what is missing is asked for again with the next step and in the night
+    if found:
+        with writing(db):
+            for statement, values in found:
+                db.execute(statement, values)
+
+
+def contains(root, commit, other, until):
+    return git(root, "merge-base", commit, other, until=until) == other
+
+
+def landed(root, before, now_, until):
+    """Whether the commits that the branch had at the step `before` are part of what it has in common with a long-lived one."""
+    name, parents = git(root, "log", "-1", "--format=%cn%x09%P", before["git_commit"], until=until).split("\t")
+    head = parents.split()[0] if name == SKILL else before["git_commit"]
+    return head != before["git_base_commit"] and contains(root, now_["git_base_commit"], head, until)
+
+
+def merged(root, start, other, until, *since):
+    """The commit `start` with what `other` brings. Where both changed the same lines, those of `start` stay."""
+    try:
+        tree = git(root, "merge-tree", "--write-tree", "--no-messages", "-X", "ours", *since, start, other, until=until)
+    except subprocess.CalledProcessError as e:
+        if e.returncode != 1:
+            raise
+        tree = os.fsdecode(e.stdout)        # one side deleted what the other changed: the tree stands in the first line all the same
+    return git(root, "commit-tree", tree.split()[0], "-p", start, "-m", "what came in from elsewhere", until=until)
+
+
+def lines_between(root, start, last, counted, until):
+    """What the branch itself changed from the commit `start` to the step `last`, as LINES. What came in from elsewhere is
+    merged into the start first, so the difference does not hold it: the long-lived branch, however it came in, and of
+    every other branch that was merged what it brought. Lines that both had changed are the branch's own as it left them."""
+    base_, end = last["git_base_commit"], last["git_commit"]
+    for line in git(root, "rev-list", "--reverse", "--first-parent", "--merges", "--parents", f"{start}..{end}", until=until).splitlines():
+        _, own, *others = line.split()
+        for other in others:
+            if not contains(root, base_, other, until) and not contains(root, start, other, until):
+                start = merged(root, start, other, until, f"--merge-base={git(root, 'merge-base', own, other, until=until)}")
+    if not contains(root, start, base_, until):
+        start = merged(root, start, base_, until)
+    numbers, parts = [0] * 4, iter(git(root, "diff", "--numstat", "-z", "-M", start, end, until=until).split("\0"))
+    for part in parts:
+        if not part:
+            continue
+        added, removed, path = part.split("\t")
+        if not path:                            # it was moved: the old name and the new one follow
+            _, path = next(parts), next(parts)
+        if added == "-" or Path(path).suffix.lower() not in SOURCE_ENDINGS or any(re.search(p, path) for p in counted["not_counted"]):
+            continue
+        place = 2 if any(re.search(p, path) for p in counted["tests"]) else 0
+        numbers[place] += int(added)
+        numbers[place + 1] += int(removed)
+    return numbers
+
+
+# ------------------------------------------------------------------ tokens
+
+def answers(log):
+    """{message id: (when, its four numbers of tokens)}. An answer stands in the log once per part. It belongs where its first
+    part stands: the last one is often the call that records the next step."""
+    found = {}
+    with log.open("rb") as f:
+        for line in f:
+            if b'"usage"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+                usage, message, when = r["message"]["usage"], r["message"]["id"], datetime.fromisoformat(r["timestamp"])
+                found[message] = found.get(message, (when,))[0], [int(usage.get(n) or 0) for n in TOKENS.values()]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return found
+
+
+def people_of(db, every):
+    """{subagent: {assignment: "engineer" or "expert"}}, from who recorded which step and who was named as the engineer."""
+    people = {}
+    for assignment, rows in every.items():
+        for r in db.execute("SELECT DISTINCT subagent_id FROM engagements WHERE assignment = ?", (assignment,)):
+            people.setdefault(r[0], {})[assignment] = "engineer"
+        for r in rows:
+            if r["recorded_by_subagent_id"]:
+                people.setdefault(r["recorded_by_subagent_id"], {}).setdefault(
+                    assignment, "engineer" if r["step"].endswith(("started", "ready")) else "expert")
+    return people
+
+
+def with_helpers(person, folder, people, since):
+    """[(subagent, its log, whether it is a helper)] of a person and of everybody it started since then, whom those started
+    too. Who has a part in a ticket himself is nobody's helper. A log that is not there is None."""
+    started = {}
+    for meta in folder.glob("agent-*.meta.json"):
+        try:
+            if meta.stat().st_mtime >= since.timestamp():
+                started.setdefault(json.loads(meta.read_text(encoding="utf-8")).get("parentAgentId"), []).append(
+                    meta.name.removeprefix("agent-").removesuffix(".meta.json"))
+        except (OSError, ValueError, AttributeError):
+            continue
+    team = [person]
+    for one in team:        # it grows while it is read
+        team += [s for s in started.get(one, []) if s not in people and s not in team]
+    logs = [(s, folder / f"agent-{s}.jsonl", s != person) for s in team]
+    return [(s, log if log.exists() else None, helper) for s, log, helper in logs]
+
+
+def span_at(when, rows, entries, side):
+    """The step whose span an answer at this time belongs to, or None outside the work. It belongs to one span only: an
+    engineer's to the work, an expert's to the review, and to what runs beside it when there is none. In a gap between two
+    spans it is the last step before it."""
+    there = [e for e in entries if e.start <= when and (e.end is None or when < e.end)]
+    if there:
+        return max(there, key=lambda e: ((e.words == "review") == (side == "expert"), e.start)).step
+    before = [r["step_id"] for r in rows if moment(r["happened_at"]) <= when]
+    return before[-1] if before and when < moment(rows[-1]["happened_at"]) else None
+
+
+def count_tokens(db):
+    """Save what each subagent used in each span, for every assignment that is not finished and counted. An answer counts
+    once, by its id. When it falls into several assignments of one subagent, each gets an even part. Whose log is gone
+    keeps what was read before, or gets a row without numbers, which the notes name."""
+    every = {r[0]: steps_of(db, r[0]) for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL").fetchall()}
+    counted = {r[0]: r[1] for r in db.execute("SELECT assignment, MIN(counted_at) FROM step_tokens JOIN steps USING (step_id) GROUP BY 1")}
+    limit, at = stamp(now() - timedelta(days=COUNTED_DAYS)), stamp(now())
+    todo = {a for a, rows in every.items() if rows[-1]["happened_at"] >= limit and not (
+        all(c.state is None for c in replay(rows).values()) and counted.get(a, "") > rows[-1]["happened_at"])}
+    people = people_of(db, every)
+    logs = {log.stem.removeprefix("agent-"): log for log in Path(os.path.realpath(os.path.expanduser(
+        paths.host()["agents_root"]))).glob("*/.claude/projects/*/*/subagents/agent-*.jsonl")}
+    entries, seen, used_, gone = {a: spans(rows) for a, rows in every.items()}, set(), {}, []
+    for person, sides in people.items():
+        if not todo.intersection(sides):
+            continue
+        since = min(moment(every[a][0]["happened_at"]) for a in sides)
+        team = with_helpers(person, logs[person].parent, people, since) if person in logs else [(person, None, False)]
+        for subagent, log, helper in team:
+            role = {a: side + "'s helper" * helper for a, side in sides.items()}
+            if log is None:
+                gone += [(a, subagent, role[a]) for a in todo.intersection(sides)]
+                continue
+            for a in todo.intersection(sides):
+                used_[a, subagent, role[a]] = {}
+            for message, (when, numbers) in answers(log).items():
+                if message in seen:
+                    continue            # a copy of a conversation holds the answers it began with
+                seen.add(message)
+                places = {a: step for a, side in sides.items() if (step := span_at(when, every[a], entries[a], side))}
+                for a in todo.intersection(places):
+                    sums = used_[a, subagent, role[a]].setdefault(places[a], [0] * len(TOKENS))
+                    for n, number in enumerate(numbers):
+                        sums[n] += number / len(places)
+    insert = f"INSERT INTO step_tokens (step_id, subagent_id, role, {', '.join(TOKENS)}, counted_at) VALUES ({', '.join('?' * (4 + len(TOKENS)))})"
+    mine = "subagent_id = ? AND step_id IN (SELECT step_id FROM steps WHERE assignment = ?)"
+    with writing(db):
+        for (a, subagent, role), sums in used_.items():
+            db.execute(f"DELETE FROM step_tokens WHERE {mine}", (subagent, a))
+            db.executemany(insert, [(step, subagent, role, *map(round, numbers), at) for step, numbers in sums.items()])
+        for a, subagent, role in gone:
+            if not db.execute(f"UPDATE step_tokens SET counted_at = ? WHERE {mine}", (at, subagent, a)).rowcount:
+                db.execute(insert, (every[a][0]["step_id"], subagent, role, *[None] * len(TOKENS), at))
 
 
 # ------------------------------------------------------------------ the nightly run
@@ -1330,13 +1714,16 @@ def empty(v):
     return v is None or v == "" or v == []
 
 
-def loss(have, want):
+def loss(have, want, may_shrink=False):
     """What writing `want` over `have` would lose, in words, or None. In a text it is a kind of test and its hours; the
-    line of steps and the notes are worked out anew each time, and stay or go with the rest of their ticket."""
+    line of steps and the notes are worked out anew each time, and stay or go with the rest of their ticket. Lines and
+    tokens may shrink: a review has code taken out again, and tokens are shared with a ticket that came later."""
     if empty(have):
         return None
     if empty(want):
         return "become empty"
+    if may_shrink:
+        return None
     if isinstance(have, list):
         gone = sorted(set(have) - set(want))
         return f"lose {', '.join(gone)}" if gone else None
@@ -1364,6 +1751,11 @@ def fill(args):
     with writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
+    for assignment in [r[0] for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL")]:
+        folder = folder_of(assignment)
+        if folder:
+            count_lines(db, assignment, folder, time.monotonic() + LOOKING_SECS)
+    count_tokens(db)
     recorded = summed(db)
     with writing(db):
         save(db, recorded)
@@ -1403,7 +1795,7 @@ def write_back(db, apply, names, rows, recorded, accepted):
             continue
         want, props = recorded.get(code, nothing), here[0]["properties"]
         have = {f: in_notion(props[n]) for f, n in names.items()}
-        lost = [f"{names[f]} would {what}" for f in names if (what := loss(have[f], want[f]))]
+        lost = [f"{names[f]} would {what}" for f in names if (what := loss(have[f], want[f], f in tt.MAY_SHRINK))]
         if lost and code not in accepted:
             said.append(f"{code} was left alone: {'; '.join(lost)}. If that is right: fill --apply --accept-smaller {code}")
             continue
@@ -1485,7 +1877,6 @@ def parser():
         s.add_argument("--in", dest="in", action=Ordered, metavar="FOLDER")
         s.add_argument("--ticket", action=Ordered, metavar="CODE")
         s.add_argument("--engineer", action=Ordered, metavar="ID")
-        s.add_argument("--new-assignment", action="store_true")
         s.set_defaults(run=record_question if name == "question" else record_step, pairs=[])
         if name == "question":
             s.add_argument("--person", required=True, metavar="CHAT-ID")
