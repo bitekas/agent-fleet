@@ -50,6 +50,9 @@ MYSQLD = shutil.which("mysqld", path=os.environ.get("PATH", "") + ":/usr/sbin")
 # Small, and without the folder for files that Ubuntu's build names: only the package mysql-server makes it, and where there is just
 # mysql-server-core the server does not start without it.
 SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--innodb-use-native-aio=OFF", "--performance-schema=OFF", "--secure-file-priv=NULL"]
+# Where the temporary folder is on a disk, waiting for it was most of the test's time. No binary log and no file per table, as in
+# database_container.py. And nosync, for this server only: it is thrown away, and no case takes the power from it.
+SMALL += ["--skip-log-bin", "--skip-innodb-file-per-table", "--innodb-flush-method=nosync"]
 
 
 class Server:
@@ -118,6 +121,16 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         super().setUp()
         store.choose(self.where)        # so that a writer finds it in use
 
+    def test_a_writer_that_waited_sees_what_the_one_before_it_saved(self):
+        """Also when a commit takes its time, as on a slow disk: the turn goes on after it and never before."""
+        execute = store_mysql.Database.execute
+
+        def slowly(db, statement, values=()):
+            time.sleep(0.3 * (statement == "COMMIT"))
+            return execute(db, statement, values)
+        with unittest.mock.patch.object(store_mysql.Database, "execute", slowly):
+            super().test_a_writer_that_waited_sees_what_the_one_before_it_saved()
+
     # -------------------------------------------------------------- what only MySQL does
 
     def test_every_text_with_an_index_and_every_time_can_be_searched(self):
@@ -126,6 +139,10 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         self.assertEqual({k for (t, c), k in types.items() if c.endswith("_at")}, {"varchar(512)"})
         self.assertEqual({types[place] for place in store.INDEXED.values()}, {"varchar(512)", "bigint"})
         self.assertEqual(types["tickets", "request_wording"], "longtext")
+
+    def test_what_the_server_says_of_a_damaged_table_is_passed_on(self):
+        with unittest.mock.patch.object(self.db.database, "execute", lambda *_: [{"Msg_text": "OK"}, {"Msg_text": "Corrupt"}]):
+            self.assertEqual(self.db.damage(), "Corrupt")
 
     def test_what_a_killed_one_left_half_made_is_finished(self):
         where = self.place()
@@ -261,6 +278,16 @@ class TheMove(OnMySql, _testkit.IsolatedTest):
 
     def names(self):
         return sorted(p.name for p in self.tmp.glob("1ab*"))
+
+    def test_one_with_time_for_whole_tables_has_it_in_the_new_one_too(self):
+        long, open_server, limits = self.kept(store.open_store(store.chosen(self.file), store.WHOLE_SECS)), store_mysql.open_server, set()
+        self.kept(store.move(self.db, self.mysql, "until-1")[0])
+
+        def noted(where, wait=5, answer_secs=None):
+            limits.add(answer_secs)
+            return open_server(where, wait, answer_secs)
+        with unittest.mock.patch.object(store_mysql, "open_server", noted), store.writing(long):
+            self.assertEqual((long.where, limits), (self.mysql, {store.WHOLE_SECS}))
 
     def test_there_and_back_every_row_is_the_same(self):
         self.filled()

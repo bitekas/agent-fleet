@@ -450,6 +450,12 @@ class Contract:
         self.assertEqual(self.everything(self.db), before, "no row is another one")
         self.assertTrue(self.add(step="code accepted"), "and the version before goes on writing")
 
+    def test_an_index_of_a_later_version_is_added_in_place(self):
+        self.addCleanup(store.INDEXED.pop, "tickets_by_merged_at", None)
+        store.INDEXED["tickets_by_merged_at"] = ("tickets", "merged_at")
+        self.assertTrue(self.db.database.lacks(store.TABLES, store.INDEXED))
+        self.assertFalse(self.other().database.lacks(store.TABLES, store.INDEXED))
+
     def test_the_version_before_keeps_what_a_later_one_added(self):
         """While a host changes over both write, and later fields are not the older one's to lose."""
         self.filled()
