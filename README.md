@@ -186,7 +186,8 @@ it is.
   offline marks agents share), `task-tracker` (one task per request, in Notion
   or any other tracker, whose code and link every reply carries),
   `process-statistics` (how long each step of a ticket took, measured as it
-  happens and shown on the ticket).
+  happens and shown on the ticket, and how busy the install's machines are,
+  measured every 5 minutes).
 - **Keeping a session running and reachable:** `scheduled-tasks`,
   `stall-watchdog`, `self-compact`, `restart`, `soft-restart` (restart one
   agent's own session onto the Claude binary already installed), `canning`

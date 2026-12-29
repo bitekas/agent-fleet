@@ -65,7 +65,8 @@ def main(argv):
         return 1, (f"NOT CURRENT (version {version}): the numbers are in {ps.store.in_words(where)}, and {where['file']} is there all the same. An older version "
                    "of this program, which knows no MySQL, or a move that was killed has made it: what was recorded there is in no sum")
     if stopped:
-        return 1, f"NOT CURRENT (version {version}): {stopped[0]}. INSTRUCTION.md, section 6, says how its timer is set up and where its log is"
+        return 1, (f"NOT CURRENT (version {version}): {stopped[0]}. INSTRUCTION.md, section 6, says how its timer is set up and where its log is. "
+                   f"Steps are recorded all the same: go on. {waits}")
     return 0, f"OK: installed and current (version {version}). The database is {ps.store.in_words(where)}; {waits}. The tracker's own fields were NOT read"
 
 

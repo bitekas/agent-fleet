@@ -39,7 +39,7 @@ NUMBERS = ("seconds_since_start", "processor_core_count", "processor_busy_second
 USED = {"processor_busy_seconds_counter": "processor_total_seconds_counter", "memory_used_bytes": "memory_total_bytes",
         "storage_used_bytes": "storage_total_bytes"}
 
-# Runs on the machine, on any Python 3 (a Mac's own is 3.9).
+# Runs on the machine, on Python 3.7 or newer (a Mac's own is 3.9).
 PROBE = r'''
 import ctypes, json, os, platform, re, subprocess, sys, time
 
@@ -139,7 +139,7 @@ def ask(machine):
                 or [f for f, total in USED.items() if not answer[f] <= answer[total] > 0]:
             raise ValueError(f"{', '.join(wrong)} cannot be right")
         return answer, None
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, RecursionError) as e:      # the last for thousands of brackets. One odd answer must not cost the others their rows
         log(f"{type(e).__name__}: {e}: {done.stdout[:300]!r}")
         return None, UNREADABLE
 
@@ -171,7 +171,7 @@ def processor_between(before, row):
         busy, total = before["processor_busy_seconds_counter"], before["processor_total_seconds_counter"]
     else:
         return elapsed, None
-    busy, total = round(row["processor_busy_seconds_counter"] - busy, 2), round(row["processor_total_seconds_counter"] - total, 2)
+    busy, total = row["processor_busy_seconds_counter"] - busy, row["processor_total_seconds_counter"] - total
     if not 0 <= busy <= FULL * total > 0:
         return elapsed, None        # a counter began again
     return elapsed, (min(busy, total), total)

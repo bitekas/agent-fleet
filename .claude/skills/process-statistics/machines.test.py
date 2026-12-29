@@ -62,8 +62,8 @@ class Processor(unittest.TestCase):
         self.assertEqual(percents(row(0, 70, 5, 10), row(300, 290, 145, 580)), {0: 50, 1: 25})
 
     def test_two_restarts_in_a_row(self):
-        self.assertEqual(percents(row(0, 10_000, 5000, 20_000), row(300, 200, 100, 400), row(600, 100, 20, 200), row(900, 400, 80, 800)),
-                         {0: None, 1: 25, 2: 10, 3: 10})
+        self.assertEqual(percents(row(0, 10_000, 5000, 20_000), row(300, 200, 100, 400), row(600, 100, 20, 200), row(900, 400, 140, 800)),
+                         {0: None, 1: 25, 2: 10, 3: 20}, "the last one counts from the look before, not from the start again: that would be 17.5")
 
     def test_a_restart_just_before_the_look_has_none_and_nothing_of_the_time_before_it_stands_in_the_next(self):
         self.assertEqual(percents(row(0, 10_000, 5000, 20_000), row(300, 20, 40, 40), row(600, 320, 160, 640)), {0: None, 1: None, 2: 25})
@@ -100,7 +100,8 @@ class Processor(unittest.TestCase):
 
 class Points(unittest.TestCase):
     def test_a_point_holds_every_look_of_its_time(self):
-        rows = [row(-300, 9700, 4990, 19_400), row(0, 10_000, 5000, 20_000, memory_used_bytes=10), row(300, 10_300, 5150, 20_600, memory_used_bytes=30),
+        rows = [row(-300, 9700, 4990, 19_400), row(0, 10_000, 5000, 20_000, memory_used_bytes=30, memory_total_bytes=90),
+                row(300, 10_300, 5150, 20_600, memory_used_bytes=10),       # the highest is not the newest, and the total is the newest
                 row(600, 10_600, 5450, 21_200, memory_used_bytes=80, memory_total_bytes=200, storage_used_bytes=901)]
         self.assertEqual(machines.machine_use(rows, START, 600), {"Server": {
             0: {"processor_core_count": 2, "processor_busy_percent": 100 * 160 / 1200, "highest_processor_busy_percent": 25,
@@ -204,7 +205,7 @@ class Look(unittest.TestCase):
         for command, machine, reason in (
                 (["sh", "-c", "exit 255"], there, "unreachable"), (["sh", "-c", "exit 255"], HERE, "unreadable_answer"),
                 (["sh", "-c", "echo ada@10.0.0.7 >&2; exit 1"], there, "unreadable_answer"), (["/nowhere/python3"], HERE, "unreadable_answer"),
-                (["echo", "Welcome"], there, "unreadable_answer"), (["echo", "[1]"], there, "unreadable_answer"), (["true"], there, "unreadable_answer")):
+                ([sys.executable, "-c", "print('[' * 200_000)"], there, "unreadable_answer"), (["echo", "Welcome"], there, "unreadable_answer"), (["echo", "[1]"], there, "unreadable_answer"), (["true"], there, "unreadable_answer")):
             answer, log = self.ask(command, machine)
             self.assertEqual(answer, (None, reason), command)
             self.assertTrue(log.startswith("Here: "), "the log says more")

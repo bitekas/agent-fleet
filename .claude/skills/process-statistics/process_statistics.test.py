@@ -2344,6 +2344,31 @@ class Fill(Case):
         self.save()
         self.assertIn("LIST New has no numbers of the last day: nobody looked", self.fill())
 
+    def test_a_slow_tracker_is_no_reason_to_miss_a_look(self):
+        """It takes 12 minutes to answer, and the timer goes on meanwhile. The control: when the timer does not, that is said."""
+        self.cfg["machines"] = [{"name": "Server", "storage_path": "/"}]
+        self.save()
+        read = ps.read_tracker
+
+        def look(when):
+            self.time = at(when)
+            with store.writing(db := self.db()):
+                db.add_measurements([{"machine": "Server", "measured_at": f"2027-01-11 {when}:00"}])
+
+        def slowly(meanwhile):
+            def reading(*what):
+                for when in meanwhile:
+                    look(when)
+                self.time = at("09:12")
+                return read(*what)
+            return mock.patch.object(ps, "read_tracker", reading)
+        look("09:00")
+        with slowly([]):
+            self.assertIn("measuring the machines has stopped", self.fill())
+        self.time = at("09:00")
+        with slowly(["09:05", "09:10"]):
+            self.assertNotIn("has stopped", self.fill())
+
     def test_names_from_the_future_cost_no_backup(self):
         """A day of a wrong clock leaves 24 of them."""
         future = [f"2028-03-01T{h:02}.sqlite3" for h in range(24)]
@@ -2843,7 +2868,9 @@ sys.exit(ps.main(["measure"]))"""
         [command] = [x.partition("=")[2] for x in lines if x.startswith("ExecStart=")]
         job = plistlib.loads(job.encode())
         self.assertEqual((job["Label"], job["StartInterval"]), ("com.example.process-statistics-measure", 300))
-        self.assertIn("OnCalendar=*:00/5\n", (HERE / "installation/process-statistics-measure.timer.example").read_text())
+        timer = (HERE / "installation/process-statistics-measure.timer.example").read_text().splitlines()
+        self.assertIn("OnCalendar=*:00/5", timer)
+        self.assertEqual(("Persistent=true" in timer, job["RunAtLoad"]), (True, True), "after a pause of the host the first look comes at once, and the check is green again")
         host = self.home / ".config/agent-fleet"
         host.mkdir(parents=True)
         shutil.copy(os.environ["FLEET_HOST_CONFIG"], host / "host.json")
@@ -2867,6 +2894,10 @@ sys.exit(ps.main(["measure"]))"""
         self.time = at("09:11")
         code, line = Install.check(self)
         self.assertEqual((code, "the newest row is of 2027-01-11 09:00:00 UTC" in line), (1, True), line)
+        self.assertIn("Steps are recorded all the same", line)      # exit 1 tells an agent not to go on
+        self.waiting.mkdir()
+        (self.waiting / "20270111T090500.000000Z-77.refused").write_text("{}")      # as an older version leaves a look it does not know
+        self.assertIn(f"1 were not taken: look into {self.waiting}", Install.check(self)[1], "the cause is in the line")
         del self.cfg["machines"]
         self.save()
         self.assertEqual(Install.check(self)[0], 0, "an install that measures nothing misses nothing")

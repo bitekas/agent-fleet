@@ -66,7 +66,8 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   --engineer <y>`; a second one right after it belongs to the same folders.
 - **`KEPT` means it is recorded, only not in the database yet.** When the database cannot
   be had, a step waits in a file with its own time, and the next recorded step or the nightly
-  run brings it in. Do not record it again. Test runs are kept the same way. A question, an
+  run brings it in; where machines are measured (section 7), the next look at them does, within
+  5 minutes. Do not record it again. Test runs are kept the same way. A question, an
   answer and a withdrawal are not: run the command again, their times stand in the messages.
 - **A failed command never holds up the work.** `NO VERDICT` says what is broken;
   go on, and tell the agent that looks after the nightly run. A refused start says what
@@ -363,6 +364,9 @@ installed or written there.
 - **Room and time:** 14 MB a year for each machine, in every backup too, and nothing is thinned out.
   The points of two machines take 2 seconds for a whole year and a tenth of one for 30 days (SQLite,
   measured 2026-12-29 with invented rows).
+- **From MySQL a backup takes every row through this program**: for each year of two machines about
+  5 seconds and 0.4 GB of memory, for five years 27 seconds and 2.2 GB, and the server's own time on
+  top (measured 2026-12-29 between two SQLite files).
 
 `measure --dry-run` prints what it sees and saves nothing.
 

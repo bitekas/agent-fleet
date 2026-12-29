@@ -624,7 +624,7 @@ def record_step(args):
         facts["happened_at"] = facts["happened_at"] or stamp(now())     # its turn never came
         file = keep(facts, e)
         print(f"KEPT: {subject} {step}, {short(moment(facts['happened_at']))} UTC, for {', '.join(w['assignment'] for w in facts['work'])}. The database cannot take it now "
-              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step or the nightly run brings it in.")
+              f"({store.said(e)}), so it waits in {file}. Do not record it again: the next recorded step, the next look at the machines or the nightly run brings it in.")
 
 
 def keep(facts, error):
@@ -1861,8 +1861,8 @@ def fill(args):
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
     db = undamaged()
     waited = bring_in(db)
-    looks = measured_since(db, timedelta(days=1))
     source, rows, said = read_tracker(cfg, tracker)
+    looks = measured_since(db, timedelta(days=1))       # after the tracker, which can take minutes: they would count as missed looks
     said += backups_stopped() + (measuring_stopped(cfg, looks) or machines_without_numbers(cfg, looks)) + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)

@@ -141,8 +141,8 @@ measured. Each machine is one entry of `machines` in `config.json`:
   it out for this host.
 
 **A machine reached through ssh needs** a key that works without a question, a host key that is known
-already, and Python 3 at `/usr/bin/python3`; on a Mac that comes with Apple's developer tools. Take
-a user without administrator's rights: a look needs none.
+already, and Python 3.7 or newer at `/usr/bin/python3`; on a Mac that comes with Apple's developer
+tools. Take a user without administrator's rights: a look needs none.
 
 ```bash
 python3 "$CLAUDE_SKILL_DIR/process_statistics.py" measure --dry-run      # one line for each machine, nothing is saved
