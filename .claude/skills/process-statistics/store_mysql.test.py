@@ -12,6 +12,7 @@ All names, codes and times are invented.
 Run: python3 .claude/skills/process-statistics/store_mysql.test.py [-k <name>]
 """
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -32,7 +33,6 @@ import process_statistics as ps  # noqa: E402
 import store  # noqa: E402
 import store_mysql  # noqa: E402
 from fleetlib import _testkit  # noqa: E402
-
 
 
 def cases_of(name, file):
@@ -146,6 +146,21 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         self.add("ada/next")
         self.assertEqual(self.db.assignments(), ["ada/next"], "nothing of it was saved, and its turn went to the next one")
 
+    def test_a_rollback_that_the_server_refuses_gives_the_turn_away_too(self):
+        db = self.other()
+        execute = db.database.execute
+
+        def refuses(statement, values=()):
+            if statement == "ROLLBACK":
+                raise store_mysql.Error("no")
+            return execute(statement, values)
+        db.database.execute = refuses
+        with self.assertRaises(ZeroDivisionError), store.writing(db):
+            db.add_step(assignment="ada/lost", step="code started", happened_at="t")
+            1 / 0
+        self.add("ada/next")
+        self.assertEqual(self.db.assignments(), ["ada/next"])
+
     def of(self, db):
         return db.database.server.thread_id()
 
@@ -221,17 +236,19 @@ class TheMove(OnMySql, _testkit.IsolatedTest):
         self.assertEqual((len(kept), kept.count(newest), kept.count(after)), (2, 1, 1), "MySQL's rows from the first time and the SQLite file, each in a file of its own")
 
     def test_writers_that_wait_during_a_move_go_on_in_the_new_one(self):
-        """The control is the same without the look after the turn: those steps are in the file that was put aside."""
+        """There and back. The control is the same without the look after the turn: those steps are in what was put aside."""
         put, is_in_use = store.put, store.Store.is_in_use
         self.addCleanup(setattr, store, "put", put)
         self.addCleanup(setattr, store.Store, "is_in_use", is_in_use)
-        for how, look in (("with", is_in_use), ("without", lambda db: True)):
-            with self.subTest(how):
-                file = self.tmp / f"{how}.sqlite3"
-                old = self.kept(store.make(store.chosen(file)))
-                to = {**self.mysql, "database": f"process_statistics_{how}", "file": str(file)}
-                self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS {to['database']}")
-                at_work = threading.Event()
+        for number, (way, how) in enumerate(itertools.product(("mysql", "sqlite"), ("with", "without"))):
+            with self.subTest(way, look=how):
+                file = self.tmp / f"case{number}.sqlite3"
+                places = {"sqlite": {"kind": "sqlite", "file": str(file)}, "mysql": {**self.mysql, "database": f"process_statistics_case{number}", "file": str(file)}}
+                self.addCleanup(self.ask, f"DROP DATABASE IF EXISTS {places['mysql']['database']}")
+                old = self.kept(store.make(places["sqlite"]))
+                if way == "sqlite":
+                    old = self.kept(store.move(old, places["mysql"], "until-1")[0])
+                at_work, opened = threading.Event(), threading.Barrier(5)
 
                 def slow(*what):
                     at_work.set()
@@ -244,13 +261,12 @@ class TheMove(OnMySql, _testkit.IsolatedTest):
                     at_work.wait()
                     self.add("ada/waited", db=mine)
                     mine.close()
-                opened = threading.Barrier(5)
                 writers = [threading.Thread(target=write) for _ in range(4)]
                 for w in writers:
                     w.start()
                 opened.wait()
-                store.put, store.Store.is_in_use = slow, look
-                new, _ = store.move(old, to, "until-1")
+                store.put, store.Store.is_in_use = slow, is_in_use if how == "with" else lambda db: True
+                new, _ = store.move(old, places[way], "until-2")
                 for w in writers:
                     w.join()
                 store.put, store.Store.is_in_use = put, is_in_use
