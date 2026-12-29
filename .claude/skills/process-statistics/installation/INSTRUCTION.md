@@ -103,15 +103,15 @@ agent's scheduler (`/scheduled-tasks`), at a quiet hour, with the instruction to
 `FORGOTTEN` line to the agent it names and to report a run that did not exit `0` or that lists
 `the hourly backup has stopped`.
 
-**The hourly backup**, on Linux, as the user the agents run as. `AGENT_HOME` is the home of the
-agent just chosen, and the copies go there:
+**The hourly backup**, on Linux, as the user the agents run as. The copies go to the home of the
+agent just chosen:
 
 ```bash
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNITS"
 for unit in service timer; do
-  sed -e "s|AGENT_HOME|<that agent's home>|" -e "s|SKILL_DIR|$CLAUDE_SKILL_DIR|" \
+  sed -e "s|<agent-home>|<that agent's home>|" -e "s|<fleet>|${CLAUDE_SKILL_DIR%/.claude/skills/process-statistics}|" \
       "$CLAUDE_SKILL_DIR/installation/process-statistics-backup.$unit.example" > "$UNITS/process-statistics-backup.$unit"
 done
 systemctl --user daemon-reload

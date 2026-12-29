@@ -55,7 +55,6 @@ environment fault.
 
 import argparse
 import collections
-import contextlib
 import functools
 import itertools
 import json
@@ -1757,10 +1756,6 @@ def back_up(db):
     db.backup(file)
     for hour in outlived(backups()[1]):
         (folder / f"{hour}.sqlite3").unlink(missing_ok=True)
-    for left in folder.glob(".*.sqlite3.*.tmp*"):       # of a backup that was killed. A younger one may be another's at work
-        with contextlib.suppress(FileNotFoundError):
-            if time.time() - left.stat().st_mtime > 3600:
-                left.unlink()
     print(f"BACKED UP to {file}")
 
 

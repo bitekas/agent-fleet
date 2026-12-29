@@ -2323,7 +2323,7 @@ class Fill(Case):
     def test_the_unit_backs_up_into_the_home_it_names(self):
         """Its own lines, in an environment as bare as systemd's, filled in as the instruction does it."""
         text = (HERE / "installation/process-statistics-backup.service.example").read_text()
-        for blank, value in (("AGENT_HOME", self.agents / "ada"), ("SKILL_DIR", HERE)):
+        for blank, value in (("<agent-home>", self.agents / "ada"), ("<fleet>", HERE.parents[2])):
             self.assertIn(blank, (HERE / "installation/INSTRUCTION.md").read_text())
             text = text.replace(blank, str(value))
         lines = [x for x in text.splitlines() if not x.startswith("#")]
