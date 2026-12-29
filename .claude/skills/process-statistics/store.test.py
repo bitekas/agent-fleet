@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""The contract of store.py: what every database behind /process-statistics keeps, checked on the database itself.
+
+ONE SET OF CASES FOR EVERY DATABASE. `Contract` holds them and knows no database; each class below it only says how to make an
+empty one. A database that process_statistics.py may use passes all of them, and nothing is promised that no case checks.
+
+EVERY PROMISE HAS A CONTROL that goes without it and must show the damage: a clock read before the turn, a look outside
+`reading()`. When a control passes, the case beside it measures nothing.
+
+All names, codes and times are invented.
+
+Run: python3 .claude/skills/process-statistics/store.test.py [-k <name>]
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[2] / "lib"))
+import store  # noqa: E402
+from fleetlib import _testkit  # noqa: E402
+
+WORDS = "THE-REQUEST-IN-SOMEBODYS-OWN-WORDS"
+DAY = "2027-01-11"
+TEXTS = ["Ada", "ada", "ada ", " ada", "\u00e4da", "a\u0308da", "\U0001f600 \u4f60\u597d", "a'b\"c`d\\e%s?:x\n\t;--", "", "x" * 300_000]
+WORKER = """import json, os, signal, sys, time
+sys.path.insert(0, %r)
+import store
+how, name, times = sys.argv[2], sys.argv[3], int(sys.argv[4])
+db = store.open_store(json.loads(sys.argv[1]))
+for n in range(times):
+    before = time.time_ns()
+    if how == "early":
+        time.sleep(0.002)
+    with store.writing(db):
+        at = before if how == "early" else time.time_ns()
+        db.add_step(assignment=name, step="code started", happened_at=f"{at:020}")
+        if how == "killed":
+            print("written", flush=True)
+            time.sleep(60)
+""" % str(HERE)
+
+
+class Contract:
+    """The cases. A class for one database gives `place()`: where an empty one can be made, as store.make() takes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.where = self.place()
+        self.db = self.kept(store.make(self.where))
+
+    def kept(self, db):
+        self.addCleanup(db.close)
+        return db
+
+    def other(self):
+        """A second connection to the same database."""
+        return self.kept(store.open_store(self.where))
+
+    def add(self, assignment="ada/dark-mode", step="code started", when="10:00:00", db=None, **more):
+        db = db or self.db
+        with store.writing(db):
+            return db.add_step(assignment=assignment, step=step, happened_at=f"{DAY} {when}", agent="ada", **more)
+
+    def worker(self, how, name, times):
+        return subprocess.Popen([sys.executable, "-B", "-c", WORKER, json.dumps(self.where), how, name, str(times)],
+                                stdout=subprocess.PIPE, text=True)
+
+    def eight(self, how):
+        workers = [self.worker(how, f"ada/{how}-{n}", 50) for n in range(8)]
+        self.assertEqual([w.wait(timeout=240) for w in workers], [0] * 8)
+        for w in workers:
+            w.stdout.close()
+        rows = [r for r in self.db.all_rows("steps") if r["assignment"].startswith(f"ada/{how}")]
+        return [r["happened_at"] for r in sorted(rows, key=lambda r: r["step_id"])]
+
+    def everything(self, db):
+        return {t: sorted(db.all_rows(t), key=lambda r: json.dumps(r, sort_keys=True)) for t in store.TABLES}
+
+    def filled(self):
+        """At least one row in every table, with texts and numbers that a careless copy would change."""
+        first, second = self.add(git_commit="c1"), self.add(step="code ready", when="11:00:00", lines_added=3)
+        with store.writing(self.db):
+            self.db.set_tickets("ada/dark-mode", ["7F3", "7B12"])
+            self.db.set_engagements("ada/dark-mode", "a1", [("ada", "example-model-5", "max"), ("ada", "example-model-5", None)])
+            self.db.add_question(assignment="ada/dark-mode", person_chat_id="chat:u1", question_address="m1", asked_at=f"{DAY} 10:10:00", agent="ada")
+            self.db.note_test_run(test_run_id="1-1", assignment="ada/dark-mode", phase="probes", joined_queue_at=f"{DAY} 10:20:00")
+            self.db.set_tokens("ada/dark-mode", "a1", "engineer", {first: [1, 2, 3, 4], second: [2**53 + 1, 0, 0, 5]}, f"{DAY} 12:00:00")
+            self.db.save_tickets({"p1": {"code": "7F3", "rank": 0.1, "name": TEXTS[6], "request_wording": TEXTS[7]}, "p2": {"code": None}})
+            self.db.save_statistics([{"ticket_code": "7F3", "implementation_hours": 1 / 3, "code_review_rounds": 2, "measurement_notes": ""}])
+        return first, second
+
+    # -------------------------------------------------------------- what is kept
+
+    def test_a_text_comes_back_exactly_as_it_was_given(self):
+        with store.writing(self.db):
+            self.db.save_tickets({f"p{n}": {"code": f"7F{n}", "name": text, "request_wording": None} for n, text in enumerate(TEXTS)})
+        got = {r["notion_page_id"]: (r["name"], r["request_wording"]) for r in self.other().tickets()}
+        self.assertEqual(got, {f"p{n}": (text, None) for n, text in enumerate(TEXTS)})
+
+    def test_two_names_that_look_alike_are_two(self):
+        names = [f"{t}/x" for t in TEXTS[:7]]
+        for n, name in enumerate(names):
+            self.add(name)
+            with store.writing(self.db):
+                self.db.set_tickets(name, [f"7F{n}"])
+        self.assertEqual([self.db.tickets_of(name) for name in names], [[f"7F{n}"] for n in range(len(names))])
+        self.assertEqual([len(self.db.steps_of(name)) for name in names], [1] * len(names))
+        self.assertEqual(self.db.assignments(), sorted(names), "and the order is the one Python has")
+
+    def test_a_space_at_the_end_makes_another_text(self):
+        """In every key and in every search: some databases compare as if it were not there."""
+        pair = ("x", "x ")
+        with store.writing(self.db):
+            for n, x in enumerate(pair):
+                step = self.db.add_step(assignment=x, step="code started", happened_at=str(n), agent="ada")
+                self.db.set_tickets(x, [f"7F3{x}"])
+                self.db.save_tickets({x: {"code": x.upper(), "name": str(n)}})
+                self.db.save_statistics([{"ticket_code": x, "tests_by_phase": str(n)}])
+                self.db.note_test_run(x, assignment=x, joined_queue_at=str(n))
+                self.db.add_question(assignment=x, person_chat_id="u", question_address=str(n), asked_at=str(n), agent="ada")
+                self.db.set_engagements(x, "a1", [("ada", str(n), None)])
+                self.db.set_tokens(x, f"a{x}", "engineer", {step: [n] * 4}, str(n))
+        db = self.other()
+        for n, x in enumerate(pair):
+            self.assertEqual([r["happened_at"] for r in db.steps_of(x)], [str(n)])
+            self.assertEqual((db.tickets_of(x), db.assignments_of_ticket(f"7F3{x}")), ([f"7F3{x}"], [x]))
+            self.assertEqual([r["name"] for r in db.tickets_with_code(x.upper())], [str(n)])
+            self.assertEqual([(r["test_run_id"], r["joined_queue_at"]) for r in db.test_runs_of(x)], [(x, str(n))])
+            self.assertEqual([q["asked_at"] for q in db.questions_of(x)], [str(n)])
+            self.assertEqual([e["model"] for e in db.engagements_of(x)], [str(n)])
+            self.assertEqual(([r["output_tokens"] for r in db.tokens_of(x)], db.assignments_of_subagent(f"a{x}")), ([n], [x]))
+        self.assertEqual(db.assignments(), [*pair])
+        self.assertEqual({r["ticket_code"]: r["tests_by_phase"] for r in db.all_rows("ticket_statistics")}, {"x": "0", "x ": "1"})
+        with store.writing(self.db):
+            self.db.rename_codes({"x ": "y"})
+            self.db.ticket_has_new_page("x ", "z")
+            self.db.drop_engagements("x ")
+        self.assertEqual(({r["ticket_code"] for r in db.all_rows("ticket_statistics")}, {r["notion_page_id"] for r in db.tickets()}, len(db.engagements_of("x"))),
+                         ({"x", "y"}, {"x", "z"}, 1))
+
+    def test_a_number_comes_back_exactly(self):
+        for rank in (0.1, 1 / 3, 1e-9, 123456789.123456789, -0.5, None):
+            with store.writing(self.db):
+                self.db.save_tickets({"p": {"code": "7F1", "rank": rank}})
+            self.assertEqual([r["rank"] for r in self.other().tickets()], [rank])
+        n = self.add(lines_added=2**53 + 1)
+        row = self.other().step(n)
+        self.assertEqual((row["lines_added"], type(row["lines_added"]), row["lines_removed"]), (2**53 + 1, int, None))
+
+    def test_a_name_that_is_too_long_is_refused_and_never_cut(self):
+        name = "n" * 5000
+        try:
+            self.add(name)
+        except store.failures():
+            self.assertEqual(self.db.assignments(), [])
+        else:
+            self.assertEqual(self.db.assignments(), [name])
+        self.add("n" * 500)
+        self.assertIn("n" * 500, self.db.assignments(), "a folder of the longest name a disk allows fits")
+
+    def test_a_row_is_a_dict_with_the_stored_names(self):
+        self.filled()
+        for table, fields in store.TABLES.items():
+            for row in self.db.all_rows(table):
+                self.assertEqual((type(row), list(row)), (dict, [f.split()[0] for f in fields]), table)
+
+    # -------------------------------------------------------------- the operations
+
+    def test_steps(self):
+        first, second = self.add(), self.add(step="code ready", when="11:00:00")
+        self.add("ben/other")
+        self.assertLess(first, second)
+        self.assertEqual([(r["step_id"], r["step"]) for r in self.db.steps_of("ada/dark-mode")], [(first, "code started"), (second, "code ready")])
+        with store.writing(self.db):
+            self.db.change_step(second, lines_added=7, recorded_by_subagent_id="a1")
+            self.db.change_step(first, withdrawn_reason="wrong folder")
+        self.assertEqual([(r["lines_added"], r["recorded_by_subagent_id"]) for r in self.db.steps_of("ada/dark-mode")], [(7, "a1")])
+        self.assertEqual(self.db.step(first)["withdrawn_reason"], "wrong folder")
+        self.assertIsNone(self.db.step(10_000))
+        self.assertEqual(self.db.assignments(), ["ada/dark-mode", "ben/other"])
+        third = self.add("cy/late", when="23:00:00")
+        with store.writing(self.db):
+            self.db.add_step(assignment="nobody/late", step="code started", happened_at=f"{DAY} 23:00:00", agent=None)
+        self.assertEqual([r["step_id"] for r in self.db.steps_without_recorder(f"{DAY} 12:00:00")], [third], "without an agent there is no log to look in")
+        self.assertEqual(self.db.count_rows("steps"), 5)
+
+    def test_work_and_its_tickets(self):
+        self.assertEqual((self.db.tickets_of("ada/a"), self.db.count_records("ada/a"), self.db.ticket_codes()), ([], 0, []))
+        with store.writing(self.db):
+            self.db.set_tickets("ada/a", ["7F3", "7B1"])
+            self.db.set_tickets("ben/a", ["7F3"])
+        self.assertEqual((self.db.tickets_of("ada/a"), self.db.assignments_of_ticket("7F3"), self.db.ticket_codes()), (["7B1", "7F3"], ["ada/a", "ben/a"], ["7B1", "7F3"]))
+        with store.writing(self.db):
+            self.db.set_tickets("ada/a", ["7F4"])
+            self.db.add_question(assignment="cy/a", person_chat_id="u", question_address="m", asked_at="t", agent="cy")
+            self.db.note_test_run(test_run_id="1-1", assignment="dee/a", joined_queue_at="t")
+        self.add("ada/ab")
+        self.add("eve/a")
+        self.assertEqual((self.db.tickets_of("ada/a"), self.db.assignments_of_ticket("7F3")), (["7F4"], ["ben/a"]))
+        self.assertEqual(self.db.assignments_in_folders_named("a"), ["eve/a", "cy/a", "ada/a", "ben/a"], "steps first, then questions, then tickets; tests alone are no use")
+        self.assertEqual([self.db.count_records(a) for a in ("ada/a", "ada/ab", "cy/a", "dee/a")], [0, 1, 1, 1])
+
+    def test_questions(self):
+        with store.writing(self.db):
+            numbers = [self.db.add_question(assignment="ada/a", person_chat_id="u", question_address=f"m{n}", asked_at=f"{DAY} 1{n}:00:00", agent="ada") for n in range(3)]
+            self.db.change_question(numbers[1], wait_ended_at=f"{DAY} 12:00:00", answer_address="m9")
+            self.db.change_question(numbers[2], withdrawn_reason="typed twice")
+        self.assertEqual([q["question_id"] for q in self.db.questions_of("ada/a")], numbers[:2])
+        self.assertEqual([q["question_id"] for q in self.db.open_questions(f"{DAY} 23:00:00")], numbers[:1])
+        self.assertEqual(self.db.open_questions(f"{DAY} 10:00:00"), [])
+        self.assertEqual((self.db.question(numbers[2])["withdrawn_reason"], self.db.question(10_000)), ("typed twice", None))
+
+    def test_the_first_value_of_a_test_run_stays_and_the_last_start_counts(self):
+        def note(**fields):
+            with store.writing(self.db):
+                self.db.note_test_run(test_run_id="1-1", **fields)
+            r = self.db.test_runs_of("ada/a")
+            return r and tuple(r[0][f] for f in ("phase", "joined_queue_at", "started_at", "ended_at", "agent"))
+        self.assertEqual(note(ended_at="t9", joined_queue_at="t1"), [])
+        self.assertEqual(note(assignment="ada/a", phase="probes", started_at="t5", joined_queue_at="t1", agent="ada"), ("probes", "t1", "t5", "t9", "ada"))
+        self.assertEqual(note(assignment="ben/b", phase="other", started_at="t3", ended_at="t7", joined_queue_at="t1", agent="ben"), ("probes", "t1", "t5", "t9", "ada"))
+        self.assertEqual(note(started_at="t6", joined_queue_at="t1"), ("probes", "t1", "t6", "t9", "ada"))
+        self.assertEqual(self.db.test_runs_of("ben/b"), [])
+
+    def test_engineers(self):
+        with store.writing(self.db):
+            self.db.set_engagements("ada/a", "a1", [("ada", "m1", "high"), ("ada", "m2", None)])
+            self.db.set_engagements("ada/a", "a2", [(None, None, None)])
+            self.db.set_engagements("ada/a", "a1", [("ada", "m3", "max")])
+        self.assertEqual({(e["subagent_id"], e["model"]) for e in self.db.engagements_of("ada/a")}, {("a2", None), ("a1", "m3")})
+        with store.writing(self.db):
+            self.db.drop_engagements("ada/a")
+        self.assertEqual(self.db.engagements_of("ada/a"), [])
+
+    def test_tokens(self):
+        first, second = self.add("ada/a"), self.add("ada/a", "code ready")
+        third = self.add("ada/b")
+        with store.writing(self.db):
+            self.db.set_tokens("ada/a", "a1", "engineer", {first: [1, 1, 1, 1], second: [2, 2, 2, 2]}, "t5")
+            self.db.set_tokens("ada/b", "a1", "engineer", {third: [3, 3, 3, 3]}, "t4")
+            self.db.set_tokens("ada/a", "a1", "engineer", {second: [4, 4, 4, 4]}, "t6")
+            self.db.keep_tokens_of_a_lost_log("ada/a", "a1", "engineer", first, "t8")         # what was read before stays
+            self.db.keep_tokens_of_a_lost_log("ada/a", "a2", "expert", first, "t7")           # nothing was: a row without numbers
+        got = sorted((r["step_id"], r["subagent_id"], r["role"], r["output_tokens"], r["counted_at"]) for r in self.db.tokens_of("ada/a"))
+        self.assertEqual(got, [(first, "a2", "expert", None, "t7"), (second, "a1", "engineer", 4, "t8")])
+        self.assertEqual((self.db.assignments_of_subagent("a1"), self.db.tokens_counted_at()), (["ada/a", "ada/b"], {"ada/a": "t7", "ada/b": "t4"}))
+        with store.writing(self.db):
+            self.db.move_tokens(second, first)
+            self.db.forget_when_tokens_were_counted("ada/a")
+        self.assertEqual({(r["step_id"], r["counted_at"]) for r in self.db.tokens_of("ada/a")}, {(first, "")})
+        self.assertEqual(self.db.tokens_counted_at()["ada/b"], "t4")
+
+    def test_the_copy_of_the_tracker(self):
+        with store.writing(self.db):
+            self.db.save_tickets({"p1": {"code": "7F1", "name": "one"}, "p2": {"code": "7f2", "name": "two", "merged_at": DAY}})
+            self.db.save_tickets({"p1": {"name": "uno"}, "p3": {"code": "7F3"}})
+        got = {r["notion_page_id"]: (r["code"], r["name"]) for r in self.db.tickets()}
+        self.assertEqual(got, {"p1": ("7F1", "uno"), "p2": ("7f2", "two"), "p3": ("7F3", None)}, "a field that is not given keeps its value")
+        self.assertEqual([t["merged_at"] for t in self.db.tickets_with_code("7F2")], [DAY])
+        with store.writing(self.db):
+            self.db.ticket_has_new_page("p2", "p9")
+        self.assertEqual(sorted(r["notion_page_id"] for r in self.db.tickets()), ["p1", "p3", "p9"])
+
+    def test_codes_that_change_place_stay_two(self):
+        with store.writing(self.db):
+            for n in "1234":
+                self.db.set_tickets(f"ada/{n}", [f"7F{n}"])
+            self.db.save_statistics([{"ticket_code": f"7F{n}", "tests_by_phase": n} for n in "1234"])
+            self.db.rename_codes({"7F1": "7F2", "7F2": "7F1", "7F3": "7F4"})
+        self.assertEqual({a: self.db.tickets_of(f"ada/{a}") for a in "1234"}, {"1": ["7F2"], "2": ["7F1"], "3": ["7F4"], "4": ["7F4"]})
+        self.assertEqual({r["ticket_code"]: r["tests_by_phase"] for r in self.db.all_rows("ticket_statistics")}, {"7F2": "1", "7F1": "2", "7F4": "3"})
+
+    def test_the_numbers_of_a_ticket_are_replaced_and_dropped(self):
+        with store.writing(self.db):
+            self.db.save_statistics([{"ticket_code": "7F1", "measurement_notes": "n", "tokens_used": 5}, {"ticket_code": "7F2"}])
+            self.db.save_statistics([{"ticket_code": "7F1", "measurement_notes": "m"}])
+            self.db.drop_empty_statistics(["7F1", "7F2"])        # only the ones without any
+        self.assertEqual([(r["ticket_code"], r["measurement_notes"], r["tokens_used"]) for r in self.db.all_rows("ticket_statistics")], [("7F1", "m", None)])
+
+    # -------------------------------------------------------------- several at once
+
+    def test_eight_writers_lose_nothing_and_their_numbers_are_in_the_order_of_their_times(self):
+        times = self.eight("turn")
+        self.assertEqual((len(times), times), (400, sorted(times)))
+        early = self.eight("early")
+        self.assertEqual(len(early), 400)
+        self.assertNotEqual(early, sorted(early), "the control: a clock that is read before the turn gives another order")
+
+    def test_a_writer_that_waited_sees_what_the_one_before_it_saved(self):
+        seen = {}
+
+        def look(how, form):
+            db = store.open_store(self.where)       # in its own thread
+            with form(db):
+                if how == "early":
+                    db.assignments()
+                    looked.set()
+                    saved.wait(60)
+                seen[how] = db.assignments()
+            db.close()
+        looked, saved = threading.Event(), threading.Event()
+        early = threading.Thread(target=look, args=("early", store.reading), daemon=True)      # so that a red case ends too
+        early.start()
+        looked.wait(60)
+        with store.writing(self.db):
+            waits = threading.Thread(target=look, args=("in its turn", store.writing), daemon=True)
+            waits.start()
+            time.sleep(0.5)
+            self.assertNotIn("in its turn", seen, "it waits")
+            self.db.add_step(assignment="ada/first", step="code started", happened_at="t")
+        saved.set()
+        waits.join(60)
+        early.join(60)
+        self.assertEqual(seen, {"in its turn": ["ada/first"], "early": []}, "the control: who looked before the turn goes on without it")
+
+    def test_a_write_that_fails_leaves_nothing(self):
+        with self.assertRaises(ZeroDivisionError):
+            with store.writing(self.db):
+                self.db.add_step(assignment="ada/a", step="code started", happened_at="t")
+                self.db.set_tickets("ada/a", ["7F1"])
+                self.assertEqual(self.db.tickets_of("ada/a"), ["7F1"], "the writer itself sees it")
+                self.assertEqual(self.other().tickets_of("ada/a"), [], "and nobody else")
+                1 / 0
+        self.assertEqual((self.db.assignments(), self.db.tickets_of("ada/a")), ([], []))
+        self.add("ada/b")
+        self.assertEqual(self.other().assignments(), ["ada/b"], "and the next one is saved")
+
+    def test_a_writer_that_is_killed_leaves_nothing_and_holds_nobody_up(self):
+        w = self.worker("killed", "ada/killed", 1)
+        self.assertEqual(w.stdout.readline(), "written\n")
+        w.send_signal(signal.SIGKILL)
+        w.wait()
+        w.stdout.close()
+        began = time.monotonic()
+        self.add("ada/next")
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertEqual(self.db.assignments(), ["ada/next"])
+
+    def test_a_writer_waits_so_long_and_no_longer(self):
+        db = self.other()
+        with store.writing(self.db):
+            self.db.add_step(assignment="ada/first", step="code started", happened_at="t")
+            began = time.monotonic()
+            with self.assertRaises(store.failures()):
+                self.add("ada/second", db=db)
+            waited = time.monotonic() - began
+        self.assertTrue(store.BUSY_SECS - 1 <= waited <= store.BUSY_SECS + 2, waited)
+        self.assertEqual(self.db.assignments(), ["ada/first"])
+        self.add("ada/third", db=db)
+        self.assertEqual(self.db.assignments(), ["ada/first", "ada/third"], "the same connection goes on")
+
+    def test_a_reader_sees_one_state_and_holds_up_no_writer(self):
+        self.add("ada/a")
+        reader = self.other()
+        with store.reading(reader):
+            self.assertEqual(reader.assignments(), ["ada/a"])
+            began = time.monotonic()
+            self.add("ada/b")
+            self.assertLess(time.monotonic() - began, 1)
+            self.assertEqual(reader.assignments(), ["ada/a"])
+        self.assertEqual(reader.assignments(), ["ada/a", "ada/b"], "the control: outside of it every look is a new one")
+
+    def test_the_same_step_is_known_again(self):
+        self.add(step="code ready", when="11:00:00")
+        number = self.add(when="10:00:00")
+        same = dict(assignment="ada/dark-mode", step="code started", happened_at=f"{DAY} 10:00:00", agent="ada")
+        self.assertTrue(self.db.has_step(**same))
+        for other in ({"assignment": "ada/x"}, {"step": "code ready"}, {"happened_at": f"{DAY} 10:00:01"}, {"agent": None}):
+            self.assertFalse(self.db.has_step(**{**same, **other}), other)
+        with store.writing(self.db):
+            self.db.change_step(number, withdrawn_reason="wrong folder")
+        self.assertTrue(self.db.has_step(**same), "also when it was withdrawn since: it does not come back")
+
+    # -------------------------------------------------------------- making, completing, copying
+
+    def test_a_database_that_nobody_made_is_missed_and_not_made(self):
+        where = self.place()
+        for _ in range(2):
+            with self.assertRaises(store.NoDatabase):
+                store.open_store(where)
+
+    def test_a_field_of_a_later_version_is_added_in_place(self):
+        self.filled()
+        before = self.everything(self.db)
+        old = store.TABLES["steps"]
+        self.addCleanup(store.TABLES.__setitem__, "steps", old)
+        store.TABLES["steps"] = [*old, "later TEXT", "later_number INTEGER"]
+        new = self.other()
+        self.assertEqual([(r["later"], r["later_number"]) for r in new.all_rows("steps")], [(None, None)] * 2)
+        with store.writing(new):
+            new.change_step(before["steps"][0]["step_id"], later="x")
+        store.TABLES["steps"] = old
+        self.assertEqual(self.everything(self.db), before, "no row is another one")
+        self.assertTrue(self.add(step="code accepted"), "and the version before goes on writing")
+
+    def test_the_version_before_keeps_what_a_later_one_added(self):
+        """While a host changes over both write, and later fields are not the older one's to lose."""
+        self.filled()
+        for table in ("tickets", "ticket_statistics"):
+            fields = store.TABLES[table]
+            self.addCleanup(store.TABLES.__setitem__, table, fields)
+            store.TABLES[table] = [*fields, "later TEXT"]
+        new = self.other()
+        with store.writing(new):
+            new.save_tickets({"p1": {"later": "x"}})
+            new.save_statistics([{"ticket_code": "7F3", "later": "y"}])
+        for table in ("tickets", "ticket_statistics"):
+            store.TABLES[table] = store.TABLES[table][:-1]
+        with store.writing(self.db):
+            self.db.save_tickets({"p1": {"name": "another"}})
+            self.db.ticket_has_new_page("p1", "p7")
+            self.db.rename_codes({"7F3": "7F4"})
+        for table in ("tickets", "ticket_statistics"):
+            store.TABLES[table] = [*store.TABLES[table], "later TEXT"]
+        self.assertEqual([(r["notion_page_id"], r["name"], r["later"]) for r in new.tickets() if r["code"]], [("p7", "another", "x")])
+        self.assertEqual([(r["ticket_code"], r["later"]) for r in new.all_rows("ticket_statistics")], [("7F4", "y")])
+
+    def test_an_error_carries_no_stored_value(self):
+        with self.assertRaises(store.failures()) as caught:
+            with store.writing(self.db):
+                self.db.insert_rows("tickets", [{"notion_page_id": WORDS, "request_wording": WORDS}] * 2)
+        said = store.said(caught.exception)
+        self.assertNotIn(WORDS, said)
+        self.assertTrue(said)
+        self.assertEqual(self.db.tickets(), [])
+
+    def test_a_sound_database_is_called_sound(self):
+        self.filled()
+        self.assertIsNone(self.db.damage())
+
+    def test_a_backup_is_one_sqlite_file_with_every_row(self):
+        self.filled()
+        target = self.tmp / "monday.sqlite3"
+        target.write_text("an older one")
+        self.db.backup(target)
+        self.assertEqual((target.stat().st_mode & 0o777, [p.name for p in self.tmp.glob("monday*")]), (0o600, ["monday.sqlite3"]))
+        copy = self.kept(store.open_store({"kind": "sqlite", "file": str(target)}))
+        self.assertEqual(self.everything(copy), self.everything(self.db))
+        self.assertIsNone(copy.damage())
+        self.assertTrue(copy.is_of_this_skill())
+
+    def test_a_backup_is_put_back_whole_and_what_was_there_is_kept(self):
+        self.filled()
+        before, backup = self.everything(self.db), self.tmp / "monday.sqlite3"
+        self.db.backup(backup)
+        last = self.add("ben/later")
+        db, files = store.put(self.where, self.kept(store.connect(backup, "ro")), "until-now")
+        self.kept(db)
+        self.assertEqual(self.everything(db), before)
+        kept = self.kept(store.connect(next(f for f in files if ".until-now" in f and f.endswith(".sqlite3"))))
+        self.assertEqual(kept.step(last)["assignment"], "ben/later")
+        self.assertGreater(self.add("cy/next"), max(r["step_id"] for r in before["steps"]), "and it goes on with a number of its own")
+        self.assertEqual(self.db.assignments(), ["ada/dark-mode", "cy/next"], "a connection from before writes into the one that is in use now")
+
+    def test_a_backup_from_before_a_field_or_a_table_was_there_is_taken(self):
+        now, indexed = {**store.TABLES}, {**store.INDEXED}
+
+        def as_now():
+            store.TABLES.update(now)
+            store.INDEXED.update(indexed)
+        self.addCleanup(as_now)
+        store.TABLES["steps"] = now["steps"][:6]
+        for name in ("step_tokens_by_step_id", "step_tokens_by_subagent_id"):
+            del store.INDEXED[name]
+        del store.TABLES["step_tokens"]
+        file = self.tmp / "old.sqlite3"
+        old = self.kept(store.make({"kind": "sqlite", "file": str(file)}))
+        n = self.add("ada/a", db=old)
+        as_now()
+        db, _ = store.put(self.where, self.kept(store.connect(file, "ro")), "until-now")
+        self.kept(db)
+        self.assertEqual((db.step(n)["assignment"], db.step(n)["git_commit"], db.all_rows("step_tokens")), ("ada/a", None, []))
+
+    def test_a_copy_that_would_lose_something_is_refused_and_names_it(self):
+        self.filled()
+        now = {**store.TABLES}
+        self.addCleanup(store.TABLES.update, now)
+        self.addCleanup(store.TABLES.pop, "later_table", None)
+        target = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "target.sqlite3")}))
+        for later, name in (({"steps": [*now["steps"], "later TEXT"]}, "steps.later"), ({"later_table": ["a TEXT"]}, "later_table, steps.later")):
+            store.TABLES.update(later)
+            self.other()        # the later version was here
+            store.TABLES.pop("later_table", None)
+            store.TABLES.update(now)
+            with self.assertRaisesRegex(store.Trouble, f"does not know {name} and"), store.writing(target):
+                store.copy(self.db, target)
+            self.assertEqual(target.all_rows("tickets"), [])
+        with store.writing(self.db):
+            self.assertTrue(self.db.add_step(assignment="ada/a", step="code started", happened_at="t"), "to record is no copy: the version before goes on")
+
+
+class Sqlite(Contract, _testkit.IsolatedTest):
+    def place(self):
+        self.number = getattr(self, "number", 0) + 1
+        return {"kind": "sqlite", "file": str(self.tmp / f"{self.number}.sqlite3")}
+
+    def test_a_damaged_one_is_not_called_sound(self):
+        path = Path(self.where["file"])
+        for n in range(200):
+            self.add(f"ada/{n}")
+        self.db.close()
+        whole = path.read_bytes()
+        path.write_bytes(whole[:8192] + os.urandom(4096) + whole[12288:])
+        db = store.connect(path)
+        self.addCleanup(db.close)
+        self.assertTrue(db.damage())
+
+
+    def test_one_with_something_that_runs_by_itself_is_not_of_this_skill(self):
+        self.assertTrue(self.db.is_of_this_skill())
+        self.db.database.execute("CREATE TRIGGER t AFTER INSERT ON steps BEGIN DELETE FROM steps; END")
+        self.assertFalse(self.db.is_of_this_skill())
+
+
+class WhichOne(_testkit.IsolatedTest):
+    """The choice beside the data. What move() does with it is in store_mysql.test.py, because it needs both."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.tmp / "1ab-2.sqlite3"
+        self.choice = self.tmp / "1ab-2.database.json"
+
+    def test_without_a_choice_it_is_the_file(self):
+        self.assertEqual(store.chosen(self.file), {"kind": "sqlite", "file": str(self.file)})
+
+    def test_the_choice_names_a_socket_and_a_user(self):
+        self.choice.write_text('{"kind": "mysql", "socket": "/run/x.sock", "user": "someone"}')
+        self.assertEqual(store.chosen(self.file), {"kind": "mysql", "socket": "/run/x.sock", "user": "someone",
+                                                   "database": "process_statistics_1ab_2", "file": str(self.file)})
+
+    def test_every_other_choice_is_trouble_and_never_the_file(self):
+        good = {"kind": "mysql", "socket": "/run/x.sock", "user": "someone"}
+        for bad in ({**good, "host": "example"}, {**good, "password": "x"}, {**good, "kind": "sqlite"}, {**good, "socket": "x.sock"}, {**good, "socket": 3},
+                    {**good, "user": ""}, {**good, "user": "a b"}, {**good, "user": None}, {k: good[k] for k in ("kind", "socket")}, [], None, "mysql"):
+            self.choice.write_text(json.dumps(bad))
+            with self.assertRaises(store.Trouble, msg=str(bad)) as caught:
+                store.chosen(self.file)
+            self.assertTrue(store.is_away(caught.exception), "a step is kept until somebody puts it right")
+        self.choice.write_text("{")
+        self.assertRaises(store.Trouble, store.chosen, self.file)
+        self.choice.unlink()
+        self.choice.symlink_to(self.tmp / "gone")
+        self.assertRaises(store.Trouble, store.chosen, self.file)
+
+
+class TheProgram(unittest.TestCase):
+    def test_the_program_knows_no_database(self):
+        """What stands behind store.py is its own affair, so no SQL and no driver is found outside of it."""
+        text = (HERE / "process_statistics.py").read_text(encoding="utf-8")
+        found = [w for w in ("import sqlite3", "sqlite3.", "store_sqlite", "store_mysql", "pymysql", ".execute", "SELECT ", "INSERT ", "UPDATE ", "DELETE FROM", "PRAGMA") if w in text]
+        self.assertEqual(found, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

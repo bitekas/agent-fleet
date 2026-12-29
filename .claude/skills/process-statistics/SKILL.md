@@ -63,6 +63,10 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
 - **One review over several folders is one command.** An `--engineer` belongs to
   the folders named since the last one: `--in <A> --in <B> --engineer <x> --in <C>
   --engineer <y>`; a second one right after it belongs to the same folders.
+- **`KEPT` means it is recorded, only not in the database yet.** When the database cannot
+  be had, a step waits in a file with its own time, and the next recorded step or the nightly
+  run brings it in. Do not record it again. Test runs are kept the same way. A question, an
+  answer and a withdrawal are not: run the command again, their times stand in the messages.
 - **A failed command never holds up the work.** `NO VERDICT` says what is broken;
   go on, and tell the agent that looks after the nightly run. A refused start says what
   to do instead, and the tests of that folder run as before.
@@ -275,13 +279,16 @@ python3 "$STATISTICS" fill            # what it would write in the tracker; writ
 python3 "$STATISTICS" fill --apply
 ```
 
-1. **It checks the database** with SQLite's own check. When that fails it stops, and
-   last week's good copies stay as they are.
+1. **It checks the database** with the database's own check. When that fails it stops, and
+   last week's good copies stay as they are. Then it brings in the steps and test runs that
+   waited while the database was away. One that cannot be taken is named every night, until
+   somebody has looked at its file.
 2. **It copies every ticket** from the tracker, all or nothing. The tracker stays the
    original: these fields are only ever read. A field `config.json` no longer finds
    keeps its last values and is listed.
 3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
-   that agent's home: seven copies, on the same disk.
+   that agent's home: seven copies, on the same disk, each one SQLite file, whatever the
+   database is.
 4. **It counts** the lines that are still missing, while the folder is there, and the
    tokens. A finished assignment is read once more, and after that only together with a later
    one of the same subagent.
@@ -308,7 +315,8 @@ words.
 
 **Restoring**: `create --from <a backup>` moves aside whichever of the old file, its
 `-wal` and its `-shm` are there, then puts the copy in place. Never copy a backup over the file by
-hand: SQLite would mix the old `-wal` into it. After it, run `fill` without `--apply`
+hand: SQLite would mix the old `-wal` into it. In MySQL the rows that are there go into such a
+file first, and the backup's take their place. After it, run `fill` without `--apply`
 and read what it leaves alone.
 
 ---
@@ -324,10 +332,15 @@ tracker are copied beside the ones `task-tracker` maps.
 **Writes:** `config.json`; `statistics_fields` in the `config.json` of `task-tracker`,
 whose `setup` then adds the seventeen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
-(folder mode 700, file mode 600); one scheduled task.
+(folder mode 700, file mode 600); beside it, only while something waits, the folder
+`<the id>.waiting`, and only where the numbers are in MySQL, `<the id>.database.json`, which
+says so; one scheduled task.
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
-`installation/check` judges `config.json` and the database.
+`installation/check` judges `config.json` and the database, and says which database is in use
+and how many steps wait for it.
 
-An install that wants its database in MySQL instead has a server in an Incus container
-for it: `technical/database-container.md`.
+**SQLite or MySQL:** SQLite is what `create` makes, and it needs nothing else. `move` takes all
+numbers into a MySQL server on the same host and back, whenever the install likes
+(`installation/INSTRUCTION.md`, section 3). `technical/database-container.md` sets up such a
+server in an Incus container.

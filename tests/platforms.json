@@ -32,6 +32,11 @@
       "path": "systemd/opencode/session.test.py",
       "only": "linux",
       "reason": "runs the pinned opencode binary, and systemd/opencode/package.json pins Linux builds only; its leftover-process sweep reads /proc"
+    },
+    {
+      "path": ".claude/skills/process-statistics/store_mysql.test.py",
+      "only": "linux",
+      "reason": "starts mysqld from Ubuntu's mysql-server-core; a macOS runner has no MySQL server, and no Mac keeps these numbers in one"
     }
   ]
 }
