@@ -38,7 +38,6 @@ import base64
 import contextlib
 import fcntl
 import hashlib
-import http.client
 import io
 import json
 import os
@@ -204,6 +203,7 @@ nice -n 19 {APT} clean
 """
 REFUSED = (1045, 1698, 3118)    # MySQL's numbers for a login it does not let in; the last one is a locked account
 WAIT_SECS = 90
+ANSWER_SECS = 20        # for the page's whole answer about itself
 
 
 def incus(*args, text=None, what=None):
@@ -566,22 +566,25 @@ def shown(box):
 
 def health(box):
     """What the page says of itself, or None. It says so only on the host's socket, never to somebody who came through a network.
-    What is not in the form it has to have counts as no answer: whoever took the page over could write here what an agent then reads."""
-    c = http.client.HTTPConnection("page", timeout=20)
-    c.sock = socket.socket(socket.AF_UNIX)
+    What is not in the form it has to have counts as no answer: whoever took the page over could write here what an agent then reads.
+    For the same reason one time counts for the whole answer, and not one for each piece of it: he could send pieces for ever."""
+    end, got = time.monotonic() + ANSWER_SECS, b""
     try:
-        c.sock.settimeout(20)
-        c.sock.connect(str(box.page_socket))
-        c.request("GET", "/health")
-        said = json.loads(c.getresponse().read(4096))
-        until, state = said["until"], said["state"]
-        if (until is None or re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", until, re.ASCII)) and state in ("loading", "empty", "failed", "there") and said["network"] in (True, False):
-            return {"until": until, "state": state, "network": said["network"]}
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(ANSWER_SECS)
+            s.connect(str(box.page_socket))
+            s.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+            while piece := s.recv(4096):
+                got += piece
+                if len(got) > 4096 or time.monotonic() > end:
+                    return None
+                s.settimeout(max(0.01, end - time.monotonic()))
+        said = json.loads(got.partition(b"\r\n\r\n")[2])
+        until, state, network = said["until"], said["state"], said["network"]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None
-    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
-        return None
-    finally:
-        c.close()
+    right = (until is None or isinstance(until, str) and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", until, re.ASCII)) and state in ("loading", "empty", "failed", "there")
+    return {"until": until, "state": state, "network": network} if right and isinstance(network, bool) else None
 
 
 def findings_of_page(box):

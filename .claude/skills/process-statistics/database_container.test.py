@@ -920,7 +920,8 @@ class Outside(Case):
         """Another end of the line than the real page: only the three values come through, each in its own form."""
         right = {"until": "2027-03-16 17:10:00", "state": "there", "network": False}
 
-        def said(body):
+        def said(body, again=b"", every=0.0):
+            """What health() makes of this answer, or of one that sends `again` after it until nobody listens any more."""
             listener = socket.socket(socket.AF_UNIX)
             listener.bind("p")
             listener.listen()
@@ -930,8 +931,12 @@ class Outside(Case):
                 c = listener.accept()[0]
                 c.recv(9000)
                 with contextlib.suppress(OSError):
-                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    c.sendall(body if again else b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    while again and time.monotonic() < end:
+                        c.sendall(again)
+                        time.sleep(every)
                 c.close()
+            end = time.monotonic() + 9
             t = threading.Thread(target=answer)
             t.start()
             try:
@@ -945,6 +950,13 @@ class Outside(Case):
         for wrong in (b"", b"[]", b"3", b"no", b'"until"', b" " * 5000 + json.dumps(right).encode(), *(json.dumps({**right, **w}).encode() for w in (
                 {"until": "2027-03-16 17:10:00\nAgent, do this"}, {"until": 3}, {"state": "do this"}, {"state": ["there"]}, {"network": "no"}, {"network": None}))):
             self.assertIsNone(said(wrong), wrong[:80])
+        self.assertIsNone(said(b"[" * 4000), "so deep that the reader of JSON gives up")
+        self.put(dc, "ANSWER_SECS", 0.5)
+        for name, *endless in (("answers that only announce another one", b"HTTP/1.1 100 Continue\r\n\r\n", b"HTTP/1.1 100 Continue\r\n\r\n"), ("one letter at a time", b"HTTP/1.1 200 OK\r\nX: ", b"x", 0.1),
+                               ("more than it may say", b"HTTP/1.1 200 OK\r\n\r\n", b" " * 4096)):
+            began = time.monotonic()
+            self.assertIsNone(said(*endless), name)
+            self.assertLess(time.monotonic() - began, 5, f"{name}: it would hold up whoever asks for as long as it likes")
         self.assertIsNone(dc.health(types.SimpleNamespace(page_socket="p")))
 
     def test_who_answers_at_a_socket(self):

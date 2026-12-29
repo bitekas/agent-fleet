@@ -36,6 +36,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import dashboard  # noqa: E402
 import dashboard_testkit as kit  # noqa: E402
+import database_container  # noqa: E402
 import statistics_example as example  # noqa: E402
 
 WHO = [(dashboard.NAME, kit.PERSON), (dashboard.ADDRESS, kit.DEVICE)]
@@ -126,6 +127,7 @@ class WhoGetsIn(Case):
         self.assertEqual((status, said["state"], said["until"], said["people"]), (200, "there", "2027-03-16 17:10:00", 1))
         self.assertTrue(said["network"], "this process has a network, and the service must not")
         self.assertNotRegex(body, rb"dana|192\.0|7F3")
+        self.assertEqual(database_container.health(types.SimpleNamespace(page_socket=self.socket)), {k: said[k] for k in ("until", "state", "network")}, "as `check` reads it")
         for line in (WHO[0], WHO[1], ("Tailscale-User-Name", "x"), ("X-Forwarded-Host", "x"), ("Forwarded", "for=1")):
             self.assertEqual(self.status("/health", [line]), 403, line)
 
