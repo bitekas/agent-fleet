@@ -643,7 +643,7 @@ It needs a Notion `task-tracker` and `availability`. Set it up after both, by it
 `installation/INSTRUCTION.md`: seventeen fields in the tracker, which a person sees
 before they are made, one database per install, a call in every script in which tests
 wait, and one scheduled task of one agent. It can also measure how busy the install's
-machines are (its section 6). An install that does not want it leaves the
+machines are (its section 6), and copy every hour what a page of the statistics shows (its section 7). An install that does not want it leaves the
 skill out of `skills`, and no agent records anything.
 
 ## 6. The knowledge store
@@ -1013,8 +1013,17 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `lines_of_code.long_lived_branches`, `lines_of_code.tests` and
       `lines_of_code.not_counted`, and where the tracker has them
       `copied_fields.blocked`, `copied_fields.rank`, `copied_fields.readiness`,
-      `copied_fields.product_roadmap`, and where machines are measured
-      `machines[].name`, `machines[].storage_path`, `machines[].ssh`
+      `copied_fields.product_roadmap`, where machines are measured
+      `machines[].name`, `machines[].storage_path`, `machines[].ssh`, and where a page
+      of the statistics is wanted `finder_of_a_bug.found_by`, `landed_work.branch`,
+      `landed_work.agent_in_first_line`, `landed_work.kinds[].pattern`,
+      `landed_work.kinds[].kind`, `server_releases.workflow`, `server_releases.branch`,
+      `server_releases.job`, `server_releases.version_file`, `server_releases.version`,
+      `server_releases.name`, `server_releases.files`, `page.bug_code_pattern`,
+      `page.kinds_of_tests.e2e`, `page.kinds_of_tests.unit`, `page.kinds_of_tests.phones`,
+      `page.kinds_of_tests.attacks`, `page.planted_mistakes`,
+      `page.reviewing_agent_kinds`, `page.attacking_agent_kinds`, `page.ticket_link`,
+      `page.message_link`, `page.may_open[].name`, `page.may_open[].devices`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`
 - [ ] `update-stack` - `drain_minutes`; per machine `machines[].name`,
@@ -1096,6 +1105,11 @@ by `/adding-an-agent` section 5 step 7, through the skill's `installation/render
 
 **The unit of the process statistics' hourly backup**, from `.claude/skills/process-statistics/installation/process-statistics-backup.service.example`,
 by the `sed` in its `installation/INSTRUCTION.md` section 5:
+
+- [ ] `<agent-home>`, `<fleet>`
+
+**The unit of the process statistics' hourly copy for a page**, from `.claude/skills/process-statistics/installation/process-statistics-copy.service.example`,
+by the `sed` in its `installation/INSTRUCTION.md` section 7:
 
 - [ ] `<agent-home>`, `<fleet>`
 

@@ -282,7 +282,7 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
 
 class TheMove(OnMySql, _testkit.IsolatedTest):
     """From SQLite to MySQL and back."""
-    everything, filled, add, kept = (getattr(the_contract.Contract, f) for f in ("everything", "filled", "add", "kept"))
+    everything, filled, look, add, kept = (getattr(the_contract.Contract, f) for f in ("everything", "filled", "look", "add", "kept"))
 
     def setUp(self):
         super().setUp()
