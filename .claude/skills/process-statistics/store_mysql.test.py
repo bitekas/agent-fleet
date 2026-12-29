@@ -50,6 +50,9 @@ MYSQLD = shutil.which("mysqld", path=os.environ.get("PATH", "") + ":/usr/sbin")
 # Small, and without the folder for files that Ubuntu's build names: only the package mysql-server makes it, and where there is just
 # mysql-server-core the server does not start without it.
 SMALL = ["--innodb-redo-log-capacity=8M", "--innodb-buffer-pool-size=16M", "--performance-schema=OFF", "--secure-file-priv=NULL"]
+# Where the temporary folder is on a disk, waiting for it was most of the test's time. No binary log and no file per table, as in
+# database_container.py. And nosync, for this server only: it is thrown away, and no case takes the power from it.
+SMALL += ["--skip-log-bin", "--skip-innodb-file-per-table", "--innodb-flush-method=nosync"]
 
 
 class Server:
@@ -117,6 +120,16 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
     def setUp(self):
         super().setUp()
         store.choose(self.where)        # so that a writer finds it in use
+
+    def test_a_writer_that_waited_sees_what_the_one_before_it_saved(self):
+        """Also when a commit takes its time, as on a slow disk: the turn goes on after it and never before."""
+        execute = store_mysql.Database.execute
+
+        def slowly(db, statement, values=()):
+            time.sleep(0.3 * (statement == "COMMIT"))
+            return execute(db, statement, values)
+        with unittest.mock.patch.object(store_mysql.Database, "execute", slowly):
+            super().test_a_writer_that_waited_sees_what_the_one_before_it_saved()
 
     # -------------------------------------------------------------- what only MySQL does
 
