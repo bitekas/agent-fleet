@@ -72,7 +72,8 @@ commit.
 
 **Record it first, then answer**, when the install lists `process-statistics`: each
 hand-over before you read it and each verdict before you send it, the verdict with
-the implementer's id (`/process-statistics` section 1).
+the implementer's id and, at a no, the number of findings (`/process-statistics`
+section 1).
 
 **You accept only what you would defend.** That the work is late, that it is
 almost right, or that the third round is tiring is no reason. You never tick a
