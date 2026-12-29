@@ -3,15 +3,17 @@ name: process-statistics
 version: 1
 description: >
   How long each step of a ticket took, measured as it happens and shown on the
-  ticket: writing the plan, its review, building, the code's review, tests
-  waiting for a place and running, waiting for people, all of them in the order
-  they happened, with the lines of code each step changed and the tokens it used,
-  and the engineer's model and effort. Who records which step with which command, how every number is
+  ticket: writing the plan, its review, building, the code's review, an attack on
+  it, writing its tests, tests waiting for a place and running, waiting for people
+  and for other agents, all of them in the order they happened, with the lines of
+  code each step changed and the tokens it used, and the engineer's model and
+  effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
   its runs, and the nightly run that copies the tickets from Notion and fills
   seventeen fields there. Load before starting or handing over a plan or code on
-  a ticket, before giving a verdict on one, before asking a person something
-  about a ticket's work, and before changing a script in which tests queue.
+  a ticket, before giving a verdict on one, before attacking one or writing its
+  tests, before asking a person or another agent something about a ticket's work,
+  and before changing a script in which tests queue.
 requires_install: true
 ---
 
@@ -35,19 +37,34 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 | the engineer | it starts the plan, it starts the code, and after a declined verdict it starts the changes | `record plan-started`, `record code-started` |
 | the engineer | each time it hands over, **before** it sends the message | `record plan-ready`, `record code-ready` |
 | the expert | a hand-over arrives, **before** it reads it | the same with `--received` |
-| the expert | each verdict, **before** it sends it, naming the engineer | `record plan-accepted`, `plan-declined`, `code-accepted`, `code-declined`, each with `--engineer <id>` |
+| the expert | each verdict, **before** it sends it, naming the engineer, and at a no the number of findings | `record plan-accepted`, `plan-declined`, `code-accepted`, `code-declined`, each with `--engineer <id>`, the two declined ones with `--findings <n>` too |
+| the attacker | it begins an attack, and it is through, **before** it sends the result | `record attack-started`, `record attack-ready --findings <n>`, and 0 when nothing got through |
+| whoever writes tests as work of its own | it begins, and they are written | `record tests-started`, `record tests-ready` |
 | whoever asks a person, whoever reads the answer | in the same turn | `record question`, `record answer` (section 4) |
+| whoever's work stands still until another agent answers | in the same two turns | `record question --agent <name>`, `record answer` (section 4) |
 
 ```bash
 python3 "$STATISTICS" record plan-started  --in ~/agents/ada/workspaces/dark-mode
 python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mode
 python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mode --received
 python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mode --engineer a0000000000000001
+python3 "$STATISTICS" record code-declined --in ~/agents/ada/workspaces/dark-mode --engineer a0000000000000001 --findings 5
+python3 "$STATISTICS" record attack-started --in ~/agents/ada/workspaces/dark-mode
+python3 "$STATISTICS" record attack-ready  --in ~/agents/ada/workspaces/dark-mode --findings 3
+python3 "$STATISTICS" record tests-started --in ~/agents/ada/workspaces/dark-mode
+python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mode
 ```
 
 - **The message that hands over names the folder**, because the other side needs
   it for `--in`. `--engineer` is the engineer's subagent id; its model and its
   effort are read from its log at that moment, because old logs get packed away.
+- **A finding is one thing that has to change before the yes**, and in an attack one
+  thing that got through. A remark that changes nothing is none. A verdict without the
+  number is saved, and the answer says how to add it.
+- **Writing tests is recorded when it is a stretch of its own**, before or after the
+  code or by another agent. Tests written together with the code are implementation.
+- **The attacker names the folder it attacks**, not its own. Whoever writes tests names the
+  folder they are written in.
 - **Read the answer.** It says where the clock stands and names a missing step at
   once: `ada/dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
   missing.` Of a hand-over that both sides recorded it gives the earlier time.
@@ -62,7 +79,10 @@ python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mod
   afterwards: the number would no longer be a measurement.
 - **One review over several folders is one command.** An `--engineer` belongs to
   the folders named since the last one: `--in <A> --in <B> --engineer <x> --in <C>
-  --engineer <y>`; a second one right after it belongs to the same folders.
+  --engineer <y>`; a second one right after it belongs to the same folders. A
+  `--findings` belongs to the one folder right before it: `--in <A> --engineer <x>
+  --findings 3 --in <C> --engineer <y> --findings 2`. One number behind two folders is
+  refused, because it would count twice.
 - **`KEPT` means it is recorded, only not in the database yet.** When the database cannot
   be had, a step waits in a file with its own time, and the next recorded step or the nightly
   run brings it in. Do not record it again. Test runs are kept the same way. A question, an
@@ -88,8 +108,8 @@ tickets: 7F3, 7B12
 - **A folder in which several are joined** is an assignment like any other, and its
   line names all their tickets.
 - **Only work recorded from its start counts.** A ticket gets numbers when its first
-  saved step is "plan started" or "code started"; half of a ticket's hours would
-  look like a quick ticket. For work that had begun before anybody recorded it, the
+  saved step is "plan started", "code started" or "tests started"; half of a ticket's hours
+  would look like a quick ticket. An attack is no start, because it comes after the work. For work that had begun before anybody recorded it, the
   line is `tickets: none`. A line added later to a folder whose first record is
   something else gives it no ticket, and the command says so.
 - **A wrong line** is corrected in `workspace.md`, taken out, or made `tickets: none`.
@@ -128,7 +148,7 @@ Git does not know it takes only source code up to 1 MB, never a key or a note.
 | Waiting for people hours | from the question to the answer |
 | Waiting for people working hours | the part of that inside the asked person's own hours and outside their absences (`/availability`) |
 | Lines of code changed | added and removed together, without tests |
-| Tokens used | of all four kinds together, by the engineer, the expert and the helpers they started |
+| Tokens used | of all four kinds together, by the engineer, the expert, the attacker and the helpers they started |
 | Engineer models, engineer reasoning effort | every one that built for it |
 | Steps in order | what happened, one after the other, each with its length (below) |
 | Measurement notes | over how many assignments, and what is missing |
@@ -165,7 +185,9 @@ steps shows them there, and the notes hold what the two numbers are made of.
 - **Tokens have four kinds**: new input, written to the cache, read from it, and output. Reading
   the cache is most of them and costs least, so the sum is a size and no price.
 - **Each answer counts once**, in the step that ran when it began. What the engineer uses during a
-  review stands beside the expert's, and the notes give both sums.
+  review stands beside the expert's, and what it uses while it writes tests goes to that. Tests
+  belong to whoever recorded that they began, so a tester beside an engineer takes none of its
+  tokens. An attacker's go to the attack, and nobody else's do. The notes give the sum of each.
 - **Nothing counts twice.** What falls into several assignments of one subagent is divided evenly
   among them, and an assignment's lines and tokens evenly among its tickets; the notes name the
   others. In the line of steps an assignment has its whole amounts.
@@ -183,7 +205,10 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
   412 lines added, 95 removed`. A step that is still open has none yet.
 - **What ran beside a step stands in its brackets**, each kind once with the time it
   covered there: `implementation 5h (in it: waiting for the e2e resource 30m, e2e 2h,
-  lint 3m)`. So sixty checks in a day make one short part.
+  lint 3m)`. So sixty checks in a day make one short part. An attack, tests that are being
+  written and a wait for another agent stand there in the same way: `review 2h (in it: attack 40m)`.
+- **An attack and the writing of tests are in no hour field and have no rounds**, so the hours of
+  the plan and the code are the same with and without them.
 - **Tests outside every step are parts of their own**, as in the example. Those that
   overlap are one part, from the first start to the last end, and a wait is named only
   while no test ran. More than eight such parts in a row become one: `tests and waiting
@@ -197,7 +222,8 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
 - Lengths are rounded to the minute, and a shorter step is `<1m`. A wait or a gap of
   less than half a minute is not listed.
 - **A question is `waiting for a person`** and never says who, because everybody who reads
-  the tracker would see how fast a colleague answers. Who it was is in the database.
+  the tracker would see how fast a colleague answers. Who it was is in the database. One to an
+  agent is `waiting for another agent`, and no hour field holds it.
 - **The merge comes last, with its day only**: the tracker holds no time for it.
 - **Several assignments have one line each**, with the assignment's name in front. A
   step that repeats is repeated; a long line is stored in pieces of up to 1,000
@@ -212,12 +238,14 @@ each, so a column of hours must not be added up over tickets. Tokens of the sess
 the work are on no ticket. Tests on other machines (a
 shared build machine, CI) are not in them.
 
-## 4. Questions to people
+## 4. Questions to people and to other agents
 
 ```bash
 python3 "$STATISTICS" record question --in <folder> --person slack:UEXAMPLE99 --message slack:channel:CEXAMPLE1:1799665200.000100
 python3 "$STATISTICS" record answer --question 17 --message slack:channel:CEXAMPLE1:1799681400.000200
 python3 "$STATISTICS" record answer --question 17 --dropped      # it is no longer needed
+python3 "$STATISTICS" record question --in <folder> --agent ben
+python3 "$STATISTICS" record answer --question 18
 ```
 
 An address is one of the chat-transport grammar with the message's own id at the
@@ -225,6 +253,12 @@ end (`/chat-transport`). **The wait runs from message to message**: where that i
 itself a time it is used, so recording late costs nothing; elsewhere the moment of
 the command counts. Neither the question nor the answer is stored, only where
 they are.
+
+**A question to another agent is recorded only when the work stands still until the
+answer.** Handing over to the expert is the review, and waiting for a test's place is
+recorded by the queue. The name is that of the agent with a home on this host, and a helper
+counts under the agent it works for. `--message` may be left out, for the answer too, when
+they stand in no chat. An agent has no working hours, so the whole wait counts.
 
 ## 5. Tests
 
@@ -242,12 +276,21 @@ if [ -f "$record_test_file" ]; then . "$record_test_file"; fi
 trap 'record_test ended' EXIT
 record_test joined "$@"          # before it waits; "$@" is the command it will run
 record_test started              # the moment it has its place
+result=0; "$@" || result=$?      # the check itself
+record_test result "$result"     # right after it: 0 is green
 record_test gave-up              # instead: where it says that nothing ran
 ```
 
 - **Every script a check waits in makes the calls**, one inside the other as they
   are. The first one owns the run and records its start in the queue and its end;
   the ones further in only say "started", and the last start counts.
+- **The result is said right after the check, and never in the trap**: there a check that
+  somebody stopped reads as 0 and would count as green. A run whose script said none has no
+  result, which is neither green nor red. Only the script that owns the run says it for the
+  run; one further in may make the same call, and it changes nothing. A script with several
+  checks says one number, after the last. 129, 130 and 143 are no result either: a check that
+  was told to stop ends with them. 75 is saved and counts as no result too: a script ends with
+  it to say that nothing ran.
 - **One `EXIT` trap.** A second `trap ... EXIT` replaces the first. In a script that
   has one, the call goes into it, **before** the place is given back and before the
   script removes what names it as the holder. While it records, its process is still
@@ -265,7 +308,8 @@ record_test gave-up              # instead: where it says that nothing ran
 - **A running script is never edited in place**, because bash reads it from its file
   while it runs. Write the new one beside it and `mv` it over the old one.
 - **The kind of test** is the first pattern of `test_phases` (`config.json`) found
-  in the command. The command itself is not stored.
+  in the command. The command itself is not stored, only a fingerprint of it, which says
+  whether two runs ran the same one.
 - **Which assignment a run tests** is the worktree it was started in, or for `env -C
   <folder> <command>` that folder. A run started elsewhere has none and is on no
   ticket. Neither has one in a folder whose line names other tickets than were recorded
@@ -305,10 +349,10 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    When it is
    right, because a step was withdrawn or a `tickets:` line corrected, `fill --apply
    --accept-smaller 7F3 7B12` lets those tickets through.
-6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps
-   and questions open longer than `report_after_days`, new work without a ticket, and
-   tickets recorded from their start that were merged with no accepted code. Work from
-   before is not on it. The agent sends each line to the agent it names.
+6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps,
+   attacks, the writing of tests and questions open longer than `report_after_days`, new
+   work without a ticket, and tickets recorded from their start that were merged with no
+   accepted code. Work from before is not on it. The agent sends each line to the agent it names.
 
 **The backup**: `process_statistics.py backup` checks the database and copies all of it into one
 SQLite file, whatever the database is: `state/process-statistics/2027-01-11T09.sqlite3`, named by

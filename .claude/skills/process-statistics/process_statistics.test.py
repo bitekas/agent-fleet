@@ -17,11 +17,13 @@ record_test.sh and what the queue scripts do with it are in record_test.test.py.
 Run: python3 .claude/skills/process-statistics/process_statistics.test.py [-k <name>]
 """
 import contextlib
+import hashlib
 import importlib.util
 import io
 import itertools
 import json
 import os
+import re
 import runpy
 import shutil
 import sqlite3
@@ -305,7 +307,7 @@ class Clocks(Case):
             self.assertIn("plan: the verdict of round 1 is missing.", s["measurement_notes"])
 
     def test_every_step_is_saved_after_every_other(self):
-        every = [f"{c} {s}" for c in ps.CLOCKS for s in ps.STEPS]
+        every = [f"{c} {s}" for c in ps.CLOCKS for s in ps.STEPS] + [f"{p} {s}" for p in ps.PIECES for s in ("started", "ready")]
         for n, (first, second) in enumerate(itertools.product(every, every)):
             with self.subTest(f"{first}, {second}"):
                 d = self.folder(f"p{n}", f"8F{n}")
@@ -839,17 +841,240 @@ class InOrder(Case):
         self.assertIsNone(self.line())
 
 
+class Pieces(Case):
+    """An attack and tests as work of their own, how many findings there were, and a wait for another agent."""
+    WORK = ("10:00 code started", "12:00 code ready", "14:00 code accepted")
+
+    def test_an_attack_and_tests_stand_in_the_line_and_change_no_other_number(self):
+        def others(code):
+            s = {k: v for k, v in self.of(code).items() if k not in ("ticket_code", "steps_in_order")}
+            return {**s, "measurement_notes": re.sub(r"ada/a\d", "ada/its-folder", s["measurement_notes"])}
+        self.steps(self.folder("a1", "7F1"), *self.WORK)
+        self.assertEqual((others("7F1")["implementation_hours"], others("7F1")["code_review_rounds"]), (2, 1))
+        for n, (more, line) in enumerate((
+                (("12:20 attack started", "13:00 attack ready"), "implementation 2h - review 2h (in it: attack 40m)"),
+                (("10:30 tests started", "11:00 tests ready", "12:20 attack started", "12:40 attack ready", "13:00 attack started", "13:30 attack ready"),
+                 "implementation 2h (in it: writing tests 30m) - review 2h (in it: attack 50m)"),
+                (("11:30 attack started", "12:30 attack ready"), "implementation 2h (in it: attack 30m) - review 2h (in it: attack 30m)"),
+                (("08:00 tests started", "09:30 tests ready"), "writing tests 1h 30m - not measured 30m - implementation 2h - review 2h"),
+                (("15:00 attack started", "15:30 attack ready"), "implementation 2h - review 2h - not measured 1h - attack 30m")), 2):
+            with self.subTest(more):
+                self.steps(self.folder(f"a{n}", f"7F{n}"), *sorted((*self.WORK, *more)))
+                self.assertEqual(self.of(f"7F{n}")["steps_in_order"], line)
+                self.assertEqual(others(f"7F{n}"), others("7F1"))
+                self.assertTrue(ps.from_the_start(self.db(), f"7F{n}"))
+
+    def test_an_end_without_a_start_is_saved_and_named(self):
+        for n, (when, line) in enumerate((("13:00", "implementation 2h - review 2h"), ("15:00", "implementation 2h - review 2h - not measured 1h"))):
+            for what, words in (("attack", "attack"), ("tests", "writing tests")):
+                with self.subTest(when, what=what):
+                    d, code = self.folder(f"{what}{n}", f"{n + 1}{what}"), f"{n + 1}{what}".upper()
+                    for step in sorted((*self.WORK, f"{when} {what} ready")):
+                        said = self.steps(d, step)
+                        self.assertEqual("The start before 2027-01-11 " + when in said, what in step, said)
+                    s = self.of(code)
+                    self.assertEqual((s["steps_in_order"], s["implementation_hours"], s["code_review_hours"]), (line, 2, 2))
+                    self.assertIn(f"{words}: the start before 2027-01-11 {when} UTC is missing.", s["measurement_notes"])
+
+    def test_an_end_before_its_start_is_saved_and_named_and_covers_no_time(self):
+        for what, words in (("attack", "attack"), ("tests", "writing tests")):
+            with self.subTest(what):
+                d, code = self.folder(what, f"7{what}"), f"7{what}".upper()
+                self.steps(d, "10:00 code started", "12:00 code ready", f"12:40 {what} started")
+                self.assertIn("The end at 2027-01-11 12:20 UTC is before its start.", self.steps(d, f"12:20 {what} ready"))     # the host's clock went back
+                self.steps(d, "14:00 code accepted")
+                self.assertEqual(self.rows("SELECT count(*) FROM steps WHERE step = ?", f"{what} ready"), [(1,)])
+                s = self.of(code)
+                self.assertEqual((s["steps_in_order"], s["implementation_hours"], s["code_review_hours"]), ("implementation 2h - review 2h", 2, 2))
+                self.assertIn(f"{words}: the end at 2027-01-11 12:20 UTC is before its start.", s["measurement_notes"])
+
+    def test_one_runs_at_a_time_and_a_second_start_changes_nothing(self):
+        d = self.folder("a")
+        self.steps(d, "10:00 code started", "12:00 code ready", "12:20 attack started")
+        s = self.of()
+        self.assertEqual(s["steps_in_order"], "implementation 2h - review (open since 2027-01-11 12:00 UTC) + attack (open since 2027-01-11 12:20 UTC)")
+        self.assertIn("Still open: code review, attack.", s["measurement_notes"])
+        self.be("ben")
+        said = self.steps(d, "12:30 attack started")
+        self.assertIn("ada/a (7F3): nothing to record, attack is running since 2027-01-11 12:20 UTC.", said)
+        self.assertNotIn("folder of your own", said, "whoever attacks names the folder he attacks")
+        self.assertIn("ada/a (7F3): tests started, 2027-01-11 12:40 UTC (step 4).", self.steps(d, "12:40 tests started"))
+        self.assertIn("ada/a (7F3): tests ready, 2027-01-11 12:50 UTC (step 5).", self.steps(d, "12:50 tests ready"))
+        self.assertIn("ada/a (7F3): attack ready, 2027-01-11 13:00 UTC (step 6). How many findings", self.steps(d, "13:00 attack ready"))
+        self.assertIn("ada/a: step 6 no longer counts. ".replace("ada/a", "ada/a (7F3)"), said := self.do("record", "withdraw", "--step", 6, "--reason", "too early"))
+        self.assertIn("code handed over, round 1; attack is running since 2027-01-11 12:20 UTC.", said)
+        # An end between two starts is taken back: it is one attack, and it runs since the first of them.
+        for when, what in (("13:10", "attack ready"), ("13:20", "attack started")):
+            self.steps(d, f"{when} {what}")
+        self.assertIn("attack is running since 2027-01-11 12:20 UTC.", self.do("record", "withdraw", "--step", 7, "--reason", "too early"))
+        self.steps(d, "13:40 attack ready", "14:00 code accepted")
+        self.assertIn("review 2h (in it: attack 1h 20m, writing tests 10m)", self.of()["steps_in_order"])
+        for wrong in (["--received"], ["--engineer", ENGINEER]):
+            self.do("record", "attack-ready", "--in", d, *wrong, code=2)
+        self.do("record", "attack-accepted", "--in", d, code=2)
+
+    def test_an_attacker_in_his_own_folder_is_sent_to_the_one_he_attacks(self):
+        d, own = self.folder("dark-mode"), self.folder("my-attack", None)
+        self.steps(d, "10:00 code started", "12:00 code ready")
+        self.be("ben")
+        for when, what, number in (("12:10", "started", 3), ("12:15", "started", 3), ("12:20", "ready", 4)):       # the second is not saved
+            said = self.steps(own, f"{when} attack {what}")
+            self.assertIn("It is for no ticket. An attack names the folder it attacks: where that is another one, take this back (`record withdraw "
+                          f"--step {number} --reason \"wrong folder\"`) and record it there.", said)
+            self.assertNotIn("add a line", said)
+        for number in (4, 3):
+            self.do("record", "withdraw", "--step", number, "--reason", "wrong folder")
+        self.assertNotIn("no ticket", self.steps(d, "12:30 attack started", "13:00 attack ready", "14:00 code accepted"))
+        self.assertEqual(self.of()["steps_in_order"], "implementation 2h - review 2h (in it: attack 30m)")
+        self.assertIn("add a line like", self.steps(own, "15:00 tests started"), "tests can begin a work, so their folder may need the line")
+
+    def test_tests_are_a_start_and_an_attack_is_none(self):
+        self.steps(self.folder("a", "7F1"), "09:00 tests started", "09:30 tests ready", "10:00 code started")
+        self.steps(self.folder("b", "7F2"), "09:00 attack started", "09:30 attack ready", "10:00 code started")
+        self.assertEqual([ps.from_the_start(self.db(), code) for code in ("7F1", "7F2")], [True, False])
+        self.assertIn("the first saved step is not the start of a plan, of code or of its tests.", self.do("show", "7F2"))
+        self.assertNotIn("None of this goes to the tracker", self.do("show", "7F1"))
+        # A ticket that comes later: the attack says that the work had begun before.
+        for name, what, answer in (("c", "attack", "began before it was recorded"), ("d", "tests", "(7F4)")):
+            self.steps(self.folder(name, None), f"09:00 {what} started")
+            self.assertIn(answer, self.steps(self.folder(name, "7F4"), f"09:10 {what} ready"))
+        # Ben worked in a folder of this name. Whoever attacks ada's cannot choose another one, and whoever writes tests can.
+        self.steps(self.folder("e", "7F5", agent="ben"), "09:00 code started")
+        self.assertIn("(7F6): attack started", self.steps(self.folder("e", "7F6"), "09:10 attack started"))
+        self.steps(self.folder("f", "7F5", agent="ben"), "09:00 code started")
+        self.assertIn("already used for 7F5", self.do("record", "tests-started", "--in", self.folder("f", "7F6"), code=2))
+
+    def test_a_folder_with_nothing_but_tests_has_no_lines_to_miss(self):
+        self.steps(str(self.repository()), "10:00 code started")
+        self.write("a.py", 5)
+        self.steps(str(self.d), "11:00 code ready")
+        self.steps(self.folder("its-tests"), "11:10 tests started", "11:30 tests ready")
+        s = self.of()
+        self.assertEqual(s["lines_of_code_changed"], 5)
+        self.assertNotIn("Lines not known", s["measurement_notes"])
+        self.assertIn("Measured over 2 assignments.", s["measurement_notes"])
+        self.steps(self.folder("no-git"), "11:40 code started")
+        self.assertIn("Lines not known for ada/no-git.", self.of()["measurement_notes"], "the control: work on the code without lines is named")
+        self.run_of_test(self.folder("one-run"), "11:50", "11:50", "11:55")
+        self.assertIn("Lines not known for ada/no-git, ada/one-run.", self.of()["measurement_notes"], "nobody said what was done there")
+
+    def test_the_number_of_findings_belongs_to_the_one_folder_right_before_it(self):
+        a, b = self.folder("a", "7F1"), self.folder("b", "7F2")
+        self.log_of(ENGINEER, {"type": "text"}, when=at("09:00"))
+
+        def found(*what, step="code-declined", code=0):
+            """What was said, and [(folder, number)] of what this command saved."""
+            n = self.rows("SELECT count(*) FROM steps")[0][0]
+            said = self.do("record", step, *what, code=code)
+            return said, self.rows("SELECT assignment, findings FROM steps WHERE step_id > ? ORDER BY step_id", n)
+        said, rows = found("--in", a, "--findings", 5)
+        self.assertIn("ada/a (7F1): code declined, round 1, 5 findings, 2027-01-11 09:00 UTC (step 1).", said)
+        self.assertNotIn("is not saved", said)
+        self.assertEqual(rows, [("ada/a", 5)])
+        for what, want in (
+                (["--in", a, "--engineer", ENGINEER, "--findings", 1, "--in", b, "--engineer", SECOND, "--findings", 2], [("ada/a", 1), ("ada/b", 2)]),
+                (["--in", a, "--findings", 3, "--in", b, "--findings", 4, "--engineer", ENGINEER], [("ada/a", 3), ("ada/b", 4)]),
+                (["--in", a, "--engineer", ENGINEER, "--in", b, "--engineer", SECOND, "--findings", 2], [("ada/a", None), ("ada/b", 2)]),
+                (["--in", a, "--findings", 3, "--in", b], [("ada/a", 3), ("ada/b", None)])):
+            with self.subTest(what):
+                said, rows = found(*what)
+                self.assertEqual(rows, want)
+                self.assertEqual(said.count("How many findings there are is not saved"), sum(n is None for _, n in want))
+        self.assertIn("1 finding,", found("--in", a, "--findings", 1)[0])
+        self.assertEqual(self.rows("SELECT DISTINCT subagent_id FROM engagements WHERE assignment = 'ada/b' ORDER BY 1"), [(ENGINEER,), (SECOND,)])
+        for what in (["--in", a, "--in", b, "--findings", 5], ["--in", a, "--in", b, "--engineer", ENGINEER, "--findings", 5], ["--findings", 5, "--in", a],
+                     ["--in", a, "--findings", 3, "--findings", 4], ["--in", a, "--findings", 0], ["--in", a, "--findings", "-1"],
+                     ["--in", a, "--findings", "many"], ["--in", a, "--findings", "12345"], ["--in", a, "--findings", "\u0663"]):
+            with self.subTest(what):
+                self.assertEqual(found(*what, code=2)[1], [])
+        said, rows = found("--in", a, "--findings", 0, step="attack-ready")
+        self.assertEqual(rows, [("ada/a", 0)])
+        self.assertIn("attack ready, 0 findings, ", said, "none is a number too, and the attacker sees that it is saved")
+        self.assertIn("0 findings", self.do("show", "7F1"))
+        for step in ("plan-accepted", "code-accepted", "code-ready", "tests-ready", "attack-started"):
+            found("--in", a, "--findings", 1, step=step, code=2)
+
+    def test_a_forgotten_number_is_added_the_way_the_answer_says(self):
+        d = self.folder("a")
+        self.steps(d, "10:00 code started", "11:00 code ready")
+        said = self.step("11:30", "code declined", d)
+        self.assertIn('`record withdraw --step 3 --reason "no number"`, then this command again with --findings N.', said)
+        self.do("record", "withdraw", "--step", 3, "--reason", "no number")
+        self.step("11:30", "code declined", d, "--findings", 2)
+        s = self.of()
+        self.assertEqual((s["code_review_rounds"], s["code_review_hours"]), (1, 0.5))
+        self.assertIn("code declined  ada  2 findings", self.do("show", "7F3"))
+
+    def test_a_wait_for_an_agent_is_in_the_line_and_in_no_hours(self):
+        self.be("ben")
+        self.be("ada")
+        d = self.folder("a")
+        self.steps(d, "10:00 code started")
+        ask, answer = ("record", "question", "--in", d, "--agent", "ben"), ("record", "answer", "--question")
+
+        def do(when, *what, code=0):
+            self.time = at(when)
+            return self.do(*what, code=code)
+        self.assertIn("ada/a (7F3): question 1, asked 2027-01-11 11:00 UTC. The answer: `record answer --question 1`.", do("11:00", *ask))
+        self.assertIn("question 1, asked 2027-01-11 11:00 UTC, is there already.", do("11:10", *ask))
+        self.assertIn("Still open: implementation, a question to an agent.", self.of()["measurement_notes"])
+        self.assertIn("ada/a (7F3): question 1 was open from 2027-01-11 11:00 to 2027-01-11 11:20 UTC.\n", do("11:20", *answer, 1))
+        self.assertIn("ended at 2027-01-11 11:20:00 UTC already", do("11:25", *answer, 1))
+        # The same agent once more, now with the addresses of the messages, whose times count.
+        self.assertIn("question 2, asked 2027-01-11 11:30 UTC", do("11:35", *ask, "--message", message(at("11:30"))))
+        self.assertIn("question 2, asked 2027-01-11 11:30 UTC, is there already", do("11:36", *ask, "--message", message(at("11:30"))))
+        self.assertIn("to 2027-01-11 11:45 UTC", do("11:59", *answer, 2, "--message", message(at("11:45"))))
+        self.assertIn("question 3", do("12:00", *ask))
+        do("12:05", *answer, 3, "--dropped")
+        self.assertEqual(self.rows("SELECT person_chat_id, asked_agent, working_time_during_wait, asked_at, wait_ended_at FROM questions"), [
+            (None, "ben", None, f"2027-01-11 {a}:00", f"2027-01-11 {b}:00") for a, b in (("11:00", "11:20"), ("11:30", "11:45"), ("12:00", "12:05"))])
+        self.steps(d, "13:00 code ready", "13:30 code accepted")
+        s = self.of()
+        self.assertEqual(s["steps_in_order"], "implementation 3h (in it: waiting for another agent 40m) - review 30m")
+        self.assertEqual((s["waiting_for_people_hours"], s["waiting_for_people_working_hours"]), (None, None))
+        self.assertIn("Nothing recorded for: plan writing, plan review, tests, questions,", s["measurement_notes"], "nobody asked a person")
+        self.assertIn("until 2027-01-11 11:20:00  ada  to ben", self.do("show", "7F3"))
+        do("14:00", *ask, "--message", message(at("14:00")))
+        do("14:30", *answer, 4, "--message", message(at("13:50")))
+        self.assertIn("waiting for another agent: the end at 2027-01-11 13:50 UTC is before its start.", self.of()["measurement_notes"])
+
+    def test_who_can_be_asked_and_what_a_person_needs(self):
+        self.be("ben")
+        self.be("ada")
+        (self.agents / "no-home").mkdir()
+        d = self.folder("a")
+        self.steps(d, "10:00 code started")
+        for who in ("carl", "no-home", "Ben", "", "../agents/ben"):
+            self.assertIn("There are: ada, ben", self.do("record", "question", "--in", d, "--agent", who, code=2))
+        person = ("--person", PERSON)
+        self.assertIn("needs --message", self.do("record", "question", "--in", d, *person, code=2))
+        self.do("record", "question", "--in", d, *person, "--agent", "ben", "--message", message(at("10:00")), code=2)
+        self.do("record", "question", "--in", d, "--message", message(at("10:00")), code=2)
+        for who in (person, ("--agent", "ben")):        # an empty variable is no address, and never "without one"
+            self.assertIn("--message ''", self.do("record", "question", "--in", d, *who, "--message", "", code=2))
+        self.assertEqual(self.rows("SELECT count(*) FROM questions"), [(0,)])
+        self.do("record", "question", "--in", d, *person, "--message", message(at("10:00")))
+        self.assertIn("a person's answer needs --message", self.do("record", "answer", "--question", 1, code=2))
+        self.do("record", "answer", "--question", 1, "--dropped", "--message", message(at("10:10")), code=2)
+        self.do("record", "question", "--in", d, "--agent", "ben")
+        for number in (1, 2):
+            self.do("record", "answer", "--question", number, "--message", "", code=2)
+        self.assertEqual(self.rows("SELECT wait_ended_at FROM questions"), [(None,)] * 2)
+
+
 class Tests(Case):
     def test_calls_in_any_order_make_the_same_row(self):
         d = self.folder("a")
         run = f"{int(at('15:00').timestamp())}-4242"
         calls = [("joined", "15:00"), ("started", "15:05"), ("started", "15:20"), ("ended", "16:05")]
-        want = [("ada/a", "end-to-end", "2027-01-11 15:00:00", "2027-01-11 15:20:00", "2027-01-11 16:05:00", "ada")]
+        want = [("ada/a", "end-to-end", "2027-01-11 15:00:00", "2027-01-11 15:20:00", "2027-01-11 16:05:00", "ada", 0)]
+        self.addCleanup(os.environ.pop, "PROCESS_STATISTICS_RESULT", None)
+        os.environ["PROCESS_STATISTICS_RESULT"] = "0"
         for order in itertools.permutations(calls):
             self.db().execute("DELETE FROM test_runs")
             for event, when in order:
                 self.call(event, run, when, d)
-            self.assertEqual(self.rows("SELECT assignment, phase, joined_queue_at, started_at, ended_at, agent FROM test_runs"),
+            self.assertEqual(self.rows("SELECT assignment, phase, joined_queue_at, started_at, ended_at, agent, exit_code FROM test_runs"),
                              want, order)
         self.assertEqual(self.hours("test_queue_hours", "test_running_hours"), (0.33, 0.75))
 
@@ -887,6 +1112,32 @@ class Tests(Case):
             "end-to-end: 0.33 h in queue, 0.75 h running, shared with 7B12", "other: 0.00 h in queue, 0.50 h running, shared with 7B12",
             "probes: 0.00 h in queue, 0.58 h running, shared with 7B12", "Not counted: tests on other machines (iOS, CI)."])
         self.assertNotIn(b"secret-looking", b"".join(p.read_bytes() for p in self.path.parent.iterdir()))
+
+    def test_two_runs_of_the_same_command_have_one_fingerprint(self):
+        d, commands = self.folder("a"), ("probe one", "probe two", "probe one", "", "probe \udcff")       # the last has a byte that is no text
+        for n, command in enumerate(commands, 1):
+            self.run_of_test(d, f"{n + 9}:00", f"{n + 9}:00", f"{n + 9}:30", command, n=n)
+        one, two, again, none, no_text = [r[0] for r in self.rows("SELECT command_fingerprint FROM test_runs ORDER BY test_run_id")]
+        self.assertEqual((one, again, none), (hashlib.sha256(b"probe one").hexdigest()[:16], one, None))
+        self.assertEqual(no_text, hashlib.sha256(b"probe \xff").hexdigest()[:16])
+        self.assertNotEqual(one, two)
+        self.assertEqual(len(two), 16)
+
+    def test_a_run_in_which_nothing_ran_is_neither_green_nor_red(self):
+        self.assertEqual([ps.result_of(n) for n in (0, 1, 2, 75, 137, None)], ["green", "red", "red", "no result", "red", "no result"])
+
+    def test_only_the_end_carries_a_result_and_only_a_number_is_one(self):
+        d, run = self.folder("a"), f"{int(at('10:00').timestamp())}-1"
+        self.addCleanup(os.environ.pop, "PROCESS_STATISTICS_RESULT", None)
+        for n, (result, want) in enumerate((("0", 0), ("1", 1), ("75", 75), ("", None), ("x", None), ("-1", None), ("9" * 30, None), ("\u0663", None))):
+            os.environ["PROCESS_STATISTICS_RESULT"] = result
+            run = f"{int(at('10:00').timestamp())}-{n}"
+            for event in ("joined", "started"):
+                self.call(event, run, "10:00", d)
+            self.assertEqual(self.rows("SELECT exit_code FROM test_runs WHERE test_run_id = ?", run), [(None,)])
+            self.call("ended", run, "10:10", d)
+            self.assertEqual(self.rows("SELECT exit_code FROM test_runs WHERE test_run_id = ?", run), [(want,)], result)
+        self.assertIn("  test runs: 1 green, 1 red, 6 no result\n", self.do("show", "7F3") + self.steps(d, "11:00 code started") + self.do("show", "7F3"))
 
     def test_a_service_unit_has_no_agent_and_the_folder_says_whose_it_is(self):
         d = self.folder("a", agent="ada")
@@ -1183,19 +1434,23 @@ class Database(Case):
             ps.save(db, ps.worked_out(db))
         after = everything(self.db())
         self.assertEqual(after["steps"][:2], before["steps"])
+        self.assertEqual([self.rows(f"SELECT DISTINCT {f} FROM {t} WHERE {t}.{key} < 3") for t, key, f in (
+            ("steps", "step_id", "findings"), ("test_runs", "rowid", "exit_code"), ("test_runs", "rowid", "command_fingerprint"),
+            ("questions", "question_id", "asked_agent"))], [[(None,)]] * 4)
         self.assertEqual({t: after[t] for t in tables if t not in ("steps", "ticket_statistics")},
                          {t: before[t] for t in tables if t not in ("steps", "ticket_statistics")})
         self.assertEqual(self.rows("SELECT ticket_code, code_review_rounds, waiting_for_people_working_hours, steps_in_order FROM ticket_statistics"),
                          [("7F3", 1, 0.0, self.of()["steps_in_order"])])
-        # The first version's own INSERT of a step, now that the field is there.
+        # An older version's own INSERTs, which name their fields, now that there are more.
         self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('ada/dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
-        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
+        self.db().execute("INSERT INTO test_runs (test_run_id, assignment, phase, joined_queue_at, started_at, ended_at, agent) "
+                          "VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_86_of_the_design(self):
+    def test_the_stored_fields_are_the_90_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 17, "step_tokens": 8, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 16, "steps": 18, "step_tokens": 8, "test_runs": 9, "questions": 11, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 
@@ -1296,6 +1551,14 @@ class WhoAndWhere(Case):
         with contextlib.closing(connect(self.path)) as db:
             ps.name_recorders(db)
         self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, *[None] * 5])
+
+    def test_an_attack_gets_its_attacker(self):
+        self.steps(self.folder("dark-mode"), "10:00 attack started", "11:00 attack ready")
+        for i, (who, what, when) in enumerate(((ENGINEER, "attack-started", "10:00"), (SECOND, "attack-ready", "11:00"))):
+            self.log_of(who, {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"step.sh record {what} --in x/dark-mode"}}, when=at(when))
+        with contextlib.closing(connect(self.path)) as db:
+            ps.name_recorders(db)
+        self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, SECOND])
 
     def test_a_step_never_waits_long_for_its_commit(self):
         self.addCleanup(setattr, ps, "LOOKING_SECS", ps.LOOKING_SECS)
@@ -1663,6 +1926,99 @@ class Tokens(Case):
                       self.of()["measurement_notes"])
         self.assertIn(" - not measured 10m - implementation 40m, 302.2k tokens - review 30m, 386.6k tokens", self.of()["steps_in_order"])
 
+    def test_an_attackers_tokens_go_to_the_attack_and_nobody_elses_do(self):
+        ATTACKER, d = "a0000000000000008", self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 tests started", ENGINEER), ("11:30 tests ready", ENGINEER),
+                      ("12:00 code ready", ENGINEER), ("12:20 attack started", ATTACKER), ("13:00 attack ready", ATTACKER),
+                      ("13:20 attack started", ATTACKER), ("13:40 attack ready", ATTACKER), ("14:00 code accepted", self.EXPERT))
+        for who, when, number in (
+                (ENGINEER, "10:30", 1), (ENGINEER, "11:10", 2), (ENGINEER, "12:30", 4), (self.EXPERT, "11:15", 8), (self.EXPERT, "12:30", 16),
+                (ATTACKER, "12:10", 999), (ATTACKER, "12:30", 32), (ATTACKER, "13:10", 64), (ATTACKER, "13:50", 512)):
+            self.answer(who, when, number, parent=ENGINEER if who == ATTACKER else None)       # started by the engineer, and nobody's helper
+        self.answer(self.HELPER, "12:40", 128, parent=ATTACKER)
+        self.count()
+        e, x = "engineer", "expert"
+        self.assertEqual(self.output(), {
+            ("code started", ENGINEER, e): 1, ("tests started", ENGINEER, e): 2, ("code ready", ENGINEER, e): 4, ("code started", self.EXPERT, x): 8,
+            ("code ready", self.EXPERT, x): 16, ("attack started", ATTACKER, "attacker"): 32, ("attack ready", ATTACKER, "attacker"): 64,
+            ("attack started", self.HELPER, "attacker's helper"): 128})
+        s = self.of()
+        self.assertEqual(s["tokens_used"], (1 + 2 + 4 + 8 + 16 + 32 + 64 + 128) * 1111)
+        self.assertIn("(attacker 248.9k, engineer 7.8k, expert 26.7k).", s["measurement_notes"])
+        self.assertEqual(s["steps_in_order"], "implementation 2h, 10k tokens (in it: writing tests 30m) - review 2h, 22.2k tokens (in it: attack 1h)")
+        # An attack that comes after the end: the finished work is read again, and it stands there with its tokens.
+        self.count("20:01")
+        self.recorded(d, ("21:00 attack started", ATTACKER), ("21:30 attack ready", ATTACKER))
+        self.answer(ATTACKER, "21:10", 256)
+        self.answer(ENGINEER, "21:10", 999)         # the work was over
+        self.count("22:00")
+        self.assertIn(" - not measured 7h - attack 30m, 284.4k tokens", self.of()["steps_in_order"])
+        self.assertEqual(self.of()["tokens_used"], (255 + 256 + 512) * 1111, "between two attacks it is the first one's, as with everybody's work")
+        # Taken back, it was none, and what it cost is nobody else's.
+        for step in (10, 11):
+            self.do("record", "withdraw", "--step", step, "--reason", "wrong folder")
+        self.assertEqual(self.of()["tokens_used"], (255 + 512) * 1111)
+        self.count("23:00")
+        self.assertEqual(self.of()["tokens_used"], 255 * 1111)
+
+    def test_tests_that_somebody_else_writes_take_no_tokens_of_the_engineer(self):
+        TESTER, e = "a0000000000000009", "engineer"
+        for n, (began, ended, engineers, testers) in enumerate((
+                (TESTER, TESTER, {"code started": 1 + 2 + 4}, {"tests started": 16 + 128, "code started": 32}),
+                (TESTER, ENGINEER, {"code started": 1 + 2 + 4}, {"tests started": 16 + 128, "code started": 32}),     # his, whoever says that they are through
+                (None, TESTER, {"code started": 1 + 4, "tests started": 2}, {"tests started": 16 + 128, "code started": 32}))):     # nobody knows whose
+            with self.subTest(n):
+                # An answer is divided among all folders so far, which have the same hours: each has what one alone would have.
+                d = self.folder(f"a{n}", f"7F{n}")
+                self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 tests started", began), ("12:00 tests ready", ended), ("13:00 code ready", ENGINEER),
+                              ("13:30 code accepted", self.EXPERT))
+                for who, when, number in ((ENGINEER, "10:30", 1), (ENGINEER, "11:30", 2), (ENGINEER, "12:30", 4), (TESTER, "11:30", 16), (TESTER, "12:30", 32)):
+                    self.answer(who, when, number, id=f"{n}-{who}-{when}")
+                self.answer(self.HELPER, "11:40", 128, parent=TESTER, id=f"{n}-helper")
+                self.count()
+                got = self.output(f"ada/a{n}")
+                self.assertEqual({s: v for (s, who, _), v in got.items() if who == ENGINEER}, engineers)
+                self.assertEqual({s: sum(v for (t, who, _), v in got.items() if t == s and who in (TESTER, self.HELPER)) for s in testers}, testers)
+
+    def test_the_gap_after_somebody_elses_tests_is_not_theirs(self):
+        TESTER, d = "a0000000000000009", self.folder("dark-mode")
+        self.recorded(d, ("10:00 plan started", ENGINEER), ("10:20 plan ready", ENGINEER), ("10:30 plan accepted", self.EXPERT), ("10:40 tests started", TESTER),
+                      ("11:00 tests ready", TESTER), ("12:00 code started", ENGINEER), ("13:00 code ready", ENGINEER), ("13:30 code accepted", self.EXPERT))
+        self.answer(ENGINEER, "11:30", 1)
+        self.answer(TESTER, "11:30", 2)
+        self.count()
+        self.assertEqual({k[:2]: v for k, v in self.output().items() if v is not None}, {("plan accepted", ENGINEER): 1, ("tests ready", TESTER): 2})
+        # The end is taken back after somebody else began again: they are still the tests of the first. The next ones are his own.
+        self.recorded(d, ("14:00 tests started", TESTER), ("14:10 tests ready", TESTER), ("14:20 tests started", ENGINEER))
+        self.do("record", "withdraw", "--step", 10, "--reason", "too early")
+        self.recorded(d, ("15:00 tests ready", TESTER), ("15:10 tests started", ENGINEER), ("15:30 tests ready", ENGINEER))
+        self.answer(ENGINEER, "14:30", 4)
+        self.answer(TESTER, "14:30", 8)
+        self.answer(ENGINEER, "15:20", 16)
+        self.count()
+        self.assertEqual({k[:2]: v for k, v in self.output().items() if v is not None}, {
+            ("plan accepted", ENGINEER): 1, ("tests ready", TESTER): 2, ("code accepted", ENGINEER): 4, ("tests started", TESTER): 8, ("tests started", ENGINEER): 16})
+
+    def test_an_attack_that_goes_on_after_the_nightly_count_is_counted_again(self):
+        ATTACKER, d = "a0000000000000008", self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 code ready", ENGINEER), ("11:30 code accepted", self.EXPERT), ("12:00 attack started", ATTACKER))
+        self.answer(ATTACKER, "12:10", 1)
+        self.count("13:00")
+        self.answer(ATTACKER, "13:10", 2)
+        self.count("14:00")
+        self.assertEqual(self.output(), {("attack started", ATTACKER, "attacker"): 3, ("code started", ENGINEER, "engineer"): None,
+                                         ("code started", self.EXPERT, "expert"): None})
+
+    def test_who_also_had_another_part_is_no_attacker(self):
+        d = self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 attack started", self.EXPERT), ("11:10 attack ready", self.EXPERT),
+                      ("12:00 code ready", ENGINEER), ("13:00 code accepted", self.EXPERT))
+        self.answer(self.EXPERT, "11:05", 1)
+        self.answer(self.EXPERT, "12:30", 2)
+        self.count()
+        self.assertEqual(self.output(), {("code started", self.EXPERT, "expert"): 1, ("code ready", self.EXPERT, "expert"): 2,
+                                         ("code started", ENGINEER, "engineer"): None})
+
     def test_an_engineer_who_goes_on_during_the_review_stands_there_beside_the_expert(self):
         d = self.folder("dark-mode")
         self.recorded(d, ("10:00 plan started", ENGINEER), ("11:00 plan ready", ENGINEER), ("11:30 code started", ENGINEER), ("12:00 plan accepted", self.EXPERT))
@@ -1834,11 +2190,11 @@ class Fill(Case):
 
     def test_what_a_later_version_has_stored_is_skipped_and_stays(self):
         """Two works with the same steps, and in one of them steps, fields and a table that only a later version knows."""
-        later = [(0, "tests planned", "09:00"), (90, "attack started", "11:05"), (91, "code paused", "11:06"), (92, "end to end tests started", "11:07")]
+        later = [(0, "tests planned", "09:00"), (90, "audit started", "11:05"), (91, "code paused", "11:06"), (92, "end to end tests started", "11:07")]
 
         def store_later(folder, *steps):
             with contextlib.closing(connect(self.path)) as db:
-                db.executemany("INSERT INTO steps (step_id, assignment, step, happened_at, agent, findings, recorded_by_subagent_id) VALUES (?, ?, ?, ?, 'ada', 7, ?)",
+                db.executemany("INSERT INTO steps (step_id, assignment, step, happened_at, agent, weight, recorded_by_subagent_id) VALUES (?, ?, ?, ?, 'ada', 7, ?)",
                                [(n, folder, step, f"{at(when):%Y-%m-%d %H:%M:%S}", ENGINEER if n else None) for n, step, when in steps])
         for code, name in (("7F4", "without"), ("7F3", "with")):
             self.ticket(code)
@@ -1846,16 +2202,16 @@ class Fill(Case):
             self.steps(d, "10:00 code started", "11:00 code ready")
             if name == "with":
                 with contextlib.closing(connect(self.path)) as db:
-                    db.execute("ALTER TABLE steps ADD COLUMN findings INTEGER")
+                    db.execute("ALTER TABLE steps ADD COLUMN weight INTEGER")
                     db.execute("CREATE TABLE releases (name TEXT) STRICT")
-                    db.execute("ALTER TABLE questions ADD COLUMN asked_agent TEXT")
-                    db.executemany("INSERT INTO questions (assignment, asked_agent, asked_at, wait_ended_at, agent) VALUES ('ada/with', 'ben', ?, ?, 'ada')",
+                    db.execute("ALTER TABLE questions ADD COLUMN asked_team TEXT")
+                    db.executemany("INSERT INTO questions (assignment, asked_team, asked_at, wait_ended_at, agent) VALUES ('ada/with', 'night', ?, ?, 'ada')",
                                    [("2027-01-11 11:10:00", "2027-01-11 11:20:00"), ("2027-01-11 11:30:00", None)])
                 store_later("ada/with", *later)
             self.steps(d, "12:00 code declined", "13:00 code ready", "14:00 code accepted")
-        store_later("ada/with", (190, "attack accepted", "15:00"))
-        later.append((190, "attack accepted", "15:00"))
-        store_later("ada/only", (191, "attack accepted", "10:00"))
+        store_later("ada/with", (190, "audit accepted", "15:00"))
+        later.append((190, "audit accepted", "15:00"))
+        store_later("ada/only", (191, "audit accepted", "10:00"))
         self.time = at("16:00")
         self.answer(ENGINEER, "11:06", 1)       # who recorded only what this version does not know has no part in it
         self.fill("--apply")
@@ -1870,7 +2226,7 @@ class Fill(Case):
         self.assertTrue(all(step in shown for _, step, _ in later), shown)
         self.assertNotIn("None of this goes to the tracker", shown)
         self.assertIn("no person was asked", self.do("record", "answer", "--question", 2, "--dropped"))
-        self.assertEqual(self.rows("SELECT asked_agent, wait_ended_at FROM questions WHERE question_id = 2"), [("ben", "2027-01-11 16:00:00")])
+        self.assertEqual(self.rows("SELECT asked_team, wait_ended_at FROM questions WHERE question_id = 2"), [("night", "2027-01-11 16:00:00")])
         only = self.folder("only", "7F5")
         self.assertIn("(7F5)", self.step("15:00", "code started", only))        # the first step that this version knows is a start
         store_later("ada/only", (290, "code paused", "15:01"))
@@ -1881,7 +2237,7 @@ class Fill(Case):
             kept.set_tokens("ada/with", SECOND, "expert", {93: [1, 2, 3, 4]}, "2027-01-11 16:00:00")
         self.do("record", "withdraw", "--step", 93, "--reason", "it was none")
         self.assertEqual(self.rows("SELECT step_id FROM step_tokens"), [(7,)], "its tokens stand with the last step that this version knows")
-        self.assertEqual(self.rows("SELECT step_id, step, findings FROM steps WHERE findings IS NOT NULL AND assignment = 'ada/with' ORDER BY step_id"),
+        self.assertEqual(self.rows("SELECT step_id, step, weight FROM steps WHERE weight IS NOT NULL AND assignment = 'ada/with' ORDER BY step_id"),
                          [(n, step, 7) for n, step, _ in later])
 
     def test_the_lines_begin_at_the_first_step_this_version_knows(self):
@@ -2365,15 +2721,23 @@ class Fill(Case):
         self.time = at("12:00", 12)
         self.run_of_test(str(self.tmp), "20:00", "20:10", "20:20")
         self.run_of_test(self.folder("other", None), "20:00", "20:10", "20:20", n=2)
+        self.be("ben")
+        self.steps(self.folder("a"), "10:30 attack started", "10:35 tests started", "10:40 tests ready")
+        self.do("record", "question", "--in", self.folder("a"), "--agent", "ada")
+        self.be("ada")
+        self.steps(self.folder("a"), "10:50 code ready", "10:55 code declined")
+        self.time = at("12:00", 12)
         early = self.fill()
         self.assertNotIn("open since", early, "the control: two days are not three")
         self.assertIn("FORGOTTEN ada: ada/b has steps and no ticket: if its work is new, add `tickets:`", early)
         self.time = at("12:00", 15)
         out = self.fill()
-        for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:00 UTC", "ada: ada/b (no ticket): plan writing open since",
+        for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:55 UTC", "ben: ada/a (7F3): attack open since 2027-01-11 10:30 UTC",
+                     "ben: question 2 (ada/a (7F3)) open since", "ada: ada/b (no ticket): plan writing open since",
                      "ada: question 1 (ada/a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
             self.assertIn(f"FORGOTTEN {line}", out)
         self.assertNotIn("b has steps and no ticket", out, "nobody is asked about it for ever")
+        self.assertNotIn("writing tests", out, "they are written")
         for said in (early, out):       # nothing asks anybody to put work from before on a ticket
             for quiet in ("7F4", "before", "other", "test runs", "7F6 was merged", "accepted code recorded for"):
                 self.assertNotIn(quiet, "\n".join(x for x in said.splitlines() if x.startswith("FORGOTTEN")))
@@ -2619,6 +2983,33 @@ class Away(Case):
         self.assertTrue(ready["git_commit"] and ready["git_base_commit"])
         self.assertEqual((started["lines_added"], ready["branch_lines_added"]), (2, 2))
         self.assertEqual([tuple(r) for r in self.rows("SELECT subagent_id, model, reasoning_effort FROM engagements")], [("a1b2", "example-model-5", "max")])
+
+    def test_a_number_waits_with_its_step_and_an_older_versions_file_has_none(self):
+        d, run = self.folder("a"), f"{int(at('09:00').timestamp())}-7"
+        self.addCleanup(os.environ.pop, "PROCESS_STATISTICS_RESULT", None)
+        os.environ["PROCESS_STATISTICS_RESULT"] = "1"
+        for older in (False, True):
+            with self.subTest(older=older):
+                self.db().execute("DELETE FROM steps")
+                self.db().execute("DELETE FROM test_runs")
+                self.time = at("09:00")
+                with self.held():
+                    self.do("record", "code-declined", "--in", d, "--findings", 5)
+                    self.do("record", "test", "ended", "--run", run, "--at", int(at("09:10").timestamp()), "--in", d, "--command", "probes")
+                for file in self.wait_files() if older else ():
+                    facts = json.loads(file.read_text())
+                    self.assertTrue({"exit_code", "command_fingerprint"} <= {*facts} or "findings" in facts["work"][0])
+                    for new in ("exit_code", "command_fingerprint"):
+                        facts.pop(new, None)
+                    for work in facts.get("work", ()):
+                        del work["findings"]
+                    file.write_text(json.dumps(facts))
+                self.time = at("10:00")
+                self.assertIn("BROUGHT IN: code declined", self.do("record", "attack-started", "--in", d))
+                self.assertFalse(self.waiting.exists())
+                [declined, _], [ended] = self.all_of("steps"), self.all_of("test_runs")
+                self.assertEqual((declined["findings"], ended["exit_code"], ended["command_fingerprint"], ended["ended_at"]),
+                                 (None, None, None, "2027-01-11 09:10:00") if older else (5, 1, ps.fingerprint("probes"), "2027-01-11 09:10:00"))
 
     def test_a_test_call_is_kept_before_anything_else_can_go_wrong(self):
         d, number = self.folder("a"), f"{int(at('10:00').timestamp())}-77"
