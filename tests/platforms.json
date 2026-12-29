@@ -42,6 +42,11 @@
       "path": ".claude/skills/process-statistics/database_container.test.py",
       "only": "linux",
       "reason": "the script it tests sets up an Incus container, which there is on Linux only, and it refuses a socket path over Linux's 107 bytes, which a macOS temporary folder already has"
+    },
+    {
+      "path": ".claude/skills/process-statistics/dashboard.test.py",
+      "only": "linux",
+      "reason": "the server it tests runs only in the Incus container of database_container.py, which there is on Linux only, and the path of a macOS temporary folder is too long for its socket"
     }
   ]
 }
