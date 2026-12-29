@@ -100,7 +100,30 @@ The first has a queue time and a running time, the second a queue time only.
 Choose the agent. Run `fill` by hand first, read every line, then `fill --apply`, then
 `fill --apply` once more: the second run writes nothing. Then schedule it in that
 agent's scheduler (`/scheduled-tasks`), at a quiet hour, with the instruction to send each
-`FORGOTTEN` line to the agent it names and to report a run that did not exit `0`.
+`FORGOTTEN` line to the agent it names and to report a run that did not exit `0` or that lists
+`the hourly backup has stopped`.
+
+**The hourly backup**, on Linux, as the user the agents run as. `AGENT_HOME` is the home of the
+agent just chosen, and the copies go there:
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNITS"
+for unit in service timer; do
+  sed -e "s|AGENT_HOME|<that agent's home>|" -e "s|SKILL_DIR|$CLAUDE_SKILL_DIR|" \
+      "$CLAUDE_SKILL_DIR/installation/process-statistics-backup.$unit.example" > "$UNITS/process-statistics-backup.$unit"
+done
+systemctl --user daemon-reload
+systemctl --user start process-statistics-backup.service       # one now; it must not fail
+journalctl --user -u process-statistics-backup.service -n 3    # "BACKED UP to <that home>/state/..."
+systemctl --user enable --now process-statistics-backup.timer
+```
+
+It runs with nobody logged in, because the user's services linger (`SETUP.md`). An install that
+wants no hourly backup leaves this out, and on macOS there is none: the nightly run makes one copy
+then. To take the timer away, `systemctl --user disable --now process-statistics-backup.timer` and
+delete both files; as long as the timer's file is there, the nightly run looks for its copies.
 
 ## 6. Tell the agents
 
@@ -109,7 +132,8 @@ List the skill in the manifest and link it to each agent (`fleet skills`, `fleet
 record where the install lists this one. A charter copied from a template before that has
 to gain the lines about recording a hand-over and a verdict.
 
-**To take the skill out again**, take it out of the manifest, stop the nightly run and move the
-database, `process-statistics/<the tracker's database id>.sqlite3` in the claims directory, somewhere
-else with its `-wal` and `-shm`; from MySQL, `move --to sqlite` first. As long as it is there, steps and
-test runs go on being saved, also without the `config.json`.
+**To take the skill out again**, take it out of the manifest, stop the nightly run and the timer
+of the hourly backup (section 5), and move the database, `process-statistics/<the tracker's
+database id>.sqlite3` in the claims directory, somewhere else with its `-wal` and `-shm`; from
+MySQL, `move --to sqlite` first. As long as it is there, steps and test runs go on being saved, also
+without the `config.json`.

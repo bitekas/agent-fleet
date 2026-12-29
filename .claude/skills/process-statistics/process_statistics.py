@@ -10,6 +10,7 @@ where the numbers are in MySQL.
     process_statistics.py record withdraw (--step N | --question N) --reason TEXT
     process_statistics.py show TICKET
     process_statistics.py fill [--apply] [--accept-smaller CODE ...]
+    process_statistics.py backup
 
 STEP is plan-started, plan-ready, plan-declined, plan-accepted, or the same four for code. Test runs
 are recorded by record_test.sh, never by hand. SKILL.md says who records what, how every number is
@@ -42,6 +43,8 @@ calculated and what it does not mean. This header holds what the code must keep 
     no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
     the ticket. An empty, new or restored database therefore cannot erase anything.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
+  * A GOOD BACKUP IS NEVER LOST TO A BAD ONE. back_up() is only called with a database that passed its own check
+    (undamaged()), and it deletes old copies after the new one is there: only files with the name it gives, never another.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
     of an agent's log nothing is kept but the model, the effort, the numbers of tokens and the id of who ran a
     recorded step. To find that one, the shell commands in the log and their times are read.
@@ -52,6 +55,7 @@ environment fault.
 
 import argparse
 import collections
+import contextlib
 import functools
 import itertools
 import json
@@ -91,7 +95,10 @@ SOURCE_ENDINGS = frozenset(".astro .bash .c .cc .cjs .clj .cpp .cs .css .dart .e
                  ".ts .tsx .vue .zsh".split())
 UTC = timezone.utc
 STAMP = "%Y-%m-%d %H:%M:%S"
-DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+HOUR = "%Y-%m-%dT%H"    # a backup's name, in UTC, before its ending
+KEPT_HOURS, KEPT_DAYS = 24, 14      # the newest backups that stay, and the newest days whose first one stays
+LATE_HOURS = 3          # where the hourly backup is installed, an older newest one is named every night
+TIMER = "process-statistics-backup.timer"
 
 CLOCKS = ("plan", "code")
 STEPS = ("started", "ready", "received", "declined", "accepted")
@@ -238,7 +245,7 @@ def open_database(answer_secs=None):
         return store.open_store(where, answer_secs)
     except store.NoDatabase:
         raise EnvironmentFault(f"there is no database {store.in_words(where)}, so nothing was recorded. If there was one, put the last "
-                               f"backup back: `create --from <agent home>/state/{SKILL}/<weekday>.sqlite3`. If there "
+                               f"backup back: `create --from <agent home>/state/{SKILL}/<the newest>.sqlite3`. If there "
                                "never was, `create` makes it (installation/INSTRUCTION.md)") from None
 
 
@@ -1719,6 +1726,61 @@ def loss(have, want, may_shrink=False):
     return f"go from {have:g} to {want:g}" if want < have else None
 
 
+def undamaged():
+    """The database, when its own check of itself passes."""
+    db = open_database(store.WHOLE_SECS)
+    bad = db.damage()
+    if bad:
+        raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
+                               f"Put the last good copy back with `create --from` ({backups()[0]})")
+    return db
+
+
+def backups():
+    """The folder of the backups, and the hour of each one that is there, the oldest first. Other files are nobody's business here."""
+    folder = paths.agent_home() / "state" / SKILL
+    return folder, sorted(p.stem for p in folder.glob("*.sqlite3") if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d", p.stem))
+
+
+def outlived(hours):
+    """The backups that may go, of these."""
+    first = {}
+    for hour in sorted(hours):
+        first.setdefault(hour[:10], hour)
+    return set(hours) - set(sorted(hours)[-KEPT_HOURS:]) - set(sorted(first.values())[-KEPT_DAYS:])
+
+
+def back_up(db):
+    folder, _ = backups()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    file = folder / f"{now():{HOUR}}.sqlite3"
+    db.backup(file)
+    for hour in outlived(backups()[1]):
+        (folder / f"{hour}.sqlite3").unlink(missing_ok=True)
+    for left in folder.glob(".*.sqlite3.*.tmp*"):       # of a backup that was killed. A younger one may be another's at work
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - left.stat().st_mtime > 3600:
+                left.unlink()
+    print(f"BACKED UP to {file}")
+
+
+def backup(args):
+    back_up(undamaged())
+
+
+def backups_stopped():
+    """Whether the hourly backup is installed here and makes none any more: nothing else would say so."""
+    units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+    folder, hours = backups()
+    if not (units / TIMER).exists():
+        return []
+    # One from the future, made while the clock was wrong, would hide a stopped timer until that day.
+    if hours and timedelta(0) <= now() - datetime.strptime(hours[-1], HOUR).replace(tzinfo=UTC) <= timedelta(hours=LATE_HOURS):
+        return []
+    return [f"the hourly backup has stopped: the newest in {folder} is {hours[-1] + ' UTC' if hours else 'none at all'}. "
+            f"`systemctl --user status {TIMER.replace('timer', 'service')}` says why"]
+
+
 def fill(args):
     tracker = tracker_config()
     cfg = config()
@@ -1726,14 +1788,10 @@ def fill(args):
     if wrong:
         raise Refused("config.json: " + "; ".join(wrong))
     accepted = [c for text in args.accept_smaller for c in codes(text) or [text]]
-    db = open_database(store.WHOLE_SECS)
-    bad = db.damage()
-    if bad:
-        raise EnvironmentFault(f"the database's own check of itself does not pass, so nothing was read, written or backed up: {bad}. "
-                               f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
+    db = undamaged()
     waited = bring_in(db)
     source, rows, said = read_tracker(cfg, tracker)
-    said += waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
+    said += backups_stopped() + waited + [f"{file} waited and was not taken. What it holds is not recorded" for file in waiting.files(data_file(), waiting.REFUSED)]
     with store.writing(db):
         said += copy_tickets(db, rows)
     name_recorders(db)
@@ -1749,10 +1807,7 @@ def fill(args):
     print(f"COPIED {len(rows)} tickets. {len(recorded) - len(late)} tickets have numbers"
           + (f". No numbers, because their first saved step is not a start: {', '.join(late)}" if late else ""))
     if args.apply:
-        backup = paths.agent_home() / "state" / SKILL / f"{DAYS[now().weekday()]}.sqlite3"
-        backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        db.backup(backup)
-        print(f"BACKED UP to {backup}")
+        back_up(db)
     names = tt.statistics_names(tracker)
     if names:
         absent, wrong = tt.statistics_findings(tracker, source)
@@ -1861,6 +1916,7 @@ def parser():
     s.add_argument("--apply", action="store_true")
     s.add_argument("--accept-smaller", nargs="+", default=[], metavar="CODE")
     s.set_defaults(run=fill)
+    sub.add_parser("backup").set_defaults(run=backup)
     rec = sub.add_parser("record").add_subparsers(dest="what", required=True)
     for name in [f"{c}-{s}" for c in CLOCKS for s in STEPS if s != "received"] + ["question"]:
         s = rec.add_parser(name)

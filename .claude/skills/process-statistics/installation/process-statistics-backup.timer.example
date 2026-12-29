@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the process statistics every hour
+
+[Timer]
+OnCalendar=hourly
+# After the machine was off, one is made at once.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
