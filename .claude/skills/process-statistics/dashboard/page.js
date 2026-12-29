@@ -256,7 +256,8 @@ const logsSaid = () => {
     .map(([a, d]) => `${agentName(a)} since ${fDL(dnum(d))}`);
   return by.length ? `From the agents' own logs: ${by.join(', ')}. Before that: not recorded.` : 'Not recorded yet.';
 };
-const FIXED = {};
+const FIXED = {},
+  HANDOVER = 'Each hand-over to the expert counts as a review, also one that got no answer.';
 function texts() {
   const F = filled(),
     G = filled('git'),
@@ -569,14 +570,14 @@ function texts() {
       `Reviews and mistakes before the merge: ${QF.toLowerCase()} Bugs after the merge: the days before were filled in from Notion.`
     ],
     'q-all': [
-      "Of all plans and code the expert said yes to, how many got the yes at the first review. The expert is a second agent that didn't write them.",
+      `Of all plans and code the expert said yes to, how many got the yes at the first review. The expert is a second agent that didn't write them. ${HANDOVER}`,
       Y,
       'What has no yes yet.',
       Q
     ],
     'q-plan': ['The same for plans only. A plan says what will be built, and how.', Y, 'Code. And bugs without a plan.', Q],
     'q-code': ['The same for code only.', Y, 'Plans.', Q],
-    'q-r': ['How many reviews it took until the expert said yes, on average. 1.0 would mean: always at the first review.', Y, 'What has no yes yet.', Q],
+    'q-r': [`How many reviews it took until the expert said yes, on average. 1.0 would mean: always at the first review. ${HANDOVER}`, Y, 'What has no yes yet.', Q],
     'q-rp': ['The same for plans only.', Y, 'Code.', Q],
     'q-rc': ['The same for code only.', Y, 'Plans.', Q],
     mis: [
@@ -2963,7 +2964,7 @@ function tvInfo(t) {
   CI['tv-rev'] = [
     [
       'What it counts',
-      "How many reviews it took until the expert said yes, and the mistakes found before the merge. The expert is a second agent that didn't write it."
+      `How many reviews it took until the expert said yes, and the mistakes found before the merge. The expert is a second agent that didn't write it. ${HANDOVER}`
     ],
     ["What isn't in it", 'Bugs found after the merge. They have tickets of their own.'],
     ['Recorded since', H]
