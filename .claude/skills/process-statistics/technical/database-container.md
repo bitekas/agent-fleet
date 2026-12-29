@@ -109,6 +109,7 @@ recorded since the snapshot is lost with it.
 |---|---|
 | `check` says ``run `setup` `` | that repairs it, and the data stays |
 | the container is gone or beyond repair | delete it if it is still there (`incus delete --force fleet-statistics-db`), run `setup`, with the `--folder` it had if that was not the default, then put the last backup back with `process_statistics.py create --from <backup>` |
+| the server never comes back, and nobody wants another | delete `process-statistics/<id>.database.json` in the claims directory, then `process_statistics.py create --from <backup>`. The numbers are in SQLite again, and what waits in files comes in with the next step. Only what was recorded between that backup and the server's end is lost (tried 2026-12-29) |
 | the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup`. Once they are full, steps wait in files and come in when there is room again |
 | something in it listens on a network | nobody of ours starts it: look at it with `incus exec fleet-statistics-db -- ss -ltnp </dev/null` before you stop it |
 
