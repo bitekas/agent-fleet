@@ -318,7 +318,7 @@ hour (`installation/INSTRUCTION.md`, section 5).
 - **What stays:** the newest 24, and the first one of each of the newest 14 days. An older one is
   deleted when a new one is there, and no other file in that folder is touched.
 - **When the timer has stopped**, the nightly run lists `the hourly backup has stopped` once the
-  newest copy is over three hours old.
+  newest copy is three hours old.
 - **They lie on the same disk as the database**, so they help against a mistake and a broken
   database, not against a broken disk.
 - **Room:** a copy of 2,300 rows has 0.6 MB (measured 2026-12-29). An install that records every

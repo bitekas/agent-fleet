@@ -2299,26 +2299,36 @@ class Fill(Case):
 
     def test_the_night_says_when_the_hourly_backup_has_stopped(self):
         self.copies("2027-01-11T05.sqlite3")
-        self.time = at("08:01")
+        self.time = at("08:00")
         self.assertNotIn("hourly backup", self.fill(), "where nobody installed the timer, nobody misses it")
-        unit = self.home / ".config/systemd/user" / ps.TIMER
+        unit = ps.services.unit_dir() / ps.TIMER
         unit.parent.mkdir(parents=True)
         unit.write_text("")
         self.assertIn("LIST the hourly backup has stopped: the newest in", self.fill("--apply"))
         self.assertNotIn("hourly backup", self.fill(), "that run made one itself")
-        self.time = at("11:00")
+        self.time = at("10:59")
         self.assertNotIn("hourly backup", self.fill())
-        self.time = at("11:01")
+        self.time = at("11:00")
         self.assertIn("2027-01-11T08 UTC", self.fill())
         (self.copies() / "2027-01-11T05.sqlite3").unlink()
         (self.copies() / "2027-01-11T08.sqlite3").unlink()
         self.assertIn("is none at all", self.fill())
         self.copies("2027-01-11T11.sqlite3")
         self.assertNotIn("hourly backup", self.fill())
-        self.copies("2028-01-11T11.sqlite3")
-        self.assertIn("the newest in", self.fill(), "a clock that was wrong once does not hide it")
-        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "elsewhere")
-        self.assertNotIn("hourly backup", self.fill())
+        (self.copies("2028-01-11T11.sqlite3", "2027-02-30T05.sqlite3") / "2027-01-11T11.sqlite3").unlink()
+        self.assertIn("is none at all", self.fill(), "a clock that was wrong once does not hide it")
+
+    def test_names_from_the_future_cost_no_backup(self):
+        """A day of a wrong clock leaves 24 of them."""
+        future = [f"2028-03-01T{h:02}.sqlite3" for h in range(24)]
+        d = self.copies(*self.a_year(), *future)
+        self.time = at("09:30")
+        self.do("backup")
+        left = sorted(p.name for p in d.iterdir())
+        self.assertEqual([n for n in left if n > "2027-01-12"], future)
+        self.assertEqual([n[:13] for n in left if n < "2027-01-12"][-24:],
+                         [f"2027-01-10T{h:02}" for h in range(10, 24)] + [f"2027-01-11T{h:02}" for h in range(10)])
+        self.assertEqual(len(left), 37 + 24)
 
     def test_the_unit_backs_up_into_the_home_it_names(self):
         """Its own lines, in an environment as bare as systemd's, filled in as the instruction does it."""
