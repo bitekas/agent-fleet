@@ -97,7 +97,9 @@ it was recorded whole, and what nobody recorded is `null` and never 0.
 **Tried on a real container**, by a program that ran as the page's own user inside the page's own unit, and beside it once more without
 that unit, where most of it worked. Inside it could write into no folder but its socket's, and 600 MB there ended only the page. It could
 open no connection, reach neither MySQL's socket nor its files, start no 17th task, and read nothing of another process. A page that is
-killed is back within ten seconds, and it starts anew after the nightly updates also when their own check fails.
+killed is back within ten seconds, and it starts anew after the nightly updates also when their own check fails. A stop leaves both
+socket files on the host; the container starts over them in 2 s. It also starts without the page's folder: then `check` says that the
+page doesn't see it, and once the folder is back, `page` shows it to the page again.
 
 ## 5. When something is wrong
 
