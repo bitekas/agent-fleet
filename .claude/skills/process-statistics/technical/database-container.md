@@ -91,8 +91,9 @@ it together with the host. Its entry in `machines` there, with the fleet's check
   "console": "incus console fleet-statistics-db" }
 ```
 
-An install without that skill does it by hand, and runs `check` after it. The server is away for
-some seconds. A step recorded in that moment waits in a file beside the data, with its right time,
+An install without that skill does it by hand, and runs `check` after it. **Name who does it every
+week before the server is in use:** nothing complains when nobody does. The server is away for some
+seconds. A step recorded in that moment waits in a file beside the data, with its right time,
 and is saved with the next one:
 
 ```bash
