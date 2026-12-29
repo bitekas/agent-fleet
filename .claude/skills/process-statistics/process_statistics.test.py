@@ -955,6 +955,8 @@ class Pieces(Case):
         self.assertIn("Measured over 2 assignments.", s["measurement_notes"])
         self.steps(self.folder("no-git"), "11:40 code started")
         self.assertIn("Lines not known for ada/no-git.", self.of()["measurement_notes"], "the control: work on the code without lines is named")
+        self.run_of_test(self.folder("one-run"), "11:50", "11:50", "11:55")
+        self.assertIn("Lines not known for ada/no-git, ada/one-run.", self.of()["measurement_notes"], "nobody said what was done there")
 
     def test_the_number_of_findings_belongs_to_the_one_folder_right_before_it(self):
         a, b = self.folder("a", "7F1"), self.folder("b", "7F2")
@@ -985,7 +987,9 @@ class Pieces(Case):
                      ["--in", a, "--findings", "many"], ["--in", a, "--findings", "12345"], ["--in", a, "--findings", "\u0663"]):
             with self.subTest(what):
                 self.assertEqual(found(*what, code=2)[1], [])
-        self.assertEqual(found("--in", a, "--findings", 0, step="attack-ready")[1], [("ada/a", 0)])
+        said, rows = found("--in", a, "--findings", 0, step="attack-ready")
+        self.assertEqual(rows, [("ada/a", 0)])
+        self.assertIn("attack ready, 0 findings, ", said, "none is a number too, and the attacker sees that it is saved")
         self.assertIn("0 findings", self.do("show", "7F1"))
         for step in ("plan-accepted", "code-accepted", "code-ready", "tests-ready", "attack-started"):
             found("--in", a, "--findings", 1, step=step, code=2)
@@ -1110,11 +1114,12 @@ class Tests(Case):
         self.assertNotIn(b"secret-looking", b"".join(p.read_bytes() for p in self.path.parent.iterdir()))
 
     def test_two_runs_of_the_same_command_have_one_fingerprint(self):
-        d, commands = self.folder("a"), ("probe one", "probe two", "probe one", "")
+        d, commands = self.folder("a"), ("probe one", "probe two", "probe one", "", "probe \udcff")       # the last has a byte that is no text
         for n, command in enumerate(commands, 1):
             self.run_of_test(d, f"{n + 9}:00", f"{n + 9}:00", f"{n + 9}:30", command, n=n)
-        one, two, again, none = [r[0] for r in self.rows("SELECT command_fingerprint FROM test_runs ORDER BY test_run_id")]
+        one, two, again, none, no_text = [r[0] for r in self.rows("SELECT command_fingerprint FROM test_runs ORDER BY test_run_id")]
         self.assertEqual((one, again, none), (hashlib.sha256(b"probe one").hexdigest()[:16], one, None))
+        self.assertEqual(no_text, hashlib.sha256(b"probe \xff").hexdigest()[:16])
         self.assertNotEqual(one, two)
         self.assertEqual(len(two), 16)
 
