@@ -68,6 +68,11 @@ const clockTime = hour => {
   return (hours % 12 || 12) + ':' + String(rest).padStart(2, '0') + (hours < 12 ? ' am' : ' pm');
 };
 const withCommas = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+/* "0%" and "100%" are said only where they are true. A rest that would round away is named */
+const percentText = percent => {
+  const whole = Math.round(percent);
+  return !whole && percent > 0 ? 'under 1%' : whole === 100 && percent < 100 ? 'over 99%' : whole + '%';
+};
 const plural = (n, a, b) => (n === 1 ? a : b || a + 's');
 const joinedWords = a => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
 const minutesText = minutes => {
@@ -1480,7 +1485,7 @@ const inUnit = (value, unit) =>
   value == null
     ? 'none'
     : unit === 'points'
-      ? Math.round(value) + '%'
+      ? percentText(value)
       : unit === 'dur'
         ? value < 0.01
           ? 'the same day'
@@ -1528,11 +1533,11 @@ function change(current, before, options = {}) {
     if (!before) return nothing();
     if (unit === 'count' && (before < 20 || !current)) words = difference ? withCommas(Math.abs(difference)) + (more ? ' more' : fewer) : '';
     else {
-      const percent = Math.round((difference / before) * 100);
-      if (percent >= 300) {
+      const percent = (difference / before) * 100;
+      if (Math.round(percent) >= 300) {
         words = Math.round(current / before) + ' times as ' + (fewer === ' fewer' ? 'many' : 'much');
         than = 'as ';
-      } else words = percent ? Math.abs(percent) + '%' + (more ? ' more' : fewer) : '';
+      } else words = Math.round(percent) ? percentText(Math.abs(percent)) + (more ? ' more' : fewer) : '';
     }
   }
   if (!words) return twoLines('', difference ? 'about the same' : 'the same', 'as ' + datesBefore, comparedWith, betterWhen);
@@ -2234,7 +2239,7 @@ function share(id, answer, first, title, how, ask, unitword) {
     changeOf = top =>
       change(percent, before && before.of ? (before.good / before.of) * 100 : null, {unit: 'points', judge: 'more', cmp: !!before, why: whyNot({first}), top});
   return {
-    num: numberButton(id, Math.round(percent) + '%', {type: 'pct', ask, k: answer.good, n: answer.of, title, how, unitword, cg: () => changeOf(1)}),
+    num: numberButton(id, percentText(percent), {type: 'pct', ask, k: answer.good, n: answer.of, title, how, unitword, cg: () => changeOf(1)}),
     chg: changeOf
   };
 }
@@ -2789,7 +2794,7 @@ function machineZoom(from, to) {
         values = MACHINE_VALUES.map(([l, c], k) => [
           l,
           c,
-          point.v[k] == null ? 'not recorded' : `${Math.round(point.v[k] * 100)}%`,
+          point.v[k] == null ? 'not recorded' : percentText(point.v[k] * 100),
           point.v[k] == null ? '' : ` (${amountInUse(machine, k, point.v[k])})`
         ]);
       return {
@@ -2849,7 +2854,7 @@ function machinesSection() {
       cmp: before.length > 0,
       why: whyNot({first}),
       top,
-      now: Math.round(percent) + '%, ' + fullest.name
+      now: percentText(percent) + ', ' + fullest.name
     });
   const step = machineStep(to - from, 240),
     pixelsPerHour = 240 / (to - from),
@@ -2875,7 +2880,7 @@ function machinesSection() {
     ];
     return html`<figure class="fig mach"><figcaption><span class="ft"><h3>${machine.name}</h3>${infoButton('m-' + index, machine.name)}</span><span>${machine.what}</span></figcaption>${explanation('m-' + index)}<div class="zh"><span class="zt" data-zt="mach"></span>${zoomButtons('mach')}</div>
 <div class="mw"><div class="my" aria-hidden="true"><span>100%</span><span>50%</span><span>0</span></div><div class="zc mc" data-z="mach" data-m="${index}" tabindex="0" role="group" aria-label="${machine.name}: processor, memory and storage over time. Plus and minus keys zoom, left and right arrow keys move."><i class="gl" style="bottom:100%"></i><i class="gl" style="bottom:50%"></i><div class="mgap"></div><svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i><i class="zmk" hidden></i></div></div><div class="zx mx" aria-hidden="true"></div>
-<ul class="lg">${MACHINE_VALUES.map(([n, c], k) => html`<li><i style="background:var(${c})"></i>${n} <b>${machine.last.values[k] == null ? 'not recorded' : Math.round(machine.last.values[k] * 100) + '%'}</b></li>`)}<li>last measured ${dateAndTime(machine.last.at)}</li></ul></figure>`;
+<ul class="lg">${MACHINE_VALUES.map(([n, c], k) => html`<li><i style="background:var(${c})"></i>${n} <b>${machine.last.values[k] == null ? 'not recorded' : percentText(machine.last.values[k] * 100)}</b></li>`)}<li>last measured ${dateAndTime(machine.last.at)}</li></ul></figure>`;
   });
   return section(
     's9',
@@ -2883,7 +2888,7 @@ function machinesSection() {
     [
       {
         lab: 'highest storage, ' + fullest.name,
-        num: numberButton('h-mach', Math.round(percent) + '%', {
+        num: numberButton('h-mach', percentText(percent), {
           type: 'mach',
           title: 'Highest storage',
           how: 'The highest moment of every machine in these days.',
@@ -3013,10 +3018,7 @@ function panelBody(behind, answer) {
           `${behind.sum} rounds in ${behind.cnt} ${plural(behind.cnt, 'review')} make ${behind.text} each`,
           html`${sorted.map(i => ticketItem(i, roundsText(i), optionsOf(i)))}`
         ]
-      : [
-          `${behind.k} of ${behind.n} ${behind.unitword}`,
-          html`${sorted.map(i => ticketItem(i, i.value === 1 ? 'first time' : roundsText(i), optionsOf(i)))}`
-        ];
+      : [`${behind.k} of ${behind.n} ${behind.unitword}`, html`${sorted.map(i => ticketItem(i, i.value === 1 ? 'first time' : roundsText(i), optionsOf(i)))}`];
   }
   if (type === 'pct')
     return [
@@ -3055,7 +3057,7 @@ function panelBody(behind, answer) {
       'Every machine at its fullest moment',
       html`${MACHINES.filter(m => m.fullest)
         .sort((a, b) => b.fullest.value - a.fullest.value)
-        .map(m => plainItem(m.name, Math.round(m.fullest.value * 100) + '%', `${amountInUse(m, 2, m.fullest.value)}, ${dateAndTime(m.fullest.at)}`))}`
+        .map(m => plainItem(m.name, percentText(m.fullest.value * 100), `${amountInUse(m, 2, m.fullest.value)}, ${dateAndTime(m.fullest.at)}`))}`
     ];
   if (type === 'vdays') {
     const version = behind.ver,

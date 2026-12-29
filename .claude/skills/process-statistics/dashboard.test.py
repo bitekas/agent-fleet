@@ -649,6 +649,7 @@ class ThePage(Case):
             (3, 5, "count", "less", "2 fewer, better", "than"), (1019, 19, "count", None, "1,000 more", "than"), (0, 25, "count", "more", "25 fewer, worse", "than"),
             (30, 20, "count", "more", "50% more, better", "than"), (80, 20, "count", None, "4 times as many", "as"), (1001, 1000, "count", None, "about the same", "as"),
             (399, 100, "lines", None, "299% more", "than"), (400, 100, "lines", None, "4 times as many", "as"), (1, 2, "lines", None, "50% fewer", "than"),
+            (1, 250, "lines", None, "over 99% fewer", "than"), (0, 250, "lines", None, "100% fewer", "than"), (100, 99.6, "points", "more", "about the same", "as"),
             (15, 60, "hours", "less", "75% less, better", "than"), (4e6, 1e6, "tokens", None, "4 times as much", "as"), (5, 5, "hours", "less", "the same", "as"),
             (5, 0, "count", "less", "there were none", "from"), (0, 0, "hours", "less", "none, the same", "as"), (7, None, "dur", "less", "there were none", "from"))
         said = b.run("return " + json.dumps(cases) + """.map(([now,before,unit,judge])=>{
@@ -658,6 +659,12 @@ class ThePage(Case):
                 self.assertEqual(got, [words, f"{link} Jan 16 to Feb 14"])
         self.assertEqual(b.run("return [change(5,null,{unit:'count',top:1,why:'nobody wrote it down'}),change(5,3,{unit:'count'}),change(null,3,{unit:'count',cmp:true})].map(x=>x.text.replace(/<[^>]*>/g,'|').replace(/\\|+/g,'|'))"),
                          ["|nothing to compare with|nobody wrote it down|", "|", "|"], "without the days before there is nothing to say, and never a word of more or fewer")
+
+    def test_a_share_that_is_nearly_all_or_nearly_nothing(self):
+        b = self.open()
+        self.assertEqual(b.run("return [0,0.3,0.6,99.4,99.6,100].map(percentText)"), ["0%", "under 1%", "1%", "99%", "over 99%", "100%"])
+        self.assertEqual(b.run("return [299,1,300].map(good=>share('green',{good,of:300},null,'','').num.text.match(/>([^<]*)</)[1])"), ["over 99%", "under 1%", "100%"])
+        self.assertIn("16 to Feb 14: under 1%. These days: over 99%.", b.run("return change(299/3,1/3,{unit:'points',cmp:true}).vs"))
 
     def test_a_ticket_of_one_day(self):
         """Where only the days are known, it took "same day" and no minutes."""
@@ -846,10 +853,13 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
     ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
     ("dashboard/page.js", "((betterWhen === 'more') === more ? 'better' : 'worse')", "((betterWhen === 'more') === more ? 'worse' : 'better')", "test_what_a_comparison_says"),
-    ("dashboard/page.js", "'%' + (more ? ' more' : fewer)", "'%' + (more ? fewer : ' more')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "(Math.abs(percent)) + (more ? ' more' : fewer)", "(Math.abs(percent)) + (more ? fewer : ' more')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "(more ? ' longer' : ' shorter')", "(more ? ' shorter' : ' longer')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "${arrow(more)}<span>", "${arrow(true)}<span>", "test_what_a_comparison_says"),
     ("dashboard/page.js", "dateRange(SPAN.pre.a, SPAN.pre.b),\n  whyNot", "dateRange(SPAN.pre.a - 1, SPAN.pre.b),\n  whyNot", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "whole === 100 && percent < 100", "false", "test_the_words_of_a_change"),
+    ("dashboard/page.js", "!whole && percent > 0", "false", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
+    ("dashboard/page.js", "numberButton(id, percentText(percent)", "numberButton(id, Math.round(percent) + '%'", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
     ("dashboard/page.js", "(ticket.whole_days ?", "(false ?", "test_a_ticket_of_one_day"),
     ("dashboard/page.js", "    k.n = steps[i];\n", "", "test_the_parts_make_the_sum_beside_them"),
 ]
