@@ -3,6 +3,7 @@
 
     database_container.py setup [--update-hour H]
     database_container.py check
+    database_container.py page [--remove] [--page-folder FOLDER]
     database_container.py remove
 
 Each takes --name (the container) and --folder (what the host keeps of it). Only an install that chose MySQL needs any of
@@ -23,6 +24,9 @@ this. technical/database-container.md says when to run what. This header holds w
     starts the server again, never itself (that would move the host's other containers to other CPUs). The date it writes down
     is the last line of that run, so it says one thing: on this day every security update was in, and the server ran with it.
     What is kept back, on hold or half installed gives no date, and check is red after LATE_DAYS without one.
+  * THE PAGE HAS NO WAY TO THE SERVER. `page` puts dashboard.py beside it, as a user of its own that can write nowhere, open no
+    connection and not reach the server's socket or files. It is given one folder of the host, which it can only read, and a second
+    socket brings its answers out. Both devices may miss their file: the server's container starts without the page.
   * THE DATA IS NOT THIS SCRIPT'S. process_statistics.py makes, copies and moves the databases, and remove is refused while an
     install still points here.
 
@@ -30,8 +34,12 @@ Exit codes: 0 done; 1 a finding, which the line names; 2 refused, nothing change
 """
 
 import argparse
+import base64
 import contextlib
 import fcntl
+import hashlib
+import http.client
+import io
 import json
 import os
 import re
@@ -39,6 +47,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -139,6 +148,60 @@ nice -n 19 {APT} update
 nice -n 19 {APT} --no-install-recommends install mysql-server
 nice -n 19 {APT} clean
 """
+PAGE = "statistics-page"            # the unit, the folder of the program, and the way out of the container
+PAGE_FOLDER = "user.agent-fleet.page-folder"    # kept there like the mark: which folder of the host the page is given
+GIVEN = "statistics-page-numbers"               # the device that shows it
+PAGE_USER, PAGE_UID = "statistics_page", "801"
+PROGRAM, SHOWN, PAGE_SOCKET = f"/opt/{PAGE}", f"/srv/{PAGE}", f"/run/{PAGE}/page.sock"
+PAGE_FILES = {
+    f"/etc/systemd/system/{PAGE}.service": f"""[Unit]
+Description=The page of the statistics, which only reads
+StartLimitIntervalSec=0
+
+[Service]
+User={PAGE_USER}
+ExecStart=/usr/bin/python3 -B {PROGRAM}/.claude/skills/{SKILL}/dashboard.py serve --folder {SHOWN} --socket {PAGE_SOCKET}
+RuntimeDirectory={PAGE}
+RuntimeDirectoryMode=0700
+Restart=always
+RestartSec=5
+# The one that keeps it off every network. PrivateNetwork does nothing in such a container and says nothing about it, so
+# the program tries at its start whether it could open a connection, and does not serve when it can.
+RestrictAddressFamilies=AF_UNIX
+# With no way to the server, whoever took the page over could ask it nothing, not even a query that fills the disk. All of /run is
+# hidden, because hiding /run/mysqld alone ends with the server's next start, which makes that folder anew.
+TemporaryFileSystem=/run:ro
+BindPaths=/run/{PAGE}
+InaccessiblePaths=-/var/lib/mysql -/var/lib/mysql-files -/etc/mysql
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Of the container's 1 GiB, 500 tasks and one CPU, so much that the server beside it keeps enough.
+MemoryMax=400M
+MemorySwapMax=0
+TasksMax=16
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target
+""",
+    # After the nightly updates it runs with the new Python, also when one of the unit's checks found something missing.
+    f"/etc/systemd/system/{UPDATES}.service.d/{PAGE}.conf": f"[Service]\nExecStopPost=-/usr/bin/systemctl try-restart {PAGE}\n",
+}
+PAGE_PACKAGES = f"""set -e
+export DEBIAN_FRONTEND=noninteractive
+dpkg-query -W -f '${{Status}}\n' python3 tzdata 2>/dev/null | grep -c '^install ok installed$' | grep -q 2 && exit 0
+nice -n 19 {APT} update
+nice -n 19 {APT} --no-install-recommends install python3 tzdata
+nice -n 19 {APT} clean
+"""
 REFUSED = (1045, 1698, 3118)    # MySQL's numbers for a login it does not let in; the last one is a locked account
 WAIT_SECS = 90
 
@@ -185,7 +248,8 @@ class Box:
         if own and asked not in (None, own):
             raise Refused(f"the container {self.name} has its folder at {own}: leave --folder out")
         self.folder = Path(own or asked or self.claims / "mysql")
-        self.socket, self.connection = self.folder / "mysql.sock", self.folder / "connection.json"
+        self.socket, self.connection, self.page_socket = self.folder / "mysql.sock", self.folder / "connection.json", self.folder / "dashboard.sock"
+        self.page_folder, self.page_asked = config.get(PAGE_FOLDER), args.page_folder
         kept = config.get(HOUR)
         hour = args.update_hour or (kept if kept in HOURS else "1")
         self.settings = {**SETTINGS, HOUR: hour}
@@ -229,6 +293,11 @@ class Box:
     def device(self):
         return {"type": "proxy", "bind": "host", "listen": f"unix:{self.socket}", "connect": "unix:/run/mysqld/mysqld.sock",
                 "uid": str(os.getuid()), "gid": str(os.getgid()), "mode": "0600", "security.uid": UID, "security.gid": "65534"}
+
+    def page_devices(self):
+        """What the page is given, and its way out. The folder needs no `shift`: what is in it can be read by everybody, as it stands."""
+        return {GIVEN: {"type": "disk", "source": self.page_folder, "path": SHOWN, "readonly": "true", "required": "false"},
+                PAGE: {**self.device(), "listen": f"unix:{self.page_socket}", "connect": f"unix:{PAGE_SOCKET}", "security.uid": PAGE_UID}}
 
     def how_to_connect(self):
         """What connection.json holds: the values `process_statistics.py move --to mysql` takes."""
@@ -310,6 +379,8 @@ def setup(box):
         if not (private(box.connection, stat.S_ISREG, 0o600) and box.connection.read_bytes() == box.how_to_connect()):
             write(box.connection, box.how_to_connect())
         updates(box)
+        if box.page_folder:
+            bring_page(box)
     code = check(box)
     if code == 0:
         print(f"To use it: process_statistics.py move --to mysql --connection {box.connection}")
@@ -392,6 +463,186 @@ def write(path, content):
     os.replace(tmp, path)
 
 
+# ------------------------------------------------------------------ the page
+
+def program():
+    """{its path below the top of this repository: its content}, all that dashboard.py needs to run."""
+    top, skills = HERE.parents[2], HERE.parent
+    parts = [*HERE.glob("*.py"), *(HERE / "dashboard").iterdir(), skills / "availability" / "availability.py", skills / "task-tracker" / "task_tracker.py",
+             *(top / "lib" / "fleetlib").glob("*.py")]
+    return {str(p.relative_to(top)): p.read_bytes() for p in sorted(parts) if p.is_file() and not re.search(r"\.test\.py$|_testkit\.py$|^statistics_example|^database_container", p.name)}
+
+
+def packed(files):
+    """The same as a tar archive in base64, because what goes into a command here is text."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for path, content in files.items():
+            one = tarfile.TarInfo(path)
+            one.size, one.mode = len(content), 0o644
+            tar.addfile(one, io.BytesIO(content))
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def program_there(box):
+    """{path: sha256} of what lies in the container."""
+    said = box.do("sh", "-c", f"cd {PROGRAM} 2>/dev/null && find . -type f -exec sha256sum {{}} + || :")
+    return {line[66:].removeprefix("./"): line[:64] for line in said.splitlines()}
+
+
+def sums(files):
+    return {path: hashlib.sha256(content).hexdigest() for path, content in files.items()}
+
+
+def page(box):
+    """The page beside the server, brought to what it should be. The next run finishes one that was cut."""
+    found = box.ours()
+    if not found or found["status"] != "Running":
+        raise Refused(f"the container {box.name} does not run: `setup` first")
+    if len(os.fsencode(box.page_socket)) > 107:
+        raise Refused(f"the path {box.page_socket} has more than 107 bytes, and Linux opens no socket with a longer one")
+    with alone(box):
+        asked = os.path.realpath(os.path.expanduser(box.page_asked)) if box.page_asked else None
+        if box.page_folder and asked not in (None, box.page_folder):
+            raise Refused(f"the page reads {box.page_folder}: leave --page-folder out, or `page --remove` first")
+        # Everybody may read in it, and `page --remove` deletes two names in it. So it must not be a folder of something else.
+        if asked and not box.page_folder and os.path.lexists(asked) and (not os.path.isdir(asked) or os.listdir(asked)):
+            raise Refused(f"{asked} is not empty: the page needs a folder of its own")
+        box.page_folder = box.page_folder or asked or os.path.realpath(own_page_folder())
+        bring_page(box)
+    findings = findings_of_page(box)
+    for f in findings:
+        print(f"FINDING: {f}")
+    if findings:
+        return 1
+    print(f"OK: the page answers at {box.page_socket} and reads {box.page_folder}. technical/dashboard.md says how it gets its numbers, and how people reach it")
+    return 0
+
+
+def bring_page(box):
+    """Whatever changes it stops it first. So a run that was cut leaves no page behind that still runs as it was before."""
+    def stop():
+        box.do("sh", "-c", f"systemctl stop {PAGE} 2>/dev/null || :")
+    incus("config", "set", box.name, f"{PAGE_FOLDER}={box.page_folder}")
+    Path(box.page_folder).mkdir(parents=True, exist_ok=True)
+    Path(box.page_folder).chmod(0o755)
+    box.do("sh", "-c", PAGE_PACKAGES, what="installing Python")
+    box.do("sh", "-c", f"""[ "$(id -u {PAGE_USER} 2>/dev/null)" = {PAGE_UID} ] || useradd --system --no-create-home --shell /usr/sbin/nologin --uid {PAGE_UID} {PAGE_USER}""")
+    files = program()
+    if program_there(box) != sums(files):
+        stop()
+        box.do("sh", "-c", f"rm -rf {PROGRAM}.new && mkdir -p {PROGRAM}.new && base64 -d | tar -x --no-same-owner -C {PROGRAM}.new && rm -rf {PROGRAM} && mv {PROGRAM}.new {PROGRAM}",
+               text=packed(files), what="bringing the page's program in")
+    for path, text in PAGE_FILES.items():
+        if box.read(path) != text:
+            stop()
+            box.do("sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path}.tmp && mv {path}.tmp {path}", text=text)
+    have = box.look()["devices"]
+    for name, device in box.page_devices().items():
+        if have.get(name) != device or name == GIVEN and not shown(box) or name == PAGE and not private(box.page_socket, stat.S_ISSOCK, 0o600):
+            stop()
+            if name in have:
+                incus("config", "device", "remove", box.name, name)
+            incus("config", "device", "add", box.name, name, device["type"], *(f"{k}={v}" for k, v in device.items() if k != "type"))
+    box.do("sh", "-c", f"systemctl daemon-reload && systemctl enable -q {PAGE} && systemctl start {PAGE}")
+    end = time.monotonic() + WAIT_SECS
+    while not health(box) and time.monotonic() < end:
+        time.sleep(0.5)
+
+
+def own_page_folder():
+    """The folder that the hourly backup of this install fills. Asked only when nobody named one: it needs the whole configuration."""
+    import process_statistics
+    return process_statistics.folder_of_the_page()
+
+
+def shown(box):
+    """Whether the container sees the very folder that is on the host. One that was deleted and made again is another, and the old one stays in sight."""
+    try:
+        return box.do("sh", "-c", f"stat -c %i {SHOWN} 2>/dev/null || :").strip() == str(os.stat(box.page_folder).st_ino)
+    except OSError:
+        return False
+
+
+def health(box):
+    """What the page says of itself, or None. It says so only on the host's socket, never to somebody who came through a network.
+    What is not in the form it has to have counts as no answer: whoever took the page over could write here what an agent then reads."""
+    c = http.client.HTTPConnection("page", timeout=20)
+    c.sock = socket.socket(socket.AF_UNIX)
+    try:
+        c.sock.settimeout(20)
+        c.sock.connect(str(box.page_socket))
+        c.request("GET", "/health")
+        said = json.loads(c.getresponse().read(4096))
+        until, state = said["until"], said["state"]
+        if (until is None or re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", until, re.ASCII)) and state in ("loading", "empty", "failed", "there") and said["network"] in (True, False):
+            return {"until": until, "state": state, "network": said["network"]}
+        return None
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+        return None
+    finally:
+        c.close()
+
+
+def findings_of_page(box):
+    """Only of a page that was made. Whether its numbers are new is process_statistics.py's to say, which brings them."""
+    if not box.page_folder:
+        return []
+    out, have = [], box.look()["devices"]
+    out += [f"the page's device {name} is not as it should be: run `page`" for name, device in box.page_devices().items() if have.get(name) != device]
+    if not shown(box):
+        out.append(f"the page does not see {box.page_folder}: run `page`")
+    if program_there(box) != sums(program()):
+        out.append("the page's program in it is another one than this script brings: run `page`")
+    out += [f"{path} in it is not as it should be: run `page`" for path, text in PAGE_FILES.items() if box.read(path) != text]
+    if box.do("sh", "-c", f"systemctl is-enabled {PAGE} || :").strip() != "enabled":
+        out.append("the page does not start with the container: run `page`")
+    if not private(box.page_socket, stat.S_ISSOCK, 0o600):
+        out.append(f"{box.page_socket} is not there with mode 600, for its owner alone: run `page`")
+    said = health(box)
+    if not said:
+        return [*out, f"the page does not answer: run `page`. Why says `incus exec {box.name} -- journalctl -u {PAGE} -n 40 </dev/null`"]
+    if said["network"]:
+        out.append("the page could open a connection to a network: run `page`")
+    if said["state"] == "failed":
+        out.append(f"the page could not read its newest numbers and shows the ones from {said['until']} UTC: `incus exec {box.name} -- journalctl -u {PAGE} -n 40 </dev/null` says why")
+    return out
+
+
+def remove_page(box):
+    """All that page() made, and the copy of the numbers. The numbers themselves are somewhere else."""
+    found = box.ours()
+    with alone(box) if box.folder.is_dir() else contextlib.nullcontext():
+        if found and box.page_folder and found["status"] != "Running":
+            raise Refused(f"the container {box.name} does not run, so the page's program would stay in it: `setup` first")
+        if found:
+            for name in (PAGE, GIVEN):
+                if name in found["devices"]:
+                    incus("config", "device", "remove", box.name, name)
+            if found["status"] == "Running":
+                box.do("sh", "-c", f"systemctl disable -q --now {PAGE} 2>/dev/null; rm -rf {PROGRAM} {PROGRAM}.new {' '.join(PAGE_FILES)}; "
+                                   f"rmdir --ignore-fail-on-non-empty /etc/systemd/system/{UPDATES}.service.d 2>/dev/null; systemctl daemon-reload; userdel {PAGE_USER} 2>/dev/null; :")
+        page_files_away(box)
+        box.page_socket.unlink(missing_ok=True)
+        if found and box.page_folder:       # last, because it says where the rest is
+            incus("config", "unset", box.name, PAGE_FOLDER)
+            print("took the page away")
+    return 0
+
+
+def page_files_away(box):
+    if not box.page_folder:
+        return
+    folder = Path(box.page_folder)
+    for name in ("statistics.sqlite3", "settings.json"):
+        (folder / name).unlink(missing_ok=True)
+    if folder.is_dir():
+        if any(folder.iterdir()):
+            print(f"left {folder}: it holds something else. As long as it is there, each backup puts a copy into it")
+        else:
+            folder.rmdir()
+
+
 # ------------------------------------------------------------------ check
 
 def check(box):
@@ -403,7 +654,8 @@ def check(box):
     memory = box.look()["state"]["memory"]["usage"]
     print(f"OK: {box.name} runs MySQL {box.sql('SELECT VERSION();')[0][0]} with {memory // 1024 ** 2} MB of memory, file cache included; its tables take "
           f"{box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB; nothing in it listens on a network, and through {box.socket} only "
-          f"{USER} gets in. Every security update was in on {day(box.updated())}")
+          f"{USER} gets in. Every security update was in on {day(box.updated())}"
+          + (f". The page answers at {box.page_socket} and reads {box.page_folder}" if box.page_folder else ""))
     return 0
 
 
@@ -421,7 +673,7 @@ def findings_of(box):
         return [f"the container {box.name} is {found['status']}: `setup` starts it"]
     out = [f"{k} is {found['config'].get(k)!r} and not {v!r}: run `setup`" for k, v in box.settings.items() if found["config"].get(k) != v]
     out += [f"it has a device this script did not give it: {name}" for name, d in found["expanded_devices"].items()
-            if name != DEVICE and d["type"] != "nic" and d.get("path") != "/"]
+            if name not in (DEVICE, *(box.page_devices() if box.page_folder else ())) and d["type"] != "nic" and d.get("path") != "/"]
     if found["devices"].get(DEVICE) != box.device():
         out.append(f"its device {DEVICE} is not as it should be: run `setup`")
     for line in box.do("ss", "-H", "-ltn").splitlines():
@@ -447,7 +699,7 @@ def findings_of(box):
         out.append(f"the account {USER} is not as it should be: run `setup`")
     elif box.rights() != RIGHTS:
         out.append(f"the account {USER} has other rights than all on its own databases: run `setup`")
-    return out + from_the_host(box, sorted({a[0] for a in accounts} - {USER}))
+    return out + from_the_host(box, sorted({a[0] for a in accounts} - {USER})) + findings_of_page(box)
 
 
 def from_the_host(box, others):
@@ -505,9 +757,10 @@ def remove(box):
         raise Refused(f"an install still uses this server, says {users[0]}: move its data away first")
     with alone(box) if box.folder.is_dir() else contextlib.nullcontext():
         if box.ours():
+            page_files_away(box)        # first, because the container alone says where they are
             incus("delete", "--force", box.name)
             print(f"deleted the container {box.name}")
-    for path in (box.connection, box.socket, box.folder / ".lock"):
+    for path in (box.connection, box.socket, box.page_socket, box.folder / ".lock"):
         path.unlink(missing_ok=True)
     if box.folder.is_dir():
         if any(box.folder.iterdir()):
@@ -519,16 +772,20 @@ def remove(box):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="A MySQL server for the process statistics, in an Incus container of its own.")
-    ap.add_argument("mode", choices=("setup", "check", "remove"))
+    ap.add_argument("mode", choices=("setup", "check", "page", "remove"))
     ap.add_argument("--name", default=NAME, help=f"the container (default: {NAME})")
     ap.add_argument("--folder", help="what the host keeps of it (default: process-statistics/mysql in the claims directory)")
     ap.add_argument("--update-hour", choices=HOURS, metavar="0..23",
                     help="with setup: at half past which hour it installs its security updates and starts the server again, in UTC (default: as it is, and 1 for a new one)")
+    ap.add_argument("--remove", action="store_true", help="with page: take the page away again, and nothing else")
+    ap.add_argument("--page-folder", help="with page: the folder with the page's numbers and settings (default: the one that this install's hourly backup fills)")
     args = ap.parse_args(argv)
     if args.update_hour and args.mode != "setup":
         ap.error("--update-hour goes with setup")
+    if (args.remove or args.page_folder) and args.mode != "page":
+        ap.error("--remove and --page-folder go with page")
     try:
-        return {"setup": setup, "check": check, "remove": remove}[args.mode](Box(args))
+        return {"setup": setup, "check": check, "page": remove_page if args.remove else page, "remove": remove}[args.mode](Box(args))
     except FleetError as e:
         print({1: "FINDING", 2: "REFUSED"}.get(e.exit_code, "NO VERDICT") + f": {e}", file=sys.stderr)
         return e.exit_code
