@@ -3015,7 +3015,7 @@ function panelBody(behind, answer) {
         ]
       : [
           `${behind.k} of ${behind.n} ${behind.unitword}`,
-          html`${sorted.map(i => ticketItem(i, i.value === 1 ? 'first time' : roundsText(i).replace('round', 'round'), optionsOf(i)))}`
+          html`${sorted.map(i => ticketItem(i, i.value === 1 ? 'first time' : roundsText(i), optionsOf(i)))}`
         ];
   }
   if (type === 'pct')

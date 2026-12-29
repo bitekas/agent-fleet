@@ -605,6 +605,87 @@ class ThePage(Case):
         self.assertIn("there were none", b.text("#k-dl"))
         self.assertNotIn("none, the same", b.text("#k-dl"))
 
+    def test_what_a_comparison_says(self):
+        """Counted by hand from the invented rows. The arrow goes the way the words say, and green stands for better alone, red for worse alone."""
+        b = self.open()
+        b.click("#all")
+        up, down = True, False
+        for first, last, comparisons in (
+                ((2027, 3, 10), (2027, 3, 10), {
+                    "h-lines": ("86% fewer", "than Mar 9", down),                      # 35 against 250
+                    "ln-del": ("20% more", "than Mar 9", up),                          # 30 against 25
+                    "h-wait": ("95% less, better", "than Mar 9", down),                # 1 minute against 20
+                    "h-run": ("45% less", "than Mar 9", down),                         # 35 minutes against 63
+                    "ag-avg": ("0.1 more", "than Mar 9", up),                          # 1.2 against 1.1
+                    "bopen": ("1 fewer, better", "than Mar 9", down),                  # one open bug against two
+                    "h-bugs": ("there were none", "from Mar 9", None),
+                    "bnew": ("none, the same", "as Mar 9", None)}),
+                ((2027, 2, 24), (2027, 3, 16), {
+                    "dm-mid": ("2 d longer, worse", "than Feb 3 to Feb 23", up),       # 8 days against 6
+                    "dm-max": ("2 d shorter, better", "than Feb 3 to Feb 23", down),   # 8 against 10
+                    "bnew": ("2 more, worse", "than Feb 3 to Feb 23", up),             # 3 against 1
+                    "ts-unit-r": ("33 times as much", "as Feb 3 to Feb 23", up),       # 67 minutes against 2
+                    "h-tasks": ("the same", "as Feb 3 to Feb 23", None)}),             # 1 and 1
+                ((2027, 3, 9), (2027, 3, 16), {
+                    "green": ("50 points higher, better", "than Mar 1 to Mar 8", up)}),     # all against one of two
+                ((2027, 3, 13), (2027, 3, 16), {
+                    "h-tasks": ("1 fewer, worse", "than Mar 9 to Mar 12", down)})):
+            b.run(f"CONTROLS.a={example_day(*first)};CONTROLS.b={example_day(*last)};await load()")
+            b.until(READY)
+            for number, (words, days, arrow) in comparisons.items():
+                with self.subTest(f"{number}, {first} to {last}"):
+                    look = "good" if words.endswith("better") else "bad" if words.endswith("worse") else ""
+                    self.assertEqual(b.run(f"const x=document.querySelector('[data-n=\"{number}\"]').closest('.hl,.pair,.row').querySelector('.chg'),way=x.querySelector('path')?.getAttribute('d');"
+                                           "return [x.querySelector('.c1').innerText,x.querySelector('small').innerText,way?way.startsWith('M4.5 9'):null,['good','bad'].filter(k=>x.classList.contains(k)).join()]"),
+                                     [words, days, arrow, look])
+
+    def test_the_words_of_a_change(self):
+        """The page's own function, over every unit and every border of its words. The days before are January 16 to February 14."""
+        b = self.open()
+        cases = (  # now, before, unit, which one is better, and what it has to say
+            (80, 82.4, "points", "more", "2 points lower, worse", "than"), (51, 50, "points", "less", "1 point higher, worse", "than"), (50.4, 50, "points", "more", "about the same", "as"),
+            (30, 5, "dur", "less", "1 d 1 h longer, worse", "than"), (1, 1.75, "dur", "less", "45 min shorter, better", "than"), (5.4, 5, "dur", "less", "about the same", "as"),
+            (1.25, 1.5, "rounds", "less", "0.2 fewer, better", "than"), (2, 1.5, "rounds", None, "0.5 more", "than"), (1.51, 1.49, "rounds", "less", "about the same", "as"),
+            (3, 5, "count", "less", "2 fewer, better", "than"), (1019, 19, "count", None, "1,000 more", "than"), (0, 25, "count", "more", "25 fewer, worse", "than"),
+            (30, 20, "count", "more", "50% more, better", "than"), (80, 20, "count", None, "4 times as many", "as"), (1001, 1000, "count", None, "about the same", "as"),
+            (399, 100, "lines", None, "299% more", "than"), (400, 100, "lines", None, "4 times as many", "as"), (1, 2, "lines", None, "50% fewer", "than"),
+            (15, 60, "hours", "less", "75% less, better", "than"), (4e6, 1e6, "tokens", None, "4 times as much", "as"), (5, 5, "hours", "less", "the same", "as"),
+            (5, 0, "count", "less", "there were none", "from"), (0, 0, "hours", "less", "none, the same", "as"), (7, None, "dur", "less", "there were none", "from"))
+        said = b.run("return " + json.dumps(cases) + """.map(([now,before,unit,judge])=>{
+            const x=document.createElement('div');put(x,change(now,before,{unit,judge,cmp:true}));return [x.querySelector('.c1').innerText||x.querySelector('.c1').textContent,x.querySelector('small').textContent]})""")
+        for (now, before, unit, judge, words, link), got in zip(cases, said, strict=True):
+            with self.subTest(f"{now} against {before} {unit}, better is {judge}"):
+                self.assertEqual(got, [words, f"{link} Jan 16 to Feb 14"])
+        self.assertEqual(b.run("return [change(5,null,{unit:'count',top:1,why:'nobody wrote it down'}),change(5,3,{unit:'count'}),change(null,3,{unit:'count',cmp:true})].map(x=>x.text.replace(/<[^>]*>/g,'|').replace(/\\|+/g,'|'))"),
+                         ["|nothing to compare with|nobody wrote it down|", "|", "|"], "without the days before there is nothing to say, and never a word of more or fewer")
+
+    def test_a_ticket_of_one_day(self):
+        """Where only the days are known, it took "same day" and no minutes."""
+        b = self.open(change=[("UPDATE tickets SET asked_at = '2027-03-10' WHERE code = '7B12'",)])
+        b.click("#all")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 10)};await load()")
+        b.until(READY)
+        self.assertEqual(self.value("dm-mid"), "same day")
+
+    def test_the_parts_make_the_sum_beside_them(self):
+        """As the page shows them, each in the step of its sum."""
+        b = self.open()
+        b.click("#all")
+        size = {"min": 1, "h": 60, "M": 1_000_000, "": 1}
+        shown = lambda text: 0 if text.startswith("under") else sum(round(float(n.replace(",", "")) * size[unit]) for n, unit in re.findall(r"([\d.,]+) ?(min|h|M|)", text))       # noqa: E731
+        for total, parts, most in (("h-lines", "ln-impl ln-pen ln-e2e ln-unit", 315), ("h-time", "[data-n^=at-]", 11 * 60), ("ts-all-w", "[data-n^=ts-][data-n$=-w]", 201),
+                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
+                                   ("tk-all", "tk0 tk1 tk2 tk3", 110_000), ("tk-all", "tk-all-n tk-all-c", None), ("mis", "[data-n^=mis-]", 4)):
+            selector = parts if parts.startswith("[") else ",".join(f"[data-n={n}]" for n in parts.split())
+            with self.subTest(f"{total}: {parts}"):
+                found = [shown(x) for x in b.run(f"return [...document.querySelectorAll('{selector}')].filter(x=>x.dataset.n!=='{total}').map(x=>x.innerText)")]
+                self.assertGreater(len(found), 1)
+                self.assertEqual(sum(found), shown(self.value(total)))
+                if most is not None:
+                    self.assertEqual(sum(found), most)
+        self.assertEqual(b.run("return [[[1,1,1],100],[[5,3,2],4],[[1,0],1],[[0,0],3],[[999,1],10]].map(([parts,whole])=>sharedOut(parts,whole))"),
+                         [[34, 33, 33], [2, 1, 1], [1, 0], [0, 0], [10, 0]], "whole numbers that add up, as close to the shares as they can be")
+
     def test_any_days_and_any_filters(self):
         """The rare ones: a day with nothing in it, days without any before them, filters that leave nothing, weeks instead of days."""
         b = self.open()
@@ -686,6 +767,11 @@ class ThePage(Case):
         b.key("Escape")
         self.assertEqual(b.run("return [document.querySelector('#panel').hidden,document.activeElement.dataset.n]"), [True, "h-run"])
 
+    def test_a_field_does_not_make_a_phone_zoom_in(self):
+        """An iPhone zooms in on a field whose text is smaller than 16 pixels. No iPhone's browser runs here, so only the size is looked at."""
+        size = "return Math.min(...[...document.querySelectorAll('input')].map(x=>parseFloat(getComputedStyle(x).fontSize)))"
+        self.assertGreaterEqual(self.open(390, 844, phone=True).run(size), 16)
+
     def test_nothing_is_wider_than_the_screen(self):
         for width, phone in ((320, True), (393, True), (768, True), (1024, False), (1600, False)):
             with self.subTest(width), kit.Browser(width, 800, phone=phone) as b:
@@ -759,6 +845,13 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "!history.questions_recorded\n        ? NOT_RECORDED\n        :", "", "test_a_no_without_its_number_of_mistakes"),
     ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
     ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "((betterWhen === 'more') === more ? 'better' : 'worse')", "((betterWhen === 'more') === more ? 'worse' : 'better')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "'%' + (more ? ' more' : fewer)", "'%' + (more ? fewer : ' more')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "(more ? ' longer' : ' shorter')", "(more ? ' shorter' : ' longer')", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "${arrow(more)}<span>", "${arrow(true)}<span>", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "dateRange(SPAN.pre.a, SPAN.pre.b),\n  whyNot", "dateRange(SPAN.pre.a - 1, SPAN.pre.b),\n  whyNot", "test_what_a_comparison_says"),
+    ("dashboard/page.js", "(ticket.whole_days ?", "(false ?", "test_a_ticket_of_one_day"),
+    ("dashboard/page.js", "    k.n = steps[i];\n", "", "test_the_parts_make_the_sum_beside_them"),
 ]
 
 
