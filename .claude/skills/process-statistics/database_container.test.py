@@ -57,10 +57,10 @@ class Fake:
             raise Cut
         return said
 
-    def list(self, name, *_):
+    def list(self, *_):
         return json.dumps([{**{k: c[k] for k in ("name", "status", "config", "devices")}, "state": {"memory": {"usage": 300 * 1024 ** 2}},
                             "expanded_devices": {"eth0": {"type": "nic"}, "root": {"type": "disk", "path": "/"}, **c["devices"]}}
-                           for c in self.box.values() if c["name"].startswith(name)])
+                           for c in self.box.values()])
 
     def init(self, image, name, *settings):
         assert name not in self.box and image == dc.IMAGE
@@ -223,7 +223,7 @@ class Setup(Case):
         self.assertIn("OK: fleet-statistics-db runs MySQL 8.4.0 with 300 MB", said)
         self.assertIn(f"move --to mysql --connection {self.folder}/connection.json", said)
         c = self.box()
-        self.assertEqual(c["config"], dc.SETTINGS)
+        self.assertEqual(c["config"], {dc.MARK: str(self.folder), **dc.SETTINGS})
         self.assertEqual(c["files"], dc.FILES)
         self.assertEqual(c["devices"][dc.DEVICE]["security.uid"], dc.UID)
         self.assertEqual(json.loads((self.folder / "connection.json").read_text()),
@@ -302,8 +302,15 @@ class Setup(Case):
         self.do("setup")
 
 
+def lead_elsewhere(t):
+    """A person gave the device another path: the socket is there now."""
+    (t.folder / "mysql.sock").rename(t.tmp / "mysql.sock")
+    t.box()["devices"][dc.DEVICE]["listen"] = f"unix:{t.tmp}/mysql.sock"
+
+
 # What check has to find: how it is planted, and what the line must say.
 WRONG = {
+    "our device leads elsewhere": (lead_elsewhere, "its device statistics is not as it should be: run `setup`"),
     "not running": (lambda t: t.fake.stop(dc.NAME), "is Stopped"),
     "not ours": (lambda t: t.box()["config"].pop(dc.MARK), "was not made by this script"),
     "a device": (lambda t: t.box()["devices"].update(home={"type": "disk", "path": "/home", "source": "/home"}), "did not give it: home"),
@@ -332,7 +339,7 @@ WRONG = {
     "nobody at the socket": (lambda t: t.box().update(dead=True), "nobody answers at"),
     "our user is another one": (lambda t: t.box()["users"].update({dc.USER: "3306"}), "does not get in"),
     "the server's root is open": (lambda t: t.box()["devices"][dc.DEVICE].pop("security.uid"), "does not get in"),
-    **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in dc.SETTINGS if k != dc.MARK},
+    **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in dc.SETTINGS},
 }
 # setup does not undo these
 PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens on every IPv6 address", "full")
@@ -348,7 +355,7 @@ class Check(Case):
                 self.fake.calls, before = [], copy.deepcopy(self.fake.box)
                 self.assertIn(says, self.do("check", code=1))
                 self.assertEqual((self.fake.box, [c for c in self.fake.calls if c[0] in CHANGES]), (before, []))
-                self.box()["config"][dc.MARK] = dc.SKILL
+                self.box()["config"][dc.MARK] = str(self.folder)
                 self.do("remove")
 
     def test_an_account_that_anybody_gets_in_as(self):
@@ -379,6 +386,69 @@ class Check(Case):
     def test_a_longer_name_is_another_container(self):
         self.do("setup", "--name", f"{dc.NAME}-test", "--folder", self.tmp / "test")
         self.assertIn("there is no container", self.do("check", code=1))
+
+
+class Folder(Case):
+    """Which folder is the container's: a wrong answer deletes a server in use, or takes its socket away."""
+
+    def setUp(self):
+        super().setUp()
+        self.own = self.tmp / "own"
+        self.do("setup", "--folder", self.own)
+        self.chosen = self.claims / "process-statistics" / "aaaaaaaa.database.json"
+        self.chosen.parent.mkdir(exist_ok=True)
+        self.chosen.write_text((self.own / "connection.json").read_text())
+
+    def test_every_run_takes_the_one_it_was_made_with(self):
+        self.assertIn(f"{self.own}/mysql.sock", self.do("check"))
+        before = copy.deepcopy(self.fake.box)
+        self.do("setup")
+        self.assertEqual((self.fake.box, self.folder.exists()), (before, False))
+        self.assertIn("still uses this server", self.do("remove", code=2))
+        self.chosen.unlink()
+        self.do("remove")
+        self.assertEqual((self.fake.box, self.own.exists()), ({}, False))
+
+    def test_another_one_is_refused(self):
+        before = copy.deepcopy(self.fake.box)
+        for mode, code in (("setup", 0), ("check", 0), ("remove", 2)):
+            self.assertIn(f"has its folder at {self.own}: leave --folder out", self.do(mode, "--folder", self.folder, code=2))
+            self.assertEqual((self.fake.box, self.folder.exists()), (before, False))
+            self.assertNotIn("leave --folder out", self.do(mode, "--folder", self.own, code=code))     # the control
+
+    def test_a_server_in_use_whose_socket_is_away_for_the_moment(self):
+        """setup takes the device off and puts it on again, and it can be stopped between the two."""
+        self.box()["dead"], n = True, len(self.fake.calls)
+        self.do("setup")
+        self.fake.cut = (next(i for i, c in enumerate(self.fake.calls[n:], 1) if c[:3] == ("config", "device", "remove")), "after")
+        self.box()["dead"], self.fake.calls = True, []
+        with self.assertRaises(Cut):
+            self.do("setup")
+        self.fake.cut = None
+        self.assertEqual(self.box()["devices"], {})
+        for flags in ((), ("--folder", self.own)):
+            self.assertIn("still uses this server", self.do("remove", *flags, code=2))
+        self.assertIn(dc.NAME, self.fake.box)
+
+    def test_two_containers_do_not_share_one(self):
+        before, files = copy.deepcopy(self.fake.box), sorted(self.own.iterdir())
+        for mode in ("setup", "remove"):
+            self.assertIn(f"{self.own} is the folder of the container {dc.NAME}", self.do(mode, "--name", "second", "--folder", self.own, code=2))
+        self.assertEqual((self.fake.box, sorted(self.own.iterdir())), (before, files))
+        self.do("setup", "--name", "second")
+        self.assertEqual({n: c["config"][dc.MARK] for n, c in self.fake.box.items()}, {dc.NAME: str(self.own), "second": str(self.folder)})
+
+    def test_one_that_was_made_while_this_run_waited_for_the_lock(self):
+        real = dc.alone
+
+        @contextlib.contextmanager
+        def late(box):
+            with real(box):
+                self.fake.init(dc.IMAGE, "first", "-c", f"{dc.MARK}={self.folder}")
+                yield
+        self.put(dc, "alone", late)
+        self.assertIn(f"{self.folder} is the folder of the container first", self.do("setup", "--name", "second", code=2))
+        self.assertNotIn("second", self.fake.box)
 
 
 class Remove(Case):
@@ -413,13 +483,6 @@ class Remove(Case):
         path.write_text(json.dumps({**chosen, "socket": "/elsewhere/mysql.sock"}))      # another server's
         self.do("remove")
         self.assertEqual(self.fake.box, {})
-
-    def test_refused_for_a_server_whose_folder_is_elsewhere(self):
-        self.do("setup", "--folder", self.tmp / "own")
-        path = self.claims / "process-statistics" / "aaaaaaaa.database.json"
-        path.parent.mkdir(exist_ok=True)
-        path.write_text((self.tmp / "own" / "connection.json").read_text())
-        self.do("remove", "--folder", self.tmp / "own", code=2)
 
 
 class Outside(Case):

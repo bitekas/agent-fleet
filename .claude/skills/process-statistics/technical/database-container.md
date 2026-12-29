@@ -13,8 +13,9 @@ python3 "$SERVER" remove
 ```
 
 Each takes `--name` (the container, `fleet-statistics-db`) and `--folder` (what the host keeps of
-it, `process-statistics/mysql` in the claims directory). Exit codes: `0` done, `1` a finding, `2`
-refused and nothing changed, `3` no verdict or a fault of the machine.
+it, `process-statistics/mysql` in the claims directory). A container knows the folder it was made
+with: later runs need no `--folder`, and another one is refused. Exit codes: `0` done, `1` a
+finding, `2` refused and nothing changed, `3` no verdict or a fault of the machine.
 
 ## 1. What it needs
 

@@ -14,6 +14,9 @@ this. technical/database-container.md says when to run what. This header holds w
     asks that user for no password. So the device connects as an operating system user of our own (security.uid), which only
     our account trusts. check tries every other account each time.
   * ONLY A CONTAINER WITH OUR MARK IS CHANGED OR DELETED. A name alone could be somebody else's.
+  * THE MARK IS THE CONTAINER'S FOLDER, written by the command that makes it. Every later run takes the folder from there: one
+    that went by its own --folder, or by the default, would look at another socket, find no install that uses it, and delete a
+    server in use. For the same reason a folder belongs to one container only.
   * SETUP IS THE REPAIR. Each step looks at what is there and brings it to what it should be, so the next run finishes one that
     was cut anywhere.
   * THE DATA IS NOT THIS SCRIPT'S. process_statistics.py makes, copies and moves the databases, and remove is refused while an
@@ -43,12 +46,12 @@ from fleetlib import EnvironmentFault, FleetError, Refused, hostrecord  # noqa: 
 SKILL = "process-statistics"
 NAME = "fleet-statistics-db"
 IMAGE = "images:ubuntu/26.04"
-MARK = "user.agent-fleet"
+MARK = "user.agent-fleet.process-statistics"
 # These apply when the container starts. Without nesting, systemd 259 hangs in this image: its services make user namespaces.
 # Privileged is said although it is the default, because a profile of the host could say otherwise: such a root is the host's.
 AT_START = {"security.privileged": "false", "security.nesting": "true", "security.idmap.isolated": "true"}
 # One CPU as a share of time: a second one, beside CI containers that leave the host two, is too many for `ci-ceilings`.
-SETTINGS = {MARK: SKILL, **AT_START, "security.guestapi": "false", "boot.autostart": "true", "limits.memory": "1GiB",
+SETTINGS = {**AT_START, "security.guestapi": "false", "boot.autostart": "true", "limits.memory": "1GiB",
             "limits.memory.swap": "false", "limits.cpu.allowance": "100ms/100ms", "limits.processes": "500"}
 DEVICE = "statistics"
 USER, UID = "process_statistics", "800"     # the account, and the operating system user of the same name in the container
@@ -111,25 +114,40 @@ def claims():
         raise EnvironmentFault(str(e)) from None
 
 
+def containers():
+    """Every container of this host, ours or not."""
+    return json.loads(incus("list", "--format", "json"))
+
+
 class Box:
     """The container, and the folder on the host with its socket and connection.json."""
 
     def __init__(self, args):
         self.name = args.name
         self.claims = claims()
-        self.folder = Path(os.path.realpath(os.path.expanduser(args.folder))) if args.folder else self.claims / "mysql"
+        asked = os.path.realpath(os.path.expanduser(args.folder)) if args.folder else None
+        own = (self.look() or {"config": {}})["config"].get(MARK)
+        if own and asked not in (None, own):
+            raise Refused(f"the container {self.name} has its folder at {own}: leave --folder out")
+        self.folder = Path(own or asked or self.claims / "mysql")
         self.socket, self.connection = self.folder / "mysql.sock", self.folder / "connection.json"
 
     def look(self):
-        """What Incus knows of it, or None. `incus list <name>` also finds longer names."""
-        return next((c for c in json.loads(incus("list", self.name, "--format", "json")) if c["name"] == self.name), None)
+        """What Incus knows of it, or None."""
+        return next((c for c in containers() if c["name"] == self.name), None)
 
     def ours(self):
-        """The same, and refused when it is not ours to change."""
+        """The same, and refused when it, or the folder, is not ours to change."""
+        for c in containers():
+            if c["name"] != self.name and c["config"].get(MARK) == str(self.folder):
+                raise Refused(f"{self.folder} is the folder of the container {c['name']}: give that --name, or another --folder")
         found = self.look()
-        if found and found["config"].get(MARK) != SKILL:
+        if found and not self.made(found):
             raise Refused(f"the container {self.name} was not made by this script: choose another --name")
         return found
+
+    def made(self, found):
+        return found["config"].get(MARK) == str(self.folder)
 
     def do(self, *command, text=None, what=None):
         return incus("exec", self.name, "--", *command, text=text, what=what)
@@ -211,12 +229,12 @@ def setup(box):
     if len(os.fsencode(box.socket)) > 107:
         raise Refused(f"the path {box.socket} has more than 107 bytes, and Linux opens no socket with a longer one: "
                       "choose another --folder")
-    found = box.ours()
+    box.ours()
     for d in (box.folder.parent, box.folder):
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
     box.folder.chmod(0o700)
     with alone(box):
-        container(box, found)
+        container(box, box.ours())      # asked again: another run may have made one while this one was not yet alone
         server(box)
         account(box)
         carry(box)
@@ -231,7 +249,7 @@ def setup(box):
 def container(box, found):
     """There, with our settings, and running."""
     if not found:
-        incus("init", IMAGE, box.name, *(x for k, v in SETTINGS.items() for x in ("-c", f"{k}={v}")))
+        incus("init", IMAGE, box.name, *(x for k, v in {MARK: box.folder, **SETTINGS}.items() for x in ("-c", f"{k}={v}")))
         print(f"made the container {box.name}")
         found = box.look()
     wrong = {k: v for k, v in SETTINGS.items() if found["config"].get(k) != v}
@@ -310,7 +328,7 @@ def findings_of(box):
     found = box.look()
     if not found:
         return [f"there is no container {box.name}: `setup` makes it"]
-    if found["config"].get(MARK) != SKILL:
+    if not box.made(found):
         return [f"the container {box.name} was not made by this script"]
     if found["status"] != "Running":
         return [f"the container {box.name} is {found['status']}: `setup` starts it"]
@@ -388,11 +406,12 @@ def users_of(box):
 
 
 def remove(box):
-    found, users = box.ours(), list(users_of(box))
+    box.ours()
+    users = list(users_of(box))
     if users:
         raise Refused(f"an install still uses this server, says {users[0]}: move its data away first")
     with alone(box) if box.folder.is_dir() else contextlib.nullcontext():
-        if found:
+        if box.ours():
             incus("delete", "--force", box.name)
             print(f"deleted the container {box.name}")
     for path in (box.connection, box.socket, box.folder / ".lock"):
