@@ -17,15 +17,21 @@ calculated and what it does not mean. This header holds what the code must keep 
     there was. What does not fit is a gap: replay() leaves that time out of the sums and names it.
   * ONE CLOCK PER SUBJECT. replay() is the only place that turns steps into hours and rounds. The plan
     and the code have a clock each, because building often starts while the plan is still in review.
+  * THE LINE OF STEPS HAS NO SILENT GAP. in_order() cuts the time from the first record to the last at every
+    change, so each moment stands in it once: under what was measured then, or as "not measured".
   * HOURS ARE ADDED UP OVER THE ASSIGNMENTS of a ticket, also when they ran side by side. Inside one
     assignment, time side by side counts once per agent (hours(), and the keys statistics() gives it).
+  * WORK THAT BEGAN BEFORE IT WAS RECORDED HAS NO NUMBERS. Half a ticket's hours look like a quick ticket. fill() writes
+    only where the ticket's first saved step is a start, and attach() gives no ticket to a folder with older records.
   * THE CLOCK IS READ INSIDE `BEGIN IMMEDIATE`, so the order of the rows is the order of the times. With an
     ordinary BEGIN, SQLite refuses some of several writers and their steps are lost.
   * ONLY `create` MAKES A DATABASE. Everything else opens it with mode=rw. A database made on the way would
     hide that the old one is gone, and with it every hour measured so far.
-  * NOTION'S OWN FIELDS ARE NEVER WRITTEN, and the statistics fields never lose: no empty value over a value
-    and no smaller number over a larger one, unless --accept-smaller names the ticket. An empty, new or
-    restored database therefore cannot erase anything.
+  * NOTION'S OWN FIELDS ARE NEVER WRITTEN, and the statistics fields never lose: no empty value over a value,
+    no smaller number over a larger one, no model or kind of test less (loss()), unless --accept-smaller names
+    the ticket. An empty, new or restored database therefore cannot erase anything.
+  * NOTHING IS WORKED OUT INSIDE A WRITE. The sums take seconds in a grown database, and a recorder waits
+    BUSY_SECS at most: its step would be lost.
   * THE COPY OF NOTION IS ALL OR NOTHING: one transaction, after the last page was read.
   * request_wording HOLDS A PERSON'S OWN WORDS. No output and no error text of this script carries it, and
     of an engineer's log only `model` and `effort` are read.
@@ -75,7 +81,7 @@ TABLES = {
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
                           "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
-                          "tests_by_phase TEXT", "waiting_for_people_hours REAL",
+                          "tests_by_phase TEXT", "steps_in_order TEXT", "waiting_for_people_hours REAL",
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
               "withdrawn_reason TEXT"],
@@ -86,12 +92,16 @@ TABLES = {
                   "agent TEXT", "withdrawn_reason TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
 }
+INDEXED = ("assignment_tickets (assignment)", "assignment_tickets (ticket_code)", "steps (assignment)", "test_runs (assignment)",
+           "questions (assignment)", "engagements (assignment)")
 # column of `tickets` -> the field of /task-tracker it is a copy of. The others stand in copied_fields.
 COPIED = {"code": "code", "name": "short_description", "status": "status", "version": "target_version", "owner": "owner",
           "complexity": "complexity", "effort": "effort", "impact": "impact", "requested_by": "requested_by",
           "approved_by": "approved_by", "acceptance_tester": "acceptance_tester", "request_wording": "request_wording",
           "request_link": "request_link", "merged_at": "merged_at", "merged_to": "merged_to"}
 ELSEWHERE = "Not counted: tests on other machines (iOS, CI)."
+NO_END = " (no end recorded)"
+MOMENT = timedelta(seconds=30)      # the line of steps is written to the minute, and this rounds to none
 
 
 def now():
@@ -210,10 +220,16 @@ def complete(db):
         for f in fields:
             if f.split()[0] not in have:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {f}")
+    for what in INDEXED:
+        db.execute(f"CREATE INDEX IF NOT EXISTS {index(what)} ON {what}")
+
+
+def index(what):
+    return re.sub(r"(\w+) \((\w+)\)", r"\1_by_\2", what)
 
 
 def lacking(db):
-    return any({f.split()[0] for f in fields} - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+    return {index(w) for w in INDEXED} - {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")} or any({f.split()[0] for f in fields} - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                for table, fields in TABLES.items())
 
 
@@ -282,13 +298,13 @@ def create(args):
         if bad:
             raise Refused(f"{args.source} is not put in place: {bad}")
     folder = hostrecord.state_dir(SKILL)
-    if path.exists():
-        # The -wal and -shm go with it: beside another file they would be read into that one.
-        aside = path.with_name(f"{path.stem}.until-{now():%Y%m%dT%H%M%SZ}.sqlite3")
-        for end in ("", "-wal", "-shm"):
-            if os.path.exists(f"{path}{end}"):
-                os.rename(f"{path}{end}", f"{aside}{end}")
-        print(f"the old database is now {aside}")
+    # Each of the three by itself: a -wal that lost its database would be read into whatever file comes to lie beside it.
+    aside = path.with_name(f"{path.stem}.until-{now():%Y%m%dT%H%M%SZ}.sqlite3")
+    old = [end for end in ("", "-wal", "-shm") if os.path.lexists(f"{path}{end}")]
+    for end in old:
+        os.rename(f"{path}{end}", f"{aside}{end}")
+    if old:
+        print("moved aside: " + ", ".join(f"{aside}{end}" for end in old))
     if source is not None:
         copy_database(source, path)
     else:
@@ -346,17 +362,27 @@ def tickets_of(db, assignment):
                                      (assignment,))]
 
 
+def begun_before(db, assignment):
+    """Whether the first record of this assignment is something else than a start: its work was under way already."""
+    first = db.execute("SELECT step FROM (SELECT step, happened_at AS t FROM steps WHERE assignment = :a AND withdrawn_reason IS NULL UNION ALL "
+                       "SELECT '', joined_queue_at FROM test_runs WHERE assignment = :a) ORDER BY t, step DESC LIMIT 1", {"a": assignment}).fetchone()
+    return first is not None and not first[0].endswith("started")
+
+
 def attach(db, assignment, wanted):
-    """Save which tickets the assignment is for; what that moved, in words, or None."""
+    """Save which tickets the assignment is for; what that moved or why it was not done, in words, or None."""
     have = tickets_of(db, assignment)
     if sorted(wanted) == have:
         return None
+    if not have and begun_before(db, assignment):
+        return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins in it, "
+                "start that with --new-assignment")
     rows = sum(db.execute(f"SELECT count(*) FROM {t} WHERE assignment = ?", (assignment,)).fetchone()[0]
                for t in ("steps", "test_runs", "questions"))
     db.execute("DELETE FROM assignment_tickets WHERE assignment = ?", (assignment,))
     db.executemany("INSERT INTO assignment_tickets VALUES (?, ?)", [(assignment, c) for c in wanted])
     if have and rows:
-        return f"{rows} steps, runs and questions moved from {', '.join(have)} to {', '.join(wanted)}"
+        return f"{rows} steps, runs and questions moved from {', '.join(have)} to {', '.join(wanted) or 'no ticket'}"
     return None
 
 
@@ -380,14 +406,18 @@ def named(db, target, fresh=False):
         line = TICKETS.search(text or "")
         wanted = codes(line.group(1)) if line else None
         if wanted == []:
-            return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded."]
+            moved = attach(db, newest(db, name, fresh)[0], [])
+            return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
+        if text is not None and not line:       # it was taken out; an unreadable line and a folder that is gone change nothing
+            wanted = []
         said = [f"The `tickets:` line of its workspace.md cannot be read: {line.group(1)!r}."] if line and wanted is None else []
     assignment, _ = newest(db, name, fresh)
-    if wanted:
+    if wanted is not None:
         moved = attach(db, assignment, wanted)
         said += [moved + "."] if moved else []
-    if not tickets_of(db, assignment):
-        said.append("It is for no ticket yet: add a line like `tickets: 7F3` to the workspace.md of its folder.")
+    if not wanted and not tickets_of(db, assignment):
+        said.append("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
+                    "Work that had begun before it was recorded counts for none: `tickets: none`.")
     return assignment, said
 
 
@@ -397,13 +427,20 @@ def label(db, assignment):
 
 # ------------------------------------------------------------------ the two clocks
 
+class Entry:
+    """One entry of the line of steps, in_order(). Two of them are never equal, also when all they hold is."""
+
+    def __init__(self, start, end, words, ran=False):
+        self.start, self.end, self.words, self.ran = start, end, words, ran     # no end: open; ran: a test on its place
+
+
 class Clock:
     """One subject's clock: nobody (None), the engineer ("work") or the expert ("review") has it since `since`."""
 
     def __init__(self, subject):
         self.subject, self.state, self.since, self.implied = subject, None, None, False
         self.handed, self.rounds, self.stretches, self.gaps = set(), 0, [], []
-        self.declined, self.begun = False, None     # sent back; when the changes began
+        self.declined, self.begun, self.entries = False, None, []   # sent back; when the changes began; for in_order()
 
     def close(self, at):
         kind = KIND[self.subject, self.state]
@@ -411,6 +448,19 @@ class Clock:
             self.gaps.append(f"the {kind} at round {max(self.rounds, 1)} ends before it starts")
         else:
             self.stretches.append((kind, self.since, at))
+            self.entries += self.running(at)
+
+    def running(self, at=None):
+        """What is running now as Entries, up to `at` or still open. After a declined verdict it is the feedback until the
+        changes begin; when nobody recorded that they did, the two stand together."""
+        if self.state == "review":
+            return [Entry(self.since, at, "review")]
+        work = "planning" if self.subject == "plan" else "implementing changes" if self.rounds else "implementation"
+        if not self.declined:
+            return [Entry(self.since, at, work)]
+        if self.unbegun():
+            return [Entry(self.since, at, f"feedback and {work}")]
+        return [Entry(self.since, self.begun, "feedback"), Entry(self.begun, at, work)]
 
     def set(self, state, at, implied=False, declined=False):
         self.state, self.since, self.implied, self.handed = state, at, implied, set()
@@ -433,6 +483,8 @@ class Clock:
                 self.handed.add(step)       # the other half of one hand-over; the earlier one counts
                 return
             if self.state == "work":
+                if self.unbegun():
+                    self.gaps.append(f"the start of the changes after round {self.rounds} is missing")
                 self.close(at)
             elif self.state == "review":
                 self.gaps.append(f"the verdict of round {self.rounds} is missing")
@@ -662,19 +714,34 @@ def record_answer(args):
           f"{short(ended)} UTC. In that person's working hours: {worked if worked is not None else 'not known, ' + why}")
 
 
+def availability(*argv):
+    """(exit code, lines) of /availability's script, or (None, [why it did not answer])."""
+    try:
+        p = subprocess.run([sys.executable, str(AVAILABILITY), *argv], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, [f"availability.py did not answer ({type(e).__name__})"]
+    return p.returncode, p.stdout.strip().splitlines() or [p.stderr.strip()[-200:] or "availability.py said nothing"]
+
+
+def names_of(db):
+    """{chat id: name} of everybody who was asked and whom /availability knows by name. Read before a write begins: a
+    recorder waits for that one no longer than BUSY_SECS."""
+    out = {}
+    for r in db.execute("SELECT DISTINCT person_chat_id FROM questions WHERE withdrawn_reason IS NULL").fetchall():
+        m = re.match(r"(?:WORKING|OFF) (.+?) until ", availability("check", r[0])[1][0])
+        if m and m.group(1) != r[0]:
+            out[r[0]] = m.group(1)
+    return out
+
+
 def working_time(person, start, end):
     """(the parts of the wait inside the person's working hours as text, None), or (None, why it is not known)."""
     if end <= start:
         return ("none", None) if end == start else (None, "the wait ends before it starts")
-    try:
-        p = subprocess.run([sys.executable, str(AVAILABILITY), "worked", person, "--from", start.isoformat(),
-                            "--until", end.isoformat()], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f"availability.py did not answer ({type(e).__name__})"
-    lines = p.stdout.strip().splitlines()
+    code, lines = availability("worked", person, "--from", start.isoformat(), "--until", end.isoformat())
     spans = [re.match(r"WORKED (\S+) until (\S+)", x) for x in lines]
-    if p.returncode != 0 or not lines or not (all(spans) or lines[0].startswith("NONE")):
-        return None, (lines or [p.stderr.strip()[-200:] or "availability.py said nothing"])[0]
+    if code != 0 or not (all(spans) or lines[0].startswith("NONE")):
+        return None, lines[0]
     return "; ".join(span_text(*(datetime.fromisoformat(g) for g in s.groups())) for s in spans if s) or "none", None
 
 
@@ -760,8 +827,59 @@ def hours(groups):
     return round(total.total_seconds() / 3600, 2)
 
 
-def statistics(db, code):
-    """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded."""
+def entries_of_run(phase, joined, started, ended):
+    """One test run as Entries: the wait for its place, and the run."""
+    waits = f"waiting for the {phase} resource"
+    if ended is None:       # where it ended nobody knows, so it covers no time
+        return ([Entry(joined, joined, waits + NO_END)] if started is None else
+                [Entry(joined, started, waits)] * (started - joined >= MOMENT) + [Entry(started, started, phase + NO_END, True)])
+    if started is None or joined < started == ended:    # stopped in the queue, or it gave up
+        return [Entry(joined, ended, waits)]
+    if started - joined < MOMENT:       # that is no wait, and its seconds are not "not measured" either
+        return [Entry(joined, ended, phase, True)]
+    return [Entry(joined, started, waits), Entry(started, ended, phase, True)]
+
+
+def in_order(entries, marks):
+    """One assignment's steps in the order they happened: `planning 15m - review 5m - ...`. ` + ` joins what ran at the
+    same time. Tests that ran side by side are one part, from the first start to the last end; everything else is cut
+    where something begins or ends. `marks` are the times of all records: the line reaches from the first to the last."""
+    entries = sorted(entries, key=lambda e: e.start)
+    times = sorted({t for e in entries for t in (e.start, e.end) if t} | {*marks[:1], *marks[-1:]})
+    line = []       # [start, end, the entries that ran then]
+
+    def part(a, b):
+        here = [e for e in entries if e.start < b and (e.end is None or e.end > a) or e.start == e.end == a == b]
+        beside = [e for e in here if not e.ran]
+        if line and beside == [e for e in line[-1][2] if not e.ran] and any(e.ran and e in line[-1][2] for e in here):
+            line[-1][1] = b
+            line[-1][2] += [e for e in here if e not in line[-1][2]]
+        else:
+            line.append([a, b, here])
+    for t, following in zip(times, [*times[1:], None]):
+        if any(e.start == e.end == t for e in entries):
+            part(t, t)
+        if following:
+            part(t, following)
+    out, listed = [], {e for a, b, here in line if b - a >= MOMENT for e in here}
+    for a, b, here in line:
+        if b - a < MOMENT and listed.issuperset(here):      # seconds between two parts, which name it all
+            continue
+        listed.update(here)
+        no_length = a == b and any(e.words.endswith(NO_END) for e in here)
+        out.append((" + ".join(e.words for e in here) or "not measured") + ("" if no_length else f" {length(b - a)}"))
+    still = " + ".join(f"{e.words} (open since {short(e.start)} UTC)" for e in entries if e.end is None)
+    return " - ".join(out + [still] * bool(still))
+
+
+def length(t):
+    h, m = divmod(int(t.total_seconds() / 60 + 0.5), 60)
+    return " ".join([f"{h}h"] * (h > 0) + [f"{m}m"] * (m > 0)) or "<1m"
+
+
+def statistics(db, code, people=None):
+    """The row of ticket_statistics for one ticket, with its models and efforts, out of everything recorded.
+    `people` is names_of()."""
     mine = [r[0] for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (code,))]
     groups = {}         # what was measured -> {(assignment, agent): stretches}
 
@@ -770,11 +888,13 @@ def statistics(db, code):
     rounds, gaps, still, shared = dict.fromkeys(CLOCKS, 0), [], [], {}
     runs = endless = backward = 0
     questions = no_hours = backward_waits = 0
-    unknown, models_, efforts = [], set(), set()
+    unknown, models_, efforts, lines = [], set(), set(), []
     several = (lambda a: f"{a}: ") if len(mine) > 1 else (lambda a: "")
     for a in mine:
-        rows = steps_of(db, a)
+        rows, entries, for_tickets = steps_of(db, a), [], tickets_of(db, a)
+        marks = sorted(moment(r["happened_at"]) for r in rows)
         for clock in replay(rows).values():
+            entries += clock.entries + (clock.running() if clock.state and not clock.implied else [])
             rounds[clock.subject] += clock.rounds
             # The clock says nothing about who works beside whom, so its hours belong to the assignment as a whole.
             for kind, start, end in clock.stretches:
@@ -784,28 +904,32 @@ def statistics(db, code):
                 still.append(KIND[clock.subject, clock.state])
         for r in db.execute("SELECT * FROM test_runs WHERE assignment = ? ORDER BY test_run_id", (a,)):
             runs += 1
-            if r["ended_at"] is None:
+            joined, started, ended = (r[k] and moment(r[k]) for k in ("joined_queue_at", "started_at", "ended_at"))
+            if ended is None:
                 endless += 1
+                entries += entries_of_run(r["phase"] or "other", joined, started, None)
                 continue
-            joined, ended = moment(r["joined_queue_at"]), moment(r["ended_at"])
-            started = moment(r["started_at"]) if r["started_at"] else None
             if not joined <= (started or ended) <= ended:
                 backward += 1
                 continue
             phase = r["phase"] or "other"
-            shared.setdefault(phase, set()).update(tickets_of(db, a))
+            entries += entries_of_run(phase, joined, started, ended)
+            shared.setdefault(phase, set()).update(for_tickets)
             for what in ("", f" of {phase}"):       # stopped in the queue: it all was queue, and it ran 0 hours
                 add("queue" + what, a, r["agent"], joined, started or ended)
                 add("running" + what, a, r["agent"], started or ended, ended)
         for q in db.execute("SELECT * FROM questions WHERE assignment = ? AND withdrawn_reason IS NULL", (a,)):
             questions += 1
+            name = (people or {}).get(q["person_chat_id"]) or f"a person ({q['person_chat_id']})"
             if q["wait_ended_at"] is None:
                 still.append("a question")
+                entries.append(Entry(moment(q["asked_at"]), None, f"waiting for {name}"))
                 continue
             if moment(q["wait_ended_at"]) < moment(q["asked_at"]):
                 backward_waits += 1
                 continue
             add("waiting", a, q["agent"], moment(q["asked_at"]), moment(q["wait_ended_at"]))
+            entries.append(Entry(moment(q["asked_at"]), moment(q["wait_ended_at"]), f"waiting for {name}"))
             if q["working_time_during_wait"] is None:
                 no_hours += 1
                 continue
@@ -817,6 +941,9 @@ def statistics(db, code):
         if any(s["step"].endswith(("declined", "accepted")) for s in rows) and (
                 not engaged or not all(e["model"] and e["reasoning_effort"] for e in engaged)):
             unknown.append(a)
+        line = in_order(entries, marks)
+        if line:
+            lines.append((min([*marks[:1], *(e.start for e in entries)]), several(a) + line))
     h = lambda what: hours(groups.get(what, {}))  # noqa: E731
     out = {
         "ticket_code": code,
@@ -831,6 +958,9 @@ def statistics(db, code):
                 + (f", shared with {', '.join(sorted(tickets - {code}))}" if tickets - {code} else "")
                 for p, tickets in sorted(shared.items())]
     out["tests_by_phase"] = "\n".join([*by_phase, ELSEWHERE]) if mine else None
+    merged = [r[0] for r in db.execute("SELECT merged_at FROM tickets WHERE upper(code) = ? AND merged_at IS NOT NULL", (code,))]
+    out["steps_in_order"] = "\n".join([line for _, line in sorted(lines)] + [
+        f"merge: {day}, the time is not measured" for day in merged[:1]]) if lines else None
     n = lambda k, of, one, more: f"{k} of {of} {one if of == 1 else more}"  # noqa: E731
     notes = [f"Measured over {len(mine)} assignment{'' if len(mine) == 1 else 's'}.", *gaps]
     if endless:
@@ -858,19 +988,29 @@ def effort_rank(e):
     return (order.index(e) if e in order else len(order), e)
 
 
+def from_the_start(db, code):
+    """Whether the ticket's work was recorded from its start: its first saved step is one."""
+    first = db.execute("SELECT step FROM steps WHERE withdrawn_reason IS NULL AND assignment IN (SELECT assignment FROM assignment_tickets "
+                       "WHERE ticket_code = ?) ORDER BY step_id LIMIT 1", (code,)).fetchone()
+    return first is not None and first[0].endswith("started")
+
+
 def show(args):
     wanted = codes(args.ticket)
     if not wanted or len(wanted) > 1:
         raise Refused(f"{args.ticket!r} is no ticket code")
     db = open_database()
+    people = names_of(db)
     db.execute("BEGIN")
-    s = statistics(db, wanted[0])
+    s = statistics(db, wanted[0], people)
     if s["measurement_notes"] is None:
         print(f"{wanted[0]}: nothing recorded")
         return
     for f in tt.STATISTICS:
         v = ", ".join(s[f]) if isinstance(s[f], list) else f"{s[f]:.2f}" if isinstance(s[f], float) else s[f]
         print(f"{f.replace('_', ' ')}: {'-' if v in (None, '') else v}".replace("\n", "\n    "))
+    if not from_the_start(db, wanted[0]):
+        print("\nNone of this goes to the tracker: the first saved step is not the start of a plan or of code.")
     for r in db.execute("SELECT DISTINCT assignment FROM assignment_tickets WHERE ticket_code = ? ORDER BY 1", (wanted[0],)):
         print(f"\n{label(db, r[0])}")
         for x in steps_of(db, r[0]):
@@ -896,6 +1036,8 @@ def plain(prop, titles):
     if kind == "date":
         return v["start"][:10] if v else None
     if kind == "relation":
+        if prop.get("has_more"):
+            raise Unreadable("it links to more pages than Notion returns with a ticket")
         return ", ".join(titles(r["id"]) for r in v) or None
     if kind in ("number", "url", "email", "phone_number"):
         return v
@@ -932,7 +1074,10 @@ def read_tracker(cfg, tracker):
             raise Unreadable("a page it links to is not shared with the integration")
         return seen[page]
     rows = []
-    for page in tt.pages("POST", f"/v1/data_sources/{source['id']}/query", {"page_size": 100, "archive_status": "all"}):
+    # A page carries only the fields that are asked for by name, and asking for one the tracker lacks is an error.
+    asked = "&".join(f"filter_properties={urllib.parse.quote(n)}" for n in sorted(
+        {*names.values(), *(n for n in tt.statistics_names(tracker).values() if n in source["properties"])}))
+    for page in tt.pages("POST", f"/v1/data_sources/{source['id']}/query?{asked}", {"page_size": 100, "archive_status": "all"}):
         got = {}
         for c, n in names.items():
             try:
@@ -977,15 +1122,29 @@ def copy_tickets(db, rows):
     return said
 
 
-def summed(db):
-    """{code: its statistics} for every ticket with something recorded, saved in ticket_statistics."""
+def summed(db, people):
+    """{code: its statistics} for every ticket with something recorded. All are empty where the work began before it was
+    recorded. It reads one state of the database and holds up no writer: with many runs this takes seconds."""
+    db.execute("BEGIN")
+    try:
+        return worked_out(db, people)
+    finally:
+        db.execute("COMMIT")
+
+
+def worked_out(db, people):
     every = {r[0] for r in db.execute("SELECT ticket_code FROM assignment_tickets UNION SELECT ticket_code FROM ticket_statistics")}
     recorded = {}
     for code in sorted(every):
-        s = recorded[code] = statistics(db, code)
-        row = [s[f.split()[0]] for f in TABLES["ticket_statistics"]]
-        db.execute(f"INSERT OR REPLACE INTO ticket_statistics VALUES ({', '.join('?' * len(row))})", row)
+        recorded[code] = {**(statistics(db, code, people) if from_the_start(db, code) else dict.fromkeys(tt.STATISTICS)), "ticket_code": code}
     return recorded
+
+
+def save(db, recorded):
+    # By name: a field that complete() added later stands last in the file, wherever TABLES has it.
+    names = [f.split()[0] for f in TABLES["ticket_statistics"]]
+    db.executemany(f"INSERT OR REPLACE INTO ticket_statistics ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                   [[s[f] for f in names] for s in recorded.values()])
 
 
 def in_notion(prop):
@@ -1006,9 +1165,22 @@ def empty(v):
     return v is None or v == "" or v == []
 
 
-def smaller(have, want):
-    """Whether writing `want` over `have` would lose something."""
-    return not empty(have) and (empty(want) or (isinstance(have, (int, float)) and want < have))
+def loss(have, want):
+    """What writing `want` over `have` would lose, in words, or None. In a text it is a kind of test and its hours; the
+    line of steps and the notes are worked out anew each time, and stay or go with the rest of their ticket."""
+    if empty(have):
+        return None
+    if empty(want):
+        return "become empty"
+    if isinstance(have, list):
+        gone = sorted(set(have) - set(want))
+        return f"lose {', '.join(gone)}" if gone else None
+    if isinstance(have, str):
+        before, after = ({k: (float(q), float(r)) for k, q, r in re.findall(r"^(.+?): ([\d.]+) h in queue, ([\d.]+) h running", t, re.M)}
+                         for t in (have, want))
+        gone = [k for k, h in before.items() if k not in after or any(a < b for a, b in zip(after[k], h))]
+        return f"lose hours of {', '.join(gone)}" if gone else None
+    return f"go from {have:g} to {want:g}" if want < have else None
 
 
 def fill(args):
@@ -1024,10 +1196,15 @@ def fill(args):
         raise EnvironmentFault(f"SQLite's own check of the database does not pass, so nothing was read, written or backed up: {bad}. "
                                f"Put the last good copy back with `create --from` ({paths.agent_home() / 'state' / SKILL})")
     source, rows, said = read_tracker(cfg, tracker)
+    people = names_of(db)
     with writing(db):
         said += copy_tickets(db, rows)
-        recorded = summed(db)
-    print(f"COPIED {len(rows)} tickets. {len(recorded)} tickets have something recorded")
+    recorded = summed(db, people)
+    with writing(db):
+        save(db, recorded)
+    late = [code for code, s in recorded.items() if s["measurement_notes"] is None]
+    print(f"COPIED {len(rows)} tickets. {len(recorded) - len(late)} tickets have numbers"
+          + (f". No numbers, because their first saved step is not a start: {', '.join(late)}" if late else ""))
     if args.apply:
         backup = paths.agent_home() / "state" / SKILL / f"{DAYS[now().weekday()]}.sqlite3"
         backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1035,12 +1212,10 @@ def fill(args):
         print(f"BACKED UP to {backup}")
     names = tt.statistics_names(tracker)
     if names:
-        absent = [n for f, n in names.items() if n not in source["properties"]]
-        other = [f"{n!r} is a {source['properties'][n]['type']} field, not {tt.STATISTICS[f][0]}" for f, n in names.items()
-                 if n in source["properties"] and source["properties"][n]["type"] != tt.STATISTICS[f][0]]
-        if absent or other:
-            raise tt.Finding("nothing was written in the tracker: " + "; ".join(
-                ([f"it has no field {', '.join(map(repr, absent))} (`task_tracker.py setup` adds them)"] if absent else []) + other))
+        absent, wrong = tt.statistics_findings(tracker, source)
+        if absent or wrong:
+            raise tt.Finding("nothing was written in the tracker: " + "; ".join(([
+                f"it has no field {', '.join(repr(names[f]) for f in absent)} (`task_tracker.py setup` adds them)"] if absent else []) + wrong))
         said += write_back(db, args.apply, names, rows, recorded, accepted)
     else:
         print("the tracker's config names no statistics_fields, so the numbers stay in the database")
@@ -1063,8 +1238,7 @@ def write_back(db, apply, names, rows, recorded, accepted):
             continue
         want, props = recorded.get(code, nothing), here[0]["properties"]
         have = {f: in_notion(props[n]) for f, n in names.items()}
-        lost = [f"{names[f]} would " + ("become empty" if empty(want[f]) else f"go from {have[f]:g} to {want[f]:g}")
-                for f in names if smaller(have[f], want[f])]
+        lost = [f"{names[f]} would {what}" for f in names if (what := loss(have[f], want[f]))]
         if lost and code not in accepted:
             said.append(f"{code} was left alone: {'; '.join(lost)}. If that is right: fill --apply --accept-smaller {code}")
             continue
@@ -1097,8 +1271,6 @@ def forgotten(db, cfg):
     """What looks like a step nobody recorded, one line each, the agent first."""
     limit = now() - timedelta(days=cfg["report_after_days"])
     out = []
-    first = db.execute("SELECT min(t) FROM (SELECT min(happened_at) t FROM steps UNION ALL SELECT min(joined_queue_at) "
-                       "FROM test_runs)").fetchone()[0]
     done = set()
     for r in db.execute("SELECT DISTINCT assignment FROM steps WHERE withdrawn_reason IS NULL ORDER BY 1").fetchall():
         a, rows = r[0], steps_of(db, r[0])
@@ -1108,19 +1280,15 @@ def forgotten(db, cfg):
         for c in clocks.values():
             if c.state and not c.implied and c.since < limit:
                 out.append(f"{agent}: {label(db, a)}: {KIND[c.subject, c.state]} open since {short(c.since)} UTC")
-        if not tickets_of(db, a):
-            out.append(f"{agent}: {a} has steps and no ticket: add `tickets:` to its workspace.md")
+        if not tickets_of(db, a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
+            out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
     for q in db.execute("SELECT * FROM questions WHERE wait_ended_at IS NULL AND withdrawn_reason IS NULL AND asked_at < ?",
                         (stamp(limit),)):
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
-    for r in db.execute("SELECT agent, count(*) n FROM test_runs t WHERE joined_queue_at > ? AND NOT EXISTS (SELECT 1 FROM "
-                        "assignment_tickets a WHERE a.assignment = t.assignment) GROUP BY agent", (stamp(now() - timedelta(days=1)),)):
-        out.append(f"{r['agent'] or '-'}: {r['n']} test runs of the last day belong to no ticket")
-    if first:
-        for r in db.execute("SELECT code, owner, merged_at FROM tickets WHERE code IS NOT NULL AND merged_at >= ? ORDER BY 1",
-                            (first[:10],)):
-            if r["code"].upper() not in done:
-                out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at']} with no accepted code recorded")
+    # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
+    for r in db.execute("SELECT code, owner, merged_at FROM tickets WHERE code IS NOT NULL AND merged_at IS NOT NULL ORDER BY 1").fetchall():
+        if r["code"].upper() not in done and from_the_start(db, r["code"].upper()):
+            out.append(f"{r['owner'] or '-'}: {r['code']} was merged on {r['merged_at']} with no accepted code recorded")
     return sorted(out)
 
 

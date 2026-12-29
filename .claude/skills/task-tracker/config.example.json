@@ -67,6 +67,7 @@
     "test_queue_hours": "Test queue hours",
     "test_running_hours": "Test running hours",
     "tests_by_phase": "Tests by phase",
+    "steps_in_order": "Steps in order",
     "waiting_for_people_hours": "Waiting for people hours",
     "waiting_for_people_working_hours": "Waiting for people working hours",
     "measurement_notes": "Measurement notes"

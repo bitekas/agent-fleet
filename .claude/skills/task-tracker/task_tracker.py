@@ -106,6 +106,8 @@ STATISTICS = {
     "test_queue_hours": ("number", CLOCK),
     "test_running_hours": ("number", CLOCK),
     "tests_by_phase": ("rich_text", None),
+    "steps_in_order": ("rich_text", "Every measured step in the order it happened, with how long it took. ' + ' joins what ran at "
+                                    "the same time, 'not measured' is time that no step covers. Times are UTC."),
     "waiting_for_people_hours": ("number", CLOCK),
     "waiting_for_people_working_hours": ("number", CLOCK),
     "measurement_notes": ("rich_text", None),
@@ -601,11 +603,22 @@ def after(held):
     return max(held, default=0) + 1
 
 
+def pieces(text, most=1000):
+    """The text in parts that Notion takes: it refuses more than 2000 characters in one, and may count an emoji twice.
+    Cut after a whole line where one ends, else between two entries joined by ' - ', else between two words."""
+    out = []
+    while len(text) > most:
+        cut = next((at + len(mark) for mark in ("\n", " - ", " ") if (at := text.rfind(mark, 0, most)) > 0), most)
+        out.append(text[:cut])
+        text = text[cut:]
+    return out + [text] * bool(text)
+
+
 def value(prop, field, text):
     """The text, as Notion takes it for a field of this type."""
     kind = prop["type"]
     if kind in ("title", "rich_text"):
-        return {kind: [{"text": {"content": text[i:i + 1000]}} for i in range(0, len(text), 1000)]}
+        return {kind: [{"text": {"content": p}} for p in pieces(text)]}
     if kind == "multi_select":
         return {kind: [{"name": n.strip()} for n in text.split(",") if n.strip()]}
     if kind in ("select", "status"):

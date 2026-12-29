@@ -132,7 +132,7 @@ A field that `config.json` maps to `@body` is kept in the task's body, under a
 heading with the field's name.
 
 **An install that measures how long each step takes** (its `skills` lists
-`process-statistics`) has fourteen more, named in the block `statistics_fields` of
+`process-statistics`) has fifteen more, named in the block `statistics_fields` of
 `config.json`: hours, rounds, models and notes. That skill says what each one means and
 fills them every night. **No person and no agent types them**, `new` refuses them, and
 the overview does not show them.

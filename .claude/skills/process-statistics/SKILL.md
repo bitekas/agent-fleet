@@ -4,11 +4,11 @@ version: 1
 description: >
   How long each step of a ticket took, measured as it happens and shown on the
   ticket: writing the plan, its review, building, the code's review, tests
-  waiting for a place and running, waiting for people, and the engineer's model
-  and effort. Who records which step with which command, how every number is
+  waiting for a place and running, waiting for people, all of them in the order
+  they happened, and the engineer's model and effort. Who records which step with which command, how every number is
   calculated and what it does not mean, how a script in which tests wait reports
   its runs, and the nightly run that copies the tickets from Notion and fills
-  fourteen fields there. Load before starting or handing over a plan or code on
+  fifteen fields there. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before asking a person something
   about a ticket's work, and before changing a script in which tests queue.
 requires_install: true
@@ -80,9 +80,15 @@ tickets: 7F3, 7B12
   "started" looks the same for one who helps and one who takes over.
 - **A folder in which several are joined** is an assignment like any other, and its
   line names all their tickets.
-- **A wrong line** is corrected in `workspace.md`. The next command by hand in that
-  folder moves everything recorded there and says so. A test run never moves
-  anything.
+- **Only work recorded from its start counts.** A ticket gets numbers when its first
+  saved step is "plan started" or "code started"; half of a ticket's hours would
+  look like a quick ticket. For work that had begun before anybody recorded it, the
+  line is `tickets: none`. A line added later to a folder whose first record is
+  something else gives it no ticket, and the command says so.
+- **A wrong line** is corrected in `workspace.md`, taken out, or made `tickets: none`.
+  The next command by hand in that folder moves everything recorded there, or takes
+  it off the ticket, and says so. A test run never moves anything, and a line that
+  cannot be read or a folder that is gone changes nothing.
 - **A folder used again for other work**: the first command says
   `--new-assignment`. It starts `dark-mode 2`, and the old hours stay where they
   are.
@@ -101,6 +107,7 @@ tickets: 7F3, 7B12
 | Waiting for people hours | from the question to the answer |
 | Waiting for people working hours | the part of that inside the asked person's own hours and outside their absences (`/availability`) |
 | Engineer models, engineer reasoning effort | every one that built for it |
+| Steps in order | what happened, one after the other, each with its length (below) |
 | Measurement notes | over how many assignments, and what is missing |
 
 **One rule for every hour:** in one assignment, two things of the same kind side by
@@ -120,6 +127,33 @@ build from 10:00 to 12:00 are 4 hours.
   recorded, a test run without an end, a clock that went back.
 - **An empty field means "nobody recorded it"**, and the notes say for what. It is
   not 0. A test that did not have to wait is a real 0.00.
+
+**The steps in order** are worked out from the same records:
+
+```
+planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - implementing changes 20m - review 5m - waiting for the e2e resource 30m - e2e 2h
+```
+
+- ` - ` parts what came one after the other, ` + ` joins what ran at the same time.
+  The line is cut wherever something begins or ends, so a test in the middle of the
+  building reads `implementation 30m - implementation + e2e 20m - implementation 1h`,
+  and the parts of one kind add up to its hours. Tests that overlap are one part, from
+  the first start to the last end.
+- **"feedback"** is the time from a declined verdict to "code started" (or "plan
+  started"). When nobody recorded that start, the line says `feedback and
+  implementing changes 30m`, and the notes name it.
+- **Time that no step covers is `not measured 40m`.** What is still open has no length,
+  only its start: `review (open since 2027-01-11 10:20 UTC)`. So has a test run that
+  never reported its end: `e2e (no end recorded)`.
+- Lengths are rounded to the minute, and a shorter step is `<1m`. A wait or a gap of
+  less than half a minute is not listed.
+- **A question names the person**: `waiting for Ada Example 4h 30m`, or the chat id where
+  `/availability` does not know them.
+- **The merge comes last, with its day only**: the tracker holds no time for it.
+- **Several assignments have one line each**, with the assignment's name in front. A
+  step that repeats is repeated; a long line is stored in pieces of up to 1,000
+  characters, parted between two steps.
+- It is worked out anew every night, so what was open yesterday has its length today.
 
 **What the numbers do not say.** They are hours on the clock: nights, breaks and
 queues are in them, and an engineer who waits for a test may be working on.
@@ -176,8 +210,8 @@ record_test gave-up              # instead: where it says that nothing ran
 - **The kind of test** is the first pattern of `test_phases` (`config.json`) found
   in the command. The command itself is not stored.
 - **Which assignment a run tests** is the worktree it was started in, or for `env -C
-  <folder> <command>` that folder. A run started elsewhere has none, and the nightly
-  list counts it.
+  <folder> <command>` that folder. A run started elsewhere has none and is on no
+  ticket.
 
 ## 6. The nightly run
 
@@ -196,15 +230,17 @@ python3 "$STATISTICS" fill --apply
    keeps its last values and is listed.
 3. **It backs up** the database to `state/process-statistics/<weekday>.sqlite3` in
    that agent's home: seven copies, on the same disk.
-4. **It writes the fourteen fields**, only on tickets with something recorded, and
-   only what differs. **Never an empty value over a value and never a smaller number
-   over a larger one**: such a ticket is left alone whole, and listed. When it is
+4. **It writes the fifteen fields**, only on tickets recorded from their start, and only
+   what differs; it names the tickets that have records and no numbers. **Never an empty
+   value over a value, never a smaller number over a larger one, never a model or a kind
+   of test less**: such a ticket is left alone whole, and listed. "Steps in order" and the
+   notes are texts that change with the rest and only must not become empty. When it is
    right, because a step was withdrawn or a `tickets:` line corrected, `fill --apply
    --accept-smaller 7F3 7B12` lets those tickets through.
 5. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps
-   and questions open longer than `report_after_days`, work and test runs without a
-   ticket, tickets merged with no accepted code. The agent sends each line to the
-   agent it names.
+   and questions open longer than `report_after_days`, new work without a ticket, and
+   tickets recorded from their start that were merged with no accepted code. Work from
+   before is not on it. The agent sends each line to the agent it names.
 
 **What nobody notices:** a question nobody recorded, a step recorded late, and a
 merged ticket whose merge date is empty.
@@ -213,8 +249,8 @@ merged ticket whose merge date is empty.
 prints the wording of a request, which is the one field that holds a person's own
 words.
 
-**Restoring**: `create --from <a backup>` moves the old file aside together with its
-`-wal` and `-shm`, then puts the copy in place. Never copy a backup over the file by
+**Restoring**: `create --from <a backup>` moves aside whichever of the old file, its
+`-wal` and its `-shm` are there, then puts the copy in place. Never copy a backup over the file by
 hand: SQLite would mix the old `-wal` into it. After it, run `fill` without `--apply`
 and read what it leaves alone.
 
@@ -229,7 +265,7 @@ runs it at night, which patterns name its kinds of tests, and which fields of it
 tracker are copied beside the ones `task-tracker` maps.
 
 **Writes:** `config.json`; `statistics_fields` in the `config.json` of `task-tracker`,
-whose `setup` then adds the fourteen fields in Notion; the database,
+whose `setup` then adds the fifteen fields in Notion; the database,
 `process-statistics/<the tracker's database id>.sqlite3` in the claims directory
 (folder mode 700, file mode 600); one scheduled task.
 

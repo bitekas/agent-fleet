@@ -34,7 +34,7 @@ has no database id to name this database by, and `create` says so and stops), an
 ## 2. The fields in Notion
 
 Put the block `statistics_fields` into the `config.json` of `task-tracker` (its
-`config.example.json` has it), show a person the fourteen names, and after their yes let
+`config.example.json` has it), show a person the fifteen names, and after their yes let
 that skill create them:
 
 ```bash

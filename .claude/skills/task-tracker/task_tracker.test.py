@@ -8,8 +8,8 @@ local server's address, and a token that is not the test's is refused by it.
 
 THE SERVER IS STRICT WHERE THE REAL ONE IS, because a lenient fake proves nothing:
 it returns two rows a page however many were asked for, leaves archived tasks out
-unless asked, returns only the title unless `filter_properties` names more, and answers
-400 to a field type it does not know or a second title. Its shapes are copied from
+unless asked, returns only the title unless `filter_properties` names fields and then only
+those, and answers 400 to a field type or a name it does not know or a second title. Its shapes are copied from
 developers.notion.com, version 2026-12-01. These answers are the real API's, measured
 2026-12-23: a view keeps the order it was sent and stores a field the request left out as
 hidden; a field added later is not in it until it is written again; `starts_with` ignores
@@ -191,19 +191,18 @@ class Notion(HTTPServer):
     def query(self, db, query, body):
         if db["id"] in self.trashed:
             raise KeyError("the tasks of a trashed tracker")
-        if "filter" not in body:
-            return self.page_of([r for r in self.rows.values() if r["db"] == db["id"] and (
-                body.get("archive_status") == "all" or not r["archived"])], body.get("start_cursor"))
-        f = body["filter"]
-        (kind, cond), = ((k, v) for k, v in f.items() if k != "property")
-        if db["source"]["properties"][f["property"]]["type"] != kind:
-            raise ValueError("the filter is of another type than its field")
-        rows = [r for i, r in self.rows.items() if r["db"] == db["id"]
-                and self.code(i, f["property"]).lower().startswith(cond["starts_with"].lower())
-                and (body.get("archive_status") == "all" or not r["archived"])]
-        asked = query.get("filter_properties", [])
-        rows = [{**r, "properties": {n: p for n, p in r["properties"].items() if n in asked or p["type"] == "title"}}
-                for r in rows]
+        rows = {i: r for i, r in self.rows.items() if r["db"] == db["id"] and (body.get("archive_status") == "all" or not r["archived"])}
+        if "filter" in body:
+            f = body["filter"]
+            (kind, cond), = ((k, v) for k, v in f.items() if k != "property")
+            if db["source"]["properties"][f["property"]]["type"] != kind:
+                raise ValueError("the filter is of another type than its field")
+            rows = {i: r for i, r in rows.items() if self.code(i, f["property"]).lower().startswith(cond["starts_with"].lower())}
+        asked = query.get("filter_properties")
+        if set(asked or []) - set(db["source"]["properties"]):
+            raise ValueError("a field is asked for that the data source does not have")
+        rows = [{**r, "properties": {n: p for n, p in r["properties"].items() if (n in asked if asked else p["type"] == "title")}}
+                for r in rows.values()]
         return {**self.page_of(rows, body.get("start_cursor")), "request_status": {"type": "complete"}}
 
     @staticmethod
@@ -390,10 +389,18 @@ class Setup(Case):
         self.run_it("setup", "--database", db, "--apply")
         props = self.server.dbs[db]["source"]["properties"]
         self.assertEqual({f: props[n]["type"] for f, n in MEASURED.items()}, {f: k for f, (k, _) in tt.STATISTICS.items()})
-        self.assertEqual({f for f, n in MEASURED.items() if props[n]["description"]}, {f for f in MEASURED if f.endswith("hours")})
+        self.assertEqual({f for f, n in MEASURED.items() if props[n]["description"]}, {f for f in MEASURED if f.endswith("hours")} | {"steps_in_order"})
         self.assertIn("added up over everyone", props["Implementation hours"]["description"])
         self.assertEqual(self.check("--online")[0], 0)
         self.assertIn("nobody types it", self.run_it(*New.ARGS, "code_review_hours=3", code=2))
+
+    def test_a_long_text_is_split_where_a_reader_would(self):
+        for text, first in (("a line\n" * 200, "a line\n" * 142), ("one step 5m - " * 100, "one step 5m - " * 71), ("word " * 300, "word " * 200),
+                            ("x" * 1001, "x" * 1000), ("x" * 1000, "x" * 1000), ("", None)):
+            with self.subTest(text[:12]):
+                got = [p["text"]["content"] for p in tt.value({"type": "rich_text"}, None, text)["rich_text"]]
+                self.assertEqual("".join(got), text)
+                self.assertEqual(got[0] if got else None, first)
 
     def test_a_statistics_field_of_the_wrong_type_or_name_is_a_finding(self):
         self.cfg["statistics_fields"] = {**MEASURED, "plan_review_rounds": "Effort"}

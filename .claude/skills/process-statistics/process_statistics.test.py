@@ -168,8 +168,9 @@ class Clocks(Case):
 
     def test_the_worked_example(self):
         d = self.folder("dark-mode")
-        self.steps(d, "10:00 plan started", "11:30 plan ready", "12:00 plan declined", "12:30 code started",
-                   "12:45 plan ready", "13:00 plan accepted", "17:00 code ready", "17:40 code declined", "18:10 code ready",
+        self.steps(d, "10:00 plan started", "11:30 plan ready", "12:00 plan declined", "12:02 plan started",
+                   "12:30 code started", "12:45 plan ready", "13:00 plan accepted", "17:00 code ready", "17:40 code declined",
+                   "17:41 code started", "18:10 code ready",
                    "18:30 code accepted")
         self.assertEqual(self.hours(*self.PLAN, *self.BUILD), (2.25, 0.75, 2, 5.00, 1.00, 2))
         self.assertNotIn("missing", self.of()["measurement_notes"])
@@ -358,6 +359,28 @@ class Assignments(Case):
         self.steps(d, "14:00 code started")
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("a", "7B12")], "the folder is gone, the ticket stays")
 
+    def test_a_line_added_to_a_folder_with_older_records_gives_no_ticket(self):
+        d = self.folder("before", tickets=None)
+        self.run_of_test(d, "09:00", "09:00", "09:10")
+        self.folder("before")
+        said = self.steps(d, "10:00 code started")
+        self.assertIn("before (no ticket)", said)
+        self.assertIn("began before it was recorded, so it counts for no ticket", said)
+        self.assertNotIn("add a line", said)
+        self.run_of_test(d, "10:10", "10:10", "10:20", n=2)
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [])
+        self.assertNotIn("add `tickets:`", "".join(ps.forgotten(self.db(), self.cfg)))
+        self.step("11:00", "code started", d, "--new-assignment")
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("before 2", "7F3")], "new work in the same folder counts")
+        # The control: the same line, late, in a folder whose first record is a start.
+        d = self.folder("new", tickets=None)
+        self.steps(d, "10:00 code started")
+        self.run_of_test(d, "10:00", "10:00", "10:20", n=3)
+        self.assertIn("new has steps and no ticket: if its work is new, add `tickets:`", "".join(ps.forgotten(self.db(), self.cfg)))
+        self.folder("new", "7F4")
+        self.steps(d, "11:00 code ready")
+        self.assertEqual(self.hours("implementation_hours", "test_running_hours", code="7F4"), (1.00, 0.33))
+
     def test_a_folder_used_again_starts_a_new_assignment(self):
         d = self.folder("a")
         self.steps(d, "10:00 code started", "12:00 code ready", "12:30 code accepted")
@@ -378,8 +401,23 @@ class Assignments(Case):
         d = self.folder("b", "7F3 and the other one")
         said = self.steps(d, "10:00 code started")
         self.assertIn("cannot be read", said)
-        self.assertIn("no ticket yet", said)
+        self.assertIn("It is for no ticket. If its work is new", said)
         self.assertEqual(self.rows("SELECT assignment, step FROM steps"), [("b", "code started")])
+
+    def test_a_wrong_line_can_be_taken_back(self):
+        for n, (now, answer) in enumerate((("none", "nothing was recorded. 2 steps, runs and questions moved from 7F3 to no ticket"),
+                                           (None, "2 steps, runs and questions moved from 7F3 to no ticket. It is for no ticket."))):
+            with self.subTest(now):
+                d = self.folder(f"a{n}")
+                self.steps(d, "10:00 code started", "11:00 code ready")
+                self.folder(f"a{n}", now)
+                self.assertIn(answer, self.steps(d, "11:30 code accepted"))
+                self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [])
+                self.assertIsNone(self.of()["measurement_notes"])
+                self.folder(f"a{n}", "7F4")         # and put on the right one
+                self.steps(d, "12:00 code started")
+                self.assertEqual(self.rows("SELECT ticket_code FROM assignment_tickets"), [("7F4",)])
+                self.db().execute("DELETE FROM assignment_tickets")
 
     def test_what_is_no_assignment_is_refused(self):
         main = self.agents / "ada" / "main-checkout"
@@ -452,6 +490,117 @@ class Engagements(Assignments):
 
 for _name in [n for n in dir(Assignments) if n.startswith("test_")]:
     setattr(Engagements, _name, None)
+
+
+class InOrder(Case):
+    """The line `steps_in_order`."""
+    ASKED = ("planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - implementing changes 20m - review 5m - "
+             "waiting for the e2e resource 30m - e2e 2h")
+    BUILT = ("10:00 plan started", "10:15 plan ready", "10:20 plan accepted", "12:20 code ready", "12:25 code declined",
+             "12:26 code started", "12:46 code ready", "12:51 code accepted")
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["test_phases"] = [{"pattern": "end-to-end", "phase": "e2e"}, {"pattern": "lint", "phase": "lint"},
+                                   {"pattern": "types", "phase": "typecheck"}]
+        self.save()
+        self.d = self.folder("dark-mode")
+
+    def line(self, code="7F3"):
+        return self.of(code)["steps_in_order"]
+
+    def test_the_example_as_it_was_asked_for(self):
+        self.steps(self.d, *self.BUILT)
+        self.run_of_test(self.d, "12:51", "13:21", "15:21")
+        self.assertEqual(self.line(), self.ASKED)
+        self.assertNotIn("missing", self.of()["measurement_notes"])
+
+    def test_a_start_of_the_changes_that_nobody_recorded_is_named_and_not_guessed(self):
+        self.steps(self.d, "10:00 plan started", "11:00 plan ready", "11:10 plan declined", "11:31 plan ready", "11:40 plan accepted",
+                   "12:40 code ready", "12:50 code declined", "13:20 code ready", "13:30 code accepted")
+        self.assertEqual(self.line(), "planning 1h - review 10m - feedback and planning 21m - review 9m - implementation 1h - review 10m - "
+                                      "feedback and implementing changes 30m - review 10m")
+        for subject in ps.CLOCKS:
+            self.assertIn(f"{subject}: the start of the changes after round 1 is missing.", self.of()["measurement_notes"])
+
+    def test_tests_side_by_side_are_one_part_and_the_longer_one_counts(self):
+        for n, (joined, ended, said) in enumerate((("11:30", "11:35", "e2e + lint 2h"), ("10:30", "12:00", "lint + e2e 2h 30m"),
+                                                   ("12:30", "13:20", "e2e + lint 2h 20m"), ("13:00", "13:10", "e2e 2h - lint 10m"))):
+            with self.subTest(said):
+                d = self.folder(f"a{n}", f"8F{n}")
+                self.run_of_test(d, "11:00", "11:00", "13:00", n=2 * n + 1)
+                self.run_of_test(d, joined, joined, ended, command="lint", n=2 * n + 2)
+                self.assertEqual(self.line(f"8F{n}"), said)
+
+    def test_what_else_runs_at_the_same_time_is_cut_where_it_begins_and_ends(self):
+        self.steps(self.d, "10:00 code started", "13:00 code ready", "13:30 code accepted")
+        self.run_of_test(self.d, "10:30", "11:00", "11:20")
+        self.run_of_test(self.d, "12:50", "12:50", "13:10", command="lint", n=2)
+        self.assertEqual(self.line(), "implementation 30m - implementation + waiting for the e2e resource 30m - implementation + e2e 20m - "
+                                      "implementation 1h 30m - implementation + lint 10m - lint + review 10m - review 20m")
+
+    def test_time_that_no_step_covers_is_named(self):
+        self.steps(self.d, "10:00 plan started", "10:15 plan ready", "10:20 plan accepted", "11:00 code started", "12:00 code ready",
+                   "12:05 code accepted")
+        self.run_of_test(self.d, "12:45", "12:45", "13:00")
+        self.assertEqual(self.line(), "planning 15m - review 5m - not measured 40m - implementation 1h - review 5m - not measured 40m - e2e 15m")
+        # Two records and no measured step between them; and the time before the first one that could be measured.
+        self.steps(self.folder("b", "7F4"), "10:00 code started", "12:00 code accepted")
+        self.assertEqual(self.line("7F4"), "not measured 2h")
+        self.steps(self.folder("c", "7F5"), "10:00 code started", "12:00 code accepted", "13:00 code started", "14:00 code ready")
+        self.assertEqual(self.line("7F5"), "not measured 3h - implementing changes 1h - review (open since 2027-01-11 14:00 UTC)")
+
+    def test_a_step_that_is_still_open_has_no_length(self):
+        self.steps(self.d, "10:00 plan started", "10:15 plan ready", "10:20 plan accepted")
+        self.assertEqual(self.line(), "planning 15m - review 5m", "an accepted plan starts the code, but nobody said so")
+        self.steps(self.d, "10:20 code started")
+        self.run_of_test(self.d, "11:00", "11:00", "11:30")
+        self.assertEqual(self.line(), "planning 15m - review 5m - implementation 40m - implementation + e2e 30m - "
+                                      "implementation (open since 2027-01-11 10:20 UTC)")
+
+    def test_two_assignments_have_a_line_each_with_the_name_in_front(self):
+        other = self.folder("a-second")
+        self.steps(self.d, "10:00 code started", "12:00 code ready", "12:10 code accepted")
+        self.steps(other, "10:30 code started", "11:30 code ready", "12:10 code accepted")
+        self.assertEqual(self.line(), "dark-mode: implementation 2h - review 10m\na-second: implementation 1h - review 40m")
+        self.assertEqual(self.hours("implementation_hours", "code_review_hours"), (3.00, 0.83), "the hours are added up as before")
+
+    def test_a_run_without_an_end_covers_no_time(self):
+        self.steps(self.d, "10:00 code started")
+        self.run_of_test(self.d, "10:30", "11:00", None)
+        self.run_of_test(self.d, "12:00", None, None, command="lint", n=2)
+        self.steps(self.d, "13:00 code ready", "13:10 code accepted")
+        self.assertEqual(self.line(), "implementation 30m - implementation + waiting for the e2e resource 30m - "
+                                      "implementation + e2e (no end recorded) - implementation 1h - "
+                                      "implementation + waiting for the lint resource (no end recorded) - implementation 1h - review 10m")
+
+    def test_a_run_that_gave_up_or_was_stopped_in_the_queue_never_ran(self):
+        self.run_of_test(self.d, "10:00", "11:00", "11:00")
+        self.run_of_test(self.d, "11:00", None, "11:20", command="lint", n=2)
+        self.assertEqual(self.line(), "waiting for the e2e resource 1h - waiting for the lint resource 20m")
+
+    def test_seconds_are_no_wait_and_no_gap_and_a_short_step_is_still_listed(self):
+        self.run_of_test(self.d, "10:00:00", "10:00:02", "10:05:00")
+        self.run_of_test(self.d, "10:05:04", "10:05:05", "10:05:20", command="lint", n=2)
+        self.run_of_test(self.d, "10:05:25", "10:05:54", "10:08:25", command="types", n=3)
+        self.assertEqual(self.line(), "e2e 5m - lint <1m - typecheck 3m")
+        d = self.folder("b", "7F4")
+        self.steps(d, "10:00:00 code started")
+        self.run_of_test(d, "10:10:00", "10:10:00", "10:12:00", command="types", n=4)
+        self.run_of_test(d, "10:12:03", "10:12:03", "10:13:03", command="lint", n=5)
+        self.steps(d, "10:20:03 code ready", "10:20:03 code accepted")
+        self.assertEqual(self.line("7F4"), "implementation 10m - implementation + typecheck 2m - implementation + lint 1m - "
+                                           "implementation 7m - review <1m")
+
+    def test_two_equal_runs_side_by_side_are_two(self):
+        for n in (1, 2):
+            self.run_of_test(self.d, "10:00", "10:00", "11:00", n=n)
+        self.assertEqual(self.line(), "e2e + e2e 1h")
+
+    def test_nothing_recorded_has_no_line(self):
+        self.assertIsNone(self.line())
+        self.steps(self.d, "10:00 code accepted")
+        self.assertIsNone(self.line())
 
 
 class Tests(Case):
@@ -582,6 +731,19 @@ class Questions(Case):
         self.assertEqual(ps.sent_at(address, at("10:00")), at("10:00"))
         self.assertEqual(ps.sent_at(message(at("11:00")).split(":"), at("10:00")), at("10:00"), "a message from the future")
 
+    def test_the_line_of_steps_names_who_was_asked_or_gives_the_chat_id(self):
+        self.steps(self.d, "10:00 code started")
+        self.ask(at("11:00"), at("15:30"))
+        stranger = "slack:UEXAMPLEBEN"
+        self.ask(at("16:00"), at("17:00"), person=stranger)
+        self.time = at("18:05")
+        self.do("record", "question", "--in", self.d, "--person", PERSON, "--message", message(at("18:00")))
+        self.steps(self.d, "20:00 code ready")
+        said = self.do("show", "7F3")
+        self.assertIn("implementation 1h - implementation + waiting for Grace Example 4h 30m - implementation 30m - implementation + "
+                      f"waiting for a person ({stranger}) 1h - implementation 1h - implementation + waiting for Grace Example 2h - "
+                      "waiting for Grace Example (open since 2027-01-11 18:00 UTC) + review (open since 2027-01-11 20:00 UTC)", said)
+
     def test_what_is_open_withdrawn_or_repeated(self):
         self.time = at("11:00")
         ask = ("record", "question", "--in", self.d, "--person", PERSON, "--message", message(at("11:00")))
@@ -675,6 +837,23 @@ class Database(Case):
         aside = next(self.path.parent.glob("*.until-*.sqlite3"))
         self.assertEqual(sqlite3.connect(aside).execute("SELECT count(*) FROM steps").fetchone(), (31,), "the old rows are not lost")
 
+    def test_a_wal_that_lost_its_database_is_moved_aside_too(self):
+        self.do("record", "code-started", "--ticket", "7F3")
+        backup = self.tmp / "monday.sqlite3"
+        ps.copy_database(self.db(), backup)
+        for how, steps in ((["--from", backup], 1), ([], 0)):
+            with self.subTest(how):
+                holder = self.db()
+                holder.execute("SELECT count(*) FROM steps").fetchone()
+                for _ in range(30):
+                    self.do("record", "code-ready", "--ticket", "7F3")
+                self.path.unlink()
+                self.assertTrue(os.path.getsize(f"{self.path}-wal"), "the control: it is there without its database")
+                self.time += timedelta(minutes=1)
+                self.assertIn("moved aside: ", self.do("create", *how))
+                self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(steps,)])
+                self.assertTrue(list(self.path.parent.glob("*.until-*-wal")), "and is not lost")
+
     def test_the_control_of_the_restore(self):
         """A plain copy of the backup over the file, with the old -wal left beside it, shows other rows."""
         here = self.tmp / "plain"
@@ -712,10 +891,72 @@ class Database(Case):
         self.do("record", "code-ready", "--ticket", "7F3")
         self.assertEqual(self.rows("SELECT step, later FROM steps"), [("code started", None), ("code ready", None)])
 
-    def test_the_stored_fields_are_the_64_of_the_design(self):
+    # The tables as the first version that recorded anything made them (its CREATE statements, not taken from TABLES).
+    FIRST = """
+        CREATE TABLE tickets (notion_page_id TEXT PRIMARY KEY, code TEXT, name TEXT, status TEXT, version TEXT, owner TEXT, blocked TEXT, rank REAL,
+            readiness TEXT, complexity TEXT, effort TEXT, impact TEXT, requested_by TEXT, approved_by TEXT, acceptance_tester TEXT,
+            request_wording TEXT, request_link TEXT, product_roadmap TEXT, merged_at TEXT, merged_to TEXT, copied_at TEXT) STRICT;
+        CREATE TABLE assignment_tickets (assignment TEXT, ticket_code TEXT) STRICT;
+        CREATE TABLE ticket_statistics (ticket_code TEXT PRIMARY KEY, plan_writing_hours REAL, plan_review_hours REAL, plan_review_rounds INTEGER,
+            implementation_hours REAL, code_review_hours REAL, code_review_rounds INTEGER, test_queue_hours REAL, test_running_hours REAL,
+            tests_by_phase TEXT, waiting_for_people_hours REAL, waiting_for_people_working_hours REAL, measurement_notes TEXT) STRICT;
+        CREATE TABLE steps (step_id INTEGER PRIMARY KEY, assignment TEXT, step TEXT, happened_at TEXT, agent TEXT, withdrawn_reason TEXT) STRICT;
+        CREATE TABLE test_runs (test_run_id TEXT PRIMARY KEY, assignment TEXT, phase TEXT, joined_queue_at TEXT, started_at TEXT, ended_at TEXT,
+            agent TEXT) STRICT;
+        CREATE TABLE questions (question_id INTEGER PRIMARY KEY, assignment TEXT, person_chat_id TEXT, question_address TEXT, answer_address TEXT,
+            asked_at TEXT, wait_ended_at TEXT, working_time_during_wait TEXT, agent TEXT, withdrawn_reason TEXT) STRICT;
+        CREATE TABLE engagements (assignment TEXT, agent TEXT, subagent_id TEXT, model TEXT, reasoning_effort TEXT) STRICT;
+        INSERT INTO tickets (notion_page_id, code, name) VALUES ('p1', '7F3', 'Dark mode');
+        INSERT INTO assignment_tickets VALUES ('dark-mode', '7F3');
+        INSERT INTO ticket_statistics VALUES ('7F3', NULL, NULL, NULL, 2.0, NULL, 1, 0.5, 2.0, 'kinds', 1.0, 0.5, 'notes');
+        INSERT INTO steps VALUES (1, 'dark-mode', 'code started', '2027-01-11 10:00:00', 'ada', NULL), (2, 'dark-mode', 'code ready', '2027-01-11 12:00:00', 'ada', NULL);
+        INSERT INTO test_runs VALUES ('1799668800-1', 'dark-mode', 'probes', '2027-01-11 12:00:00', '2027-01-11 12:30:00', '2027-01-11 14:30:00', 'ada');
+        INSERT INTO questions VALUES (1, 'dark-mode', 'slack:UEXAMPLEADA', 'q', 'a', '2027-01-11 10:00:00', '2027-01-11 11:00:00', 'none', 'ada', NULL);
+        INSERT INTO engagements VALUES ('dark-mode', 'ada', 'a0000000000000001', 'example-model-5', 'max');"""
+
+    def test_a_database_of_the_first_version_keeps_every_row(self):
+        """The two versions also write into one file by turns while a host changes over."""
+        first = self.tmp / "first.sqlite3"
+        old = sqlite3.connect(first)
+        old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
+        tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
+        self.assertEqual(tables, sorted(ps.TABLES))
+        fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
+        everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
+        before = everything(old)
+        self.assertTrue(all(before.values()))
+        indexes = lambda db: {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%_by_%'")}  # noqa: E731
+        self.assertEqual(indexes(old), set())
+        for end in ("", "-wal", "-shm"):
+            Path(f"{self.path}{end}").unlink(missing_ok=True)
+        old.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        shutil.copyfile(first, self.path)
+        old.close()
+        self.assertIn("implementation 1h - ", self.do("show", "7F3").replace("implementation + waiting for a person (slack:UEXAMPLEADA) 1h - ", ""))
+        self.assertEqual(everything(self.db()), before, "the new version opened it")
+        self.assertEqual(indexes(self.db()), {"assignment_tickets_by_assignment", "assignment_tickets_by_ticket_code", "steps_by_assignment",
+                                              "test_runs_by_assignment", "questions_by_assignment", "engagements_by_assignment"})
+        self.db().execute("DROP INDEX steps_by_assignment")
+        self.do("show", "7F3")
+        self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
+        self.steps(self.folder("dark-mode"), "15:00 code declined")
+        with ps.writing(db := self.db()):
+            ps.save(db, ps.worked_out(db, {}))
+        after = everything(self.db())
+        self.assertEqual(after["steps"][:2], before["steps"])
+        self.assertEqual({t: after[t] for t in tables if t not in ("steps", "ticket_statistics")},
+                         {t: before[t] for t in tables if t not in ("steps", "ticket_statistics")})
+        self.assertEqual(self.rows("SELECT ticket_code, code_review_rounds, waiting_for_people_working_hours, steps_in_order FROM ticket_statistics"),
+                         [("7F3", 1, 0.0, self.of()["steps_in_order"])])
+        # The first version's own INSERT of a step, now that the field is there.
+        self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('dark-mode', 'code started', '2027-01-11 15:01:00', 'ada')")
+        self.db().execute("INSERT INTO test_runs VALUES ('1799679660-2', 'dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
+        self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
+
+    def test_the_stored_fields_are_the_65_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in ps.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
-            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 13, "steps": 6, "test_runs": 7, "questions": 10, "engagements": 5})
+            "tickets": 21, "assignment_tickets": 2, "ticket_statistics": 14, "steps": 6, "test_runs": 7, "questions": 10, "engagements": 5})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(ps.TABLES))
 
@@ -809,6 +1050,52 @@ class Fill(Case):
         self.assertLessEqual({n for b in sent for n in b["properties"]}, set(fake.MEASURED.values()))
         self.assertEqual(self.rows("SELECT status FROM tickets"), [("merged",)], "the tracker stays the original")
 
+    def test_a_long_line_of_steps_is_split_between_two_steps_and_the_merge_has_its_day(self):
+        self.ticket("7F3", **{"Merged at": {"date": {"start": "2027-01-12"}}})
+        d = self.folder("a")
+        self.steps(d, "00:00 code started")
+        for n in range(30):
+            self.step(at("00:20") + timedelta(minutes=40 * n), "code ready", d)
+            self.step(at("00:40") + timedelta(minutes=40 * n), "code declined", d)
+        self.fill("--apply")
+        row = next(r for r in self.server.rows.values() if "Steps in order" in r["properties"])
+        parts = [x["plain_text"] for x in row["properties"]["Steps in order"]["rich_text"]]
+        whole = "".join(parts)
+        self.assertEqual(whole, self.of()["steps_in_order"])
+        steps, merge = whole.split("\n")
+        self.assertEqual((len(steps.split(" - ")), merge), (61, "merge: 2027-01-12, the time is not measured"))
+        self.assertGreater(len(parts), 1)
+        self.assertLessEqual(max(map(len, parts)), 2000)
+        self.assertTrue(all(x.endswith((" - ", "\n")) for x in parts[:-1]), parts)
+        self.fill("--apply")
+        self.assertEqual(self.writes(), [], "what was read back is what was written")
+
+    def test_a_ticket_whose_work_began_before_it_was_recorded_gets_no_numbers(self):
+        for code in ("7F3", "7F4", "7F5", "7F6"):
+            self.ticket(code)
+        self.steps(self.folder("a"), "10:00 code ready", "10:30 code declined", "10:31 code started", "11:00 code ready", "11:30 code accepted")
+        wrong = self.folder("b", "7F4")
+        self.steps(wrong, "09:50 code ready")
+        self.do("record", "withdraw", "--step", self.rows("SELECT max(step_id) FROM steps")[0][0], "--reason", "typed in the wrong folder")
+        self.steps(wrong, "10:00 plan started", "10:30 plan ready", "11:00 plan accepted")
+        self.run_of_test(self.folder("c", "7F5"), "10:00", "10:00", "10:30")
+        d = self.folder("d", "7F6")
+        self.run_of_test(d, "09:00", "09:00", "09:30", n=2)      # the line stood there, so a check before the start is no older work
+        self.steps(d, "10:00 code started", "11:00 code ready")
+        self.assertIn("2 tickets have numbers. No numbers, because their first saved step is not a start: 7F3, 7F5", self.fill("--apply"))
+        have = {c: self.on(next(p for p, r in self.server.rows.items() if "Code" in r["properties"] and ps.plain(r["properties"]["Code"], None) == c),
+                           "measurement_notes") for c in ("7F3", "7F4", "7F5", "7F6")}
+        self.assertEqual([c for c, v in have.items() if v], ["7F4", "7F6"])
+        self.assertEqual(self.rows("SELECT ticket_code FROM ticket_statistics WHERE steps_in_order IS NOT NULL OR implementation_hours IS NOT NULL "
+                                   "OR measurement_notes IS NOT NULL ORDER BY 1"), [("7F4",), ("7F6",)])
+        said = self.do("show", "7F3")       # what was recorded can still be read
+        self.assertIn("implementation hours: 0.50", said)
+        self.assertIn("None of this goes to the tracker", said)
+        self.assertNotIn("None of this", self.do("show", "7F4"))
+        # A second folder that does begin with a start changes nothing: the ticket's first saved step stays what it is.
+        self.steps(self.folder("e"), "12:00 code started", "13:00 code ready")
+        self.assertIn("not a start: 7F3, 7F5", self.fill())
+
     def test_nothing_is_emptied_or_made_smaller(self):
         rows = {c: self.ticket(c) for c in ("7F3", "7F4", "7F5")}
         for c in rows:
@@ -832,6 +1119,43 @@ class Fill(Case):
         self.assertEqual(sorted(self.writes()), sorted([rows["7F3"], rows["7F4"]]))
         self.assertIsNone(self.on(rows["7F3"], "code_review_hours"))
         self.assertEqual(self.on(rows["7F5"], "code_review_hours"), 0.5)
+
+    def test_a_model_or_a_kind_of_test_is_not_lost_either(self):
+        for have, want, said in (
+                (["a", "b"], ["a"], "lose b"), (["a"], ["a", "b"], None), ([], ["a"], None), (["a"], [], "become empty"),
+                ("e2e: 1.00 h in queue, 2.00 h running\nlint: 0.10 h in queue, 0.20 h running", "e2e: 9.00 h in queue, 9.00 h running", "lose hours of lint"),
+                ("e2e: 1.00 h in queue, 2.00 h running", "e2e: 1.00 h in queue, 1.99 h running", "lose hours of e2e"),
+                ("e2e: 1.00 h in queue, 2.00 h running", "e2e: 1.00 h in queue, 2.10 h running, shared with 7F4\nlint: 0.10 h in queue, 0.20 h running", None),
+                ("planning 1h - review (open since 2027-01-11 11:00 UTC)", "planning 1h - review 5m", None), (2.5, 2.0, "go from 2.5 to 2"), (2.0, 2.5, None)):
+            with self.subTest(have=have, want=want):
+                self.assertEqual(ps.loss(have, want), said)
+        row = self.ticket("7F3")
+        self.built()
+        self.db().executemany("INSERT INTO engagements VALUES ('a', 'ada', ?, ?, 'high')", [(ENGINEER, "example-model-5"), (SECOND, "example-model-4")])
+        self.fill("--apply")
+        self.assertEqual(self.on(row, "engineer_models"), ["example-model-4", "example-model-5"])
+        self.db().execute("DELETE FROM engagements WHERE subagent_id = ?", (SECOND,))
+        self.assertIn("7F3 was left alone: Engineer models would lose example-model-4", self.fill("--apply"))
+        self.assertEqual(self.server.writes, [])
+
+    def test_a_step_is_saved_while_the_sums_are_worked_out(self):
+        self.ticket("7F3")
+        self.built()
+        was, tried = ps.statistics, []
+
+        def meanwhile(*a):
+            other = ps.connect(self.path)
+            other.execute("PRAGMA busy_timeout = 50")
+            with ps.writing(other):
+                other.execute("INSERT INTO steps (assignment, step, happened_at) VALUES ('b', 'code started', '2027-01-11 15:00:00')")
+            other.close()
+            tried.append(1)
+            return was(*a)
+        self.addCleanup(setattr, ps, "statistics", was)
+        ps.statistics = meanwhile
+        self.fill("--apply")
+        self.assertEqual((tried, self.rows("SELECT count(*) FROM steps WHERE assignment = 'b'")), ([1], [(1,)]))
+        self.assertEqual(self.rows("SELECT implementation_hours FROM ticket_statistics"), [(3.0,)])
 
     def test_a_ticket_whose_work_moved_away_can_be_let_go(self):
         old, new = self.ticket("7F3"), self.ticket("7B12")
@@ -912,6 +1236,15 @@ class Fill(Case):
         self.assertIn("'Roadmap' keeps its last value", out)
         self.assertEqual(self.rows("SELECT code, product_roadmap FROM tickets"), [("7F3", None)])
 
+    def test_a_list_of_links_that_notion_cut_short_is_not_copied(self):
+        row = self.ticket("7F3", Roadmap={"relation": [{"id": self.entry}]})
+        self.fill()
+        have = self.rows("SELECT product_roadmap FROM tickets")
+        self.assertTrue(have[0][0])
+        self.server.rows[row]["properties"]["Roadmap"] = {"type": "relation", "relation": [], "has_more": True}
+        self.assertIn("'Roadmap' keeps its last value on " + row + ": it links to more pages than Notion returns", self.fill())
+        self.assertEqual(self.rows("SELECT product_roadmap FROM tickets"), have)
+
     def test_a_code_that_two_tickets_have_or_none_has_is_listed_and_not_written(self):
         self.ticket("7F3")
         self.ticket("7f3")
@@ -969,23 +1302,30 @@ class Fill(Case):
 
     def test_the_morning_list_names_the_agent_and_what_is_missing(self):
         self.ticket("7F3", **{"Merged at": {"date": {"start": "2027-01-12"}}, "Owner": {"select": {"name": "Ada"}}})
-        self.ticket("7F4", **{"Merged at": {"date": {"start": "2027-01-10"}}})      # before anything was measured
+        # Both had begun before anything was recorded: one has no steps at all, of the other the end was seen.
+        self.ticket("7F4", **{"Merged at": {"date": {"start": "2027-01-12"}}})
+        self.ticket("7F6", **{"Merged at": {"date": {"start": "2027-01-12"}}})
         self.steps(self.folder("a"), "10:00 code started")
-        self.steps(self.folder("b", None), "10:00 plan ready")
+        self.steps(self.folder("b", None), "10:00 plan started")
+        self.steps(self.folder("late", "7F6"), "10:00 code ready", "10:10 code declined", "10:20 code ready")
         self.steps(self.folder("done", "7F9"), "10:00 code ready", "10:30 code accepted", "10:40 plan accepted")
+        self.steps(self.folder("before", None), "10:00 code ready", "10:10 code accepted")
         self.do("record", "question", "--in", self.folder("a"), "--person", PERSON, "--message", message(at("10:00")))
         self.time = at("12:00", 12)
         self.run_of_test(str(self.tmp), "20:00", "20:10", "20:20")
+        self.run_of_test(self.folder("other", None), "20:00", "20:10", "20:20", n=2)
         early = self.fill()
         self.assertNotIn("open since", early, "the control: two days are not three")
+        self.assertIn("FORGOTTEN ada: b has steps and no ticket: if its work is new, add `tickets:`", early)
         self.time = at("12:00", 15)
         out = self.fill()
-        for line in ("ada: a (7F3): implementation open since 2027-01-11 10:00 UTC", "ada: b (no ticket): plan review open since",
-                     "ada: b has steps and no ticket", "ada: question 1 (a (7F3)) open since",
-                     "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
+        for line in ("ada: a (7F3): implementation open since 2027-01-11 10:00 UTC", "ada: b (no ticket): plan writing open since",
+                     "ada: question 1 (a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
             self.assertIn(f"FORGOTTEN {line}", out)
-        self.assertIn("ada: 1 test runs of the last day belong to no ticket", early)
-        self.assertNotIn("7F4", out)
+        self.assertNotIn("b has steps and no ticket", out, "nobody is asked about it for ever")
+        for said in (early, out):       # nothing asks anybody to put work from before on a ticket
+            for quiet in ("7F4", "before", "other", "test runs", "7F6 was merged", "accepted code recorded for"):
+                self.assertNotIn(quiet, "\n".join(x for x in said.splitlines() if x.startswith("FORGOTTEN")))
         self.assertNotIn("done", out, "a start that only follows from an accepted plan is not open")
 
     def test_without_names_in_the_tracker_the_numbers_stay_here(self):
