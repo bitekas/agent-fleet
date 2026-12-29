@@ -124,7 +124,9 @@ class Folder:
             return self.settings
 
     def open(self):
-        return store.open_to_read({"kind": "sqlite", "file": str(self.folder / NUMBERS)})
+        db = store.open_to_read({"kind": "sqlite", "file": str(self.folder / NUMBERS)})
+        db.database.execute("PRAGMA temp_store=MEMORY")     # it has no folder to sort in
+        return db
 
     def look(self):
         """Read a new file, or the same one with new settings."""

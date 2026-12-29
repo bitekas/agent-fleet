@@ -291,6 +291,8 @@ class TheFile(Case):
         self.folder.chmod(0o555)
         self.addCleanup(self.folder.chmod, 0o755)
         numbers = dashboard.Folder(self.folder)
+        with contextlib.closing(numbers.open()) as db:
+            self.assertEqual(db.database.execute("PRAGMA temp_store").fetchone()[0], 2, "and it has no other folder to sort in")
         numbers.look()
         self.assertEqual((numbers.state, sorted(os.listdir(self.folder))), ("there", [dashboard.SETTINGS, dashboard.NUMBERS]))
 

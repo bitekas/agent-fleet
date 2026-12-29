@@ -170,12 +170,13 @@ RestartSec=5
 RestrictAddressFamilies=AF_UNIX
 # With no way to the server, whoever took the page over could ask it nothing, not even a query that fills the disk. All of /run is
 # hidden, because hiding /run/mysqld alone ends with the server's next start, which makes that folder anew.
-TemporaryFileSystem=/run:ro
+# It may write into no folder but the one of its own socket, which is in memory and counts as its own. PrivateTmp would give it a
+# /var/tmp on the disk of the machine, which nothing limits for one container.
+TemporaryFileSystem=/run:ro /tmp:ro /var/tmp:ro
 BindPaths=/run/{PAGE}
 InaccessiblePaths=-/var/lib/mysql -/var/lib/mysql-files -/etc/mysql -/dev/shm -/dev/mqueue
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes

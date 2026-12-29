@@ -863,10 +863,13 @@ class Page(Case):
 
     def test_what_its_unit_keeps_from_it(self):
         unit = dc.PAGE_FILES[PAGE_UNIT].splitlines()
-        for line in ("TemporaryFileSystem=/run:ro", "BindPaths=/run/statistics-page", "User=statistics_page", "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "CapabilityBoundingSet=", "MemoryMax=400M", "TasksMax=16"):
+        for line in ("TemporaryFileSystem=/run:ro /tmp:ro /var/tmp:ro", "BindPaths=/run/statistics-page", "User=statistics_page", "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "CapabilityBoundingSet=", "MemoryMax=400M", "TasksMax=16"):
             self.assertIn(line, unit)
         kept = next(x for x in unit if x.startswith("InaccessiblePaths=")).split("=", 1)[1].split()
         self.assertIn("-/var/lib/mysql", kept)
+        self.assertIn("-/dev/shm", kept)
+        # A folder that PrivateTmp gives it, whoever takes the page over can fill, and /var/tmp lies on the machine's disk
+        self.assertFalse([x for text in dc.PAGE_FILES.values() for x in text.splitlines() if x.startswith(("PrivateTmp=", "ReadWritePaths=", "StateDirectory=", "CacheDirectory=", "LogsDirectory="))])
         # Only the last file by its name counts against the one of the container's image, which switches these two off for every service
         self.assertGreater(os.path.basename(dc.WALLS), "zzz-lxc-service.conf")
         for line in ("NoNewPrivileges=yes", "PrivateNetwork=yes"):
