@@ -1,0 +1,1061 @@
+"""The numbers of the statistics page: everything that turns rows into numbers stands here, and nowhere else. dashboard.py hands them
+over, and the page only draws them.
+
+    numbers = Numbers(store.open_to_read(where), settings)      # reads the whole database once and keeps the sums of every day
+    numbers.start()                                             # what the page needs once
+    numbers.answer(first, last, chosen)                         # every number of these days
+    numbers.behind("time", "review", first, last, chosen)       # the rows behind one number
+    numbers.ticket(db, "7F3"); numbers.machines(db, first, last, points)
+
+WHAT HOLDS FOR EVERY NUMBER
+  * NOT RECORDED IS None AND NEVER 0. Each number has a first day, and what is copied has a last one. A day outside is None, a total
+    is the sum of the days that were recorded, and `before` is None unless all the days before were.
+  * ONE LIST OF FACTS. A fact is (day, whose, part, value, more). The total, the parts, the bars, the days before and the list behind
+    a number all come from the same facts, so they cannot say different things.
+  * ONE END. No number knows anything after `until`, the time up to which the newest copy is complete.
+  * WHOSE A ROW IS stands in one small number: its agent and its tickets. The tickets are a list, or () for no ticket on purpose, or
+    None when nobody has said it.
+  * A day goes from midnight to midnight in the zone of the settings, so two days a year have 23 or 25 hours.
+
+IT HAS TO STAY SMALL. A year of our pace is 4 million rows, and the server may take 400 MB, twice this while a new file is read. So
+each text is kept once, the rows are added up by day while they are read, and what stays are flat lists of numbers.
+"""
+import re
+from array import array
+from bisect import bisect_left, bisect_right
+from datetime import UTC, date, datetime, timedelta
+from operator import add
+from zoneinfo import ZoneInfo
+
+import process_statistics as ps
+import store
+
+WEEKS_FROM = 60         # from so many days on, a bar stands for a week
+LISTED = 1000           # rows behind one number; the page says how many more there are
+LATE_SECONDS = 2 * 3600     # numbers older than this come from a copy that has stopped
+WORKED_SECONDS = 5 * 60     # who was in a ticket's folder for less only passed by
+STEP_MINUTES = 5            # between two looks at the machines
+LINES_OF_CODE = ("implementation", "penetration testing", "e2e tests", "unit tests")
+DOCUMENTS = "documents and plans"
+KINDS_OF_WORK = ("planning", "implementation", "review", "repairs", "attack", "writing tests", "not recorded")
+TOKENS_OF = {"planning": "plan", "implementation": "code", "repairs": "code", "review": "review", "attack": "tests", "writing tests": "tests"}
+KINDS_OF_TESTS = ("e2e", "unit", "phones", "attacks", "other")
+# What a minute of a ticket counts for: the first of these that is true. The three groups: a test runs, somebody works, why nothing happens.
+MINUTES = ("e2e", "unit", "other", "building", "reviewing", "waiting for a place", "waiting for a person", "idle", "not recorded",
+           "not started", "not counted yet", "finished")
+RUNS_TESTS, WORKS = (0, 1, 2), (3, 4)
+# What was filled in from the past counts from the day of its first row. Everything else began in the middle of a day, which was not
+# recorded whole, so it counts from the next one.
+FILLED_IN = {"tickets", "landed_lines", "releases", "account_switches", "logs"}
+RUN = 12                # numbers in one entry of a day's test runs; their places:
+KEY, PHASE, RUNS, WAITED, RAN, FIRST, GREEN, REPEATS, SAVED, GONE, STOPPED, UNKNOWN = range(RUN)
+
+
+class NoNumbers(Exception):
+    """Nobody has filled this database yet."""
+
+
+class Names:
+    """Each value once, and a small number for it."""
+
+    def __init__(self):
+        self.all, self.numbers = [], {}
+
+    def __call__(self, value):
+        n = self.numbers.get(value)
+        if n is None:
+            n = self.numbers[value] = len(self.all)
+            self.all.append(value)
+        return n
+
+
+class Chosen:
+    """The filters of one question to the server. Nothing chosen means everything."""
+
+    def __init__(self, agents=(), versions=(), tickets=()):
+        self.agents, self.versions, self.tickets = frozenset(agents), frozenset(versions), frozenset(tickets)
+        self.any = bool(agents or versions or tickets)
+
+
+def seconds(a, b):
+    """Between two stored times, never less than 0."""
+    d = datetime.fromisoformat(b) - datetime.fromisoformat(a)
+    return max(0, d.days * 86400 + d.seconds)
+
+
+def only_https(link):
+    return link if link and re.match(r"https://[^\s]+\Z", link) else None
+
+
+class Numbers:
+    def __init__(self, db, settings):
+        self.settings, self.zone = settings, ZoneInfo(settings["time_zone"])
+        with store.reading(db):
+            copies = {r["copied_table"]: r["complete_until"] for r in db.copies()}
+            if not copies:
+                raise NoNumbers()
+            self.until, self.copied = max(copies.values()), copies
+            self._days(db.first_recorded())
+            self.names, self.keys = Names(), Names()
+            self._tickets(db)
+            self._steps(db)
+            self._test_runs(db)
+            self._working_times(db)
+            self._small(db)
+        self._numbers()
+
+    # ---------------------------------------------------------------- days
+
+    def _days(self, first):
+        first["releases"] = min(filter(None, (first["server_releases"], first["store_releases"])), default=None)
+        logs = self.settings["logs_begin"]
+        first["logs"] = min(logs.values(), default=None)
+        self.first_time = first
+        known = [self.day_of(t) for t in first.values() if t]
+        end = self.day_of(self.until)
+        start = min([*known, end])
+        self.days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
+        self.midnights = [self.midnight(d) for d in self.days]
+        self.first = {what: self._first_day(what, t) for what, t in first.items()}
+        self.logs_first = {agent: self._first_day("logs", t) for agent, t in logs.items()}
+
+    def day_of(self, text):
+        """The day of a stored time in our zone. A day alone is one already."""
+        if len(text) == 10:
+            return date.fromisoformat(text)
+        return datetime.fromisoformat(text).replace(tzinfo=UTC).astimezone(self.zone).date()
+
+    def midnight(self, day):
+        return datetime(day.year, day.month, day.day, tzinfo=self.zone).astimezone(UTC).strftime(ps.STAMP)
+
+    def _first_day(self, what, text):
+        if not text or text > self.until and len(text) > 10:
+            return None
+        n = self.index(text)
+        return n if what in FILLED_IN or self.midnights[n] == text else n + 1
+
+    def index(self, text):
+        """The place of its day in self.days. What lies before the first one gives -1, and what lies after `until` the last one."""
+        return bisect_right(self.midnights, text) - 1 if len(text) == 19 else min((date.fromisoformat(text) - self.days[0]).days, len(self.days) - 1)
+
+    def last_day(self, table):
+        """The last day of which something is there."""
+        return bisect_left(self.midnights, self.copied.get(table, self.until)) - 1
+
+    def end_of(self, n):
+        """When day n ends for these numbers."""
+        return self.midnights[n + 1] if n + 1 < len(self.days) else self.until
+
+    # ---------------------------------------------------------------- whose a row is
+
+    def key(self, agent, codes):
+        return self.keys((agent, codes))
+
+    def of_work(self, work):
+        """The key of a piece of work: the agent whose folder it is, and its tickets."""
+        k = self.keys_of_work.get(work)
+        if k is None:
+            k = self.keys_of_work[work] = self.key(work.split("/", 1)[0] if work and "/" in work else None, self.tickets_of.get(work))
+        return k
+
+    def fits(self, chosen, by_agent_alone=False, without_ticket=False):
+        """For each key, whether its rows count. A row of a work with two tickets counts if one of them fits."""
+        def wanted(code):
+            return (not chosen.tickets or code in chosen.tickets) and (not chosen.versions or self.tickets.get(code, {}).get("version") in chosen.versions)
+        codes_matter = (chosen.tickets or chosen.versions) and not by_agent_alone and not without_ticket
+        return bytearray((not chosen.agents or agent in chosen.agents) and (not without_ticket or not codes) and
+                         (not codes_matter or any(map(wanted, codes or ()))) for agent, codes in self.keys.all)
+
+    # ---------------------------------------------------------------- reading
+
+    def _tickets(self, db):
+        s, bug = self.settings, re.compile(self.settings["bug_code_pattern"])
+        agents = {a.lower(): a for a in s["agents"]} | {name.lower(): a for a, name in s["agents"].items()}
+        self.tickets, self.keys_of_work = {}, {}
+        for r in db.tickets():
+            if r["code"]:
+                self.tickets[r["code"]] = {"name": r["name"], "version": r["version"], "agent": agents.get((r["owner"] or "").strip().lower()),
+                    "bug": bool(bug.search(r["code"])), "status": r["status"], "found_by": r["found_by"], "asked_at": r["asked_at"], "merged_at": r["merged_at"],
+                    "live_at": r["live_at"]}
+        self.tickets_of = {work: tuple(codes) for work, codes in db.tickets_of_all_assignments().items()}
+        self.small = {name: [] for name in ("tasks", "fixed", "reported", "accepted", "by_review", "blocked", "blocked_working", "agents_wait", "switches",
+                                            "standstill", "found_after", "without_a_day", "lost_logs", "no_working_hours")}
+        for code, t in self.tickets.items():
+            t["key"] = k = self.key(t["agent"], (code,))
+            if t["merged_at"]:
+                self._fact("fixed" if t["bug"] else "tasks", t["merged_at"], k, None if t["bug"] else t["version"] or "", 1)
+            elif t["status"] in s["finished_statuses"]:
+                self.small["without_a_day"].append((0, k, "bug" if t["bug"] else "task", 1, None))
+            if t["bug"] and t["asked_at"]:
+                self._fact("reported", t["asked_at"], k, t["found_by"] or "", 1)
+                if t["found_by"] in ("tester", "user"):
+                    self._fact("found_after", t["asked_at"], k, t["found_by"], 1)
+        named = [self.index(t["asked_at"]) for t in self.tickets.values() if t["bug"] and t["found_by"] and t["asked_at"]]
+        self.first["finders"] = min(named, default=None)
+
+    def _fact(self, name, at, key, part, value, more=None):
+        if len(at) == 10 or at < self.until:
+            self.small[name].append((self.index(at), key, part, value, more))
+
+    def _steps(self, db):
+        """Whose turn it was, from the steps, and what an expert said."""
+        rows, self.work_steps, kind_of, known = {}, {}, {}, {s: s for s in ps.KNOWN}
+        for number, work, step, at, _, findings in db.every("steps", "step_id", "assignment", "step", "happened_at", "agent", "findings"):
+            if step in known and at < self.until:
+                rows.setdefault(work, []).append((number, known[step], at))
+                if findings and step in ps.FINDINGS:
+                    self._fact("by_review", at, self.of_work(work), "attack" if step.startswith("attack") else "expert", findings)
+        self.first_step = {work: own[0][2] for work, own in rows.items()}
+        while rows:
+            work, own = rows.popitem()
+            own = [{"step_id": n, "step": step, "happened_at": at} for n, step, at in own]
+            sent_back, turns = {"plan": False, "code": False}, []
+            for r in own:
+                subject, what = r["step"].split()
+                if what == "declined":
+                    sent_back[subject], kind = True, "repairs"
+                elif what == "accepted":
+                    sent_back[subject], kind = False, "implementation"
+                    done = [ps.replay(own[:i])[subject].rounds for i in (own.index(r) + 1, self._last_yes(own, r))]
+                    self._fact("accepted", r["happened_at"], self.of_work(work), subject, done[0] - done[1])
+                elif what == "started":
+                    kind = "repairs" if sent_back.get(subject) else {"plan": "planning", "code": "implementation", "tests": "writing tests", "attack": "attack"}[subject]
+                else:
+                    kind = "planning" if subject == "plan" else "implementation"
+                kind_of[r["step_id"]] = self.index(r["happened_at"]) << 40 | self.of_work(work) << 8 | KINDS_OF_WORK.index(kind)
+                if what in ("started", "declined") and subject != "attack" or r["step"] == "plan accepted":
+                    turns.append((r["happened_at"], KINDS_OF_WORK.index(kind)))
+                elif r["step"] == "tests ready" and len(turns) > 1 and turns[-1][1] == KINDS_OF_WORK.index("writing tests"):
+                    turns.append((r["happened_at"], turns[-2][1]))      # tests written beside the code: from here on it is the code again
+            if turns:
+                self.work_steps[work] = [*zip(*sorted(turns))]
+        self.tokens, self.used, models = {}, {}, set()
+        for number, model, role, *four in db.every("step_tokens", "step_id", "model", "role", *store.TOKENS):
+            if number not in kind_of:
+                continue
+            place = kind_of[number]
+            day, key, kind = place >> 40, place >> 8 & 0xFFFFFFFF, KINDS_OF_WORK[place & 0xFF]
+            if four[0] is None:
+                self.small["lost_logs"].append((day, key, None, 1, None))
+                continue
+            kind = "review" if (role or "").startswith("expert") else "attack" if (role or "").startswith("attacker") else kind
+            new, written, read, out = (n or 0 for n in four)
+            self.tokens.setdefault(day, array("q")).extend((key, self.names(TOKENS_OF[kind]), self.names(model or ""), new + written + out, read))
+            models.add(model)
+            for code in self.keys.all[key][1] or ():
+                used = self.used.setdefault(code, [0, 0])
+                used[0] += new + written + out
+                used[1] += read
+
+        self.models = sorted(filter(None, models))
+
+    def _last_yes(self, own, accepted):
+        """How many of these steps stand before the yes before this one, that one included."""
+        before = [i for i, r in enumerate(own[:own.index(accepted)]) if r["step"] == accepted["step"]]
+        return before[-1] + 1 if before else 0
+
+    def _test_runs(self, db):
+        """Every run belongs to the day on which it began. "The run before" is the last one with the same work and the same command that
+        ended before this one joined the queue. The rows come in the order in which they joined, so of all that ended before, only the
+        last one can still be it. A green one is the same as none. That keeps this short, however many runs a work has."""
+        s, names, key = self.settings, self.names, self.key
+        self.kind_of_phase = {names(p): kind for kind, phases in s["kinds_of_tests"].items() for p in phases}
+        planted, runs, mids, until, tickets_of = {names(p) for p in s["planted_mistakes"]}, {}, self.midnights, self.until, self.tickets_of
+        waiting, places, hour, day, tidied, said_of = {}, {}, "", 0, "", {}
+        self.runs = runs
+        for work, phase, agent, joined, started, ended, code, mark, gone in db.every(
+                "test_runs", "assignment", "phase", "agent", "joined_queue_at", "started_at", "ended_at", "exit_code", "command_fingerprint", "found_gone_at"):
+            began = started or joined
+            if began is None or began >= until:
+                continue
+            if began[:13] != hour:
+                hour, day = began[:13], bisect_right(mids, began) - 1
+            place = (day, agent, work, phase)
+            i = places.get(place)
+            entries = runs.get(day)
+            if entries is None:
+                entries = runs[day] = array("i")
+                places = {p: n for p, n in places.items() if p[0] >= day - 2}      # an older day that comes again gets a second entry
+            if i is None:
+                i = places[place] = len(entries)
+                entries.extend((key(agent, tickets_of.get(work)), names(phase), *[0] * (RUN - 2)))
+            entries[i + RUNS] += 1
+            if started is None:         # it never began: it waits, was stopped in the queue, or is gone
+                if ended or not gone:
+                    entries[i + WAITED] += seconds(joined, min(ended or until, until))
+                entries[i + STOPPED if ended else i + GONE] += bool(ended or gone)
+                continue
+            if joined and joined != started:
+                entries[i + WAITED] += seconds(joined, started)
+            if ended is None:
+                if gone:
+                    entries[i + GONE] += 1
+                else:
+                    entries[i + RAN] += seconds(started, until)
+                continue
+            entries[i + RAN] += seconds(started, min(ended, until))
+            said = said_of.get(code) or said_of.setdefault(code, ps.result_of(code))
+            green = said == "green"
+            if said == "no result" or phase in s["planted_mistakes"] or names(phase) in planted:
+                continue
+            if not work or not mark:
+                entries[i + UNKNOWN] += 1       # nobody can say whether it is a repeated one
+                continue
+            others, last = waiting.get((work, mark), ()), None
+            before = [o for o in others if o[0] <= joined]
+            if before:
+                last = max(before, key=lambda o: o[0])
+                others = [o for o in others if o[0] > joined] + [last] * (not last[1])
+            if last is None or last[1]:
+                entries[i + FIRST] += 1
+                entries[i + GREEN] += green
+            else:
+                entries[i + REPEATS] += 1
+                if green and not last[4]:       # the red one before counts once, on its own day
+                    last[4] = True
+                    runs[last[2]][last[3] + SAVED] += 1
+            waiting[work, mark] = [*others, [ended, green, day, i, False]]
+            if joined[:10] != tidied:           # once a day: green ones that ended long ago
+                tidied = joined[:10]
+                waiting = {k: o for k, o in waiting.items() if not all(x[1] and x[0] <= joined for x in o)}
+
+    def _working_times(self, db):
+        """Who worked comes first, the step second. Cut at midnight."""
+        s, names, mids = self.settings, self.names, self.midnights
+        review, attack, unknown = (KINDS_OF_WORK.index(k) for k in ("review", "attack", "not recorded"))
+        reviewing, attacking, sums, together, first = set(s["reviewing_agent_kinds"]), set(s["attacking_agent_kinds"]), {}, {}, {}
+        for work, who, kind, a, b in db.every("working_times", "assignment", "subagent_id", "agent_kind", "began_at", "ended_at"):
+            b = min(b, self.until)
+            if a >= b:
+                continue
+            if work and a < first.get(work, "~"):
+                first[work] = a
+            key, who = self.of_work(work), names(who)
+            turns = None if kind in reviewing or kind in attacking else self._turns(work)
+            step, then = review if kind in reviewing else attack if kind in attacking else unknown, 0
+            if turns:       # hours before the first step count as that step, and a step that begins in the middle takes what comes after it
+                then = max(1, bisect_right(turns[0], a))
+                step = turns[1][then - 1]
+            day = bisect_right(mids, a) - 1
+            while True:
+                night = end = min(b, self.end_of(day))
+                if turns and then < len(turns[0]) and turns[0][then] < night:
+                    end = turns[0][then]
+                if day >= 0:
+                    k = day << 40 | key << 8 | step
+                    sums[k] = sums.get(k, 0) + seconds(a, end)
+                    here = together.setdefault(day, array("q"))
+                    for h in range(seconds(mids[day], a) // 3600, (seconds(mids[day], end) - 1) // 3600 + 1):
+                        here.append(h << 48 | who << 24 | key)
+                if b <= end:
+                    break
+                a = end
+                if end == night:
+                    day += 1
+                else:
+                    step, then = turns[1][then], then + 1
+        self.times, self.first_work = {}, first
+        for k, n in sums.items():
+            self.times.setdefault(k >> 40, array("i")).extend((k >> 8 & 0xFFFFFFFF, k & 0xFF, n))
+        self.together, self.at_work = {}, {}
+        while together:         # one day after the other, because a set takes ten times the room of a list
+            day, here = together.popitem()
+            here, count = set(here), {}
+            for hour in {x >> 24 for x in here}:
+                count[hour >> 24] = count.get(hour >> 24, 0) + 1
+            self.together[day], self.at_work[day] = array("q", here), array("i", count.values())
+
+    def _turns(self, work):
+        """The steps of its folder, or of the other folders of its ticket when it has none."""
+        if work not in self.work_steps:
+            codes, found = set(self.tickets_of.get(work) or ()), []
+            if codes:
+                found = [turn for other, turns in self.work_steps.items() if turns and codes.intersection(self.tickets_of.get(other) or ()) for turn in zip(*turns)]
+            self.work_steps[work] = [*zip(*sorted(found))] if found else None
+        return self.work_steps[work]
+
+    def _small(self, db):
+        s = self.settings
+        self.lines, self.first_commit = {}, {}
+        for at, agent, work, codes, kind, added, removed in db.every(
+                "landed_lines", "committed_at", "agent", "assignment", "ticket_codes", "kind", "lines_added", "lines_removed"):
+            codes = tuple(codes.split(", ")) if codes else self.tickets_of.get(work)
+            for c in codes or ():
+                self.first_commit[c] = min(at, self.first_commit.get(c, "~"))
+            if at < self.until:
+                self.lines.setdefault(self.index(at), array("i")).extend((self.key(work.split("/", 1)[0] if work else agent, codes), self.names(kind), added or 0, removed or 0))
+        self.questions = []
+        for q in db.questions():
+            if q["asked_at"] >= self.until:
+                continue
+            end, key = min(q["wait_ended_at"] or self.until, self.until), self.key(q["agent"], self.tickets_of.get(q["assignment"]))
+            more = len(self.questions)
+            person = "" if q["asked_agent"] else s["people"].get(q["person_chat_id"], "")
+            self.questions.append({"asked_at": q["asked_at"], "ended_at": q["wait_ended_at"], "person": person, "asked_agent": q["asked_agent"], "key": key,
+                                   "link": self.message_link(q["question_address"])})
+            for day, a, b in self._cut(q["asked_at"], end):
+                self.small["agents_wait" if q["asked_agent"] else "blocked"].append((day, key, person, seconds(a, b), more))
+            if q["asked_agent"]:
+                continue
+            if q["working_time_during_wait"] is None:
+                self._fact("no_working_hours", q["asked_at"], key, person, 1, more)
+                continue
+            for x, y in ps.spans_of(q["working_time_during_wait"]):
+                for day, a, b in self._cut(x.strftime(ps.STAMP), min(y.strftime(ps.STAMP), end)):
+                    self.small["blocked_working"].append((day, key, person, seconds(a, b), more))
+        self.still = db.standstills()
+        for n, r in enumerate(self.still):
+            end = min(r["went_on_at"] or self.until, self.until)
+            if r["agent"] in self.logs_first:
+                self._fact("standstill", r["account_used_up_at"], self.key(r["agent"], None), r["agent"], seconds(r["account_used_up_at"], end), n)
+        self.switches = db.account_switches()
+        for n, r in enumerate(self.switches):
+            self._fact("switches", r["switched_at"], self.key(r["agent"], None), r["agent"], 1, n)
+        self.releases = [r | {"at": max(filter(None, (r["server_live_at"], r["stores_live_at"])))} for r in db.releases() if r["server_live_at"] or r["stores_live_at"]]
+
+    def _cut(self, a, b):
+        """(day, from, to) for each day of a stretch, as far as it is after the first day."""
+        day = max(0, self.index(a))
+        a = max(a, self.midnights[0])
+        while a < b:
+            end = min(b, self.end_of(day))
+            if a < end:
+                yield day, a, end
+            a, day = end, day + 1
+            if day >= len(self.days):
+                return
+
+    # ---------------------------------------------------------------- what the numbers are made of
+
+    def _numbers(self):
+        """{name: (which first day, which table it is copied into, its parts or None for those that come up, whose rows count, where its facts are)}.
+        `whose`: "" for the filters as chosen, "agent" where a row has no ticket at all, "none" for the rows without one."""
+        kinds = {n: self.kind_of_phase.get(n, "other") for n in range(len(self.names.all))}
+        steps, own = dict(enumerate(KINDS_OF_WORK)), dict(enumerate(self.names.all))
+        code = {self.names(k): k for k in LINES_OF_CODE}
+        documents = {self.names(DOCUMENTS): None}
+        tested = ("test_runs", None, KINDS_OF_TESTS, "")
+        judged = ("test_results", None, None, "")
+        found = {n: "tests" for n in kinds}
+        everything = {n: None for n in kinds}
+        self.of = {
+            "tasks": ("tickets", "tickets", None, "", None), "fixed": ("tickets", "tickets", None, "", None), "reported": ("tickets", "tickets", None, "", None),
+            "found_after": ("finders", "tickets", ("tester", "user"), "", None),
+            "lines": ("landed_lines", "landed_lines", LINES_OF_CODE, "", ("lines", 4, 1, code, (2,))),
+            "lines_documents": ("landed_lines", "landed_lines", None, "", ("lines", 4, 1, documents, (2,))),
+            "lines_deleted": ("landed_lines", "landed_lines", None, "", ("lines", 4, 1, dict.fromkeys(code), (3,))),
+            "lines_no_ticket": ("landed_lines", "landed_lines", None, "none", ("lines", 4, 1, dict.fromkeys(code), (2,))),
+            "time": ("working_times", "working_times", KINDS_OF_WORK, "", ("times", 3, 1, steps, (2,))),
+            "waiting": (*tested, ("runs", RUN, PHASE, kinds, (WAITED,))), "running": (*tested, ("runs", RUN, PHASE, kinds, (RAN,))),
+            "test_runs": (*tested, ("runs", RUN, PHASE, kinds, (RUNS,))), "first_runs": (*judged, ("runs", RUN, PHASE, everything, (FIRST,))), "first_green": (*judged, ("runs", RUN, PHASE, everything, (GREEN,))),
+            "repeats": (*judged, ("runs", RUN, PHASE, everything, (REPEATS,))), "by_tests": (*judged, ("runs", RUN, PHASE, found, (SAVED,))),
+            "runs_gone": (*judged, ("runs", RUN, PHASE, everything, (GONE,))), "runs_unknown": (*judged, ("runs", RUN, PHASE, everything, (UNKNOWN,))),
+            "by_review": ("findings", None, ("expert", "attack"), "", None),
+            "blocked": ("questions", None, None, "", None), "blocked_working": ("questions", None, None, "", None),
+            "agents_wait": ("questions", None, None, "", None), "no_working_hours": ("questions", None, None, "", None),
+            "accepted": ("steps", None, None, "", None), "lost_logs": ("tokens", "step_tokens", None, "", None),
+            "switches": ("account_switches", "account_switches", None, "agent", None), "standstill": ("logs", "standstills", None, "agent", None),
+        }
+        for which, columns in (("new", (3,)), ("read", (4,)), ("tokens", (3, 4))):
+            for by, first, parts, column, words in (("step", "tokens", ("plan", "code", "review", "tests"), 1, own), ("model", "token_models", None, 2, own),
+                                                    ("agent", "tokens", None, None, None)):
+                self.of[f"{which}_by_{by}"] = (first, "step_tokens", parts, "", ("tokens", 5, column, words, columns))
+
+        self.alone = array("i", [self.key(agent, None) for agent, _ in [*self.keys.all]])
+
+    def merged(self, lo, hi, fits):
+        """The four large tables with only the rows that count, those of one day and one part added up and their tickets left out. All
+        numbers of an answer read these, so each large table is gone through once and not once for each number."""
+        found, alone = {"every": bytearray(b"\1" * len(self.keys.all))}, self.alone
+        for table, width, head in (("runs", RUN, 2), ("times", 3, 2), ("tokens", 5, 3), ("lines", 4, 2)):
+            source, days = getattr(self, table), {}
+            for day in range(max(lo, 0), hi + 1):
+                row, sums = source.get(day, ()), {}
+                for i in range(0, len(row), width):
+                    if fits[row[i]]:
+                        k = row[i + 1] if head == 2 else (alone[row[i]], row[i + 1], row[i + 2])
+                        old, more = sums.get(k), row[i + head:i + width]
+                        sums[k] = more if old is None else [*map(add, old, more)]
+                days[day] = [x for k, values in sums.items() for x in ((0, k, *values) if head == 2 else (*k, *values))]
+            found[table] = days
+        return found
+
+    def facts(self, name, lo, hi, fits, merged=None):
+        """(day, whose, part, value, more) of a number, from day `lo` to day `hi`, and never of a day that was not recorded whole: a sum that
+        took such a day in would be larger than its bars."""
+        if name == "mistakes":
+            yield from self.facts("by_review", lo, hi, fits, merged)
+            yield from self.facts("by_tests", lo, hi, fits, merged)
+            return
+        source, (first, last) = self.of[name][4], self.recorded(name)
+        if first is None:
+            return
+        lo, hi = max(lo, first), min(hi, last)
+        if source is None:
+            for fact in self.small[name]:
+                if lo <= fact[0] <= hi and fits[fact[1]] and (name != "standstill" or fact[0] >= self.logs_first[fact[2]]):
+                    yield fact
+            return
+        table, width, column, words, columns = source
+        if merged:
+            table, fits = merged[table], merged["every"]
+        else:
+            table = getattr(self, table)
+        agents = self.keys.all
+        for day in range(max(lo, 0), hi + 1):
+            row = table.get(day, ())
+            for i in range(0, len(row), width):
+                if not fits[row[i]]:
+                    continue
+                value = row[i + columns[0]] if len(columns) == 1 else sum(row[i + c] for c in columns)
+                if value:
+                    if column is None:
+                        yield day, row[i], agents[row[i]][0] or "", value, None
+                    elif row[i + column] in words:
+                        yield day, row[i], words[row[i + column]], value, None
+
+    def recorded(self, name, part=None):
+        """(first day, last day) of a number or of one part of it. The first is None when nothing was ever recorded."""
+        if name == "mistakes":
+            name = "by_tests" if part == "tests" else "by_review"
+        first, table = self.of[name][:2]
+        return self.logs_first.get(part) if name == "standstill" and part is not None else self.first.get(first), self.last_day(table)
+
+    def bars(self, lo, hi):
+        if hi - lo + 1 < WEEKS_FROM:
+            return [(d, d) for d in range(lo, hi + 1)]
+        return [(max(lo, e - 6), e) for e in range(hi, lo - 1, -7)][::-1]
+
+    def number(self, name, lo, hi, chosen, left_out=(), merged=None):
+        n, parts = hi - lo + 1, self.of[name][2] if name != "mistakes" else ("expert", "attack", "tests")
+        whose = self._whose(name)
+        fits = self.fits(chosen, *whose)
+        if name == "standstill":
+            parts = [a for a in self.settings["agents"] if not chosen.agents or a in chosen.agents]
+        days = {p: [0] * (2 * n) for p in parts or ()}
+        for day, _, part, value, _ in self.facts(name, lo - n, hi, fits, None if any(whose) else merged):
+            days.setdefault(part, [0] * (2 * n))[day - lo + n] += value
+        made = [self._part(p, values, lo, hi, *self.recorded(name, p)) for p, values in days.items()]
+        if not made:
+            made = [self._part(None, [0] * (2 * n), lo, hi, *self.recorded(name))]
+        there = [p for p in made if p["total"] is not None]
+        first = min((p["first"] for p in made if p["first"]), default=None)
+        return {"total": sum(p["total"] for p in there) if there else None,
+                "before": sum(p["before"] for p in there) if there and all(p["before"] is not None for p in there) else None,
+                "bars": [sum(v for v in bar if v is not None) if any(v is not None for v in bar) else None for bar in zip(*(p["bars"] for p in made))],
+                "parts": [p for p in made if p["name"] is not None], "not_recorded": [p["name"] for p in made if p["total"] is None and p["name"] is not None],
+                "first": first, "last": max(p["last"] for p in made),
+                "left_out": [{"why": why, "count": c} for why, c in left_out if c]}
+
+    def _whose(self, name):
+        whose = self.of[name][3] if name in self.of else ""
+        return whose == "agent", whose == "none"
+
+    def _part(self, name, values, lo, hi, first, last):
+        n = hi - lo + 1
+
+        def recorded(a, b):
+            return first is not None and max(a, first) <= min(b, last)
+        return {"name": name, "total": sum(values[n:]) if recorded(lo, hi) else None,
+                "before": sum(values[:n]) if first is not None and first <= lo - n and lo - 1 <= last else None,
+                "bars": [sum(values[a - lo + n:b - lo + n + 1]) if recorded(a, b) else None for a, b in self.bars(lo, hi)],
+                "first": self.days[first].isoformat() if first is not None and first < len(self.days) else None, "last": self.days[last].isoformat()}
+
+    def share(self, good, of, lo, hi, chosen, left_out, merged):
+        a, b = self.number(good, lo, hi, chosen, (), merged), self.number(of, lo, hi, chosen, left_out, merged)
+        return {"good": a["total"], "of": b["total"], "before": None if b["before"] is None else {"good": a["before"], "of": b["before"]}, "first": b["first"],
+                "last": b["last"], "left_out": b["left_out"]}
+
+    # ---------------------------------------------------------------- the answers
+
+    def start(self):
+        tickets = [{"code": code, "name": t["name"], "version": t["version"], "agent": t["agent"], "bug": t["bug"]} for code, t in self.tickets.items()]
+        years = range(self.days[0].year, self.days[-1].year + 2)
+        versions = [v | {"first": v["first"] and v["first"].isoformat(), "last": v["last"].isoformat()} for v in self.versions()]
+        return {"agents": self.settings["agents"], "people": list(dict.fromkeys(self.settings["people"].values())), "models": self.models,
+                "versions": versions, "tickets": tickets, "zone": self.settings["zone_name"], "clock": self.clock(years), "first": self.days[0].isoformat(), "last": self.days[-1].isoformat(),
+                "until": self.until, "first_days": {w: self.days[n].isoformat() if n is not None and n < len(self.days) else None for w, n in self.first.items()},
+                "logs": {a: self.days[n].isoformat() if n < len(self.days) else None for a, n in self.logs_first.items() if n is not None},
+                "recorded_from": self.recorded_from(), "bug_finders": self.first["finders"] is not None}
+
+    def recorded_from(self):
+        """The first moment at which a minute of a ticket can be told for certain. Before all three were recorded, a minute without anything
+        could have been a busy one, so it is not called idle."""
+        return max(filter(None, (self.first_time[w] for w in ("steps", "test_runs", "working_times"))), default=None)
+
+    def clock(self, years):
+        """[[a time in UTC, how many minutes our clock is ahead from then on]], the changes of these years."""
+        ahead = lambda t: int(t.astimezone(self.zone).utcoffset().total_seconds() // 60)       # noqa: E731
+        at, end = datetime(years[0] - 1, 12, 31, tzinfo=UTC), datetime(years[-1] + 1, 1, 2, tzinfo=UTC)
+        found = [[at, ahead(at)]]
+        while at < end:
+            then = at + timedelta(days=1)
+            if ahead(then) != ahead(at):
+                a, b = at, then
+                while b - a > timedelta(minutes=1):
+                    half = (a + (b - a) / 2).replace(second=0, microsecond=0)
+                    a, b = (half, b) if ahead(half) == ahead(at) else (a, half)
+                found.append([b, ahead(then)])
+            at = then
+        return [[t.strftime(ps.STAMP), m] for t, m in found]
+
+    def span(self, first, last):
+        """The places of two days, cut to what there is, or None when nothing of it is there."""
+        lo, hi = (first - self.days[0]).days, min((last - self.days[0]).days, len(self.days) - 1)
+        return (max(lo, 0), hi) if hi >= max(lo, 0) else None
+
+    def answer(self, first, last, chosen):
+        found = self.span(first, last)
+        if found is None:
+            return None
+        lo, hi = found
+        n = hi - lo + 1
+        merged = self.merged(lo - n, hi, self.fits(chosen))
+        gone, unknown = (sum(f[3] for f in self.facts(x, lo, hi, None, merged)) for x in ("runs_gone", "runs_unknown"))
+        ends, asks = [("runs without an end", gone)], [("runs without a work or a command", unknown)]
+        no_day = {kind: sum(1 for f in self.facts_without_a_day(chosen) if f[2] == kind) for kind in ("task", "bug")}
+        lost = [("logs that are gone", self._counted("lost_logs", lo, hi, chosen))]
+        numbers = {name: self.number(name, lo, hi, chosen, more, merged) for name, more in (
+            ("tasks", [("without a day", no_day["task"])]), ("fixed", [("without a day", no_day["bug"])]), ("reported", ()), ("lines", ()), ("lines_documents", ()),
+            ("lines_deleted", ()), ("lines_no_ticket", ()), ("time", ()), ("waiting", ends), ("running", ends), ("repeats", asks), ("blocked", ()),
+            ("blocked_working", [("questions without working hours", self._counted("no_working_hours", lo, hi, chosen))]), ("agents_wait", ()), ("mistakes", ()),
+            ("found_after", [("bugs without a finder", self._counted("reported", lo, hi, chosen, ""))]), ("switches", ()), ("standstill", ()),
+            *((f"{which}_by_{by}", lost) for which in ("new", "read", "tokens") for by in ("step", "agent", "model")))}
+        return {"from": self.days[lo].isoformat(), "to": self.days[hi].isoformat(), "days": n, "before_from": (self.days[lo] - timedelta(days=n)).isoformat(),
+                "before_to": (self.days[lo] - timedelta(days=1)).isoformat(), "bars": [[self.days[a].isoformat(), self.days[b].isoformat()] for a, b in self.bars(lo, hi)],
+                "numbers": numbers | {"open": self.open_bugs(lo, hi, chosen), "merged": self.waits("merged_at", lo, hi, chosen), "live": self.waits("live_at", lo, hi, chosen),
+                    "releases": self.released(lo, hi, chosen), "versions": self.days_of_versions(lo, hi, chosen),
+                    "green": self.share("first_green", "first_runs", lo, hi, chosen, asks, merged), "accepted": self.reviews(lo, hi, chosen),
+                    "together": self.at_once(lo, hi, chosen), "for_a_task": self.for_a_task(lo, hi, chosen), "oldest": self.oldest(hi, chosen)}}
+
+    def _counted(self, name, lo, hi, chosen, part=...):
+        fits = self.fits(chosen)
+        return sum(f[3] for f in self.facts(name, lo, hi, fits) if part is ... or f[2] == part)
+
+    def facts_without_a_day(self, chosen):
+        fits = self.fits(chosen)
+        return [f for f in self.small["without_a_day"] if fits[f[1]]]
+
+    def open_bugs(self, lo, hi, chosen):
+        def still(n):
+            if n < 0 or self.first["tickets"] is None or n < self.first["tickets"]:
+                return None
+            end, last = self.end_of(n), self.days[n]
+            return [{"code": code, "asked": t["asked_at"], "day": self.day_of(t["asked_at"]).isoformat(), "days": (last - self.day_of(t["asked_at"])).days,
+                     "seconds": None if len(t["asked_at"]) == 10 else seconds(t["asked_at"], end)} for code, t in self.tickets.items() if t["bug"] and fits[t["key"]] and t["asked_at"] and t["asked_at"] < end and
+                    (self.day_of(t["merged_at"]) > last if t["merged_at"] else t["status"] not in self.settings["finished_statuses"])]
+        fits = self.fits(chosen)
+        now, before = still(hi), still(lo - 1)
+        return {"total": None if now is None else len(now), "before": None if before is None else len(before),
+                "list": sorted(now or [], key=lambda x: (x["asked"], x["code"]))}
+
+    def waits(self, field, lo, hi, chosen):
+        """How long tickets took from the request. Where one of the two is only a day, whole days count, and so they do in a comparison
+        with such a one."""
+        fits, first = self.fits(chosen), self.first["tickets"]
+
+        def those(a, b):
+            found = []
+            for code, t in self.tickets.items():
+                if t[field] and t["asked_at"] and fits[t["key"]] and a <= self.index(t[field]) <= b and (len(t[field]) == 10 or t[field] < self.until):
+                    asked, done = self.day_of(t["asked_at"]), self.day_of(t[field])
+                    whole = len(t[field]) == 10 or len(t["asked_at"]) == 10
+                    days = max(0, (done - asked).days) * 86400
+                    found.append({"code": code, "seconds": days if whole else seconds(t["asked_at"], t[field]), "whole_days": whole, "days": days,
+                                  "asked": asked.isoformat(), "done": done.isoformat()})
+            return sorted(found, key=lambda x: (x["seconds"], x["code"]))
+        now, before = those(lo, hi), those(2 * lo - hi - 1, lo - 1) if first is not None and first <= 2 * lo - hi - 1 else None
+        compared = {}
+        for which, of in (("middle", lambda x: x[(len(x) + 1) // 2 - 1]), ("slowest", lambda x: x[-1])):
+            if now and before:
+                pair = of(now), of(before)
+                how = "days" if any(p["whole_days"] for p in pair) else "seconds"
+                compared[which] = [p[how] for p in pair]
+        live = field == "live_at"
+        unknown = sum(1 for t in self.tickets.values() if fits[t["key"]] and not t[field] and t["status"] in self.settings["released_statuses" if live else "finished_statuses"])
+        return {"tickets": now, "before": {"middle": before[(len(before) + 1) // 2 - 1], "slowest": before[-1], "count": len(before)} if before else None,
+                "recorded_before": before is not None, "compared": compared, "left_out": [{"why": "without a day", "count": unknown}] if unknown else []}
+
+    def tickets_of_release(self, release, fits):
+        """Those that went live at one of its two times. Where another one has the same day and no time, the version decides."""
+        times = {t for t in (release["server_live_at"], release["stores_live_at"]) if t}
+        same = [r for r in self.releases if r is not release and times & {r["server_live_at"], r["stores_live_at"]}]
+        return [code for code, t in self.tickets.items() if t["live_at"] in times and fits[t["key"]] and (not same or t["version"] == release["version"])]
+
+    def released(self, lo, hi, chosen):
+        fits = self.fits(chosen)
+
+        def those(a, b):
+            found = []
+            for r in self.releases:
+                day = max(self.index(t) for t in (r["server_live_at"], r["stores_live_at"]) if t)
+                codes = self.tickets_of_release(r, fits) if a <= day <= b else ()
+                if codes or a <= day <= b and not chosen.any:
+                    what = "both" if r["server_live_at"] and r["stores_live_at"] else "server" if r["server_live_at"] else "stores"
+                    found.append({"name": r["name"], "version": r["version"], "what": what, "day": self.days[day].isoformat(), "link": only_https(r["link"]), "codes": codes})
+            return sorted(found, key=lambda r: r["day"], reverse=True)
+        first, last = self.first["releases"], self.last_day("releases")
+        there, n = first is not None and first <= hi and lo <= last, hi - lo + 1
+        return {"total": len(those(lo, hi)) if there else None, "before": len(those(lo - n, lo - 1)) if first is not None and first <= lo - n and lo - 1 <= last else None,
+                "list": those(lo, hi), "first": self.days[first].isoformat() if first is not None else None}
+
+    def versions(self):
+        """Each version with the days from the first work on it to its last release, or to today while a ticket of it is not finished."""
+        first_of = {}
+        for times in (self.first_step, self.first_work):
+            for work, at in times.items():
+                for code in self.tickets_of.get(work) or ():
+                    first_of[code] = min(at, first_of.get(code, "~"))
+        found = {}
+        for code, t in self.tickets.items():
+            if not t["version"]:
+                continue
+            v = found.setdefault(t["version"], {"name": t["version"], "first": None, "last": None, "done": True, "tickets": 0})
+            v["tickets"] += 1
+            v["done"] &= t["status"] in self.settings["finished_statuses"]
+            at = min(first_of.get(code, "~"), self.first_commit.get(code, "~"))
+            if at != "~":
+                v["first"] = min(filter(None, (v["first"], self.day_of(at))))
+        for r in self.releases:
+            if r["version"] in found:
+                found[r["version"]]["last"] = max(filter(None, (found[r["version"]]["last"], self.day_of(r["at"]))))
+        for v in found.values():
+            v["done"] &= v["last"] is not None
+            if not v["done"]:
+                v["last"] = self.days[-1]
+        return sorted(found.values(), key=lambda v: [int(x) if x.isdigit() else -1 for x in re.split(r"[.\s]", v["name"])] + [v["name"]] if v["name"][:1].isdigit() else [10 ** 6, v["name"]])
+
+    def days_of_versions(self, lo, hi, chosen):
+        fits = self.fits(chosen)
+        wanted = {t["version"] for t in self.tickets.values() if fits[t["key"]]}
+        return [{"name": v["name"], "first": v["first"].isoformat(), "last": v["last"].isoformat(), "done": v["done"], "days": (v["last"] - v["first"]).days + 1,
+                 "releases": [{"name": r["name"], "day": self.day_of(r["at"]).isoformat()} for r in self.releases if r["version"] == v["name"]]}
+                for v in self.versions() if v["name"] in wanted and v["first"] and v["first"] <= self.days[hi] and v["last"] >= self.days[lo] and v["last"] >= v["first"]]
+
+    def reviews(self, lo, hi, chosen):
+        """Every yes of an expert: how many of them came at the first review, and how many reviews it took."""
+        fits, n = self.fits(chosen), hi - lo + 1
+        first, last = self.first["steps"], self.last_day(None)
+
+        def those(a, b, subject):
+            rounds = [f[3] for f in self.facts("accepted", a, b, fits) if subject in (None, f[2])]
+            return {"good": rounds.count(1), "of": len(rounds), "rounds": sum(rounds)}
+        there, before = first is not None and first <= hi and lo <= last, first is not None and first <= lo - n
+        return {which: ({**those(lo, hi, subject), "before": those(lo - n, lo - 1, subject) if before else None} if there else None)
+                for which, subject in (("all", None), ("plan", "plan"), ("code", "code"))} | {"first": self.days[first].isoformat() if first is not None and first < len(self.days) else None}
+
+    def hours_with_work(self, lo, hi, fits):
+        """{(day, hour of the day): who worked in it}"""
+        found, (first, last) = {}, self.recorded("time")
+        for day in range(max(lo, first), min(hi, last) + 1) if first is not None else ():
+            for x in self.together.get(day, ()):
+                if fits[x & 0xFFFFFF]:
+                    found.setdefault((day, x >> 48), set()).add(x >> 24 & 0xFFFFFF)
+        return found
+
+    def at_once(self, lo, hi, chosen):
+        fits, n = self.fits(chosen), hi - lo + 1
+        first, last = self.recorded("time")
+
+        def those(a, b):
+            a, b = max(a, first), min(b, last)
+            hours = [len(who) for who in self.hours_with_work(a, b, fits).values()] if chosen.any else [n for d in range(a, b + 1) for n in self.at_work.get(d, ())]
+            return {"sum": sum(hours), "of": len(hours), "most": max(hours, default=0)}
+        there = first is not None and first <= hi and lo <= last
+        return {"now": those(lo, hi) if there else None, "before": those(lo - n, lo - 1) if there and first <= lo - n else None,
+                "first": self.days[first].isoformat() if first is not None and first < len(self.days) else None}
+
+    def for_a_task(self, lo, hi, chosen):
+        """All tokens of the tasks that were finished in these days, also those from before. A task that began before the recording is left out."""
+        first, n, fits = self.first["tokens"], hi - lo + 1, self.fits(chosen)
+        if first is None or first > hi:
+            return None
+        begun, used = {}, self.used
+        for work, at in self.first_step.items():
+            for code in self.tickets_of.get(work) or ():
+                begun[code] = min(at, begun.get(code, "~"))
+
+        def those(a, b):
+            done = [self.keys.all[k][1][0] for day, k, _, _, _ in self.small["tasks"] if a <= day <= b and fits[k]]
+            whole = [c for c in done if begun.get(c, "~") != "~" and self.index(begun[c]) >= first and c in used]
+            return {"new": sum(used[c][0] for c in whole), "read": sum(used[c][1] for c in whole), "tokens": sum(map(sum, (used[c] for c in whole))),
+                    "of": len(whole), "codes": [[c, *used[c]] for c in whole], "left_out": len(done) - len(whole)}
+        now, before = those(lo, hi), those(lo - n, lo - 1) if first <= lo - n else None
+        return now | {"before": before and {k: before[k] for k in ("new", "read", "tokens", "of")}, "first": self.days[first].isoformat(),
+                      "left_out": [{"why": "tasks begun before", "count": now["left_out"]}] if now["left_out"] else []}
+
+    def oldest(self, hi, chosen):
+        """The questions to people that were open at the end of the last chosen day, the oldest first."""
+        first, end, fits = self.first["questions"], self.end_of(hi), self.fits(chosen)
+        if first is None or first > hi:
+            return None
+        return [{"seconds": seconds(q["asked_at"], end), **self._question(q)} for q in self.questions
+                if not q["asked_agent"] and q["asked_at"] < end and not (q["ended_at"] and q["ended_at"] < end) and fits[q["key"]]]
+
+    def _question(self, q):
+        agent, codes = self.keys.all[q["key"]]
+        return {"codes": codes, "agent": agent, "person": q["person"], "asked_agent": q["asked_agent"], "asked": q["asked_at"], "day": self.day_of(q["asked_at"]).isoformat(), "link": q["link"]}
+
+    # ---------------------------------------------------------------- behind a number
+
+    def behind(self, name, part, first, last, chosen):
+        """The rows that make up one number, the largest first, and those without a ticket for each agent alone, last. None: there is no such number."""
+        found = self.span(first, last)
+        if found is None:
+            return {"with_ticket": [], "without_ticket": [], "more": 0}
+        lo, hi = found
+        if name == "together":
+            return self._behind_hours(lo, hi, chosen)
+        if name in ("green", "accepted"):
+            return self._behind_share(name, part, lo, hi, chosen)
+        if name not in self.of and name != "mistakes":
+            return None
+        fits, rows = self.fits(chosen, *self._whose(name)), {}
+        for day, key, p, value, more in self.facts(name, lo, hi, fits):
+            if part is not None and p != part:
+                continue
+            agent, codes = self.keys.all[key]
+            row = rows.setdefault((codes if codes else (agent, codes), more), {"value": 0, "count": 0, "day": day, "agent": agent, "codes": codes, "more": more})
+            row["value"] += value
+            row["count"] += 1
+            row["day"] = max(row["day"], day)
+        if name in ("waiting", "running"):      # their facts are the runs of a whole day, so how many there were is asked by itself
+            for row in rows.values():
+                row["count"] = 0
+            for _, key, p, value, more in self.facts("test_runs", lo, hi, fits):
+                agent, codes = self.keys.all[key]
+                row = rows.get((codes if codes else (agent, codes), more))
+                if row and part in (None, p):
+                    row["count"] += value
+        return self._listed(name, rows.values())
+
+    def _listed(self, name, rows):
+        found = sorted(rows, key=lambda r: (-r["value"], -r["day"], r["codes"] or (), r["agent"] or ""))
+        with_ticket, without = [], []
+        for r in found:
+            more, codes = r.pop("more", None), r["codes"]
+            r["day"] = self.days[r["day"]].isoformat()
+            if name in ("blocked", "blocked_working", "agents_wait", "no_working_hours"):
+                r |= {k: v for k, v in self._question(self.questions[more]).items() if k in ("person", "asked_agent", "asked", "link")}
+            elif name == "switches":
+                r |= self._switch(self.switches[more])
+            elif name == "standstill":
+                r |= {"at": self.still[more]["account_used_up_at"], "went_on": self.still[more]["went_on_at"]}
+            r["why"] = None if codes else "for no ticket" if codes == () else "no ticket recorded"
+            (with_ticket if codes else without).append(r)
+        return {"with_ticket": with_ticket[:LISTED], "without_ticket": without[:LISTED], "more": max(0, len(with_ticket) - LISTED) + max(0, len(without) - LISTED)}
+
+    def _switch(self, r):
+        """How long the agent stood still before this switch. None when its log had not begun."""
+        begun = self.settings["logs_begin"].get(r["agent"])
+        still = [s for s in self.still if s["agent"] == r["agent"] and s["account_used_up_at"] <= r["switched_at"] <= (s["went_on_at"] or "~")]
+        return {"at": r["switched_at"], "stood_still": None if begun is None or r["switched_at"] < begun else
+                seconds(still[-1]["account_used_up_at"], still[-1]["went_on_at"] or self.until) if still else 0}
+
+    def _behind_share(self, name, part, lo, hi, chosen):
+        fits, rows = self.fits(chosen), {}
+        if name == "accepted":
+            found = [{"value": f[3], "count": 1, "day": f[0], "agent": self.keys.all[f[1]][0], "codes": self.keys.all[f[1]][1], "what": f[2]}
+                     for f in self.facts("accepted", lo, hi, fits) if part in (None, f[2])]
+            return self._listed(name, sorted(found, key=lambda r: r["value"]))
+        for which in ("first_runs", "first_green"):
+            for day, key, _, value, _ in self.facts(which, lo, hi, fits):
+                agent, codes = self.keys.all[key]
+                row = rows.setdefault(codes if codes else (agent, codes), {"value": 0, "good": 0, "day": day, "agent": agent, "codes": codes})
+                row["value" if which == "first_runs" else "good"] += value
+                row["day"] = max(row["day"], day)
+        return self._listed(name, rows.values())
+
+    def _behind_hours(self, lo, hi, chosen):
+        hours, fits = {}, self.fits(chosen)
+        for (day, hour), who in self.hours_with_work(lo, hi, fits).items():
+            hours[day, hour] = len(who)
+        most, spread = max(hours.values(), default=0), {}
+        for n in hours.values():
+            spread[n] = spread.get(n, 0) + 1
+        begin = lambda day, hour: (datetime.fromisoformat(self.midnights[day]) + timedelta(hours=hour)).strftime(ps.STAMP)      # noqa: E731
+        busiest = sorted((begin(*at) for at, n in hours.items() if n == most), reverse=True)
+        return {"hours": len(hours), "most": most, "busiest": busiest[:60], "more": max(0, len(busiest) - 60), "spread": sorted(spread.items(), reverse=True)}
+
+    def message_link(self, address):
+        """The link to a message, from the address of the chat transport: <transport>:channel:<channel>:<seconds>.<micros>."""
+        found = re.fullmatch(r"[a-z]+:channel:([A-Za-z0-9]+):(\d+)\.(\d+)", address or "")
+        return only_https(self.settings["message_link"].format(channel=found[1], digits=found[2] + found[3])) if found and self.settings.get("message_link") else None
+
+    # ---------------------------------------------------------------- one ticket
+
+    def ticket(self, db, code):
+        """Everything about one ticket, of all its days. The only answer that holds what somebody wrote."""
+        rows = db.tickets_with_code(code)
+        if not rows:
+            return None
+        r, t, s = rows[0], self.tickets.get(code) or {}, self.settings
+        works = [w for w, codes in self.tickets_of.items() if code in codes]
+        steps = {w: [x for x in ps.known_steps(db.steps_of(w)) if x["happened_at"] < self.until] for w in works}
+        runs = [x for w in works for x in db.test_runs_of(w) if (x["started_at"] or x["joined_queue_at"]) < self.until]
+        times = [x for w in works for x in db.working_times_of(w) if x["began_at"] < self.until]
+        asked = [x for w in works for x in db.questions_of(w) if x["asked_at"] < self.until]
+        lines = db.landed_lines_of(code)
+        begun = min([x["happened_at"] for own in steps.values() for x in own] + [x["began_at"] for x in times], default=None)
+        merged, finished = r["merged_at"], bool(r["merged_at"]) or r["status"] in s["finished_statuses"]
+        size = {k: sum(x[f] or 0 for x in lines if x["kind"] in kinds) if lines else None
+                for k, f, kinds in (("lines", "lines_added", LINES_OF_CODE), ("documents", "lines_added", (DOCUMENTS,)), ("deleted", "lines_removed", LINES_OF_CODE))}
+        tokens = [[x[f] for f in store.TOKENS] for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is not None]
+        size |= {"new": sum((a or 0) + (b or 0) + (d or 0) for a, b, _, d in tokens), "read": sum(c or 0 for _, _, c, _ in tokens)} if tokens else {"new": None, "read": None}
+        yes = {subject: max((ps.replay(own)[subject].rounds for own in steps.values() if any(x["step"] == f"{subject} accepted" for x in own)), default=None)
+               for subject in ("plan", "code")}
+        by = {"expert": 0, "attack": 0}
+        for own in steps.values():
+            for x in own:
+                if x["findings"] and x["step"] in ps.FINDINGS:
+                    by["attack" if x["step"].startswith("attack") else "expert"] += x["findings"]
+        saved = sum(row[i + SAVED] for row in self.runs.values() for i in range(0, len(row), RUN) if row[i + SAVED] and code in (self.keys.all[row[i]][1] or ()))
+        people = {}
+        for x in times:
+            people.setdefault((x["agent_kind"], x["subagent_id"]), []).append((ps.moment(x["began_at"]), ps.moment(min(x["ended_at"], self.until))))
+        roles = {}
+        for (kind, _), stretches in people.items():
+            if ps.covered(stretches).total_seconds() >= WORKED_SECONDS:
+                roles[kind or ""] = roles.get(kind or "", 0) + 1
+        return {"code": code, "name": r["name"], "bug": bool(t.get("bug")), "version": r["version"], "status": r["status"], "owner": r["owner"],
+                "asked_by": r["requested_by"], "asked_at": r["asked_at"], "words": r["request_wording"], "link": only_https(r["request_link"]),
+                "page": only_https(s["ticket_link"].format(notion_page_id=r["notion_page_id"].replace("-", ""))) if s.get("ticket_link") else None,
+                "started_at": begun, "merged_at": merged, "live_at": r["live_at"], "finished": finished, "released": r["status"] in s["released_statuses"],
+                "leads": sorted({s["agents"].get(w.split("/", 1)[0], w.split("/", 1)[0]) for w in works if steps[w] or any(x["assignment"] == w for x in times)}),
+                "worked": {k: n for k, n in roles.items() if k not in s["reviewing_agent_kinds"] and k not in s["attacking_agent_kinds"]},
+                "reviewed": {k: n for k, n in roles.items() if k in s["reviewing_agent_kinds"] or k in s["attacking_agent_kinds"]},
+                "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": saved} if steps and any(steps.values()) or runs else None,
+                "size": size, "hours_of_agents": sum(seconds(x["began_at"], min(x["ended_at"], self.until)) for x in times) if times else None,
+                "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": self.history(begun, merged, finished, steps, runs, times, asked, lines)}
+
+    def history(self, begun, merged, finished, steps, runs, times, asked, lines):
+        """Every minute of a ticket once, for the first of MINUTES that is true, in pieces and by days. Minutes are counted from 1970 in UTC."""
+        minute = lambda text: round(datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp() / 60)      # noqa: E731
+        if begun is None:
+            return None
+        read, recorded = minute(self.until), minute(self.recorded_from() or self.until)
+        # A commit has the time at which it was saved, which is before its review. So the end is the merge where its time is known, and
+        # otherwise the last commit or step, whichever is later.
+        last = [x["committed_at"] for x in lines] + [x["happened_at"] for own in steps.values() for x in own] or [x["ended_at"] for x in times]
+        over = merged if merged and len(merged) == 19 else max(last, default=None)
+        start, end = minute(begun), min(read, max(minute(over), minute(begun) + 1)) if finished and over else read
+        if end <= recorded:
+            return None
+        found, s = [], self.settings
+        phases = {p: kind for kind, of in s["kinds_of_tests"].items() for p in of}
+        for x in times:
+            reviewing = x["agent_kind"] in s["reviewing_agent_kinds"] or x["agent_kind"] in s["attacking_agent_kinds"]
+            found.append((4 if reviewing else 3, minute(x["began_at"]), minute(x["ended_at"]), 0))
+        for x in runs:
+            kind = {"e2e": 0, "unit": 1}.get(phases.get(x["phase"]), 2)
+            stop = x["ended_at"] or (None if x["found_gone_at"] else self.until)
+            if x["started_at"] and stop:
+                found.append((kind, minute(x["started_at"]), minute(stop), 0))
+            if x["joined_queue_at"] and (x["started_at"] or stop):
+                found.append((5, minute(x["joined_queue_at"]), minute(x["started_at"] or stop), 0))
+        names = []
+        for x in sorted(asked, key=lambda x: x["asked_at"]):
+            if not x["asked_agent"]:
+                name = s["people"].get(x["person_chat_id"], "")
+                if name not in names:
+                    names.append(name)
+                found.append((6, minute(x["asked_at"]), minute(x["wait_ended_at"] or self.until), names.index(name) + 1))
+        found = [(k, max(a, recorded, start), min(b, end, read), who) for k, a, b, who in found]
+        found = [f for f in found if f[1] < f[2]]
+        first, final = (self.day_of(datetime.fromtimestamp(m * 60, UTC).strftime(ps.STAMP)) for m in (start, end - 1))
+        days = [first + timedelta(days=n) for n in range((final - first).days + 1)]
+        edges = [minute(self.midnight(d)) for d in (*days, final + timedelta(days=1))]
+        cuts = sorted({*edges, *(m for m in (start, end, read, recorded) if edges[0] < m < edges[-1]), *(m for f in found for m in f[1:3])})
+        starts, ends, open_now = {}, {}, []
+        for f in found:
+            starts.setdefault(f[1], []).append(f)
+            ends.setdefault(f[2], []).append(f)
+        pieces = []
+        for a, b in zip(cuts, cuts[1:]):
+            open_now = [f for f in open_now if f[2] > a] + starts.get(a, [])
+            kinds = {f[0] for f in open_now}
+            who = min((f for f in open_now if f[0] == 6), key=lambda f: f[1], default=(0, 0, 0, 0))[3]
+            what = 9 if a < start and start >= recorded else 8 if a < recorded else 11 if a >= end else 10 if a >= read else min(kinds, default=7)
+            pieces.append((what, who if what == 6 else 0, a, b, kinds))
+
+        def added(low, high):
+            sums, waits, beside = [0] * len(MINUTES), [0] * len(names), {}
+            for what, who, a, b, kinds in pieces:
+                if a >= high or b <= low:
+                    continue
+                n = b - a
+                sums[what] += n
+                if what == 6:
+                    waits[who - 1] += n
+                other = kinds.intersection(WORKS) if what in RUNS_TESTS else kinds.intersection(RUNS_TESTS) and {what} if what in WORKS else set()
+                for name, more in (("tests" if what in RUNS_TESTS else "work", other), (str(what), kinds.intersection(WORKS) - {what} if what in WORKS else set())):
+                    if more:
+                        x = beside.setdefault(name, [0, set()])
+                        x[0] += n
+                        x[1] |= more
+            return {"sums": sums, "people": waits, "beside": [[name, n, sorted(more)] for name, (n, more) in beside.items()]}
+        joined = []
+        for what, who, a, b, _ in pieces:
+            if joined and joined[-1][:2] == [what, who]:
+                joined[-1][3] = b
+            else:
+                joined.append([what, who, a, b])
+        return {"days": [{"day": d.isoformat(), "from": a, "to": b, **added(a, b)} for d, a, b in zip(days, edges, edges[1:])], "pieces": joined, "all": added(edges[0], edges[-1]),
+                "people": names, "finished": finished, "since_before": start < recorded}
+
+    # ---------------------------------------------------------------- the machines
+
+    def _looks(self, db, lo, hi, to):
+        """Week by week, because a year of them as rows would take more room than all numbers together."""
+        for day in range(lo, hi + 1, 7):
+            yield from db.measurements(self.midnights[day], self.midnights[day + 7] if day + 7 <= hi else to)
+
+    def machines(self, db, first, last, points):
+        """The looks at every machine, at most so many points for each. A point that stands for several shows the highest of them, each line
+        by itself. A look that failed, or that nobody took, is None and never 0."""
+        found = self.span(first, last)
+        if found is None:
+            return {"machines": [], "every": STEP_MINUTES}
+        lo, hi = found
+        n, step = hi - lo + 1, STEP_MINUTES * 60
+        since = lambda text: int(datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp())      # noqa: E731
+        to = self.midnight(self.days[hi] + timedelta(days=1))       # nothing of it is copied, so it does not end with the newest copy
+        start = since(self.midnights[lo])
+        group = max(1, -(-(min(since(to), since(self.until) + 3600) - start) // step // points))
+        found, before = {}, {}
+        for r in self._looks(db, max(0, lo - n), hi, to):
+            m = found.setdefault(r["machine"], {"name": r["machine"], "cores": None, "memory": None, "storage": None, "last": None, "looks": {}, "seen": None})
+            if r["not_measured_because"]:
+                continue
+            at, old = since(r["measured_at"]), m["seen"]
+            m["seen"] = at, r["processor_busy_seconds_counter"], r["processor_total_seconds_counter"]
+            busy = None
+            if old and at - old[0] < 3 * step and None not in (*old, *m["seen"]) and m["seen"][2] > old[2]:      # after a new start they begin at 0
+                busy = max(0, min(1, (m["seen"][1] - old[1]) / (m["seen"][2] - old[2])))
+            memory, storage = (r[f"{x}_used_bytes"] / r[f"{x}_total_bytes"] if r[f"{x}_used_bytes"] is not None and r[f"{x}_total_bytes"] else None for x in ("memory", "storage"))
+            if at < start:
+                if storage is not None and storage > before.get(r["machine"], (-1,))[0]:
+                    before[r["machine"]] = storage, r["measured_at"]
+                continue
+            m |= {"cores": r["processor_core_count"], "memory": r["memory_total_bytes"], "storage": r["storage_total_bytes"]}
+            m["last"] = {"at": r["measured_at"], "values": [busy, memory, storage]}
+            here = m["looks"].setdefault((at - start) // (step * group), [None, None, None, 0])
+            for i, v in enumerate((busy, memory, storage)):
+                if v is not None and (here[i] is None or v > here[i]):
+                    here[i] = v
+            here[3] += 1
+            if storage is not None and storage > m.get("fullest", {"value": -1})["value"]:
+                m["fullest"] = {"value": storage, "at": r["measured_at"]}
+        recorded = self.first["machine_measurements"]
+        whole = recorded is not None and recorded <= lo - n
+        answer = []
+        for m in found.values():
+            looks, m["before"] = m.pop("looks"), before.get(m["name"], (None,))[0] if whole else None
+            del m["seen"]
+            count = max(looks) + 1 if looks else 0
+            m["looks"] = [[None if (v := looks.get(i, (None,) * 4)[k]) is None else round(v, 4) for i in range(count)] for k in range(3)]
+            m["counts"] = [looks[i][3] if i in looks else 0 for i in range(count)] if group > 1 else None
+            if looks:
+                answer.append(m)
+        return {"machines": answer, "from": self.midnights[lo], "to": min(to, max([self.until, *(m["last"]["at"] for m in answer)])), "every": STEP_MINUTES * group, "looked_every": STEP_MINUTES,
+                "first": self.first_time["machine_measurements"], "first_day": self.days[recorded].isoformat() if recorded is not None and recorded < len(self.days) else None}

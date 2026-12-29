@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Regression guard for dashboard_numbers.py.
+
+THE NUMBERS IN HERE WERE ADDED UP BY HAND from the rows of statistics_example.py, each with its sum beside it. Nothing here is the
+program's own answer copied down: a rule that is wrong in the program would be wrong in the test, too.
+
+EVERY RULE HAS A PLANTED MISTAKE (PLANTED): the same tests run on a copy of the program with one line changed, and have to fail. A
+mistake that no longer fits its line stops the test, because it would prove nothing any more.
+
+WHAT ADDS UP is asked of every number, every part, many spans and many filters at once (Together): the bars make the total, and so do
+the rows behind it.
+
+Run: python3 .claude/skills/process-statistics/dashboard_numbers.test.py [-k <name>]
+"""
+import os
+import sys
+import tempfile
+import types
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE))
+import dashboard_numbers  # noqa: E402
+import statistics_example as example  # noqa: E402
+import store  # noqa: E402
+
+H, D = 3600, 86400
+MARCH_16 = date(2027, 3, 16)
+MONTH, WEEK = (date(2027, 2, 15), MARCH_16), (date(2027, 3, 10), MARCH_16)
+ALL = (date(2026, 11, 1), MARCH_16)
+
+# {number: (total, {part: its total})} of the 30 days up to March 16, 2027, Toronto days. What was recorded from the middle of March 8
+# on counts from March 9.
+OF_THE_MONTH = {
+    "tasks": (2, {"1.1": 1, "1.2": 1, "1.0": 0}),               # 7F20 on February 20, 7F3 on March 9. 7F9 was before
+    "fixed": (2, {}),                                           # 7B12 and 7B31
+    "reported": (3, {"tester": 1, "user": 1, "": 1}),           # 7B12, 8B2, and 7B31 without a finder
+    "found_after": (2, {"tester": 1, "user": 1}),
+    "lines": (315, {"implementation": 80 + 10 + 30, "unit tests": 40 + 25, "e2e tests": 60, "penetration testing": 70}),
+    "lines_documents": (12, {}),
+    "lines_deleted": (20 + 5 + 30 + 4, {}),                     # of code; not the 2 of documents, nor what doesn't count
+    "time": (11 * H - 300, {
+        "planning": 3 * H + 300,                                # b1 on March 16, 14:00 to 17:05
+        "implementation": (30 + 10 + 20 + 10 + 55 + 20) * 60,   # a1 after midnight, a7, a5 before the tests and after them, a6
+        "writing tests": 50 * 60,                               # a5 from tests started to tests ready
+        "attack": 135 * 60,                                     # a4 in both folders
+        "review": 0, "repairs": 0,
+        "not recorded": (30 + 20 + 10 + 30 + 50) * 60}),        # b3, b4, c2, c1, b2: folders without a step
+    "waiting": (H + 1200 + 60 + H + H, {"e2e": 2 * H, "other": 1200, "unit": 60, "phones": H, "attacks": 0}),       # runs 11, 25, 16, 19, 24
+    "running": (21100, {"e2e": 140 * 60, "unit": 80 + 300 + H + 120, "phones": 2 * H, "attacks": 1200, "other": 200}),
+    "repeats": (2, {}),                                         # 12 after 11, and 20 after 18, because 19 never got to start
+    "blocked": (93 * H + 660, {"Dana": 60, "Eli": 93 * H + 600}),   # one minute, and from March 12, 20:00 to 17:10 on March 16
+    "blocked_working": (14 * H + 600, {"Eli": 14 * H + 600}),   # 2 h, 8 h, 4 h 10 min
+    "agents_wait": (2400, {"": 2400}),
+    "mistakes": (4, {"expert": 0, "attack": 2, "tests": 2}),    # the expert's 3 were on March 8. Tests: 11 and 18 were red, and green then
+    "switches": (1, {"ada": 1}),                                # ben's was after the copy had stopped
+    "standstill": (3300, {"ada": 3300, "ben": 0, "cy": None}),  # ben's began after the last copy. Cy keeps no log
+    "new_by_step": (16301, {"plan": 900 + 800 + 600, "code": 7001 + 3000 + 4000, "review": 0, "tests": 0}),
+    "read_by_step": (97000, {"plan": 7000, "code": 90000, "review": 0, "tests": 0}),
+    "tokens_by_agent": (113301, {"ada": 104001, "ben": 9300}),
+    "tokens_by_model": (113301, {"example-model-5": 113301}),
+}
+# {number: (total, the total of the 7 days before)} of March 10 to 16. None: not all of the days before were recorded.
+OF_THE_WEEK = {
+    "tasks": (0, 1), "fixed": (2, 0), "reported": (1, 1), "lines": (35, 250), "lines_deleted": (30, 25), "lines_documents": (12, 0),
+    "waiting": (3660, 2 * H + 1200), "running": (300 + 1800 + H + 2 * H, 80 * 60 + 80 + 1200 + 200), "repeats": (1, 1), "time": (8 * H, None),
+    "blocked": (93 * H + 660, None), "switches": (0, None), "standstill": (0, 3300), "tokens_by_step": (113301, None)}
+
+
+def read(program, where, settings=None):
+    db = store.open_to_read(where)
+    try:
+        return program.Numbers(db, settings or example.SETTINGS)
+    finally:
+        db.close()
+
+
+class Case(unittest.TestCase):
+    program = dashboard_numbers         # the one that is tried; PLANTED gives another
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory(prefix="dashboard-numbers-")
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.where = example.make(cls.folder.name)
+        cls.of = read(cls.program, cls.where)
+
+    def numbers(self, span=MONTH, of=None, **chosen):
+        return (of or self.of).answer(*span, self.program.Chosen(**chosen))["numbers"]
+
+    def ticket(self, code, of=None):
+        db = store.open_to_read(of.where if of else self.where)
+        try:
+            return (of or self.of).ticket(db, code)
+        finally:
+            db.close()
+
+    def with_rows(self, settings=None, **tables):
+        """The numbers of the example with more rows in it."""
+        where = example.make(tempfile.mkdtemp(dir=self.folder.name))
+        db = store.open_store(where)
+        try:
+            with store.writing(db):
+                for table, rows in tables.items():
+                    db.insert_rows(table, rows)
+        finally:
+            db.close()
+        found = read(self.program, where, settings)
+        found.where = where
+        return found
+
+
+class ByHand(Case):
+    def test_the_month(self):
+        found = self.numbers()
+        for name, (total, parts) in OF_THE_MONTH.items():
+            with self.subTest(name):
+                self.assertEqual((found[name]["total"], {p["name"]: p["total"] for p in found[name]["parts"]}), (total, parts))
+                # only the hours of tests reach back so far that all of the 30 days before were recorded, and there were none
+                self.assertEqual(found[name]["before"], 0 if name in ("waiting", "running") else None)
+
+    def test_the_week_and_the_one_before(self):
+        found = self.numbers(WEEK)
+        self.assertEqual({n: (found[n]["total"], found[n]["before"]) for n in OF_THE_WEEK}, OF_THE_WEEK)
+
+    def test_shares_middles_and_averages(self):
+        x = self.numbers()
+        self.assertEqual((x["green"]["good"], x["green"]["of"]), (2, 4))        # 13 and 14; 11 and 18 were red. The planted mistake doesn't count
+        self.assertEqual({k: (v["good"], v["of"], v["rounds"]) for k, v in x["accepted"].items() if k != "first"}, {"all": (2, 2, 2), "plan": (0, 0, 0), "code": (2, 2, 2)})
+        self.assertEqual([(t["code"], t["seconds"], t["whole_days"]) for t in x["merged"]["tickets"]],
+                         [("7B31", 4 * D + 5 * H + 1800, False), ("7B12", 8 * D, True), ("7F3", 8 * D + H, False), ("7F20", 10 * D, True)])
+        self.assertEqual([(t["code"], t["seconds"]) for t in x["live"]["tickets"]],
+                         [("7B12", 8 * D + 3 * H), ("7F3", 10 * D + 3 * H), ("7F20", 14 * D), ("7B6", 19 * D), ("7B5", 22 * D)])
+        self.assertEqual(x["live"]["left_out"], [{"why": "without a day", "count": 1}])         # 7F9
+        # March 9: 4 hours, one of them with two agents. March 10: 6 hours with 9. March 12: one. March 16: 4
+        self.assertEqual(x["together"]["now"], {"sum": 5 + 9 + 1 + 4, "of": 15, "most": 2})
+        self.assertEqual([(r["name"], r["what"], r["day"], r["codes"]) for r in x["releases"]["list"]],
+                         [("1.2", "both", "2027-03-11", ["7F3"]), ("1.2.40", "server", "2027-03-10", ["7B12"]), ("1.1", "both", "2027-02-24", ["7F20", "7B5", "7B6"])])
+        self.assertEqual({v["name"]: v["days"] for v in x["versions"]}, {"1.1": 6, "1.2": 4, "1.3": 7})
+        self.assertEqual([(o["code"], o["seconds"]) for o in x["open"]["list"]], [("8B2", D + 2 * H + 600)])
+        self.assertEqual(self.numbers(WEEK)["open"]["before"], 2)               # 7B12 and 7B31 on the evening of March 9
+        self.assertEqual([(q["seconds"], q["person"], *q["codes"]) for q in x["oldest"]], [(93 * H + 600, "Eli", "8F1")])
+
+    def test_the_two_days_on_which_the_clocks_change(self):
+        self.assertEqual(self.numbers((date(2027, 3, 14),) * 2)["running"]["total"], H)     # half past one to half past three is one hour
+        # From 11 in the evening of March 13 to 3 in the night of the 15th: 1 h, then a day of 23 h, then 3 h
+        of = self.with_rows(working_times=[example.work("ben/tools", "b8", "software-engineer", "2027-03-14 04:00:00", "2027-03-15 07:00:00")])
+        self.assertEqual([self.numbers((date(2027, 3, d),) * 2, of)["time"]["total"] for d in (13, 14, 15)], [H, 23 * H, 3 * H])
+
+    def test_what_nobody_recorded_is_never_nothing(self):
+        x = self.numbers((date(2026, 12, 1), date(2026, 12, 31)))
+        self.assertEqual({n: x[n]["total"] for n in ("time", "tokens_by_step", "blocked", "lines", "mistakes", "switches", "standstill", "tasks")},
+                         dict.fromkeys(("time", "tokens_by_step", "blocked", "lines", "mistakes", "switches", "standstill", "tasks")))
+        self.assertEqual(x["waiting"]["total"], 0)      # these days were recorded, and nothing waited
+        self.assertIsNone(self.of.answer(date(2026, 1, 1), date(2026, 1, 31), self.program.Chosen()))
+
+    def test_filters(self):
+        self.assertEqual(self.numbers(agents=["ben"])["time"]["total"], (185 + 30 + 20 + 50) * 60)          # b1, b3, b4, b2
+        self.assertEqual(self.numbers(tickets=["7F20"])["time"]["total"], 30 * 60)          # b3, whose ticket was said later
+        self.assertEqual(self.numbers(tickets=["7F3"])["lines"]["total"], 180)              # and not the 70 of 7F31
+        self.assertEqual(self.numbers(tickets=["7B12", "7B31"])["lines"]["total"], 35)      # work on both counts once
+        self.assertEqual(self.numbers(versions=["1.3"])["tokens_by_step"]["total"], 113301)     # 8F1, and 7B31 with 7B12
+        self.assertEqual(self.numbers(versions=["1.1"])["tokens_by_step"]["total"], 0)
+        self.assertEqual(self.numbers(agents=["ada"], tickets=["8F1"])["time"]["total"], 0)     # both have to be true
+
+    def test_a_run_counts_as_repeated_only_after_a_red_one_that_was_over(self):
+        def run(n, joined, ended, code):
+            return example.run(n, "ben/x", "end-to-end", f"2027-03-13 {joined}:00", f"2027-03-13 {joined}:00", f"2027-03-13 {ended}:00", "ben", code, "0" * 16)
+        day, before = (date(2027, 3, 13),) * 2, self.numbers((date(2027, 3, 13),) * 2)
+        self.assertEqual((before["repeats"]["total"], before["green"]["of"]), (0, 0))
+        for name, runs, repeats, green, saved in (
+                ("one after the other", [("10:00", "10:10", 1), ("10:20", "10:30", 1), ("10:40", "10:50", 0)], 2, (0, 1), 1),
+                ("beside it", [("10:00", "10:30", 1), ("10:20", "10:25", 0)], 0, (1, 2), 0),
+                ("after a green one", [("10:00", "10:10", 0), ("10:20", "10:30", 1)], 0, (1, 2), 0),
+                ("nothing ran in between", [("10:00", "10:10", 1), ("10:20", "10:30", 75), ("10:40", "10:50", 0)], 1, (0, 1), 1)):
+            with self.subTest(name):
+                x = self.numbers(day, self.with_rows(test_runs=[run(30 + i, *r) for i, r in enumerate(runs)]))
+                self.assertEqual((x["repeats"]["total"], (x["green"]["good"], x["green"]["of"]), x["mistakes"]["parts"][2]["total"]), (repeats, green, saved))
+
+    def test_a_step_that_begins_while_somebody_works(self):
+        """The hours before it stay with the step before, however long somebody worked without a break."""
+        rows = [example.step(40, "ben/y", "plan started", "2027-03-13 14:00:00", "ben"), example.step(41, "ben/y", "plan accepted", "2027-03-13 15:00:00", "ben"),
+                example.step(42, "ben/y", "code declined", "2027-03-13 17:00:00", "ben"), example.step(43, "ben/y", "code accepted", "2027-03-13 18:00:00", "ben")]
+        of = self.with_rows(steps=rows, working_times=[example.work("ben/y", "b9", "software-engineer", "2027-03-13 13:00:00", "2027-03-13 17:30:00")])
+        self.assertEqual({p["name"]: p["total"] for p in self.numbers((date(2027, 3, 13),) * 2, of)["time"]["parts"] if p["total"]},
+                         {"planning": 2 * H, "implementation": 2 * H, "repairs": 1800})
+
+
+class OneTicket(Case):
+    def test_whose_minutes(self):
+        t = self.ticket("7F3")
+        h = t["history"]
+        # March 8, from midnight in Toronto (05:00 UTC): 9 h before the first step; a1 50 min; an expert 25 min; a person 3 h; a1 again for the
+        # last hour, with a unit test of 80 s and 20 min of an end-to-end test in it
+        self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 15 + 120 + 150, 0, 540, 0, 0])
+        self.assertEqual(sum(h["days"][1]["sums"]), 24 * 60)
+        self.assertEqual(h["days"][1]["sums"][11], 13 * 60)         # merged at 16:00 UTC, 11 in the morning
+        self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana"], [180], True, False))
+        self.assertEqual((t["rounds"], t["found"]), ({"plan": 2, "code": 1}, {"expert": 3, "attack": 2, "tests": 1}))
+        self.assertEqual((t["words"], t["asked_by"]), ("could it be dark at night please", "Dana"))
+        self.assertEqual(t["size"] | {"new": 0, "read": 0}, {"lines": 180, "documents": 0, "deleted": 25, "new": 0, "read": 0})
+        self.assertEqual(t["size"]["read"], 300_000 + 100_000 + 4_000_000 + 10_000)         # of all days, March 8 too
+
+    def test_each_minute_counts_once(self):
+        for code in self.of.tickets:
+            h = (self.ticket(code) or {}).get("history")
+            for day in (h or {"days": []})["days"]:
+                with self.subTest(f"{code} {day['day']}"):
+                    self.assertEqual(sum(day["sums"]), day["to"] - day["from"])
+                    self.assertIn(day["to"] - day["from"], (23 * 60, 24 * 60, 25 * 60))
+            if h:
+                self.assertEqual([p[3] for p in h["pieces"][:-1]], [p[2] for p in h["pieces"][1:]], "no gap and nothing twice")
+
+    def test_before_it_was_recorded(self):
+        for code in ("7F9", "7B5"):             # finished before anything was recorded
+            t = self.ticket(code)
+            self.assertEqual((t["history"], t["found"], t["hours_of_agents"], t["started_at"], t["size"]["new"]), (None,) * 5)
+        self.assertIsNone(self.ticket("8B2")["history"])        # nobody has begun
+        self.assertIsNone(self.ticket("9F9"))                   # work names it, and the tracker doesn't
+        # what began before is not idle until then: nobody knows
+        t = self.with_rows(assignment_tickets=[{"assignment": "ben/early", "ticket_code": "8B2"}],
+                           steps=[example.step(44, "ben/early", "code started", "2027-03-05 15:00:00", "ben")])       # no hours of agents before March 8
+        h = self.ticket("8B2", t)["history"]
+        self.assertTrue(h["since_before"])
+        self.assertEqual([d["sums"][7] for d in h["days"][:3]], [0, 0, 0])      # idle on March 5, 6 and 7
+        self.assertEqual(h["days"][1]["sums"][8], 24 * 60)
+
+    def test_one_that_goes_on(self):
+        t = self.ticket("8F1")
+        self.assertEqual((t["finished"], t["merged_at"], t["size"]["lines"], t["hours_of_agents"]), (False, None, None, 185 * 60))
+        self.assertEqual(t["history"]["days"][-1]["sums"][3], 185)
+        self.assertEqual(t["link"], "https://chat.example.com/archives/c1/p1800000006000100")
+
+
+class Machines(Case):
+    def looks(self, points=9000, of=None):
+        db = store.open_to_read(of.where if of else self.where)
+        try:
+            return (of or self.of).machines(db, MARCH_16, MARCH_16, points)
+        finally:
+            db.close()
+
+    def test_what_a_look_says(self):
+        server, mac = self.looks()["machines"]
+        at = [i for i, v in enumerate(server["looks"][1]) if v is not None]
+        self.assertEqual([server["looks"][1][i] for i in at], [round(n / 64, 4) for n in (20, 24, 6)])
+        # 600 of 2,400 seconds between the first two looks. Then it was started anew, and its counters began again
+        self.assertEqual([server["looks"][0][i] for i in at], [None, 600 / 2400, None])
+        self.assertEqual([i for i, v in enumerate(mac["looks"][1]) if v is not None], at[1:2], "the look that failed is a gap and no 0")
+        self.assertEqual((server["fullest"]["value"], mac["fullest"]["value"]), (301 / 1024, 200 / 1024))
+        away = self.with_rows(machine_measurements=[example.look("The build Mac", "2027-03-16 17:55:00", None, None, why="timed out")])
+        self.assertEqual(self.looks(of=away)["machines"][1]["last"]["at"], "2027-03-16 17:50:00", "the last one that was answered")
+
+    def test_fewer_points_keep_the_highest(self):
+        server = self.looks(points=24)["machines"][0]
+        self.assertLessEqual(len(server["looks"][1]), 24)
+        self.assertEqual(max(v for v in server["looks"][1] if v is not None), 24 / 64)
+
+
+SPANS = [MONTH, WEEK, ALL, (MARCH_16, MARCH_16), (date(2027, 3, 8), date(2027, 3, 9)), (date(2027, 3, 13), date(2027, 3, 15)), (date(2027, 1, 1), date(2027, 3, 12))]
+FILTERS = [{}, {"agents": ["ada"]}, {"agents": ["ben", "cy"]}, {"versions": ["1.2"]}, {"tickets": ["7F3"]}, {"tickets": ["7B12", "8F1"]}, {"agents": ["ada"], "versions": ["1.3"]}]
+
+
+class Together(Case):
+    def test_the_bars_the_parts_and_the_rows_behind_make_the_total(self):
+        tried = 0
+        for span in SPANS:
+            for chosen in FILTERS:
+                for name, x in self.numbers(span, **chosen).items():
+                    if not isinstance(x, dict) or "bars" not in x:
+                        continue
+                    for part in (None, *(p["name"] for p in x["parts"])):
+                        with self.subTest(f"{name} {part} {span[0]} {chosen}"):
+                            one = x if part is None else next(p for p in x["parts"] if p["name"] == part)
+                            bars = [b for b in one["bars"] if b is not None]
+                            self.assertEqual(one["total"] or 0, sum(bars))
+                            self.assertEqual(one["total"] is None, not bars, "not recorded, and nothing")
+                            behind = self.of.behind(name, part, *span, self.program.Chosen(**chosen))
+                            rows = [*behind["with_ticket"], *behind["without_ticket"]]
+                            self.assertEqual(sum(r["value"] for r in rows), one["total"] or 0)
+                            tried += bool(one["total"])
+                    if x["parts"]:
+                        self.assertEqual(sum(p["total"] or 0 for p in x["parts"]), x["total"] or 0, name)
+        self.assertGreater(tried, 500, "so few of them were more than nothing that this says little")
+
+    def test_a_day_at_a_time_makes_the_month(self):
+        days = [MONTH[0] + timedelta(days=n) for n in range(30)]
+        month, each = self.numbers(), [self.numbers((d, d)) for d in days]
+        for name, x in month.items():
+            if isinstance(x, dict) and "bars" in x:
+                self.assertEqual(sum(d[name]["total"] or 0 for d in each), x["total"], name)
+
+    def test_bars_of_a_week_from_sixty_days_on(self):
+        long, short = (MARCH_16 - timedelta(days=59), MARCH_16), (MARCH_16 - timedelta(days=58), MARCH_16)
+        a, b = (self.of.answer(*s, self.program.Chosen()) for s in (long, short))
+        self.assertEqual((len(a["bars"]), len(b["bars"])), (9, 59))
+        self.assertEqual(sum(x or 0 for x in a["numbers"]["running"]["bars"]), sum(x or 0 for x in b["numbers"]["running"]["bars"]))
+
+    def test_nothing_says_more_than_it_may(self):
+        """A person's own words go out with one ticket, when somebody opens it, and in no other answer."""
+        words = "dark at night"
+        said = repr([self.of.start(), self.numbers(ALL), self.of.behind("time", None, *ALL, self.program.Chosen())])
+        self.assertNotIn(words, said)
+        self.assertIn(words, repr(self.ticket("7F3")))
+
+
+# One line of the program, what stands there instead, and the test that has to fail then.
+PLANTED = [
+    ('return n if what in FILLED_IN or self.midnights[n] == text else n + 1', 'return n', "ByHand.test_the_month"),
+    ('lo, hi = max(lo, first), min(hi, last)\n        if source', 'if source', "ByHand.test_the_month"),
+    ('if last is None or last[1]:', 'if last is None:', "ByHand.test_a_run_counts_as_repeated_only_after_a_red_one_that_was_over"),
+    ('before = [o for o in others if o[0] <= joined]', 'before = [*others]', "ByHand.test_a_run_counts_as_repeated_only_after_a_red_one_that_was_over"),
+    ('if said == "no result" or', 'if', "ByHand.test_the_month"),
+    ('if turns and then < len(turns[0]) and turns[0][then] < night:', 'if False:', "ByHand.test_a_step_that_begins_while_somebody_works"),
+    ('elif r["step"] == "tests ready" and', 'elif False and', "ByHand.test_the_month"),
+    ('subject != "attack" or r["step"] == "plan accepted"', 'subject != "attack"', "ByHand.test_a_step_that_begins_while_somebody_works"),
+    ('            k = day << 40 | key << 8 | step', '            k = day << 40 | key << 8 | 1', "ByHand.test_the_month"),
+    ('phase in s["planted_mistakes"] or names(phase) in planted', 'False', "ByHand.test_shares_middles_and_averages"),
+    ('min(q["wait_ended_at"] or self.until, self.until)', 'min(q["wait_ended_at"] or q["asked_at"], self.until)', "ByHand.test_the_month"),
+    ('return max(filter', 'return min(filter', "OneTicket.test_before_it_was_recorded"),
+    ('8 if a < recorded else', '', "OneTicket.test_before_it_was_recorded"),
+    ('min(kinds, default=7)', 'max(kinds, default=7)', "OneTicket.test_whose_minutes"),
+    ('and m["seen"][2] > old[2]:', 'and m["seen"][2] != old[2]:', "Machines.test_what_a_look_says"),
+    ('if r["not_measured_because"]:', 'if False:', "Machines.test_what_a_look_says"),
+    ('if v is not None and (here[i] is None or v > here[i]):', 'if v is not None:', "Machines.test_fewer_points_keep_the_highest"),
+]
+
+
+class Planted(unittest.TestCase):
+    def test_every_mistake_is_found(self):
+        source = (HERE / "dashboard_numbers.py").read_text(encoding="utf-8")
+        for old, new, test in PLANTED:
+            with self.subTest(old):
+                self.assertEqual(source.count(old), 1, "this line isn't there once any more, so this mistake proves nothing: write it anew")
+                program = types.ModuleType("dashboard_numbers")
+                program.__file__ = str(HERE / "dashboard_numbers.py")
+                try:
+                    exec(compile(source.replace(old, new), "planted", "exec"), program.__dict__)
+                except SyntaxError as e:
+                    self.fail(f"the mistake is no program, so it proves nothing: {e}")
+                kind, name = test.split(".")
+                tried = type(kind, (globals()[kind],), {"program": program})
+                suite = unittest.TestSuite([tried(name)])
+                result = unittest.TestResult()
+                suite.run(result)
+                self.assertEqual(result.testsRun, 1, "the test did not run, so it found nothing")
+                self.assertTrue(result.failures and not result.errors, f"not found by {test}: {result.errors[:1]}")
+
+
+if __name__ == "__main__":
+    unittest.main()
