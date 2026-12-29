@@ -516,7 +516,7 @@ class ThePage(Case):
         """The example's account switches: their copy stopped in the morning of March 13. What was before stays, and after it is no 0."""
         b = self.open()
         self.assertIn("recorded Mar 8 to Mar 13", b.text("#sec-s8"))
-        b.run(f"S.a={example_day(2027, 3, 14)};S.b={example_day(2027, 3, 16)};load()")
+        b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};load()")
         b.until(READY)
         self.assertIn("not recorded", b.text("#sec-s8 .row"))
         b.click('[data-k="s8"]')
@@ -530,12 +530,12 @@ class ThePage(Case):
         b.click("#all")
         self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the attack before Mar\u00a09", b.text("#sec-s7"))
         self.assertRegex(b.text("#k-k-mis"), r"By the expert\s+recorded since Mar 9[^$]+By tests\s+recorded since Feb 19")
-        self.assertEqual(b.run("const c=CH['c-mis'],at=d=>point(c,CX.bins.findIndex(x=>x.b===dnum(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
+        self.assertEqual(b.run("const c=CHARTS['c-mis'],at=d=>pointNumbers(c,SPAN.bins.findIndex(x=>x.b===dayNumber(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
         b.click('[data-n="oldest"]')
         self.assertIn("last seen Mar 15, 10:00 am", b.text("#pl"))
 
         def on(first, last):
-            b.run(f"S.a={example_day(*first)};S.b={example_day(*last)};await load()")
+            b.run(f"CONTROLS.a={example_day(*first)};CONTROLS.b={example_day(*last)};await load()")
             b.until(READY)
             return b.text("#sec-s1")
         said = on((2027, 3, 13), (2027, 3, 13))
@@ -590,7 +590,7 @@ class ThePage(Case):
         b.until("document.querySelector('#tvs')")
         self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
         self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
-        b.run(f"S.a={example_day(2027, 3, 14)};S.b={example_day(2027, 3, 16)};await load()")
+        b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};await load()")
         b.until(READY)
         # the 11th to the 13th have the "no" without a number, so neither the sum nor the expert's line is compared with them
         self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the attack\s+i\s+0\s+none, the same")
@@ -600,7 +600,7 @@ class ThePage(Case):
         """On February 24 three tickets went live, and on the 23rd none."""
         b = self.open()
         b.click("#all")
-        b.run(f"S.a=S.b={example_day(2027, 2, 24)};await load()")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 2, 24)};await load()")
         b.until(READY)
         self.assertIn("there were none", b.text("#k-dl"))
         self.assertNotIn("none, the same", b.text("#k-dl"))
@@ -612,7 +612,7 @@ class ThePage(Case):
         for a, z in ((0, 0), (1, 1), (4, 4), (6, 0), (13, 7), (20, 12), (29, 28), (58, 0), (59, 0), (90, 60), (135, 0), (135, 134)):
             for chosen in ({}, {"agents": ["ben"]}, {"versions": ["1.0"]}, {"tickets": ["8B2"]}, {"agents": ["cy"], "versions": ["1.2"]}):
                 b.errors.clear()
-                b.run(f"S.a=Math.max(FIRST,LAST-{a});S.b=Math.max(FIRST,LAST-{z});for(const k of FILTERS)S[k]=new Set(({json.dumps(chosen)})[k]||[]);await load()")
+                b.run(f"CONTROLS.a=Math.max(FIRST,LAST-{a});CONTROLS.b=Math.max(FIRST,LAST-{z});for(const k of FILTERS)CONTROLS[k]=new Set(({json.dumps(chosen)})[k]||[]);await load()")
                 with self.subTest(f"{a} to {z} days ago, {chosen}"):
                     self.assertNotRegex(b.text("#list") + b.text(".top"), WRONG)
                     self.assertEqual((b.errors, b.run("return document.querySelector('#state').hidden")), ([], True))
@@ -746,19 +746,19 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", ".replace(/[&<>\"']/g, c => SIGNS[c])", "", "test_what_somebody_wrote_is_only_text"),
     ("dashboard.py", " require-trusted-types-for 'script';", "", "test_the_browser_keeps_to_the_rules"),
     ("dashboard.py", "connect-src 'self';", "connect-src *;", "test_the_browser_keeps_to_the_rules"),
-    ("dashboard/page.js", "ask('/machines', days)]);\n    if (my !== SEQ) return;\n", "ask('/machines', days)]);\n", "test_only_the_last_choice_is_shown"),
-    ("dashboard/page.js", "Object.assign(S, {a: V.a, b: V.b", "Object.assign({}, {a: V.a, b: V.b", "test_when_new_numbers_do_not_come"),
-    ("dashboard/page.js", "if (e.status === 403) {\n      V = null;", "if (e.status === 4030) {\n      V = null;", "test_whoever_is_taken_off_the_list_sees_nothing_any_more"),
-    ("dashboard/page.js", "const wh = r => {\n", "const wh = r => {\n  return r - new Date().getTimezoneOffset() / 60;\n", "test_the_clock_of_the_reader_changes_nothing"),
-    ("dashboard/page.js", "$('#pa').textContent = adds;", "$('#pa').textContent = r.text;", "test_the_rows_make_the_sum_above_them"),
-    ("dashboard/page.js", "(c.gone[p][i] ? 'not recorded' : z(k, c.vals[p][i]))", "z(k, c.vals[p][i])", "test_what_nobody_wrote_down_is_said_and_no_zero"),
-    ("dashboard/page.js", "if (!w.recorded) return", "if (false) return", "test_what_nobody_wrote_down_is_said_and_no_zero"),
-    ("dashboard/page.js", "last: x.last == null ? null : dnum(x.last),", "last: null,", "test_a_source_that_stopped_answering"),
-    ("dashboard/page.js", "  $(ret)?.focus({preventScroll: true});\n", "", "test_keys"),
-    ("dashboard/page.js", "if (lacks.includes(lack[b]))", "if (false)", "test_some_mistakes_without_a_number"),
-    ("dashboard/page.js", "!H.questions_recorded ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "!n && (nn || !tr) ? NR :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "(nn || !tr)", "nn", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "ask('/machines', days)]);\n    if (mine !== LOAD_NUMBER) return;\n", "ask('/machines', days)]);\n", "test_only_the_last_choice_is_shown"),
+    ("dashboard/page.js", "Object.assign(CONTROLS, {a: VIEW.a, b: VIEW.b", "Object.assign({}, {a: VIEW.a, b: VIEW.b", "test_when_new_numbers_do_not_come"),
+    ("dashboard/page.js", "if (error.status === 403) {\n      VIEW = null;", "if (error.status === 4030) {\n      VIEW = null;", "test_whoever_is_taken_off_the_list_sees_nothing_any_more"),
+    ("dashboard/page.js", "const wallHour = realHourValue => {\n", "const wallHour = realHourValue => {\n  return realHourValue - new Date().getTimezoneOffset() / 60;\n", "test_the_clock_of_the_reader_changes_nothing"),
+    ("dashboard/page.js", "find('#pa').textContent = adds;", "find('#pa').textContent = behind.text;", "test_the_rows_make_the_sum_above_them"),
+    ("dashboard/page.js", "(chart.gone[p][index] ? 'not recorded' : stepsText(k, chart.vals[p][index]))", "stepsText(k, chart.vals[p][index])", "test_what_nobody_wrote_down_is_said_and_no_zero"),
+    ("dashboard/page.js", "if (!times.recorded) return", "if (false) return", "test_what_nobody_wrote_down_is_said_and_no_zero"),
+    ("dashboard/page.js", "last: answer.last == null ? null : dayNumber(answer.last),", "last: null,", "test_a_source_that_stopped_answering"),
+    ("dashboard/page.js", "  find(backTo)?.focus({preventScroll: true});\n", "", "test_keys"),
+    ("dashboard/page.js", "if (missing.includes(numberMissing[finder]))", "if (false)", "test_some_mistakes_without_a_number"),
+    ("dashboard/page.js", "!history.questions_recorded\n        ? NOT_RECORDED\n        :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
 ]
 
 
