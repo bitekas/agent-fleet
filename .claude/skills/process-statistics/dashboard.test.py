@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -78,7 +79,7 @@ class WhoGetsIn(Case):
         name, address = WHO
         for why, headers in {
                 "nobody is named": [address], "a name that isn't on the list": [(dashboard.NAME, "mallory@example.com"), address], "an empty name": [(dashboard.NAME, " "), address],
-                "a name with something that only looks like a space": [(dashboard.NAME, kit.PERSON + "\u00a0"), address], "a device with a zone": [name, (dashboard.ADDRESS, "2001:db8::7%eth0")],
+                "a name with something that only looks like a space": [(dashboard.NAME, kit.PERSON + "\u00a0"), address], "a device with a zone": [name, (dashboard.ADDRESS, "2001:db8::7%eth0")], "and in the other version": [name, (dashboard.ADDRESS, f"::ffff:{kit.DEVICE}%x")],
                 "two names": [name, name, address], "a second name": [name, (dashboard.NAME, "mallory@example.com"), address],
                 "no address": [name], "another device": [name, (dashboard.ADDRESS, "192.0.2.8")], "no address at all": [name, (dashboard.ADDRESS, "localhost")],
                 "two addresses in one line": [name, (dashboard.ADDRESS, f"{kit.DEVICE}, 192.0.2.8")], "the line twice": [name, address, address],
@@ -117,9 +118,10 @@ class WhoGetsIn(Case):
         status, headers, body = self.ask("/", [WHO[0], (dashboard.ADDRESS, "192.0.2.8"), *OPENS])
         self.assertEqual((status, headers["Content-Type"]), (403, "text/html; charset=utf-8"))
         self.assertIn(b"<b>192.0.2.8</b>", body)
-        for headers in ([(dashboard.NAME, "mallory@example.com"), (dashboard.ADDRESS, "192.0.2.8")], [WHO[0], (dashboard.ADDRESS, "<script>")]):
+        for headers in ([(dashboard.NAME, "mallory@example.com"), (dashboard.ADDRESS, "192.0.2.8")], [WHO[0], (dashboard.ADDRESS, "<script>")], [WHO[0], (dashboard.ADDRESS, "fe80::1%<script>")]):
             body = self.ask("/", [*headers, *OPENS])[2]
             self.assertNotRegex(body, rb"192\.0\.2\.8|<script>|mallory")
+        self.assertNotIn(b"<i>", self.program.refusal({"address": "<i>"}))
 
     def test_the_hosts_own_question(self):
         status, _, body = self.ask("/health", [])
@@ -421,24 +423,44 @@ class ThePage(Case):
         self.assertEqual(b.errors, [])
 
     def test_what_somebody_wrote_is_only_text(self):
-        """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable."""
+        """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
+        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of test runs and of lines (phase, kind) and who found a
+        bug, which only choose among the words of the page, and a person's address in the chat, which only finds his name. They are changed,
+        too, and must not come up anywhere."""
         settings = {**example.SETTINGS, "agents": {a: EVIL + a for a in example.SETTINGS["agents"]}, "people": {p: EVIL + n for p, n in example.SETTINGS["people"].items()}, "zone_name": EVIL}
         b = self.open(settings=settings, change=[
             ("UPDATE tickets SET name = ? || name, request_wording = ?, requested_by = ?, acceptance_tester = ?, status = status, request_link = 'javascript:window.itRan=1'", (EVIL,) * 4),
             ("UPDATE tickets SET version = version || ?", ("<i>",)), ("UPDATE releases SET name = name || ?, link = 'javascript:window.itRan=1'", (EVIL,)), ("UPDATE releases SET version = version || ?", ("<i>",)),
             ("UPDATE machine_measurements SET machine = ? || machine", (EVIL,)), ("UPDATE step_tokens SET model = ? WHERE model IS NOT NULL", (EVIL,)),
-            ("UPDATE working_times SET agent_kind = ? WHERE agent_kind = 'software-engineer'", (EVIL,)), ("UPDATE questions SET question_address = ?", ('chat:channel:"><b>:1.2',))])
+            ("UPDATE working_times SET agent_kind = ? WHERE agent_kind = 'software-engineer'", (EVIL,)), ("UPDATE questions SET question_address = ?", ('chat:channel:"><b>:1.2',)),
+            # of these only some, because the others have to go on being what they are
+            ("UPDATE tickets SET owner = ?, request_link = ? WHERE code = '8F1'", (EVIL + "nowhere", 'https://example.com/"onfocus="window.itRan=1"autofocus="')),
+            ("UPDATE tickets SET code = code || ?, status = ? || status WHERE code = '8B2'", (EVIL, EVIL)), ("UPDATE releases SET link = ? WHERE name LIKE '1.1%'", ('https://example.com/"onfocus="window.itRan=1"autofocus="',)),
+            ("UPDATE test_runs SET agent = ? WHERE assignment IS NULL", (EVIL + "tests",)), ("UPDATE working_times SET assignment = ? WHERE assignment IS NULL", ("<i>times/x",)),
+            ("UPDATE landed_lines SET agent = ? WHERE assignment IS NULL", (EVIL + "lines",)), ("UPDATE account_switches SET agent = ? WHERE agent = 'ada'", (EVIL + "switch",)),
+            ("UPDATE questions SET agent = ? WHERE question_id = 3", (EVIL + "asks",)), ("UPDATE questions SET asked_agent = ? WHERE question_id = 2", (EVIL + "asked",)),
+            ("UPDATE questions SET person_chat_id = ? WHERE question_id = 5", (EVIL + "nowhere",)), ("UPDATE steps SET agent = ?", (EVIL + "nowhere",)),
+            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "nowhere",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
+            ("UPDATE tickets SET found_by = ? WHERE code = '7B31'", (EVIL + "nowhere",))])
+        with contextlib.closing(sqlite3.connect(self.folder / dashboard.NUMBERS)) as db:
+            for table, field in (("test_runs", "phase"), ("landed_lines", "kind"), ("landed_lines", "agent"), ("questions", "asked_agent"), ("account_switches", "agent"), ("tickets", "found_by")):
+                self.assertTrue(db.execute(f"SELECT count(*) FROM {table} WHERE {field} LIKE '<img%'").fetchone()[0], f"{table}.{field} was not changed, so this says nothing about it")
+        seen = []
         b.click("#all")
         for by in ("agent", "model"):
             b.click(f'[data-by="{by}"]')
-        for number in ("tasks", "h-time", "rel", "h-bl", "oldest", "h-mach", "h-sw"):
+        for number in ("tasks", "h-time", "rel", "h-bl", "oldest", "h-mach", "h-sw", "agw", "h-run", "ln-docs", "bopens"):
             b.click(f'[data-n="{number}"]')
             b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
+            seen.append(b.text("#panel"))
         for menu in ("m-agent", "m-ver", "m-span"):
             b.click(f'[data-menu="{menu}"]')
         self.assertIn(EVIL, self.ticket("7F3"))
-        for code in ("8F1", "7B31"):
-            self.ticket(code)
+        seen += [self.ticket(code) for code in ("8F1", "7B31", "8B2" + EVIL)]
+        seen.append(b.text("#list"))
+        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", "8B2" + EVIL):
+            self.assertIn(words, "\n".join(seen))
+        self.assertNotIn("nowhere", "\n".join(seen))
         time.sleep(0.3)
         self.assertEqual(b.run("return [window.itRan||'',document.querySelectorAll('img,script:not([src]),#list b b,h2 b,[href^=\"javascript\"]').length]"), ["", 0])
         self.assertIn(EVIL, b.text("#list"))
@@ -488,6 +510,28 @@ class ThePage(Case):
         self.assertIn("not recorded", b.text("#sec-s8 .row"))
         b.click('[data-k="s8"]')
         self.assertIn("Account switches are recorded from Mar 8, 2027 to Mar 13, 2027.", b.text("#sec-s8"))
+        self.assertEqual(b.errors, [])
+
+    def test_what_nobody_wrote_down_is_said_and_no_zero(self):
+        """Parts that began on different days, times before anything was recorded, a fixed bug without its day, and a list that nobody could read."""
+        b = self.open(change=[("UPDATE tickets SET merged_at = NULL, live_at = NULL WHERE code = '7B31'",),
+                              ("UPDATE questions SET last_seen_in_blockers_at = '2027-03-15 14:00:00' WHERE question_id = 3",)])
+        b.click("#all")
+        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the attack before Mar\u00a09", b.text("#sec-s7"))
+        self.assertRegex(b.text("#k-k-mis"), r"By the expert\s+recorded since Mar 9[^$]+By tests\s+recorded since Feb 19")
+        self.assertEqual(b.run("const c=CH['c-mis'],at=d=>point(c,CX.bins.findIndex(x=>x.b===dnum(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
+        b.click('[data-n="oldest"]')
+        self.assertIn("last seen Mar 15, 10:00 am", b.text("#pl"))
+
+        def on(first, last):
+            b.run(f"S.a={example_day(*first)};S.b={example_day(*last)};await load()")
+            b.until(READY)
+            return b.text("#sec-s1")
+        said = on((2027, 3, 13), (2027, 3, 13))
+        self.assertIn("1 finished bug has no day of the merge, so nobody knows if it was still open then.", said)
+        self.assertRegex(said, r"From request to merged\s+i\s+nothing merged\s+1 older ticket has no day, so it isn't in it\.")
+        self.assertNotIn("still open then", on((2027, 3, 16), (2027, 3, 16)), "today it is known")
+        self.assertRegex(on((2027, 1, 25), (2027, 1, 31)), r"From request to live\s+i\s+not recorded")
         self.assertEqual(b.errors, [])
 
     def test_any_days_and_any_filters(self):
@@ -604,6 +648,8 @@ PLANTED = [
     (" and self.one(\"Sec-Fetch-Dest\") == \"document\"", "", "WhoGetsIn.test_another_website_gets_nothing"),
     ("if mark != self.settings_seen:", "if self.settings_seen is None:", "WhoGetsIn.test_whoever_is_taken_off_the_list_is_out_at_once"),
     ("getattr(found, \"ipv4_mapped\", None) or found", "found", "WhoGetsIn.test_the_same_person_and_device_in_other_spellings"),
+    ("None if getattr(found, \"scope_id\", None) else", "", "WhoGetsIn.test_each_wrong_line"),
+    ("html.escape(facts['address'])", "facts['address']", "WhoGetsIn.test_what_it_says_to_somebody_who_isnt_let_in"),
     ("(\"tailscale-\", \"x-forwarded-\", \"forwarded\")", "(\"tailscale-\",)", "WhoGetsIn.test_the_hosts_own_question"),
     ("if self.command != \"GET\":\n            raise", "if False:\n            raise", "WhatItAnswers.test_only_reading"),
     ("elif name in found:", "elif False:", "WhatItAnswers.test_values_that_are_wrong"),
@@ -634,6 +680,8 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "if (e.status === 403) {\n      V = null;", "if (e.status === 4030) {\n      V = null;", "test_whoever_is_taken_off_the_list_sees_nothing_any_more"),
     ("dashboard/page.js", "const wh = r => {\n", "const wh = r => {\n  return r - new Date().getTimezoneOffset() / 60;\n", "test_the_clock_of_the_reader_changes_nothing"),
     ("dashboard/page.js", "$('#pa').textContent = adds;", "$('#pa').textContent = r.text;", "test_the_rows_make_the_sum_above_them"),
+    ("dashboard/page.js", "(c.gone[p][i] ? 'not recorded' : z(k, c.vals[p][i]))", "z(k, c.vals[p][i])", "test_what_nobody_wrote_down_is_said_and_no_zero"),
+    ("dashboard/page.js", "if (!w.recorded) return", "if (false) return", "test_what_nobody_wrote_down_is_said_and_no_zero"),
     ("dashboard/page.js", "last: x.last == null ? null : dnum(x.last),", "last: null,", "test_a_source_that_stopped_answering"),
     ("dashboard/page.js", "  $(ret)?.focus({preventScroll: true});\n", "", "test_keys"),
 ]

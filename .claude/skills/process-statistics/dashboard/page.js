@@ -483,7 +483,12 @@ function texts() {
       QW
     ],
     'ag-max': ['The hour with the most agents at work.', 'Every hour of the chosen days.', 'Agents that only waited in this hour.', QW],
-    s5: ['Test runs of the agents: how long they waited in the queue, and how long they ran.', T, 'Writing the tests. That is under Agentic time.', QT],
+    s5: [
+      'Test runs of the agents: how long they waited in the queue, and how long they ran.',
+      T,
+      'Writing the tests. That is under Agentic time. And the runs of work that belongs to no ticket on purpose: they are never saved.',
+      QT
+    ],
     'ts-w': [
       'The time from the moment a run was asked for until it began. Few runs fit on the machine at once, so the others stand in a queue.',
       T,
@@ -703,9 +708,10 @@ function chart(id, o) {
     return;
   }
   const vals = o.parts.map(p => p.e.bars.map(v => v || 0)),
+    gone = o.parts.map(p => p.e.bars.map(v => v == null)), // drawn as nothing, and the numbers of the point say so
     tots = t.bars.map(v => v || 0),
     B = CX.bins.map(b => ({a: Math.max(b.a, t.first ?? b.a), b: b.b}));
-  CH[id] = {...o, B, i0, i1, vals, tots, mx: Math.max(...tots), flat: CX.n < 3 || i1 - i0 < 2, cut: t.first != null && t.first > V.a};
+  CH[id] = {...o, B, i0, i1, vals, gone, tots, mx: Math.max(...tots), flat: CX.n < 3 || i1 - i0 < 2, cut: t.first != null && t.first > V.a};
 }
 const stack = (c, mx) => {
   const n = c.B.length,
@@ -870,7 +876,7 @@ function point(c, i) {
     z = (k, r) => (k === 0 ? (r > 0 ? (c.unit === 'hours' ? 'under 1 min' : 'under ' + u.f(1, q)) : '0') : u.f(k, q));
   return {
     t: fRange(b.a, b.b) + (per7() && d < 7 ? `, only ${d} ${plural(d, 'day')}` : ''),
-    ps: a.map((k, p) => z(k, c.vals[p][i])),
+    ps: a.map((k, p) => (c.gone[p][i] ? 'not recorded' : z(k, c.vals[p][i]))),
     tot: z(n, raw),
     off: !off ? '' : i < c.i0 && c.tot.first != null ? `not recorded, only since ${fD(c.tot.first)}` : 'not recorded'
   };
@@ -1495,6 +1501,17 @@ const empty = (k, name, what, e) =>
     : e.first != null && e.first > V.a && !e.raw
       ? sec(k, name, [HNR], NOTE0(what, e.first), {first: e.first, last: e.last})
       : null;
+/* a line whose own recording began after the first chosen day */
+const begun = (name, first) =>
+  first != null && first > V.a && first <= V.b ? html`${name}<span class="oldq">recorded since ${fD(first)}</span>` : name;
+/* the parts of a sum that nobody recorded for all of the chosen days. first: a day, or null for never */
+const gaps = parts => {
+  const late = parts.filter(p => p.first == null || p.first > V.a),
+    days = [...new Set(late.map(p => p.first))].sort((a, b) => (a ?? Infinity) - (b ?? Infinity));
+  return late.length
+    ? html`<span class="oldq">Not recorded: ${days.map(d => and(late.filter(p => p.first === d).map(p => p.name)) + (d == null ? ' at all' : ' before ' + fD(d).replace(' ', '\u00a0'))).join(', ')}</span>`
+    : NONE;
+};
 /* what couldn't be counted, in words */
 const LEFT = {
   'without a day': (n, w) => `${n} finished ${plural(n, w)} ${plural(n, 'has', 'have')} no day of the merge, so ${plural(n, "it isn't", "they aren't")} in it.`,
@@ -1519,17 +1536,18 @@ function dur(id, w, name, word) {
     x = c[c.length - 1],
     p = w.before;
   const nd = w.left_out.reduce((s, l) => s + l.count, 0),
-    gone = nd
-      ? html`<p class="nd">${nd} older ${plural(nd, 'ticket has', 'tickets have')} no day, so ${plural(nd, "it isn't", "they aren't")} in the list.</p>`
-      : NONE;
-  if (!c.length) return row(name, [html`<span class="val off">nothing ${word}</span>`, X0], {info: id});
+    gone = where =>
+      nd ? html`<p class="${where ? 'nd' : 'note un'}">${nd} older ${plural(nd, 'ticket has', 'tickets have')} no day, so ${plural(nd, "it isn't", "they aren't")} in ${where || 'it'}.</p>` : NONE,
+    first = w.first == null ? null : dnum(w.first);
+  if (!w.recorded) return row(name, [cell(NR), X0], {info: id});
+  if (!c.length) return [row(begun(name, first), [html`<span class="val off">nothing ${word}</span>`, X0], {info: id, it: name}), gone()];
   const cd = (k, top) => {
     const pair = w.compared[k];
     return chg(pair ? pair[0] / 3600 : 0, pair ? pair[1] / 3600 : null, {
       unit: 'dur',
       judge: 'less',
       cmp: w.recorded_before,
-      why: why({first: FIRST}),
+      why: why({first}),
       now: fT(k === 'middle' ? m : x),
       top
     });
@@ -1537,11 +1555,12 @@ function dur(id, w, name, word) {
   const M = s => num(id + '-mid' + s, fT(m), {type: 'mid', items: c, mark: mi, title: name + ', the middle', how, cg: () => cd('middle', 1)}),
     X2 = s => num(id + '-max' + s, fT(x), {type: 'max', items: c, mark: c.length - 1, title: name + ', the slowest', how, cg: () => cd('slowest', 1)});
   const half = t => `half ${t.seconds === 0 ? 'on the' : 'within'} ${fT(t)}`,
-    list = html`<div class="full"><p>All ${c.length} ${plural(c.length, 'ticket')}, fastest first</p><ol id="fl-${id}">${c.map((t, i) => html`<li class="fl${i === mi && c.length > 2 ? ' mk' : ''}"><button type="button" data-tk="${t.code}" data-r="${fT(t)}"><span class="pl1">${i + 1}</span><span class="nm"><span>${t.code}</span> ${TBY[t.code]?.name}${i === c.length - 1 && i > 0 ? html`<small>slowest</small>` : i === mi && c.length > 2 ? html`<small>half are done by here</small>` : NONE}</span><span class="v">${fT(t)}</span><span class="dd">${fRange(dnum(t.asked), dnum(t.done))}${CHEV}</span></button></li>`)}</ol>${gone}</div>`;
-  return row(name, html`<span class="sum">half ${m.seconds === 0 ? 'on the' : 'within'} ${M('s')}, slowest ${X2('s')}</span>`, {
+    list = html`<div class="full"><p>All ${c.length} ${plural(c.length, 'ticket')}, fastest first</p><ol id="fl-${id}">${c.map((t, i) => html`<li class="fl${i === mi && c.length > 2 ? ' mk' : ''}"><button type="button" data-tk="${t.code}" data-r="${fT(t)}"><span class="pl1">${i + 1}</span><span class="nm"><span>${t.code}</span> ${TBY[t.code]?.name}${i === c.length - 1 && i > 0 ? html`<small>slowest</small>` : i === mi && c.length > 2 ? html`<small>half are done by here</small>` : NONE}</span><span class="v">${fT(t)}</span><span class="dd">${fRange(dnum(t.asked), dnum(t.done))}${CHEV}</span></button></li>`)}</ol>${gone('the list')}</div>`;
+  return row(begun(name, first), html`<span class="sum">half ${m.seconds === 0 ? 'on the' : 'within'} ${M('s')}, slowest ${X2('s')}</span>`, {
     id,
     info: id,
-    vs: w.recorded_before ? vsT(`${half(m)}, the slowest ${fT(x)}`, p ? `${half(p.middle)}, the slowest ${fT(p.slowest)}` : 'none') : noT(why({first: FIRST})),
+    it: name,
+    vs: w.recorded_before ? vsT(`${half(m)}, the slowest ${fT(x)}`, p ? `${half(p.middle)}, the slowest ${fT(p.slowest)}` : 'none') : noT(why({first})),
     kids: [
       row('Half are done within', [cell(M('')), cd('middle')], {info: id + '-mid'}),
       row('The slowest took', [cell(X2('')), cd('slowest')], {info: id + '-max'}),
@@ -1567,12 +1586,14 @@ function sTasks() {
       tasks,
       vs.map(v => ev('tasks', 'count', v))
     ),
+    unsure = open.left.reduce((s, x) => s + x.count, 0),
     known = D.start.bug_finders,
     who = known ? ['tester', 'agent', 'user', ''] : [],
     by = split(
       nw,
       who.map(b => ev('reported', 'count', b))
     );
+  if (N.open.left_out_before) open.why = `${N.open.left_out_before} finished ${plural(N.open.left_out_before, 'bug has', 'bugs have')} no day of the merge`;
   /* with bugs that name no finder on either side, "more" or "fewer" by finder would say something false */
   if (known && (by[3].raw || by[3].prev))
     by.forEach(e => {
@@ -1650,11 +1671,14 @@ function sTasks() {
         vs:
           fixed.cmp && nw.cmp && open.cmp
             ? vsT(`${fixed.n} fixed, ${nw.n} reported, ${open.n} open at the end`, `${fixed.prev} fixed, ${nw.prev} reported, ${open.prev} open at the end`)
-            : noT(why(fixed)),
+            : noT(fixed.cmp && nw.cmp ? open.why || why(open) : why(fixed)),
         kids: [
           line('Fixed', 'bfix', fixed, {title: 'Bugs fixed', judge: 'more', how}),
           newRow,
-          row('Still open ' + ended, [cell(openN('bopen', 'Bugs still open ' + ended)), evChg(open, 'less')], {info: 'bopen'})
+          row('Still open ' + ended, [cell(openN('bopen', 'Bugs still open ' + ended)), evChg(open, 'less')], {info: 'bopen'}),
+          unsure
+            ? html`<p class="note un">${unsure} finished ${plural(unsure, 'bug has', 'bugs have')} no day of the merge, so nobody knows if ${plural(unsure, 'it was', 'they were')} still open then.</p>`
+            : NONE
         ]
       }
     )
@@ -2159,12 +2183,13 @@ function sQuality() {
   });
   if (!M.nr)
     h.push(
-      line('Mistakes found before the merge', 'mis', M, {
+      line(html`Mistakes found before the merge${gaps(mk.map(([, l], i) => ({name: low(l), first: ms[i].first})))}`, 'mis', M, {
+        title: 'Mistakes found before the merge',
         how: 'Counted on the day they were found.',
         row: {
           id: 'k-mis',
           kids: mk.map(([b, l], i) =>
-            line(l, 'mis-' + b, ms[i], {
+            line(begun(l, ms[i].first), 'mis-' + b, ms[i], {
               title: 'Mistakes found before the merge, ' + l.toLowerCase(),
               how: b === 'tests' ? 'Counted on the day of the red run.' : 'Counted on the day they were found.'
             })
@@ -2248,14 +2273,8 @@ function sAccounts() {
       ])
   );
   /* every agent's log begins on another day: what comes before is not recorded, never 0 */
-  const parts = D.numbers.numbers.standstill.parts,
-    late = parts.filter(p => p.first == null || dnum(p.first) > V.a),
-    days = [...new Set(late.map(p => p.first))].sort();
+  const gap = st.nr ? NONE : gaps(D.numbers.numbers.standstill.parts.map(p => ({name: agentName(p.name), first: p.first == null ? null : dnum(p.first)})));
   if (!st.cmp) st.why = 'some logs begin later than ' + fD(CX.pre.a);
-  const gap =
-    late.length && !st.nr
-      ? html`<span class="oldq">Not recorded: ${days.map(d => and(late.filter(p => p.first === d).map(p => agentName(p.name))) + (d ? ' before ' + fD(dnum(d)).replace(' ', '\u00a0') : ' at all')).join(', ')}</span>`
-      : NONE;
   const h = [
     line('Account switches', 'sw', all, {
       judge: 'less',
@@ -2658,7 +2677,7 @@ function panelBody(r, x) {
   if (T === 'oldest')
     return [
       `${r.items.length} open ${plural(r.items.length, 'question')}, oldest first`,
-      html`${r.items.map(i => li({...i, day: null}, fDur(i.seconds / 3600), {q: `${askedWhom(i)}, ${stamp(i.asked)}`, link: i.link}))}`
+      html`${r.items.map(i => li({...i, day: null}, fDur(i.seconds / 3600), {q: `${askedWhom(i)}, ${stamp(i.asked)}${i.last_seen ? ', last seen ' + stamp(i.last_seen) : ''}`, link: i.link}))}`
     ];
   if (T === 'agmax')
     return [

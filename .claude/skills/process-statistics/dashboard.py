@@ -26,6 +26,7 @@ A NEW FILE IS READ BESIDE THE OLD NUMBERS, which go on answering until the new o
 import argparse
 import contextlib
 import gzip
+import html
 import http.server
 import ipaddress
 import json
@@ -86,12 +87,13 @@ def network_is_there():
 
 
 def one_address(text):
-    """An address as an address: the same one in two spellings is the same, and one of version 4 inside version 6 is that of version 4."""
+    """An address as an address: the same one in two spellings is the same, and one of version 4 inside version 6 is that of version 4.
+    One with a zone (fe80::1%any text) is none here: Tailscale never writes one, and the text after it would be somebody's own words."""
     try:
         found = ipaddress.ip_address(text)
     except ValueError:
         return None
-    return getattr(found, "ipv4_mapped", None) or found
+    return None if getattr(found, "scope_id", None) else getattr(found, "ipv4_mapped", None) or found
 
 
 class Folder:
@@ -347,7 +349,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def refusal(facts):
     """The page for somebody who isn't let in. Only his own address is in it, which has been read as an address before."""
-    line = f"<p>If it should be, pass on the address of this device: <b>{facts['address']}</b></p>" if facts.get("address") else ""
+    line = f"<p>If it should be, pass on the address of this device: <b>{html.escape(facts['address'])}</b></p>" if facts.get("address") else ""
     return ("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Not open for you</title>"
             f"<h1>This page isn't open for you on this device.</h1>{line}").encode()
 
