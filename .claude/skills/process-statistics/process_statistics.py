@@ -401,6 +401,7 @@ def move(args):
 
 TICKETS = re.compile(r"^tickets:[ \t]*(.*?)[ \t]*$", re.M | re.I)
 CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,19}")
+FOLDER_NAME = r"\w[\w.-]*"      # what copy_working_times() finds in a log as the name of a folder; one of another form never has hours
 
 
 def codes(text):
@@ -1125,7 +1126,10 @@ def record_release(args):
 
 def record_folder_tickets(args):
     """Which tickets past work was for, from a file that somebody filled in: {"ada/dark-mode": ["7F3"], "ada/tools": [], "ben/x": null},
-    [] for no ticket and null where nobody has looked yet. For the page alone. Every mistake is named, and with one of them nothing is saved."""
+    [] for no ticket and null where nobody has looked yet. For the page alone. Every mistake is named, and with one of them nothing is saved.
+    A folder that is gone and under whose name nothing is recorded is taken too: copy_working_times() counts the hours of a deleted folder
+    only when the database knows its name, and reads a log that has ended once. Nothing else shows a typing mistake there, so these names
+    are printed."""
     def once(pairs):
         twice = [name for name, n in collections.Counter(name for name, _ in pairs).items() if n > 1]
         wrong.extend(f"{name}: it stands there twice" for name in twice)
@@ -1140,11 +1144,15 @@ def record_folder_tickets(args):
     db = open_database()
     with store.reading(db):
         known, in_tracker = db.folders(), {(r["code"] or "").upper() for r in db.tickets()}
-        wanted = {}
+        copied = {r["copied_table"]: r["complete_until"] for r in db.copies()}.get("working_times")
+        wanted, gone, homes = {}, [], agents()
         for folder, some in said.items():
             root = folder_of(folder)
-            if folder not in known and root is None:
-                wrong.append(f"{folder}: nothing was ever recorded under that name, and there is no such folder")
+            agent, _, name = folder.partition("/")
+            if folder not in known and (agent not in homes or not re.fullmatch(FOLDER_NAME, name, re.A) or name.endswith(".")):
+                wrong.append(f"{folder}: that is no `<agent>/<folder>` of an agent with a home here")
+            elif folder not in known and not (agents_root() / agent / "workspaces" / name).is_dir():
+                gone.append(folder)
             if some is None:
                 continue
             if not isinstance(some, list) or not all(isinstance(c, str) and CODE.fullmatch(c) for c in some):
@@ -1164,6 +1172,13 @@ def record_folder_tickets(args):
             db.set_folder_tickets(wanted)
     print(f"{'WOULD SAVE' if args.dry_run else 'SAVED'}: {sum(map(bool, wanted.values()))} folders with tickets, {sum(not c for c in wanted.values())} for no ticket. "
           f"{len(said) - len(wanted)} are still open")
+    if gone:
+        print(f"{len(gone)} of these names have no folder any more and nothing recorded under them. A typing mistake looks the same, so read them:")
+    for folder in gone:
+        print(f"  {folder}: " + ("still open, so its hours will count for the folder named before it. [] keeps them apart" if folder not in wanted else
+                                 ", ".join(wanted[folder]) or "for no ticket"))
+    if gone and copied:
+        print(f"The hours were copied before, last at {copied} UTC. A log that has not grown since is not read again, so its hours stay where they are")
 
 
 def record_test(args):
@@ -2153,29 +2168,34 @@ def copy_standstills(db, cfg, before, tracker, rows):
 def copy_working_times(db, cfg, before, tracker, rows):
     """When every subagent worked and in which folder, since the first recorded step, and which tickets those folders are for. A log
     that has grown is read again as a whole and its rows are replaced, so that nothing has to be remembered between two copies.
-    Where a log is gone, its rows stay."""
+    Where a log is gone, its rows stay. One that is there and cannot be read is named by every copy: its hours are missing."""
     began = db.first_recorded()["steps"]
     if not began:
         return NOT_ASKED
     root, known = agents_root(), db.folders()
     spelled = {str(root), os.path.expanduser(paths.host()["agents_root"]).rstrip("/")}
-    folders = re.compile(rf"(?:{'|'.join(map(re.escape, spelled))})/([\w-]+)/workspaces/([\w][\w.-]*)", re.A)
+    folders = re.compile(rf"(?:{'|'.join(map(re.escape, spelled))})/([\w-]+)/workspaces/({FOLDER_NAME})", re.A)
+    unread = collections.defaultdict(list)
 
     @functools.lru_cache(None)
     def is_folder(name):
         return name in known or (root / name.replace("/", "/workspaces/")).is_dir()
     for subagent, log in sources.subagent_logs(root).items():
         try:
-            if before and log.stat().st_mtime < (moment(before) - timedelta(minutes=5)).timestamp():
+            if before and log.stat().st_mtime < (moment(before) - timedelta(minutes=5)).timestamp() and os.access(log, os.R_OK):
                 continue
             found = sources.working_times(log, moment(began), folders, is_folder)
-        except OSError:
+        except FileNotFoundError:
             continue            # it was packed away
+        except OSError:
+            unread[log.relative_to(root).parts[0]].append(subagent)
+            continue
         kind = sources.kind_of_agent(log)
         with store.writing(db):
             db.replace_working_times(subagent, [{"assignment": folder, "subagent_id": subagent, "agent_kind": kind, "began_at": stamp(a), "ended_at": stamp(b)}
                                                 for folder, a, b in found])
-    return copy_folder_tickets(db)
+    return [f"{agent}: {len(some)} logs of its subagents cannot be read, so their hours are missing: {', '.join(sorted(some)[:3])}{' and others' if len(some) > 3 else ''}. "
+            "`touch` each of them when it can be read again" for agent, some in sorted(unread.items())] + copy_folder_tickets(db)
 
 
 def copy_folder_tickets(db):

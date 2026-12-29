@@ -208,6 +208,20 @@ copy is a timer of systemd. The page needs the hourly backup of section 5 too, b
   message, and who may open the page. `may_open` names each person as the page's own way in names him,
   with every address of his devices.
 
+**Folders from before, right after this release is installed.** Past work needs a list of its folders,
+saved before the first copy, and the nightly run of section 5 copies too. A copy counts hours only for a
+folder that is there or that the database knows: those of a deleted one go to the folder its agent had named before. A log that
+has ended is read once, so that stays. Name every folder the agents worked in, the deleted ones above all;
+their names stand in the subagents' logs as `/workspaces/<name>`. `null` is for one that somebody still has to look at, `[]`
+for one that is for no ticket, and also for one that is gone and whose ticket nobody knows:
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/process_statistics.py" record folder-tickets --from <file> --dry-run    # then without --dry-run
+```
+
+It prints the names that have no folder any more: read them, because it cannot tell them from a typing mistake. It
+refuses a ticket that came after the last `fill`, so run `fill` once more right before the upgrade.
+
 **The first copy, by hand.** It reads the whole past, which can take a quarter of an hour; later ones take
 one or two minutes. Read every line it prints: a table that `is not complete` has a wrong setting, or its
 source did not answer.
@@ -233,8 +247,7 @@ journalctl --user -u process-statistics-copy.service -n 9    # no line says "is 
 systemctl --user enable --now process-statistics-copy.timer
 ```
 
-**Folders from before**, in which nobody said the ticket: fill in a list and save it (`record
-folder-tickets`, `SKILL.md` section 8). And tell whoever puts a version into the stores to say so with `record release`.
+**The stores:** tell whoever puts a version into them to say so with `record release` (`SKILL.md` section 8).
 
 **The page's settings** go to it with the first command, and again after each change of `config.json`, of the
 people's table or of the agents:
