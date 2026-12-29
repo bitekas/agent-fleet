@@ -2,6 +2,10 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v7.0.0
+
+- `fleet link`, `fleet status`, `fleet session-check`, `fleet check-all` and `fleet skills` say the same of a skill that `skills` in `.claude/fleet.json` lists and the host's release does not have: what is missing, and what to do about it. `fleet status` and `fleet check-all` called such a skill fine before, and `fleet session-check` advised `fleet link`, which refuses it.
+
 ## v6.1.0
 
 - `process-statistics`: how long each step of a ticket took, measured as it happens and shown on the ticket. Agents record that a plan or code is started, handed over, received, declined or accepted, and when a person is asked and answers; the scripts in which tests wait report every run by themselves. A nightly run copies the tickets from Notion into one SQLite database per install and fills seventeen fields: hours for writing and reviewing the plan and the code, review rounds, hours tests waited and ran, in total and per kind, hours of waiting for people and the part of it in their working hours, the engineers' models and reasoning effort, every step in the order it happened with its length, the lines of code it changed and the tokens it used, both of them in total too, and a note that names what is missing. Only a ticket whose first saved step is the start of its plan or its code gets numbers. Hours of several assignments on one ticket are added up. Lines are the difference the branch itself made, without what it merged and with tests apart; tokens count each answer once, also those of the helpers a subagent started. A folder name is for one work: starting other work in it is refused. Nothing is estimated, no value is ever emptied, and no number of hours or rounds made smaller, nor a model or a kind of test lost, without `--accept-smaller`, and Notion's own fields are only read.

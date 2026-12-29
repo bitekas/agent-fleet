@@ -749,7 +749,9 @@ named; the questions are here.
    Then `fleet status`, `fleet skills <agent-name>`, and `fleet settings` in an
    agent's checkout of the project [target]: a newer fleet that refuses a
    manifest key names it, a selected skill the new release asks more of is
-   `not configured`, its Install section saying what, and a charter pointer
+   `not configured`, its Install section saying what, a selected skill the new
+   release no longer has is a `DRIFT` row and `not configured`, both saying what
+   to change (until then `fleet link` refuses for that install), and a charter pointer
    (`/<skill> step N`) that a renumbered skill no longer resolves is a `DRIFT`
    row naming the charter and its line, which the charter's owner fixes.
    `<clone>` here moves to the same tag [here].

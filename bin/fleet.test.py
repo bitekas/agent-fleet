@@ -797,11 +797,32 @@ def link_refuses_an_entry_that_is_not_a_fleet_link():
         same(before, snap(w.agents / "ada/.claude"), kind)
 
 
+def ghost_sentence(w, names="skill ghost-skill"):
+    """What every command must say of a listed skill the fleet tree lacks, written
+    here by hand (A LISTED SKILL THE FLEET TREE LACKS): what is missing and where,
+    then both causes, each with its own step."""
+    return (f"{names}: no SKILL.md in {w.fleet / '.claude/skills'}. If a fleet release removed it (CHANGELOG.md "
+            f"says so), take the name out of `skills` in {w.agents / 'ada/project/.claude/fleet.json'}, or pull if "
+            "the repository has already done so. If this release is too old to have it, upgrade the host")
+
+
+def list_ghost(w, *more):
+    """The manifest of an agent already linked now lists ghost-skill, and the
+    agent's link to it is the one a release that removed the skill leaves behind:
+    into the checkout, at nothing."""
+    write(w.agents / "ada/project/.claude/fleet.json", json.dumps(manifest_doc(skills=[*SKILLS, "ghost-skill", *more])))
+    os.symlink(w.fleet / ".claude/skills/ghost-skill", w.agents / "ada/.claude/skills/ghost-skill")
+
+
 @case
 def link_refuses_a_listed_skill_without_skill_md():
     w = World(manifest=manifest_doc(skills=SKILLS + ["ghost-skill"]))
     before = snap(w.agents / "ada/.claude")
-    refused(w.fleet_cmd("link", "ada"), "skill ghost-skill: no SKILL.md")
+    refused(w.fleet_cmd("link", "ada"), ghost_sentence(w))
+    same(before, snap(w.agents / "ada/.claude"))
+    # Two of them: one refusal names both, so the person changes the list once.
+    write(w.agents / "ada/project/.claude/fleet.json", json.dumps(manifest_doc(skills=[*SKILLS, "ghost-skill", "gone-too"])))
+    refused(w.fleet_cmd("link", "ada"), ghost_sentence(w, "skills ghost-skill, gone-too"))
     same(before, snap(w.agents / "ada/.claude"))
 
 
@@ -2045,6 +2066,11 @@ DRIFTS = [
     ("host checkout writable", lambda w: (w.fleet / "README.md").chmod(0o644), "writable tracked path"),
     ("hooks path unset", lambda w: git(w.fleet, "config", "--unset", "core.hooksPath"), "core.hooksPath=<unset>"),
     ("link missing", lambda w: (w.agents / "ada/.claude/skills/demo-skill").unlink(), "demo-skill is not linked"),
+    # A LISTED SKILL THE FLEET TREE LACKS: its link points into the checkout, at
+    # nothing, and reading the link alone would call it ok.
+    ("listed skill the fleet does not have, linked", list_ghost, ghost_sentence),
+    ("listed skill the fleet does not have, not linked", lambda w: (
+        list_ghost(w), (w.agents / "ada/.claude/skills/ghost-skill").unlink()), ghost_sentence),
     # A host whose checkout was upgraded past a command, before its agents part ran again.
     ("link to a command the fleet does not have", lambda w: (
         (w.home / ".local/bin").mkdir(parents=True, exist_ok=True),
@@ -2561,6 +2587,21 @@ def check_all_runs_every_linked_check_with_the_agent_context():
 
 
 @case
+def check_all_fails_on_a_listed_skill_the_fleet_lacks():
+    # Every other row is clean, so the exit is this row's alone: `no check` would
+    # have read as fine. chat-transport ships no check and stays the control.
+    w = World()
+    ok(w.fleet_cmd("link", "ada"))
+    ok(w.fleet_cmd("check-all", "ada", FAKE_DEMO_RC="0"))
+    list_ghost(w)
+    r = w.fleet_cmd("check-all", "ada", FAKE_DEMO_RC="0")
+    ok(r, 1)
+    rows = {ln.split()[0]: ln for ln in r.stdout.splitlines()[1:]}
+    assert "not in fleet" in rows["ghost-skill"] and rows["ghost-skill"].endswith(ghost_sentence(w)), rows["ghost-skill"]
+    assert "no check" in rows["chat-transport"], rows["chat-transport"]
+
+
+@case
 def check_all_prints_a_long_last_line_whole():
     # The agent skill's OK line runs past 160 characters into a NOT COVERED:
     # caveat. A row cut there ends in a bare "NOT", which reads as a failure on
@@ -2650,6 +2691,7 @@ REPORT = "An agent reports this to the person who runs the host"
 CAUSES = {"absent": "the agent-fleet repository is missing",
           "floor": "below this repository's fleet.min_tag",
           "unlinked": "not linked for the config dir",
+          "gone": ": no SKILL.md in ",
           "generic": "the session check could not complete"}
 SESSION_MARK = "agent-fleet:session-check"
 
@@ -2736,12 +2778,42 @@ def session_check_names_unlinked_skills_and_the_link_command_for_the_config_dir(
     out = session_check(w, "--project", project)
     only_cause(out, "unlinked")
     assert "demo-skill" in out, out
+    # The release has demo-skill, so linking is the whole remedy: nothing says to unlist it.
+    assert "take the name out" not in out, out
     # A config dir that is no agent's: the --config-dir form, every name capped.
     person = w.root / "person/.claude"
     out = session_check(w, "--project", project, CLAUDE_CONFIG_DIR=person)
     only_cause(out, "unlinked")
     assert f"fleet link --config-dir {person} --install {project}" in out, out
     assert f"{len(SKILLS)} agent-fleet skill" in out and "more" in out, out
+
+
+@case
+def session_check_names_a_listed_skill_the_fleet_lacks_and_never_link_alone():
+    w = World()
+    project = present(w)   # control: silent with every listed skill there and linked
+    skills = w.agents / "ada/.claude/skills"
+    list_ghost(w)
+    out = session_check(w, "--project", project)
+    only_cause(out, "gone")
+    assert ghost_sentence(w) in out and "To fix it: fleet link" not in out, out
+    refused(w.fleet_cmd("link", "ada"), "ghost-skill")   # control: link alone is no remedy here
+    # Not linked at all is the same answer: the release is asked before the link.
+    (skills / "ghost-skill").unlink()
+    out = session_check(w, "--project", project)
+    only_cause(out, "gone")
+    assert ghost_sentence(w) in out, out
+    # One gone, another only not linked: the gone one is named, link comes after it.
+    (skills / "demo-skill").unlink()
+    out = session_check(w, "--project", project)
+    only_cause(out, "gone")
+    assert ghost_sentence(w) in out and "To fix it: fleet link" not in out, out
+    after = [ln for ln in out.splitlines() if "fleet link ada" in ln]
+    assert len(after) == 1 and after[0].startswith("Only after that"), out
+    # ...and with the name out of the list, that link is the remedy.
+    write(project / ".claude/fleet.json", json.dumps(manifest_doc()))
+    ok(w.fleet_cmd("link", "ada"))
+    assert session_check(w, "--project", project) == ""
 
 
 @case
@@ -3226,6 +3298,22 @@ def skills_select_writes_exactly_that_list_and_no_other_byte():
     assert after.startswith(head) and after.endswith(tail) and json.loads(after)["skills"] == names, after
 
 
+@case
+def skills_says_what_to_do_about_a_listed_skill_the_fleet_lacks():
+    # The list gives the sentence in its row, --ask in its refusal, before any prompt.
+    w = World()
+    ok(w.fleet_cmd("link", "ada"))
+    list_ghost(w)
+    root = ada_root(w)
+    r = w.fleet_cmd("skills", FLEET_CONTEXT_ROOT=root)
+    ok(r, 1)
+    assert skill_table(r.stdout)[0]["ghost-skill"] == ("yes", "-", f"not configured: {ghost_sentence(w)}"), r.stdout
+    before = (root / ".claude/fleet.json").read_text()
+    rc, out, err, prompts = ask(w, lambda *_: "", FLEET_CONTEXT_ROOT=root)
+    assert rc == 2 and ghost_sentence(w) in err and prompts == [], f"exit {rc}: {prompts}\n{out}{err}"
+    assert (root / ".claude/fleet.json").read_text() == before
+
+
 TEMPLATE_SKILLS = re.compile(r'"skills"\s*:\s*(\[[^\]]*\])')
 
 
@@ -3258,7 +3346,7 @@ def skills_select_takes_a_freshly_adopted_template_manifest():
     rows = skill_table(r.stdout)[0]
     assert sorted(rows) == sorted(set(tree_skills(w)) | set(lacking)), r.stdout
     for n in lacking:
-        assert rows[n][:2] == ("yes", "-") and rows[n][2].startswith("not configured: this fleet tree has no "), rows[n]
+        assert rows[n][:2] == ("yes", "-") and rows[n][2].startswith(f"not configured: skill {n}: no SKILL.md in "), rows[n]
     names = ["chat-transport", "slack-communication", "demo-skill", "stall-watchdog"]
     r = w.fleet_cmd("skills", "--select", ",".join(names), FLEET_CONTEXT_ROOT=project)
     ok(r)

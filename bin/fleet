@@ -82,6 +82,15 @@ LOAD-BEARING PROPERTIES - each is here because removing it opens a hole:
     else; an entry that is not a symlink into a fleet tree is never removed
     and never replaced - `link` refuses instead.
 
+  * A LISTED SKILL THE FLEET TREE LACKS IS ONE SENTENCE, SAID BEFORE THE LINK
+    IS JUDGED. A link to a skill that a release removed still resolves to a
+    path inside the checkout, so a command that reads the link alone calls it
+    ok. And `link` refuses a manifest that lists such a skill, whole, so
+    `fleet link` is no remedy for it. link, status, session-check, check-all
+    and skills therefore ask not_in_fleet() first, and all give its sentence, which
+    names both causes: they need opposite steps, and no command can tell them
+    apart. It names no removed skill: CHANGELOG.md does.
+
   * INSTALL OWNS THE NAMES IT WRITES IN ~/.local/bin, AND LINKS INTO THE
     CHECKOUT'S bin/. Every part does this in the ~/.local/bin of the user
     running it: the checkout's owner runs `fleet upgrade`, which needs `fleet`
@@ -1007,6 +1016,18 @@ def link_context(a):
     return Path(os.path.expanduser(a.config_dir)), root
 
 
+def not_in_fleet(names, skills_dir, root):
+    """What every command says of the skills in `names`, listed by the install at
+    `root`, that `skills_dir` (a fleet tree's .claude/skills) has no SKILL.md for;
+    None when it has them all (A LISTED SKILL THE FLEET TREE LACKS)."""
+    gone = [n for n in names if not (Path(skills_dir) / n / "SKILL.md").is_file()]
+    if not gone:
+        return None
+    return (f"skill{'s' if len(gone) > 1 else ''} {', '.join(gone)}: no SKILL.md in {skills_dir}. If a fleet release "
+            f"removed it (CHANGELOG.md says so), take the name out of `skills` in {Path(root) / MANIFEST}, or pull if "
+            f"the repository has already done so. If this release is too old to have it, upgrade the host")
+
+
 def cmd_link(a):
     config_dir, root = link_context(a)
     src = a_fleet_tree(a.from_, "--from") if a.from_ else Path(host()["fleet_checkout"])
@@ -1022,11 +1043,12 @@ def cmd_link(a):
     skills_dir = config_dir / "skills"
     if os.path.lexists(skills_dir) and not skills_dir.is_dir():
         refuse(f"{skills_dir} exists and is not a directory")
+    gone = not_in_fleet(m["skills"], src / SKILLS, root)
+    if gone:
+        refuse(gone)
     plan = []
     for name in m["skills"]:
         target = src / SKILLS / name
-        if not (target / "SKILL.md").is_file():
-            refuse(f"skill {name}: no SKILL.md in {target}")
         entry = skills_dir / name
         if os.path.lexists(entry):
             if not is_fleet_link(entry):
@@ -1955,7 +1977,10 @@ def cmd_status(a):
         skills_dir = home / ".claude" / "skills"
         for name in m["skills"]:
             entry = skills_dir / name
-            if not os.path.lexists(entry):
+            gone = not_in_fleet([name], hc / SKILLS, root)
+            if gone:
+                row(False, f"{agent}: {gone}")
+            elif not os.path.lexists(entry):
                 row(False, f"{agent}: {name} is not linked")
             elif not is_fleet_link(entry):
                 row(False, f"{agent}: {entry} is not a fleet link")
@@ -2406,6 +2431,9 @@ def session_notice(root):
     cfg = Path(os.path.realpath(config_dir))
     fix = (f"fleet link {cfg.parent.name}" if cfg.name == ".claude" and cfg.parent.parent == agents_root
            else f"fleet link --config-dir {config_dir} --install {root}")
+    gone = not_in_fleet(missing, checkout / SKILLS, root)
+    if gone:   # `fleet link` refuses until this is settled; then it links the others
+        return notice(f"{gone}; {INTEGRAL}.", f"Only after that, for any other skill that is not linked: {fix}")
     return notice(f"{len(missing)} agent-fleet skill(s) this repository needs are not linked for the config dir "
                   f"{config_dir}: {names}; {INTEGRAL}.", f"To fix it: {fix}")
 
@@ -2568,7 +2596,12 @@ def cmd_check_all(a):
     env = check_env(a.agent, home, m["transports"]["enabled"])
     rows, bad = [], 0
     for name in m["skills"]:
-        check = check_dir(home, name) / "installation" / "check"
+        d = check_dir(home, name)
+        check, gone = d / "installation" / "check", not_in_fleet([name], d.parent, root)
+        if gone:
+            rows.append((name, "-", "not in fleet", gone))
+            bad += 1
+            continue
         if not check.is_file():
             rows.append((name, "-", "no check", ""))
             continue
@@ -2735,7 +2768,7 @@ def skill_rows(root, data, required, home=None, env=None):
         else:
             state = install_state(name, sec, root, home, env)
         rows.append((name, sel, form, state))
-    rows += [(n, "yes", "-", f"not configured: this fleet tree has no {FLEET_ROOT / SKILLS / n / 'SKILL.md'}")
+    rows += [(n, "yes", "-", f"not configured: {not_in_fleet([n], FLEET_ROOT / SKILLS, root)}")
              for n in selected if n not in tree]
     return fold_requires(rows, skill_groups(tree))
 
@@ -2951,7 +2984,7 @@ def answer(prompt, words, default, hint):
         print(f"answer {hint} (Enter takes the default)")
 
 
-def ask_skills(current, required):
+def ask_skills(current, required, root):
     """The selection --ask makes: one prompt per skill group and per other
     non-required fleet skill, each defaulting to the current selection, so
     Enter at every prompt changes nothing. A manifest that already takes a
@@ -2961,10 +2994,9 @@ def ask_skills(current, required):
     answer: it is in no group, so it is asked first) is not offered: one line
     says why, and the group's members leave the selection."""
     tree = fleet_skills()
-    unknown = [n for n in current if n not in tree]
-    if unknown:
-        refuse(f"the manifest's `skills` names {', '.join(unknown)}, which this fleet tree has no SKILL.md for; "
-               f"choose with --select instead")
+    gone = not_in_fleet(current, FLEET_ROOT / SKILLS, root)
+    if gone:
+        refuse(f"{gone}; or choose with --select instead")
     found = skill_groups(tree)
     for g, taken, lacking in unmet_requires(found, current):
         refuse(f"the manifest's `skills` takes {', '.join(taken)} of the {g} group without "
@@ -3025,7 +3057,7 @@ def cmd_skills(a):
     text, data = read_manifest_text(path)
     required = manifest.required_skills(data, source=f"install manifest {path}")
     if choose:
-        names = ask_skills(data["skills"], required) if a.ask else [n.strip() for n in a.select.split(",")]
+        names = ask_skills(data["skills"], required, root) if a.ask else [n.strip() for n in a.select.split(",")]
         for name in select_skills(path, text, data, names, required):
             print(f"== {name}: install")
             form, sec, why = install_form(fleet_skills()[name])
