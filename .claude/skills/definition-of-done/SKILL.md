@@ -817,8 +817,9 @@ code, and no opinion on how it should be done.
 **When the install lists `process-statistics`** (`fleet settings skills`), each step
 is recorded by whoever takes it, first the record and then the message: the
 implementer records that it starts the plan or the code, that it starts the changes
-after a declined verdict, and each time it hands one over, the expert each hand-over before it reads it and each verdict, with the
-implementer's id. The message names the worktree's folder, which the other side
+after a declined verdict, and each time it hands one over, the expert each hand-over
+before it reads it and each verdict, with the implementer's id and, at a no, the
+number of findings. The message names the worktree's folder, which the other side
 needs for its own record (`/process-statistics` section 1).
 
 **`check_review.py` refuses a landing without it**, once the project calls it
