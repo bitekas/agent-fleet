@@ -82,7 +82,7 @@ class Case(base.Case):
 
     def start(self, *argv, cwd=None, **env):
         p = subprocess.Popen(["bash", *map(str, argv)], cwd=cwd or self.d, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True, env={**os.environ, **env})
+                             text=True, start_new_session=True, env={**{k: v for k, v in os.environ.items() if not k.startswith("PROCESS_STATISTICS_")}, **env})
         self.addCleanup(self.stop, p)
         return p
 
