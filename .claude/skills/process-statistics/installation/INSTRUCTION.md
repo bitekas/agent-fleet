@@ -61,6 +61,9 @@ python3 "$CLAUDE_SKILL_DIR/process_statistics.py" create
 
 `create` refuses when there is one already. It is the only command that makes a file.
 
+That is SQLite, and it needs nothing more. For MySQL, now or later:
+`technical/database-container.md`.
+
 ## 4. The scripts in which tests wait
 
 Add the calls of `SKILL.md` section 5 to every script in which a check waits for a

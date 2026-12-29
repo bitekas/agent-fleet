@@ -1,0 +1,133 @@
+# A MySQL server for the statistics, in a container
+
+For an install that wants MySQL instead of a SQLite file. **An install that keeps SQLite needs
+nothing of this page.** `database_container.py`, beside `SKILL.md`, sets up one Incus container with
+a MySQL server, checks it and takes it away again. It never touches the data:
+`process_statistics.py` makes, copies and moves the databases, whichever server they are in.
+
+```bash
+SERVER="${CLAUDE_SKILL_DIR}/database_container.py"
+python3 "$SERVER" setup       # make it, repair it, or do nothing when all is well
+python3 "$SERVER" check       # changes nothing
+python3 "$SERVER" remove
+```
+
+Each takes `--name` (the container, `fleet-statistics-db`) and `--folder` (what the host keeps of
+it, `process-statistics/mysql` in the claims directory). Exit codes: `0` done, `1` a finding, `2`
+refused and nothing changed, `3` no verdict or a fault of the machine.
+
+## 1. What it needs
+
+- **A Linux host with Incus**, set up as in section 3.1 of `ci-container.md` of `machine-setup`: a
+  storage pool and a bridge that reaches the internet. Whoever may use `incus` is root on the host,
+  so `setup` and `remove` are an administrator's commands, and so is `check`.
+- **One user for all of it.** The socket belongs to the user that ran `setup`, and only that user
+  gets in: the one the agents run as.
+- **The package `python3-pymysql`** on the host, for `check` and for `process_statistics.py`.
+- 1 GiB of memory at most (290 MB in use when idle) and 1.3 GB of disk to begin with (measured
+  2026-12-29).
+
+## 2. What it makes
+
+| | What | Why |
+|---|---|---|
+| the system | Ubuntu 26.04 with MySQL 8.4 from Ubuntu's own packages | security updates come from Ubuntu until 2031 |
+| the container | unprivileged, with a uid range of its own, and `security.nesting=true` | without nesting, systemd 259 hangs in this image and the network never comes up (measured 2026-12-29) |
+| its limits | 1 GiB of memory without swap, one CPU as a share of time, 500 tasks | a ceiling, not a reservation |
+| the way in | a Unix socket that Incus carries to the host: `mysql.sock`, mode 600, in a folder of mode 700 | who may open the file may use the numbers, as with a SQLite file |
+| the network | the server opens no TCP port | the container has an address, for its updates, and nobody finds anything there |
+| the account | `process_statistics`, every right on databases named `process_statistics...`, none elsewhere | no password: the server knows it by the operating system user Incus connects as |
+| `connection.json` | the three values `process_statistics.py move` needs, no secret | |
+
+**The one trap of this shape:** an Incus proxy device connects as the container's root, and Ubuntu's
+MySQL lets that user in as the server's `root` without a password. So whoever may open the socket
+would rule the server. `security.uid` on the device takes that away, and `check` tries every account
+of the server through the socket each time. Never take it off the device.
+
+**What limits the disk.** On a btrfs pool Incus can limit one container only by switching on quotas
+for the whole pool, which its other containers share. So the server limits itself:
+
+| Capped | At | Not capped |
+|---|---|---|
+| all tables together | 4 GiB; `check` complains from 80% | the undo log: MySQL shortens it after 1 GiB |
+| temporary tables | 512 MB | a large query's own temporary files, gone with its connection |
+| the redo log | 64 MB; no binary log at all | MySQL's own log file, rotated by the system |
+| the system's log | 64 MB | |
+
+Space inside the 4 GiB is used again after rows are deleted, and never given back to the host.
+
+## 3. Setting it up
+
+```bash
+python3 "$SERVER" setup
+```
+
+It takes about a minute, ends with a check, and prints the `move` command that brings the data in.
+When it fails or is stopped half-way, run it again: it finishes what is missing.
+
+- **The host's other containers move to other CPUs.** Whenever any container starts or stops, Incus
+  places all those anew whose `limits.cpu` is a number. Their number of CPUs, their settings and
+  what runs in them stay as they are (measured 2026-12-29 with two others at work). It happens at
+  the first `setup` and at a `remove`, never at a `check`.
+- **Name the container in `restart_exemption.containers`** of `machine-setup`'s `config.json`, where
+  the host has other containers there. Its check names one that nobody declared, adds this one's
+  limits to the others', and with the name keeps an automatic restart away from it. The one CPU
+  counts there too: all declared containers together must leave the host at least one.
+- **It starts with the host**, and so does the socket. A socket file left over from a power cut is
+  replaced.
+
+## 4. Updates
+
+Nothing in the container updates itself. It is an ordinary guest of `/update-stack`, which updates
+it together with the host. Its entry in `machines` there, with the fleet's checkout filled in:
+
+```json
+{ "name": "fleet-statistics-db", "guest": true, "reach": "incus exec fleet-statistics-db --", "os": "linux", "root": "",
+  "before": ["incus snapshot create fleet-statistics-db before-update --reuse"], "update": ["apt"],
+  "proof": ["python3 <fleet>/.claude/skills/process-statistics/database_container.py check"],
+  "console": "incus console fleet-statistics-db" }
+```
+
+An install without that skill does it by hand, and runs `check` after it. The server is away for
+some seconds, and a step recorded in that moment is not saved:
+
+```bash
+incus snapshot create fleet-statistics-db before-update --reuse </dev/null
+incus exec fleet-statistics-db --env DEBIAN_FRONTEND=noninteractive -- sh -c 'apt-get update && apt-get -y upgrade' </dev/null
+```
+
+**Going back** is `incus snapshot restore fleet-statistics-db before-update`. What was recorded since
+the snapshot is lost with it.
+
+## 5. When something is wrong
+
+| What | Do |
+|---|---|
+| `check` says ``run `setup` `` | that repairs it, and the data stays |
+| the container is gone or beyond repair | delete it if it is still there (`incus delete --force fleet-statistics-db`), run `setup`, then put the last backup back with `process_statistics.py create --from <backup>` |
+| the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup` |
+| something in it listens on a network | nobody of ours starts it: look at it with `incus exec fleet-statistics-db -- ss -ltnp </dev/null` before you stop it |
+
+**To take it away**, first move every install's data to SQLite (`process_statistics.py move --to
+sqlite`), then `remove`. It is refused while a `<id>.database.json` in the claims directory still
+points to this server, and it deletes only a container that this script made. What is in the server
+then is gone.
+
+## 6. Proving on a host that nobody else gets in
+
+`check` proves it from the inside: nothing listens, and every other account is refused. From the
+outside, once per host, with the address that `incus list fleet-statistics-db` shows and the folder
+of the socket:
+
+```bash
+incus exec <another container> -- bash -c 'exec 3<>/dev/tcp/<address>/3306' </dev/null      # Connection refused
+sudo -u <another user> ls <folder>                                                          # Permission denied
+```
+
+The first probe has to connect when something does listen, or its refusal proves nothing: run
+`python3 -m http.server 3999` in this container for a moment, and try port 3999 the same way.
+Measured 2026-12-29 from a second container on the same bridge: MySQL's two ports refused, the
+control reached.
+
+**Not proven yet: a real restart of the host.** What was tried is a forced restart of the container
+after its proxy was killed: the server answered at the old socket path 4.5 seconds later.

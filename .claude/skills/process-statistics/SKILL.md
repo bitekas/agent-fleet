@@ -328,3 +328,6 @@ whose `setup` then adds the seventeen fields in Notion; the database,
 
 **Steps:** `installation/INSTRUCTION.md`; no step is per agent.
 `installation/check` judges `config.json` and the database.
+
+An install that wants its database in MySQL instead has a server in an Incus container
+for it: `technical/database-container.md`.

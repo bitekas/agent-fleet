@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Regression guard for database_container.py.
+
+HERMETIC. Fake stands in for Incus, the container and the MySQL in it: a function in this process that takes the place of
+database_container.incus(), so no case can reach a container of this machine. It knows only the commands the script gives
+and refuses every other one. The two cases about incus() itself put a small program named `incus` first on PATH.
+
+EVERY RULE HAS A CASE THAT FAILS WITHOUT IT. check is shown one wrong thing after another (WRONG): each must be found, and
+the same container without it must pass. setup is cut before and after every single command it gives, and the next one must
+bring about the very state an uncut one does.
+
+WHAT THIS CANNOT SAY: whether Incus, systemd and MySQL behave as Fake does, above all that `security.uid` closes the server's
+root and that nothing listens. technical/database-container.md says how both are tried on a real container.
+
+Run: python3 .claude/skills/process-statistics/database_container.test.py [-k <name>]
+"""
+import contextlib
+import copy
+import io
+import json
+import os
+import socket
+import stat
+import sys
+import threading
+import types
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE))
+import database_container as dc  # noqa: E402
+from fleetlib import EnvironmentFault, _testkit  # noqa: E402
+
+MYSQL_FILE, JOURNAL_FILE = dc.FILES
+CHANGES = ("init", "config", "start", "stop", "delete")
+
+
+class Cut(BaseException):
+    """The script was killed here."""
+
+
+class Fake:
+    """What there is of containers, and what each command does to it."""
+
+    def __init__(self):
+        self.box, self.calls, self.cut = {}, [], None
+
+    def __call__(self, *args, text=None, what=None):
+        self.calls.append(args)
+        n = len(self.calls)
+        if self.cut == (n, "before"):
+            raise Cut
+        said = getattr(self, args[0])(*args[1:], **({"text": text} if text is not None else {})) or ""
+        if self.cut == (n, "after"):
+            raise Cut
+        return said
+
+    def list(self, name, *_):
+        return json.dumps([{**{k: c[k] for k in ("name", "status", "config", "devices")}, "state": {"memory": {"usage": 300 * 1024 ** 2}},
+                            "expanded_devices": {"eth0": {"type": "nic"}, "root": {"type": "disk", "path": "/"}, **c["devices"]}}
+                           for c in self.box.values() if c["name"].startswith(name)])
+
+    def init(self, image, name, *settings):
+        assert name not in self.box and image == dc.IMAGE
+        self.box[name] = {"name": name, "status": "Stopped", "config": dict(s.split("=", 1) for s in settings[1::2]), "devices": {},
+                          "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
+                          "listens": ["127.0.0.54:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
+                          "dead": False}      # the proxy: its socket file is there and nobody answers
+
+    def config(self, verb, *args):
+        if verb == "set":
+            self.box[args[0]]["config"].update(s.split("=", 1) for s in args[1:])
+            return
+        action, name, device, *rest = args
+        path = Path(self.box[name]["devices"].get(device, {}).get("listen", "unix:/nowhere/x").removeprefix("unix:"))
+        if action == "remove":
+            del self.box[name]["devices"][device]
+            path.unlink(missing_ok=True)
+            return
+        assert (verb, action) == ("device", "add") and device not in self.box[name]["devices"]
+        self.box[name]["devices"][device] = {"type": rest[0], **dict(s.split("=", 1) for s in rest[1:])}
+        path = Path(self.box[name]["devices"][device]["listen"].removeprefix("unix:"))
+        path.unlink(missing_ok=True)
+        self.box[name]["dead"] = False
+        os.mknod(path, 0o600 | stat.S_IFSOCK) if sys.platform == "linux" else _bind(path)
+
+    def start(self, name):
+        c = self.box[name]
+        assert c["status"] == "Stopped"
+        c.update(status="Running", started=c["started"] + 1)
+        if c["package"]:
+            self.server_starts(c)
+
+    def stop(self, name):
+        self.box[name].update(status="Stopped", up=False)
+
+    def delete(self, force, name):
+        assert force == "--force"
+        for d in list(self.box[name]["devices"]):
+            self.config("device", "remove", name, d)
+        del self.box[name]
+
+    def server_starts(self, c):
+        c.update(up=True, read=c["files"].get(MYSQL_FILE))
+
+    def exec(self, name, dashes, program, *args, text=None):
+        c = self.box[name]
+        assert dashes == "--" and c["status"] == "Running", "the container does not run"
+        if program == "mysql":
+            assert c["up"], "the server does not run"
+            return "" if args == ("-e", "SELECT 1") else self.mysql(c, text)
+        if program == "ss":
+            return "".join(f"LISTEN 0 4096 {where} 0.0.0.0:*\n" for where in c["listens"])
+        if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
+            return "up"
+        if program == "systemctl":
+            if args[1] == "mysql" and (args[0] == "restart" or not c["up"]):
+                self.server_starts(c)
+            return ""
+        assert program == "sh", program
+        script = args[1]
+        if script == dc.PACKAGES:
+            c.update(package="install ok installed")
+            c["accounts"] = {"root": ("root", "localhost", "auth_socket", "N"),
+                             "mysql.sys": ("mysql.sys", "localhost", "caching_sha2_password", "Y")}
+            return self.server_starts(c)
+        if script.startswith("systemctl is-active mysql"):
+            return "active\n" if c["up"] else "failed\n"
+        if script.startswith("dpkg-query"):
+            return c["package"]
+        if script.startswith("cat "):
+            return c["files"].get(script.split()[1], "")
+        if script.startswith("mkdir "):
+            c["files"][script.split()[-1]] = text
+            return ""
+        assert "useradd" in script, script
+        c["users"][dc.USER] = dc.UID
+        return ""
+
+    def mysql(self, c, text):
+        if text.startswith("CREATE USER"):
+            c["accounts"][dc.USER] = (dc.USER, "localhost", "auth_socket", "N")
+        elif text.startswith("REVOKE"):
+            c["rights"] = set(dc.RIGHTS)
+        elif text.startswith("SHOW GRANTS"):
+            return "".join(r + "\n" for r in sorted(c["rights"]))
+        elif text.startswith("SELECT @@skip_networking"):
+            return "1\t0\t0\t1\n" if c["read"] == dc.FILES[MYSQL_FILE] else "0\t1\t1\t0\n"
+        elif text.startswith("SELECT (total_extents"):
+            return f"{c['bytes']}\n"
+        elif text.startswith("SELECT user"):
+            return "".join("\t".join(a) + "\n" for a in c["accounts"].values())
+        elif text.startswith("SELECT VERSION"):
+            return "8.4.0\n"
+        else:
+            raise AssertionError(text)
+        return ""
+
+    def open_server(self, connection):
+        """As the proxy does it: the server sees the operating system user that `security.uid` names, the root without it."""
+        c, d = next((c, d) for c in self.box.values() for d in c["devices"].values() if d["listen"] == f"unix:{connection['socket']}")
+        peer = next((name for name, uid in c["users"].items() if uid == d.get("security.uid", "0")), "nobody")
+        account = c["accounts"].get(connection["user"])
+        if not account or account[2:] != ("auth_socket", "N") or account[0] != peer:
+            e = EnvironmentFault("refused")
+            e.number = 1698
+            raise e
+        return io.StringIO()
+
+
+def _bind(path):
+    """A socket file where mknod cannot make one."""
+    here = os.getcwd()
+    os.chdir(path.parent)
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(path.name)
+        os.chmod(path.name, 0o600)
+    finally:
+        os.chdir(here)
+
+
+class Case(_testkit.IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        self.claims = self.tmp / "claims"
+        self.claims.mkdir(mode=0o700)
+        os.environ["FLEET_HOST_CONFIG"] = str(_testkit.write_json(self.tmp / "host.json", {
+            "schema": 1, "agents_root": str(self.tmp / "agents"), "fleet_checkout": str(_testkit.REPO), "claims_dir": str(self.claims)}))
+        self.fake = Fake()
+        self.put(dc, "incus", self.fake)
+        self.put(dc, "answers", lambda path: path.exists() and not any(c["dead"] for c in self.fake.box.values()))
+        self.put(dc, "WAIT_SECS", 0)
+        sys.modules["store_mysql"] = types.SimpleNamespace(open_server=self.fake.open_server)
+        self.addCleanup(sys.modules.pop, "store_mysql", None)
+        self.folder = self.claims / "process-statistics" / "mysql"
+
+    def put(self, where, name, value):
+        self.addCleanup(setattr, where, name, getattr(where, name))
+        setattr(where, name, value)
+
+    def do(self, *argv, code=0):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            got = dc.main([str(a) for a in argv])
+        self.assertEqual(got, code, out.getvalue())
+        return out.getvalue()
+
+    def box(self):
+        return self.fake.box[dc.NAME]
+
+    def state(self):
+        """The container without how often it was started, and the files on the host."""
+        return ({k: v for k, v in self.box().items() if k != "started"},
+                {p.name: (stat.S_IMODE(p.lstat().st_mode), p.read_text() if p.is_file() else None) for p in self.folder.iterdir()})
+
+
+class Setup(Case):
+    def test_from_nothing(self):
+        said = self.do("setup")
+        self.assertIn("OK: fleet-statistics-db runs MySQL 8.4.0 with 300 MB", said)
+        self.assertIn(f"move --to mysql --connection {self.folder}/connection.json", said)
+        c = self.box()
+        self.assertEqual(c["config"], dc.SETTINGS)
+        self.assertEqual(c["files"], dc.FILES)
+        self.assertEqual(c["devices"][dc.DEVICE]["security.uid"], dc.UID)
+        self.assertEqual(json.loads((self.folder / "connection.json").read_text()),
+                         {"kind": "mysql", "socket": f"{self.folder}/mysql.sock", "user": "process_statistics"})
+        for path, mode in ((self.folder, 0o700), (self.folder / "connection.json", 0o600), (self.folder / "mysql.sock", 0o600)):
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), mode, path)
+
+    def test_the_settings_are_there_before_the_server_first_starts(self):
+        """The size of its tablespace is fixed then."""
+        self.do("setup")
+        scripts = [c[-1] for c in self.fake.calls if c[:1] == ("exec",)]
+        self.assertLess(next(i for i, s in enumerate(scripts) if s.startswith("mkdir") and MYSQL_FILE in s), scripts.index(dc.PACKAGES))
+
+    def test_a_second_one_changes_nothing(self):
+        self.do("setup")
+        before, self.fake.calls = copy.deepcopy(self.state()), []
+        self.do("setup")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.box()["started"], 1)
+        self.assertEqual([c for c in self.fake.calls if c[0] in CHANGES or c[-2:] == ("restart", "mysql") or dc.PACKAGES in c], [])
+
+    def test_the_next_one_finishes_what_was_cut_anywhere(self):
+        self.do("setup")
+        whole, commands = copy.deepcopy(self.state()), len(self.fake.calls)
+        self.assertGreater(commands, 20)
+        for n in range(1, commands + 1):
+            for when in ("before", "after"):
+                self.do("remove")
+                self.assertEqual((self.fake.box, self.folder.exists()), ({}, False))
+                self.fake.calls, self.fake.cut = [], (n, when)
+                with self.subTest(cut=n, when=when):
+                    with self.assertRaises(Cut):
+                        self.do("setup")
+                    self.fake.cut = None
+                    self.do("setup")
+                    self.assertEqual(self.state(), whole)
+                self.fake.cut = None
+
+    def test_it_repairs_everything_check_finds(self):
+        for name, (plant, _) in WRONG.items():
+            if name not in PERSONS:
+                with self.subTest(name):
+                    self.do("setup")
+                    plant(self)
+                    self.do("check", code=1)
+                    self.do("setup")
+                    self.do("remove")
+
+    def test_a_setting_that_applies_at_the_start_starts_it_again(self):
+        self.do("setup")
+        self.box()["config"]["security.nesting"] = "false"
+        self.do("setup")
+        self.assertEqual((self.box()["started"], self.box()["config"]["security.nesting"]), (2, "true"))
+        self.box()["config"]["limits.processes"] = "9"
+        self.do("setup")
+        self.assertEqual((self.box()["started"], self.box()["config"]["limits.processes"]), (2, "500"))
+
+    def test_a_socket_nobody_answers_at_is_made_anew(self):
+        self.do("setup")
+        self.box()["dead"], self.fake.calls = True, []
+        self.do("setup")
+        self.assertEqual([c[2] for c in self.fake.calls if c[:2] == ("config", "device")], ["remove", "add"])
+
+    def test_a_path_too_long_for_a_socket(self):
+        room = 107 - len(f"{self.tmp}//mysql.sock")
+        self.assertIn("more than 107 bytes", self.do("setup", "--folder", self.tmp / ("x" * (room + 1)), code=2))
+        self.assertEqual(self.fake.box, {})
+        self.do("setup", "--folder", self.tmp / ("x" * room))
+
+    def test_only_one_run_at_a_time(self):
+        self.do("setup")
+        with dc.alone(types.SimpleNamespace(folder=self.folder, name="x")):
+            for mode in ("setup", "remove"):
+                self.assertIn("another run", self.do(mode, code=2))
+            self.do("check")
+        self.do("setup")
+
+
+# What check has to find: how it is planted, and what the line must say.
+WRONG = {
+    "not running": (lambda t: t.fake.stop(dc.NAME), "is Stopped"),
+    "not ours": (lambda t: t.box()["config"].pop(dc.MARK), "was not made by this script"),
+    "a device": (lambda t: t.box()["devices"].update(home={"type": "disk", "path": "/home", "source": "/home"}), "did not give it: home"),
+    "privileged": (lambda t: t.box()["config"].update({"security.privileged": "true"}), "security.privileged is 'true' and not 'false'"),
+    "our device": (lambda t: t.box()["devices"][dc.DEVICE].update(mode="0666"), "its device statistics is not"),
+    "listens": (lambda t: t.box()["listens"].append("*:3306"), "listens on *:3306"),
+    "listens on its address": (lambda t: t.box()["listens"].__setitem__(0, "192.0.2.7:33060"), "listens on 192.0.2.7:33060"),
+    "server file": (lambda t: t.box()["files"].update({MYSQL_FILE: "[mysqld]\n"}), f"{MYSQL_FILE} in it"),
+    "journal file": (lambda t: t.box()["files"].pop(JOURNAL_FILE), f"{JOURNAL_FILE} in it"),
+    "the server is down": (lambda t: t.box().update(up=False), "the server in it does not run"),
+    "a server that never read its file": (lambda t: t.box().update(read="old"), "does not run with our settings"),
+    "full": (lambda t: t.box().update(bytes=int(dc.LARGEST * 0.81)), "a full server saves nothing"),
+    "no account": (lambda t: t.box()["accounts"].pop(dc.USER), "the account process_statistics is not"),
+    "an account with a password": (lambda t: t.box()["accounts"].update({dc.USER: (dc.USER, "localhost", "caching_sha2_password", "N")}),
+                                   "the account process_statistics is not"),
+    "more rights": (lambda t: t.box()["rights"].add("GRANT SELECT ON `mysql`.* TO `process_statistics`@`localhost`"), "other rights"),
+    "fewer rights": (lambda t: t.box()["rights"].pop(), "other rights"),
+    "no socket": (lambda t: (t.folder / "mysql.sock").unlink(), "mysql.sock is not there with mode 600"),
+    "a folder for all": (lambda t: t.folder.chmod(0o755), "mysql is not there with mode 700"),
+    "a socket for all": (lambda t: (t.folder / "mysql.sock").chmod(0o666), "mysql.sock is not there with mode 600"),
+    "a connection to elsewhere": (lambda t: (t.folder / "connection.json").write_text('{"kind": "mysql", "socket": "/elsewhere"}\n'),
+                                  "connection.json does not lead to this server"),
+    "a connection for all": (lambda t: (t.folder / "connection.json").chmod(0o644), "connection.json is not there with mode 600"),
+    "no connection file": (lambda t: (t.folder / "connection.json").unlink(), "connection.json is not there with mode 600"),
+    "nobody at the socket": (lambda t: t.box().update(dead=True), "nobody answers at"),
+    "our user is another one": (lambda t: t.box()["users"].update({dc.USER: "3306"}), "does not get in"),
+    "the server's root is open": (lambda t: t.box()["devices"][dc.DEVICE].pop("security.uid"), "does not get in"),
+    **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in dc.SETTINGS if k != dc.MARK},
+}
+PERSONS = ("not ours", "a device", "listens", "listens on its address", "full")      # setup does not undo these
+
+
+class Check(Case):
+    def test_it_finds_each_wrong_thing_and_changes_nothing(self):
+        for name, (plant, says) in WRONG.items():
+            with self.subTest(name):
+                self.do("setup")
+                self.do("check")        # the control
+                plant(self)
+                self.fake.calls, before = [], copy.deepcopy(self.fake.box)
+                self.assertIn(says, self.do("check", code=1))
+                self.assertEqual((self.fake.box, [c for c in self.fake.calls if c[0] in CHANGES]), (before, []))
+                self.box()["config"][dc.MARK] = dc.SKILL
+                self.do("remove")
+
+    def test_an_account_that_anybody_gets_in_as(self):
+        """Both at once cannot be planted in Fake, where one user connects: the server's root beside our account."""
+        self.do("setup")
+        real = self.fake.open_server
+        sys.modules["store_mysql"].open_server = lambda c: io.StringIO() if c["user"] == "root" else real(c)
+        self.assertIn("gets in as 'root' without a password", self.do("check", code=1))
+
+    def test_a_login_that_could_not_be_tried_is_no_verdict(self):
+        self.do("setup")
+        real = self.fake.open_server
+
+        def connect(c, number):
+            if c["user"] != "root":
+                return real(c)
+            e = EnvironmentFault("the server went away")
+            e.number = number
+            raise e
+        sys.modules["store_mysql"].open_server = lambda c: connect(c, 2013)
+        self.assertIn("NO VERDICT: whether 'root' is closed could not be tried (2013)", self.do("check", code=3))
+        sys.modules["store_mysql"].open_server = lambda c: connect(c, None)
+        self.assertIn("NO VERDICT: the server went away", self.do("check", code=3))
+
+    def test_nothing_there(self):
+        self.assertIn("there is no container fleet-statistics-db", self.do("check", code=1))
+
+    def test_a_longer_name_is_another_container(self):
+        self.do("setup", "--name", f"{dc.NAME}-test", "--folder", self.tmp / "test")
+        self.assertIn("there is no container", self.do("check", code=1))
+
+
+class Remove(Case):
+    def test_it_leaves_nothing(self):
+        self.do("setup")
+        self.do("remove")
+        self.assertEqual((self.fake.box, self.folder.exists()), ({}, False))
+        self.do("remove")       # and nothing to remove is no error
+
+    def test_what_is_not_ours_stays(self):
+        self.fake.init(dc.IMAGE, dc.NAME)
+        before = copy.deepcopy(self.fake.box)
+        for mode in ("remove", "setup"):
+            self.assertIn("was not made by this script", self.do(mode, code=2))
+        self.assertEqual((self.fake.box, self.folder.exists()), (before, False))
+
+    def test_another_file_in_the_folder_stays(self):
+        self.do("setup")
+        (self.folder / "notes").write_text("mine\n")
+        self.assertIn("it holds something else", self.do("remove"))
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["notes"])
+
+    def test_refused_while_an_install_uses_it(self):
+        self.do("setup")
+        chosen = json.loads((self.folder / "connection.json").read_text())
+        path = self.folder.parent / "aaaaaaaa.database.json"
+        path.write_text(json.dumps({**chosen, "database": "process_statistics_aaaaaaaa"}))
+        self.assertIn(f"still uses this server, says {path}", self.do("remove", code=2))
+        path.write_text("{")
+        self.assertIn("cannot be read", self.do("remove", code=2))
+        self.assertIn(dc.NAME, self.fake.box)
+        path.write_text(json.dumps({**chosen, "socket": "/elsewhere/mysql.sock"}))      # another server's
+        self.do("remove")
+        self.assertEqual(self.fake.box, {})
+
+    def test_refused_for_a_server_whose_folder_is_elsewhere(self):
+        self.do("setup", "--folder", self.tmp / "own")
+        path = self.claims / "process-statistics" / "aaaaaaaa.database.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text((self.tmp / "own" / "connection.json").read_text())
+        self.do("remove", "--folder", self.tmp / "own", code=2)
+
+
+class Outside(Case):
+    """incus() and answers(), which every other case replaces."""
+
+    def setUp(self):
+        real = dc.incus, dc.answers
+        super().setUp()
+        dc.incus, dc.answers = real
+
+    def program(self, text):
+        (self.tmp / "bin").mkdir(exist_ok=True)
+        (self.tmp / "bin" / "incus").write_text(f"#!/bin/sh\n{text}\n")
+        (self.tmp / "bin" / "incus").chmod(0o755)
+        os.environ["PATH"] = f"{self.tmp / 'bin'}:/usr/bin:/bin"
+
+    def test_what_a_command_says_and_how_it_fails(self):
+        self.program('[ "$1" = list ] && { cat; exit 0; }; echo "Error: the pool is full" >&2; exit 1')
+        self.assertEqual(dc.incus("list", text="typed"), "typed")
+        with self.assertRaisesRegex(EnvironmentFault, "incus init a b failed: Error: the pool is full"):
+            dc.incus("init", "a", "b", "c")
+
+    def test_a_command_without_input_does_not_take_the_callers(self):
+        self.program("cat")
+        r, w = os.pipe()
+        os.write(w, b"the caller's own lines")
+        os.close(w)
+        kept = os.dup(0)
+        os.dup2(r, 0)
+        try:
+            self.assertEqual(dc.incus("exec"), "")
+            self.assertEqual(os.read(0, 100), b"the caller's own lines")
+        finally:
+            os.dup2(kept, 0)
+            os.close(kept)
+            os.close(r)
+
+    def test_a_machine_without_incus(self):
+        os.environ["PATH"] = str(self.tmp)
+        self.assertIn("NO VERDICT: there is no `incus` on this machine", self.do("check", code=3))
+
+    def test_who_answers_at_a_socket(self):
+        """The path is relative, because a temporary folder's can be too long for a socket."""
+        self.assertFalse(dc.answers(Path("s")))
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind("s")
+        listener.listen()
+
+        def greet(word):
+            c = listener.accept()[0]
+            c.sendall(word)
+            c.close()
+        for word, expected in ((b"J\0\0\0", True), (b"", False)):
+            t = threading.Thread(target=greet, args=(word,))
+            t.start()
+            self.assertEqual(dc.answers(Path("s")), expected)
+            t.join()
+        listener.close()
+        self.assertFalse(dc.answers(Path("s")))      # the file is there and nobody listens
+
+
+if __name__ == "__main__":
+    unittest.main()
