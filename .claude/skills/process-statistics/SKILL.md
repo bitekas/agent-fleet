@@ -369,8 +369,9 @@ hour (`installation/INSTRUCTION.md`, section 5).
   newest copy is three hours old.
 - **They lie on the same disk as the database**, so they help against a mistake and a broken
   database, not against a broken disk.
-- **Room:** a copy of 2,300 rows has 0.6 MB (measured 2026-12-29). An install that records every
-  test run can reach 100 MB a copy after a year, 3 to 4 GB for all of them (an estimate).
+- **Room:** every test run takes about 240 bytes, and so does every stretch of a subagent's work where
+  the hourly copy runs (section 8; measured 2026-12-29). An install with 5,000 of each a day would have 900 MB a
+  copy after a year and 33 GB for all of them. Nothing is thinned out, so look at the folder's size now and then.
 
 **What nobody notices:** a question nobody recorded, a step recorded late, and a
 merged ticket whose merge date is empty.

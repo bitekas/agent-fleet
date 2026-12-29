@@ -3380,6 +3380,12 @@ class Copies(WithTracker):
                 self.assertEqual({q[2] for q in self.questions()}, {"slack:UEXAMPLECLEO", "ada"}, "ben's list goes on")
         self.assertEqual(self.complete()["questions"], "2027-01-11 09:00:00")
 
+    def test_an_agent_without_a_list_is_nothing_to_name_and_a_list_nobody_can_read_is(self):
+        self.ticket("7F3")
+        self.assertEqual(self.copied().count("blockers"), 0)
+        self.waits("x 7F3 | Cleo | w | here", head="")
+        self.assertIn("LIST `questions` is not complete", self.fill())
+
     def test_a_folder_with_the_name_of_the_ticket_can_begin_all_the_same(self):
         self.ticket("7F3")
         self.waits("x 7F3 | Cleo | w | here")
@@ -3415,6 +3421,19 @@ class Copies(WithTracker):
         self.table.write_text(hours)
         self.at_hour("17:00")
         self.assertEqual(worked(), [("2027-01-11 14:00 to 16:20", "2027-01-11 16:20:00")])
+        # Somebody records the answer while the copy asks for the hours up to now. Then the hours of the answer count.
+        self.time, found = at("17:30"), ps.working_time
+        self.do("record", "question", "--in", self.folder("a"), "--person", PERSON, "--message", message(at("17:10")))
+
+        def meanwhile(*asked):
+            got = found(*asked)
+            with mock.patch.object(ps, "working_time", found):
+                self.do("record", "answer", "--question", 2, "--message", message(at("17:20")))
+            return got
+        self.time = at("18:00")
+        with mock.patch.object(ps, "working_time", meanwhile):
+            self.copied()
+        self.assertEqual(worked()[1], ("2027-01-11 17:10 to 17:20", "2027-01-11 17:20:00"))
 
     # -------------------------------------------------------------- the page's settings, the timer, and what the nightly list says about both
 
@@ -3433,9 +3452,8 @@ class Copies(WithTracker):
     def test_each_backup_brings_the_page_its_numbers(self):
         self.ticket("7F3")
         self.steps(self.folder("a"), "10:00 code started")
-        self.do("backup")
-        folder = self.path.with_suffix(".page")
-        self.assertFalse(folder.exists(), "without a page nobody gets one")
+        said, folder = self.do("backup"), self.path.with_suffix(".page")
+        self.assertEqual((folder.exists(), "PAGE" in said), (False, False), "without a page nobody gets one, and nobody hears of it")
         old_umask = os.umask(0o077)
         self.addCleanup(os.umask, old_umask)
         file = self.page() / ps.PAGE_NUMBERS
@@ -3471,7 +3489,11 @@ class Copies(WithTracker):
         self.assertIn("the page got its last numbers at 2027-01-11 16:00:00 UTC", Install.check(self)[1])
         self.assertIn("LIST the page got its last numbers at", self.fill())
         file.unlink()
-        self.assertIn("the page got its last numbers never", Install.check(self)[1])
+        self.assertIn("the page has no numbers", Install.check(self)[1])
+
+    def settings(self):
+        """What the command prints. Behind it can stand a warning of Python's own about a command before it."""
+        return json.JSONDecoder().raw_decode(self.do("page-settings"))[0]
 
     def with_page(self, **other):
         self.cfg["page"] = {**self.PAGE, **other}
@@ -3486,11 +3508,14 @@ class Copies(WithTracker):
         self.log_of(None, {}, when=at("09:00", 5), session="later")
         self.log_of(None, {}, when=at("09:00", 3), session="first")
         self.log_of(ENGINEER, {}, when=at("09:00", 1))      # a subagent's says nothing about the agent
-        settings = json.loads(self.do("page-settings"))
+        settings = self.settings()
         self.assertEqual(settings, {
             **self.PAGE, "time_zone": "UTC", "zone_name": "UTC", "agents": {"ada": "Ada", "ben": "Ben", "agent7": "agent7"}, "logs_begin": {"ada": "2027-01-03 09:00:00"},
             "people": {PERSON: "Grace Example", "slack:UEXAMPLECLEO": "Cleo"}, "finished_statuses": ["In main", "In test", "Live"], "released_statuses": ["Live"],
             "may_open": {"grace@example.com": ["192.0.2.7", "2001:db8::7"]}})
+        import statistics_example as example
+        shape = {k: sorted(v) if k == "kinds_of_tests" else type(v) for k, v in settings.items()}
+        self.assertEqual(shape, {k: sorted(v) if k == "kinds_of_tests" else type(v) for k, v in example.SETTINGS.items()}, "the page is built against the example")
         self.assertIn("there is no page here", self.do("page-settings", "--give", code=2))
 
     def test_the_first_day_that_was_ever_known_stays_when_the_log_is_packed_away(self):
@@ -3525,13 +3550,13 @@ class Copies(WithTracker):
     def test_settings_of_the_page_that_cannot_work_are_named(self):
         for key, value in (("bug_code_pattern", "("), ("planted_mistakes", "probes"), ("planted_mistakes", ["probe"]), ("kinds_of_tests", {**self.PAGE["kinds_of_tests"], "unit": ["end-to-end"]}),
                            ("ticket_link", "http://tracker.example.com/{notion_page_id}"), ("ticket_link", "https://tracker.example.com/"), ("message_link", "https://x.example.com/{channel}/{who}"),
-                           ("may_open", [{"name": "ada@example.com", "devices": []}]), ("may_open", [{"name": "ada@example.com", "devices": ["ada-phone"]}]), ("may_open", [{"name": "ada@example.com"}]),
+                           ("may_open", [{"name": "ada@example.com", "devices": []}]), ("may_open", [{"name": "ada@example.com", "devices": ["ada-phone"]}]), ("may_open", [{"name": "ada@example.com"}]), ("may_open", [{"name": "ada@example.com", "devices": [3221225991]}]),
                            ("may_open", [{"name": n, "devices": ["192.0.2.7"]} for n in ("ada@example.com", "Ada@example.com")]), ("may_open", [{"name": "ada@example.com", "devices": "192.0.2.7"}])):
             with self.subTest(key=key, value=value):
                 self.with_page(**{key: value})
                 self.assertIn("page", self.do("page-settings", code=2).partition("config.json: ")[2])
         self.with_page(may_open=[])
-        self.assertEqual(json.loads(self.do("page-settings"))["may_open"], {}, "nobody named, nobody gets in")
+        self.assertEqual(self.settings()["may_open"], {}, "nobody named, nobody gets in")
 
     def test_when_the_hourly_copy_has_stopped_the_check_and_the_nightly_run_say_so(self):
         units = self.home / ".config/systemd/user"
@@ -3575,6 +3600,9 @@ class Copies(WithTracker):
             self.folder(name, line)
             self.worked(f"d{n}", f"ada/{name}", *(f"{9 + m // 60:02}:{m % 60:02}" for m in range(0, 121 if n < 2 else 7, 3)))
         self.time = at("16:00")
+        with store.writing(db := self.db()):        # from before the days that the list is about
+            db.insert_rows("working_times", [{"assignment": "ada/unsaid", "subagent_id": "of-old", "began_at": "2027-01-08 10:00:00", "ended_at": "2027-01-08 15:00:00"},
+                                             {"assignment": "ben/little", "subagent_id": "of-ben", "began_at": "2027-01-11 10:00:00", "ended_at": "2027-01-11 10:59:00"}])
         said = [line for line in self.copied().splitlines() if line.startswith("FORGOTTEN") and ("hours of work" in line or "are live" in line)]
         self.assertEqual(said, ["FORGOTTEN ada: 2 hours of work since 2027-01-08 16:00 UTC are in folders that name no ticket: ada/unsaid 2.0, ada/short 0.1. "
                                 "Add `tickets:` to their workspace.md, also `tickets: none`",

@@ -317,7 +317,7 @@ def page_findings(cfg):
             found.append(f"page.{key} is not an address that begins with https:// and holds {' and '.join(parts)}")
     try:
         names = [entry["name"].lower() for entry in page["may_open"]]
-        good = len({*names}) == len(names) and all(names) and all({*entry} == {"name", "devices"} and entry["devices"] and [*map(ipaddress.ip_address, entry["devices"])]
+        good = len({*names}) == len(names) and all(names) and all({*entry} == {"name", "devices"} and [*map(ipaddress.ip_address, entry["devices"])]
                                                                   and texts(entry["devices"]) for entry in page["may_open"])
     except (TypeError, KeyError, AttributeError, ValueError):
         good = False
@@ -2567,7 +2567,7 @@ def page_behind():
     came = datetime.fromtimestamp(file.stat().st_mtime, timezone.utc) if file.exists() else None
     if came and came > now() - timedelta(hours=LATE_HOURS):
         return []
-    return [f"the page got its last numbers {f'at {stamp(came)} UTC' if came else 'never'}, and each backup should bring it new ones: `process_statistics.py backup` says why it does not"]
+    return [f"the page {f'got its last numbers at {stamp(came)} UTC' if came else 'has no numbers'}, and each backup should bring it new ones: `process_statistics.py backup` says why it does not"]
 
 
 def backup(args):
@@ -2805,7 +2805,7 @@ def forgotten(db, cfg):
     words, out_there = tt.steps(tracker_config()), {r["version"] for r in db.releases() if r["stores_live_at"]}
     still = collections.defaultdict(list)
     for r in db.tickets():
-        if r["code"] and r["status"] in words["merged"] and r["status"] not in words["released"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
+        if r["code"] and r["status"] in words["merged"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
             still[r["owner"] or "-"].append(r["code"])
     out += [f"{agent}: {len(them)} tickets are live, and their status does not say so: {', '.join(sorted(them))}" for agent, them in still.items()]
     # Only a ticket that was recorded from its start: every other one had begun before, or nobody can tell.
