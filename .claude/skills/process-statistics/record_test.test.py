@@ -269,6 +269,37 @@ class Stopped(Case):
                                    '( ( record_test_send ended "$at" ) </dev/null >/dev/null 2>&1 & )'))
         self.assertEqual(self.ended_after_a_unit_stops(background), [(0,)], "the control: an end in the background is lost")
 
+    SLOW = f"""import pathlib, runpy, sys, time
+pathlib.Path(sys.argv[0] + ".began-" + sys.argv[3]).touch()
+time.sleep(0.7)
+sys.argv[0] = {str(HERE / 'process_statistics.py')!r}
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+    def test_the_end_is_there_when_a_service_is_stopped(self):
+        """SIGTERM to all of it, and again to what is left once its first process is gone, here while the recorder of the end starts."""
+        for name in ("waits", "runs"):
+            for how, change in (("with", ()), ("without", (("  trap '' HUP INT TERM\n", ""),))):
+                with self.subTest(name, line=how):
+                    self.db().execute("DELETE FROM test_runs")
+                    place, record = self.tmp / f"place-{name}-{how}", self.without(*change, program=self.SLOW)
+                    if name == "waits":
+                        self.hold(place, 20)
+                    p = self.start("-c", 'bash "$@"; exit 1', "gate", self.script("lane.sh", LANE, record), place, "bash", "-c", "sleep 15", "probe")
+                    self.settled([("probes", int(name == "runs"), 0)])
+                    os.killpg(p.pid, signal.SIGTERM)
+                    p.wait(timeout=20)
+                    began, until = record.parent / "process_statistics.py.began-ended", time.monotonic() + 15
+                    while not began.exists():
+                        self.assertLess(time.monotonic(), until, "NO VERDICT: the recorder of the end never began")
+                        time.sleep(0.01)
+                    os.killpg(p.pid, signal.SIGTERM)
+                    if how == "with":
+                        self.settled([("probes", int(name == "runs"), 1)])
+                    else:
+                        time.sleep(2.5)
+                        self.assertEqual(self.rows("SELECT ended_at FROM test_runs"), [(None,)], "the control: the second signal ends the recorder")
+
     EXEC = """#!/usr/bin/env bash
 set -eu
 . "{record}"
