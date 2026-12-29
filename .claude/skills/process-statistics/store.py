@@ -62,13 +62,13 @@ TABLES = {
                           "waiting_for_people_working_hours REAL", "measurement_notes TEXT"],
     "steps": ["step_id INTEGER PRIMARY KEY", "assignment TEXT", "step TEXT", "happened_at TEXT", "agent TEXT",
               "withdrawn_reason TEXT", "recorded_by_subagent_id TEXT", "git_commit TEXT", "git_base_commit TEXT",
-              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES))],
+              *(f"{f} INTEGER" for f in (*LINES, *BRANCH_LINES)), "findings INTEGER"],
     "step_tokens": ["step_id INTEGER", "subagent_id TEXT", "role TEXT", *(f"{f} INTEGER" for f in TOKENS), "counted_at TEXT", "model TEXT"],
     "test_runs": ["test_run_id TEXT PRIMARY KEY", "assignment TEXT", "phase TEXT", "joined_queue_at TEXT",
-                  "started_at TEXT", "ended_at TEXT", "agent TEXT", "found_gone_at TEXT"],
+                  "started_at TEXT", "ended_at TEXT", "agent TEXT", "exit_code INTEGER", "command_fingerprint TEXT", "found_gone_at TEXT"],
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
                   "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
-                  "agent TEXT", "withdrawn_reason TEXT"],
+                  "agent TEXT", "withdrawn_reason TEXT", "asked_agent TEXT", "last_seen_in_blockers_at TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
     "machine_measurements": ["machine TEXT", "measured_at TEXT", "not_measured_because TEXT", "seconds_since_start INTEGER",
                              "processor_core_count INTEGER", "processor_busy_seconds_counter REAL", "processor_total_seconds_counter REAL",
@@ -501,7 +501,7 @@ class Store:
     def drop_engagements(self, assignment):
         self._execute("DELETE FROM engagements WHERE assignment = ?", (assignment,))
 
-    # ---------------------------------------------------------- questions to people
+    # ---------------------------------------------------------- questions to people and to other agents
 
     def questions_of(self, assignment):
         """The ones that count, in their order."""
@@ -816,6 +816,8 @@ class Store:
         return {what: self._names(f"SELECT MIN({field}) FROM {of}")[0] for what, field, of in (
             ("steps", "happened_at", "steps WHERE withdrawn_reason IS NULL"), ("tokens", "happened_at", f"{tokens} output_tokens IS NOT NULL"),
             ("token_models", "happened_at", f"{tokens} model IS NOT NULL"), ("test_runs", "joined_queue_at", "test_runs"),
+            ("test_results", "joined_queue_at", "test_runs WHERE exit_code IS NOT NULL"),
+            ("findings", "happened_at", "steps WHERE findings IS NOT NULL AND withdrawn_reason IS NULL"),
             ("questions", "asked_at", "questions WHERE withdrawn_reason IS NULL"), ("working_times", "began_at", "working_times"),
             ("machine_measurements", "measured_at", "machine_measurements"), ("tickets", "asked_at", "tickets"),
             ("landed_lines", "committed_at", "landed_lines"), ("server_releases", "server_live_at", "releases"),

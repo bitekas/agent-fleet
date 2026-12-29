@@ -224,7 +224,7 @@ def fill(db):
     """These rows into a database that is empty."""
     with store.writing(db):
         for table, rows in ROWS.items():
-            db.insert_rows(table, [{f: v for f, v in r.items() if f in store.names(table)} for r in rows])
+            db.insert_rows(table, rows)
 
 
 def make(folder):

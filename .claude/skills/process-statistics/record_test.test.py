@@ -48,6 +48,7 @@ record_test started
 wait
 rc=0
 "$@" 9>&- || rc=$?
+record_test result "$rc"
 exit "$rc"
 """
 HANGS = """import sys, time
@@ -103,11 +104,12 @@ class Case(base.Case):
         self.assertEqual((p.returncode, err), (code, ""), out)
         return out
 
-    def settled(self, want, fields="phase, started_at IS NOT NULL, ended_at IS NOT NULL", secs=15):
-        """The rows of test_runs once they are `want`: what goes in the background arrives a moment later."""
+    def settled(self, want, fields="phase, started_at IS NOT NULL, ended_at IS NOT NULL", secs=15, of=None):
+        """The rows of test_runs, or the one of this script, once they are `want`: what goes in the background arrives a moment later."""
+        its = f"WHERE test_run_id LIKE '%-{of.pid}'" if of else ""
         until = time.monotonic() + secs
         while True:
-            rows = self.rows(f"SELECT {fields} FROM test_runs ORDER BY test_run_id")
+            rows = self.rows(f"SELECT {fields} FROM test_runs {its} ORDER BY test_run_id")
             if rows == want or time.monotonic() > until:
                 self.assertEqual(rows, want)
                 return
@@ -201,6 +203,97 @@ class Runs(Case):
         for name in ("date", "dirname", "bash"):
             (d / name).symlink_to(subprocess.run(["bash", "-c", f"command -v {name}"], capture_output=True, text=True).stdout.strip())
         return d
+
+
+class Results(Case):
+    """How the check ended, and nothing where nobody can know."""
+    WHOLE = "exit_code, started_at IS NOT NULL, ended_at IS NOT NULL"
+
+    def setUp(self):
+        super().setUp()
+        for one in (signal.SIGHUP, signal.SIGINT):       # started in the background these are ignored, and so by every script here
+            self.addCleanup(signal.signal, one, signal.signal(one, lambda *_: None))
+
+    def ended(self, want, lane=None, code=0, command=("true",), **env):
+        p = self.start(lane or self.script("lane.sh"), self.tmp / "place", *command, **env)
+        out, err = p.communicate(timeout=60)
+        self.assertEqual((p.returncode, err), (code, ""), out)
+        self.settled([(want, 1, 1)], self.WHOLE, of=p)
+
+    def test_green_red_and_a_code_that_others_use_for_giving_up(self):
+        for code in (0, 1, 75, 137):
+            with self.subTest(code):
+                self.ended(code, command=("bash", "-c", f"exit {code}"), code=code)
+
+    def test_a_script_that_says_none_has_none(self):
+        silent = self.script("silent.sh", LANE.replace('record_test result "$rc"\n', ""))
+        self.ended(None, lane=silent)
+        self.ended(None, lane=silent, command=("bash", "-c", "exit 3"), code=3)
+        self.hold(self.tmp / "place", 20)
+        self.ended(None, code=75, TRIES="5")
+
+    def test_only_a_number_is_kept_and_the_last_one_counts(self):
+        for said, want in ((("1", "x"), 1), (("x",), None), (("",), None), (("-1",), None), (("1 2",), None), (("0000",), None), (("*",), None),
+                           (("1", "0"), 0), (("1", "143"), None), (("129",), None), (("130",), None)):
+            with self.subTest(said):
+                calls = "\n".join(f'record_test result "{x}"' for x in said)
+                self.ended(want, lane=self.script("says.sh", LANE.replace('record_test result "$rc"', calls)))
+        self.ended(None, lane=self.script("nothing.sh", LANE.replace('record_test result "$rc"', "record_test result")))
+
+    def test_a_script_inside_another_has_no_say(self):
+        outer, inner = self.script("outer.sh"), self.script("inner.sh")
+        for inside, last in ((1, 0), (0, 1)):
+            with self.subTest(inside=inside, last=last):
+                body = f"bash {inner} {self.tmp / 'second'} bash -c 'exit {inside}' || :; exit {last}"
+                self.ended(last, lane=outer, command=("bash", "-c", body), code=last)
+        for silent, want in ((LANE.replace('record_test result "$rc"\n', ""), None), (LANE, 0)):
+            self.ended(want, lane=self.script("outer.sh", silent), command=("bash", inner, self.tmp / "second", "true"))
+
+    def test_a_number_that_was_in_the_environment_before_is_not_the_runs(self):
+        silent = self.script("silent.sh", LANE.replace('record_test result "$rc"\n', ""))
+        self.ended(None, lane=silent, PROCESS_STATISTICS_RESULT="0")
+
+    def stopped(self, lane, one, group, waits, want):
+        """The script's exit code once `one` was sent to it, or to it and its check, and its row is `want`."""
+        p = self.start(lane, self.tmp / "place", "bash", "-c", "sleep 3", "probe")
+        try:
+            self.settled([(None, int(not waits), 0)], self.WHOLE, of=p)
+            time.sleep(0.3)
+            (os.killpg if group else os.kill)(p.pid, one)
+            code = p.wait(timeout=20)
+        finally:
+            self.stop(p)
+        self.settled([(want, int(not waits), 1)], self.WHOLE, of=p)
+        return code
+
+    def test_a_stopped_check_has_no_result(self):
+        lane = self.script("lane.sh")
+        python = "python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null"
+        waiting = self.script("waiting.sh", LANE.replace(python, "false"))      # python can end with 1 at an INT, and bash waits on
+        self.assertNotIn(python, Path(waiting).read_text())
+        for one in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            for group in (True, False) if one != signal.SIGINT else (True,):
+                for waits in (False, True):
+                    with self.subTest(one.name, group=group, waits=waits):
+                        self.assertNotEqual(self.stopped(waiting if waits else lane, one, group, waits, None), 0)
+        self.assertEqual(self.stopped(lane, signal.SIGINT, False, False, 0), 0, "an INT to bash alone stops nothing: it waits for its check and goes on")
+
+    def test_read_in_the_trap_a_stopped_check_would_be_green(self):
+        lane = self.script("trap.sh", LANE.replace('record_test result "$rc"\n', "").replace(
+            "trap 'record_test ended", "trap 'record_test result \"$?\"; record_test ended"))
+        self.assertNotEqual(self.stopped(lane, signal.SIGTERM, False, False, 0), 0)
+
+    def test_a_check_that_was_told_to_stop_first_has_no_result(self):
+        """A stop of all of it can reach the check a moment before the script."""
+        for how, change, want in (("with", (), None), ("without", (("      129|130|143) record_test_result=\"\" ;;\n", ""),), 143)):
+            with self.subTest(line=how):
+                self.ended(want, lane=self.script("lane.sh", LANE, self.without(*change)), command=("bash", "-c", "exit 143"), code=143)
+
+    def test_an_older_program_beside_it_still_gets_the_end(self):
+        strict = self.without(program="import sys\nopen(sys.argv[0] + '.calls', 'a').write(' '.join(a.split('=')[0] for a in sys.argv[1:]) + '\\n')\n")
+        self.run_it(self.script("lane.sh", LANE, strict), self.tmp / "place", "true")
+        calls = (strict.parent / "process_statistics.py.calls").read_text().splitlines()
+        self.assertIn("record test ended --run --at --in --command", calls)
 
 
 class Stopped(Case):

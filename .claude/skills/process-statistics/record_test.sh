@@ -2,10 +2,11 @@
 # record_test.sh - tells /process-statistics when a test run waits, runs and ends.
 #
 # A file to SOURCE from bash, never to run. It gives one function, which the script in which a check waits for
-# its place calls at four moments:
+# its place calls at five moments:
 #
 #   record_test joined "$@"     before it waits, with the command it will run
 #   record_test started         the moment it has its place
+#   record_test result "$?"     right after the check, once, with how it ended: 0 is green
 #   record_test gave-up         where it gives up waiting and says that nothing ran
 #   record_test ended           in its EXIT trap, before the place is given back
 #
@@ -36,6 +37,14 @@
 #     signal as before. The recorders in the background ignore them as well.
 #   * GIVING UP IS SAID BY THE PLACE THAT GIVES UP, never read off an exit code: a check that ran for twenty minutes can
 #     end with the same code.
+#   * THE RESULT IS SAID BY THE SCRIPT AND NEVER READ IN THE TRAP: there "$?" of a check that somebody stopped is 0, and it
+#     would count as green. "result" only keeps the number for "ended", so a run that was stopped before it has none.
+#     The signal of a stop can reach the check a moment before the script, which then still says how the check ended:
+#     129, 130 and 143 are a check that was told to stop, and no result either.
+#   * A SCRIPT WITH SEVERAL CHECKS MAKES ONE NUMBER OF THEM and says it once, after the last. Said after each, a stop in
+#     the second would leave the first one's. A script further in may say its own: only the first one sends the end.
+#   * THE NUMBER GOES IN THE ENVIRONMENT, not as an option: beside a script that still runs there may be an older program
+#     again, and an option which that one does not know would cost the run its end.
 #
 # PROCESS_STATISTICS_OFF=1 switches it off. A test of a lock or of a queue script sets it, or it would record runs that
 # nobody made; and where a test gives a lock a folder of its own, that lock must not call `started`: it sits inside a
@@ -44,6 +53,7 @@
 record_test_program="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/process_statistics.py"
 record_test_command=""
 record_test_folder=""
+record_test_result=""
 
 record_test_send() {
   trap '' HUP INT TERM
@@ -51,6 +61,7 @@ record_test_send() {
   for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     eval "exec $fd>&-"
   done
+  export PROCESS_STATISTICS_RESULT="$record_test_result"
   exec python3 "$record_test_program" record test "$1" --run="$PROCESS_STATISTICS_RUN" --at="$2" --in="${record_test_folder:-$PWD}" \
     --command="$record_test_command"
 }
@@ -60,6 +71,13 @@ record_test() {
   local event="${1:-}" run="${PROCESS_STATISTICS_RUN:-}" at
   [ "$event" != ended ] || [ "${run##*-}" != "$$" ] || trap '' HUP INT TERM
   [ "$#" -eq 0 ] || shift
+  if [ "$event" = result ]; then
+    case "${1:-}" in
+      129|130|143) record_test_result="" ;;
+      [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) record_test_result="$1" ;;
+    esac
+    return 0
+  fi
   at="$(date +%s)"
   case "$event" in
     joined)

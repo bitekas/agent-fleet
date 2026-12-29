@@ -140,6 +140,10 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         self.assertEqual({types[place] for place in store.INDEXED.values()}, {"varchar(512)", "bigint"})
         self.assertEqual(types["tickets", "request_wording"], "longtext")
 
+    def test_what_the_server_says_of_a_damaged_table_is_passed_on(self):
+        with unittest.mock.patch.object(self.db.database, "execute", lambda *_: [{"Msg_text": "OK"}, {"Msg_text": "Corrupt"}]):
+            self.assertEqual(self.db.damage(), "Corrupt")
+
     def test_what_a_killed_one_left_half_made_is_finished(self):
         where = self.place()
         self.ask(f"CREATE DATABASE {where['database']} {store_mysql.TEXTS}")
@@ -275,6 +279,16 @@ class TheMove(OnMySql, _testkit.IsolatedTest):
     def names(self):
         return sorted(p.name for p in self.tmp.glob("1ab*"))
 
+    def test_one_with_time_for_whole_tables_has_it_in_the_new_one_too(self):
+        long, open_server, limits = self.kept(store.open_store(store.chosen(self.file), store.WHOLE_SECS)), store_mysql.open_server, set()
+        self.kept(store.move(self.db, self.mysql, "until-1")[0])
+
+        def noted(where, wait=5, answer_secs=None):
+            limits.add(answer_secs)
+            return open_server(where, wait, answer_secs)
+        with unittest.mock.patch.object(store_mysql, "open_server", noted), store.writing(long):
+            self.assertEqual((long.where, limits), (self.mysql, {store.WHOLE_SECS}))
+
     def test_there_and_back_every_row_is_the_same(self):
         self.filled()
         before = self.everything(self.db)
@@ -368,6 +382,8 @@ class TheProgram(OnMySql, the_program.Case):
 
     def a_day(self):
         """Every kind of record once, and what was said to each."""
+        self.be("ben")
+        self.be("ada")
         at, said, d = the_program.at, [], self.folder("a", "7F3, 7F4")
         self.log("ada", "a1b2", [("example-model-5", "max")])
 
@@ -378,13 +394,26 @@ class TheProgram(OnMySql, the_program.Case):
         do("10:00", "record", "plan-started", "--in", d)
         do("10:10", "record", "plan-ready", "--in", d)
         do("10:15", "record", "plan-accepted", "--in", d, "--engineer", "a1b2")
-        for event, when in (("joined", "10:20"), ("started", "10:25"), ("ended", "10:45")):
-            do(when, "record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", d, "--command", "probes")
+        with unittest.mock.patch.dict(os.environ, PROCESS_STATISTICS_RESULT="1"):
+            for event, when in (("joined", "10:20"), ("started", "10:25"), ("ended", "10:45")):
+                do(when, "record", "test", event, "--run", run, "--at", int(at(when).timestamp()), "--in", d, "--command", "probes")
         do("11:00", "record", "question", "--in", d, "--person", the_program.PERSON, "--message", self.message(at("11:00")))
         do("11:30", "record", "answer", "--question", 1, "--dropped")
         do("12:00", "record", "code-ready", "--in", d)
         do("12:01", "record", "code-ready", "--in", d)
         do("12:02", "record", "withdraw", "--step", 5, "--reason", "typed twice")
+        do("12:05", "record", "attack-started", "--in", d)
+        do("12:06", "record", "attack-started", "--in", d)
+        do("12:10", "record", "question", "--in", d, "--agent", "ben")
+        do("12:11", "record", "question", "--in", d, "--agent", "ben")
+        do("12:12", "record", "question", "--in", d, "--agent", "carl", code=2)
+        do("12:15", "record", "answer", "--question", 2)
+        do("12:20", "record", "attack-ready", "--in", d, "--findings", 0)
+        do("12:21", "record", "attack-ready", "--in", d)
+        do("12:25", "record", "code-declined", "--in", d, "--findings", 3)
+        do("12:26", "record", "tests-started", "--in", d)
+        do("12:27", "record", "tests-ready", "--in", d)
+        do("12:28", "record", "code-ready", "--in", d)
         do("12:30", "record", "code-accepted", "--in", d, "--engineer", "a1b2")
         do("12:40", "record", "code-started", "--in", self.folder("a", "9F9"), code=2)
         self.folder("a", "7F3, 7F4")
@@ -395,6 +424,9 @@ class TheProgram(OnMySql, the_program.Case):
         with_sqlite = self.a_day()
         rows = {t: store.open_store(ps.database()).all_rows(t) for t in store.TABLES}
         self.assertTrue(all(rows[t] for t in ("steps", "test_runs", "questions", "engagements", "assignment_tickets")))
+        self.assertEqual([{r[f] for r in rows[t]} for t, f in (("steps", "findings"), ("test_runs", "exit_code"), ("questions", "asked_agent"))],
+                         [{None, 0, 3}, {1}, {None, "ben"}])
+        self.assertTrue(rows["test_runs"][0]["command_fingerprint"])
         self.do("create", "--from", self.backup_of_nothing())
         self.assertIn("steps and everything else from", self.do("move", "--to", "mysql", "--connection", self.connection))
         self.assertEqual(self.a_day(), with_sqlite)

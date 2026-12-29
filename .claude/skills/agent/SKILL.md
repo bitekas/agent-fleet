@@ -214,8 +214,9 @@ answered by a path rather than by scrolling a conversation.
   skills`), the answer to a request gives its task's code, linked:
   `/task-tracker` section 1.
 - **When the install's `skills` lists `process-statistics`** (`fleet settings
-  skills`), record each question to a person about a ticket's work when you ask
-  it, and the answer in the turn you read it: `/process-statistics` section 4.
+  skills`), record each question to a person about a ticket's work, and each one
+  to another agent for which that work stands still, when you ask it, and the
+  answer in the turn you read it: `/process-statistics` section 4.
   Its section 1 says who records the steps of a plan and of code.
 - **When a task is finished, compact.** The working context of a task you have
   reported is the largest thing you carry into the next one and the least useful.
