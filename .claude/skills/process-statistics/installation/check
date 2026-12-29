@@ -48,9 +48,9 @@ def main(argv):
         waits = f"{waits} recorded steps or test calls wait to be brought in" + (f", {refused} were not taken: look into {ps.waiting.folder_of(file)}" if refused else "")
         try:
             where = ps.database()
-            if not ps.store.is_there(where):
-                return 2, f"NOT INSTALLED: no database {ps.store.in_words(where)}. {follow}"
-            bad = ps.open_database().damage()
+            bad = ps.store.open_store(where, ps.store.WHOLE_SECS).damage()
+        except ps.store.NoDatabase:
+            return 2, f"NOT INSTALLED: no database {ps.store.in_words(where)}. {follow}"
         except ps.store.failures() as e:
             return 1, f"NO VERDICT: the database cannot be asked: {ps.store.said(e)}. {waits}"
     except FleetError as e:

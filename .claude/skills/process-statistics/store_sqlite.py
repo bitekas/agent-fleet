@@ -83,22 +83,29 @@ class Database:
 
 
 @contextlib.contextmanager
-def whole_file(target):
-    """An empty database to fill, which is at `target` once all of it is there."""
+def whole_file(target, journal="DELETE", right_before=lambda: None):
+    """An empty database to fill, which is at `target` once all of it is there. If that fails, on a full disk for one, nothing has
+    changed and nothing is left. DELETE makes it one file for good; WAL is for one that is used."""
     target = Path(target)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.unlink(missing_ok=True)
-    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    out = Database(tmp, 0)
+    parts = [Path(f"{tmp}{end}") for end in ("", "-journal", "-wal", "-shm")]
+    parts[0].unlink(missing_ok=True)
     try:
-        yield out
-        out.execute("PRAGMA journal_mode=DELETE")       # so that it is one file
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        out = Database(tmp, 0)
+        try:
+            yield out
+            out.execute(f"PRAGMA journal_mode={journal}")
+        finally:
+            out.close()
+        right_before()
+        os.replace(tmp, target)
     finally:
-        out.close()
-    os.replace(tmp, target)
+        for part in parts:
+            part.unlink(missing_ok=True)
 
 
-def connect(where, wait):
+def connect(where, wait, _=None):
     """The database at {"file"}, or None when no file is there."""
     if not os.path.exists(where["file"]):
         return None
@@ -107,12 +114,9 @@ def connect(where, wait):
     return db
 
 
-def make(where, wait, fill=None):
-    """A new file: empty, or the one that `fill(path)` puts there."""
-    if fill is None:
-        os.close(os.open(where["file"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    else:
-        fill(where["file"])
+def make(where, wait, _):
+    """A new, empty file."""
+    os.close(os.open(where["file"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     db = Database(where["file"], wait)
     db.execute("PRAGMA journal_mode=WAL")
     return db

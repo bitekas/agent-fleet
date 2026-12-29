@@ -16,12 +16,14 @@ import itertools
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import warnings
 from pathlib import Path
 
@@ -166,6 +168,41 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
     def of(self, db):
         return db.database.server.thread_id()
 
+    def test_a_restore_that_fails_at_its_last_row_changes_nothing(self):
+        self.filled()
+        before, there = self.everything(self.db), sorted(self.tmp.iterdir())
+        source, copy = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "source.sqlite3")})), store.copy
+        self.add("ben/restored", db=source)
+
+        def fails(*what):
+            copy(*what)
+            raise store.Trouble("no")
+        with unittest.mock.patch.object(store, "copy", fails), self.assertRaisesRegex(store.Trouble, "no"):
+            store.put(self.where, source, "until-1")
+        self.assertEqual((self.everything(self.other()), [p for p in sorted(self.tmp.iterdir()) if "source" not in p.name]), (before, there))
+
+    def test_work_on_whole_tables_has_time(self):
+        """A server that needs 2.5 seconds for a whole table, and an ordinary connection that waits 2 for an answer."""
+        self.filled()
+        source = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "source.sqlite3")}))
+        self.add("ben/restored", db=source)
+        execute, done = store_mysql.Database.execute, []
+
+        def slowly(db, statement, values=()):
+            if statement.startswith(("DELETE FROM test_runs", "CHECK TABLE")):
+                done.append(statement.split()[0])
+                execute(db, "DO SLEEP(2.5)")
+            return execute(db, statement, values)
+        with unittest.mock.patch.object(store, "BUSY_SECS", 1), unittest.mock.patch.object(store_mysql.Database, "execute", slowly):
+            with self.assertRaises(store_mysql.Error) as caught:
+                self.other().damage()
+            self.assertTrue(store.is_away(caught.exception), "and that is no damage")
+            with self.assertRaises(store_mysql.Error), store.writing(ordinary := self.other()):
+                ordinary.replace_rows("test_runs", [])
+            self.assertIsNone(self.kept(store.open_store(self.where, store.WHOLE_SECS)).damage())
+            new, _ = store.put(self.where, source, "until-1")
+        self.assertEqual((self.kept(new).assignments(), done), (["ben/restored"], ["CHECK", "DELETE", "CHECK", "DELETE"]))
+
     def test_a_connection_that_breaks_is_an_error_worth_trying_again(self):
         db = self.other()
         self.ask(f"KILL {self.of(db)}")
@@ -184,7 +221,9 @@ class MySql(OnMySql, the_contract.Contract, _testkit.IsolatedTest):
         with self.assertRaises(store_mysql.Unreachable) as caught:
             store.open_store({**self.where, "socket": str(self.tmp / "none")})
         self.assertNotIn(caught.exception.number, (1045, 1698, 3118))
-        self.assertRaises(store.NoDatabase, store.open_store, {**self.where, "database": "process_statistics_none"})
+        with self.assertRaisesRegex(store.Trouble, "any more"):
+            store.open_store({**self.where, "database": "process_statistics_none"})
+        self.assertRaises(store.NoDatabase, store.open_store, {**self.where, "database": "process_statistics_none", "file": str(self.tmp / "no choice")})
         self.assertEqual((store.is_there(self.where), store.is_there({**self.where, "database": "process_statistics_none"})), (True, False))
 
     def test_a_server_that_starts_again_has_everything(self):
@@ -372,6 +411,57 @@ class TheProgram(OnMySql, the_program.Case):
         old = store.connect(kept)
         self.addCleanup(old.close)
         self.assertEqual(old.assignments(), ["ada/a", "ada/b"])
+
+    def test_a_server_that_hangs_is_given_up_soon_by_a_recorder(self):
+        self.do("move", "--to", "mysql", "--connection", self.connection)
+        with unittest.mock.patch.object(store, "BUSY_SECS", 1):
+            SERVER.process.send_signal(signal.SIGSTOP)
+            try:
+                began = time.monotonic()
+                self.assertIn("KEPT: code started", self.do("record", "code-started", "--in", self.folder("a")))
+                self.assertLess(time.monotonic() - began, 20)
+            finally:
+                SERVER.process.send_signal(signal.SIGCONT)
+
+    def test_which_commands_have_time_for_whole_tables(self):
+        d, backup, open_server, limits = self.folder("a"), self.tmp / "backup.sqlite3", store_mysql.open_server, []
+
+        def noted(where, wait=5, answer_secs=None):
+            limits.append(answer_secs)
+            return open_server(where, wait, answer_secs)
+
+        def longest(*what):
+            limits.clear()
+            what[0]() if callable(what[0]) else self.do(*what)
+            return max(x or 0 for x in limits)
+        store.open_store(ps.database()).backup(backup)
+        with unittest.mock.patch.object(store_mysql, "open_server", noted):
+            self.assertEqual([longest(*what) for what in (
+                ("move", "--to", "mysql", "--connection", self.connection), ("create", "--from", backup), (self.check,), ("move", "--to", "sqlite"))], [600] * 4)
+            self.do("move", "--to", "mysql", "--connection", self.connection)
+            self.assertEqual([longest(*what) for what in (
+                ("record", "code-started", "--in", d), ("show", "7F3"),
+                ("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes"),
+                ("record", "question", "--in", d, "--person", the_program.PERSON, "--message", self.message(self.time)))], [0] * 4)
+
+    def test_a_server_that_was_made_anew_keeps_the_steps_until_the_backup_is_back(self):
+        d, backup = self.folder("a"), self.tmp / "backup.sqlite3"
+        self.do("record", "code-started", "--in", d)
+        store.open_store(ps.database()).backup(backup)
+        self.do("move", "--to", "mysql", "--connection", self.connection)
+        self.ask(f"DROP DATABASE {ps.database()['database']}")
+        self.time += the_program.timedelta(minutes=5)
+        self.assertIn("any more: put its last backup back with `create --from`", self.do("record", "code-ready", "--in", d))
+        self.do("record", "test", "joined", "--run", "1800000000-1", "--at", "1800000000", "--in", d, "--command", "probes")
+        self.assertIn("any more: put its last backup back", self.do("fill", code=3))
+        code, line = self.check()
+        self.assertEqual((code, line.count("any more: put its last backup back"), line.count("2 recorded steps or test calls wait")), (1, 1, 1), line)
+        self.do("create", "--from", backup)
+        self.time += the_program.timedelta(minutes=5)
+        self.assertIn("BROUGHT IN: code ready", self.do("record", "code-accepted", "--in", d))
+        db = store.open_store(ps.database())
+        self.assertEqual([s["step"] for s in db.steps_of("ada/a")], ["code started", "code ready", "code accepted"])
+        self.assertEqual(db.count_rows("test_runs"), 1)
 
     def test_a_step_while_the_server_is_down_waits_and_is_kept_at_once(self):
         self.do("move", "--to", "mysql", "--connection", self.connection)

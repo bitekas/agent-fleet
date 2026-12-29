@@ -13,6 +13,7 @@ Run: python3 .claude/skills/process-statistics/store.test.py [-k <name>]
 """
 import json
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -344,6 +345,28 @@ class Contract:
         self.add("ada/next")
         self.assertLess(time.monotonic() - began, store.BUSY_SECS)
         self.assertEqual(self.db.assignments(), ["ada/next"])
+
+    def test_a_full_disk_leaves_the_old_one_in_use_and_no_file(self):
+        """In a restore and in a backup. Files of this process may get only so long, which is an error in the middle of the copy."""
+        self.filled()
+        source = self.kept(store.make({"kind": "sqlite", "file": str(self.tmp / "source.sqlite3")}))
+        self.add("ben/restored", db=source)
+
+        def files():
+            return sorted(p.name for p in self.tmp.rglob("*") if p.name.startswith(".") or not p.name.endswith(("-wal", "-shm")))
+        before, there, limit = self.everything(self.db), files(), resource.getrlimit(resource.RLIMIT_FSIZE)
+        for what, does in (("restore", lambda: store.put(self.where, source, "until-1")), ("backup", lambda: self.db.backup(self.tmp / "backup.sqlite3"))):
+            with self.subTest(what):
+                resource.setrlimit(resource.RLIMIT_FSIZE, (20_000, limit[1]))
+                try:
+                    self.assertRaises(store.failures(), does)
+                finally:
+                    resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+                self.assertEqual((self.everything(self.other()), files()), (before, there))
+        self.assertTrue(self.add("ada/next"))
+        new, kept = store.put(self.where, source, "until-1")
+        self.assertEqual((self.kept(new).assignments(), len([f for f in kept if f.endswith("3")])), (["ben/restored"], 1), "the control: with room it works")
+        self.assertIn("ada/next", self.kept(store.connect(kept[0])).assignments())
 
     def test_a_writer_waits_so_long_and_no_longer(self):
         db = self.other()
