@@ -1486,20 +1486,51 @@ def upgrade_refuses_a_tag_that_origin_does_not_publish():
     refused_upgrade(w, ["v3.0.0"], "not published on origin")
 
 
+def unrequired(checks, lines):
+    """What is wrong between these CI_CHECKS and the jobs of these lines of ci.yml, as a list."""
+    jobs, name = {}, None
+    for ln in itertools.takewhile(lambda ln: not re.match(r"[^\s#]", ln), lines[lines.index("jobs:") + 1:]):
+        if m := re.fullmatch(r"  ([A-Za-z0-9_-]+):\s*", ln):
+            name = m.group(1)
+            jobs[name] = {"needs": [], "text": ""}
+        elif name and not ln.lstrip().startswith("#"):
+            jobs[name]["text"] += ln + "\n"
+            if m := re.fullmatch(r"    needs: (?:([A-Za-z0-9_-]+)|\[([^]]*)\])\s*", ln):
+                jobs[name]["needs"] = re.findall(r"[A-Za-z0-9_-]+", m.group(1) or m.group(2))
+    needed = {n: j for j in checks if j in jobs for n in jobs[j]["needs"]}
+    return [*(f"{c}: no job of ci.yml" for c in checks if c not in jobs),
+            *(f"{j}: neither required nor needed by a required job" for j in jobs if j not in checks and j not in needed),
+            # GitHub skips a job after a red one it needs, and a skipped required check lets the commit onto main. `if: always()`
+            # keeps it from being skipped, `!cancelled()` only from one of the two ways, and then it has to ask for the result.
+            *(f"{j}: needs {n} and does not say `if: always()` alone, so it can be skipped" for n, j in needed.items()
+              if re.findall(r"^    if:.*", jobs[j]["text"], re.M) != ["    if: always()"]),
+            *(f"{j}: does not ask for the result of {n}" for n, j in needed.items() if f"needs.{n}.result" not in jobs[j]["text"])]
+
+
 @case
 def ci_checks_are_exactly_the_ci_workflows_jobs():
     # `upgrade` requires every CI_CHECKS run to have succeeded on the tag: a ci.yml
     # job renamed without this tuple refuses every upgrade ("missing"), and a job
-    # added there and not here is never required. Read from the source with ast,
-    # never by running the subject.
+    # added there and not here is never required, unless a required one needs it and
+    # looks at its result: so `test` stands for the parts of test-part. Read from the
+    # source with ast, never by running the subject.
     checks = [ast.literal_eval(n.value) for n in ast.parse(SUBJECT.read_text()).body
               if isinstance(n, ast.Assign) and [getattr(t, "id", None) for t in n.targets] == ["CI_CHECKS"]]
     assert len(checks) == 1, f"expected one CI_CHECKS assignment in {SUBJECT}, found {len(checks)}"
     lines = (REPO / ".github/workflows/ci.yml").read_text().splitlines()
-    body = itertools.takewhile(lambda ln: not re.match(r"[^\s#]", ln), lines[lines.index("jobs:") + 1:])
-    jobs = [m.group(1) for ln in body if (m := re.fullmatch(r"  ([A-Za-z0-9_-]+):\s*", ln))]
-    assert "test" in jobs, f"control: the ci.yml parse finds its `test` job: {jobs}"
-    assert sorted(checks[0]) == sorted(jobs), f"CI_CHECKS {checks[0]} != ci.yml jobs {jobs}"
+    assert unrequired(checks[0], lines) == [], unrequired(checks[0], lines)
+    # The controls, each on the real workflow with one thing changed.
+    at = lines.index("jobs:") + 1
+    planted = [*lines[:at], "  extra:", "    runs-on: x", *lines[at:]]
+    assert unrequired(checks[0], planted) == ["extra: neither required nor needed by a required job"], unrequired(checks[0], planted)
+    assert unrequired([*checks[0], "gone"], lines) == ["gone: no job of ci.yml"]
+    alone = [ln for ln in lines if ln != "    needs: test-part"]
+    assert len(alone) == len(lines) - 1 and unrequired(checks[0], alone) == ["test-part: neither required nor needed by a required job"]
+    blind = [ln.replace("needs.test-part.result", "'success'") for ln in lines]
+    assert unrequired(checks[0], blind) == ["test: does not ask for the result of test-part"], unrequired(checks[0], blind)
+    for other in ("    if: success()", "    if: ${{ !cancelled() }}", "    # no if"):
+        skipped = [other if ln == "    if: always()" else ln for ln in lines]
+        assert skipped != lines and unrequired(checks[0], skipped) == ["test: needs test-part and does not say `if: always()` alone, so it can be skipped"], (other, unrequired(checks[0], skipped))
 
 
 def private_services_names(source):

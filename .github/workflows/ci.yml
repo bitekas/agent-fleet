@@ -1,6 +1,11 @@
-# Fleet CI. Four jobs on every push (all branches and v* tags) and a manual
+# Fleet CI. Five jobs on every push (all branches and v* tags) and a manual
 # dispatch:
-#   test            every fleet test (tests/run-all.sh: discovery, census, run)
+#   test-part       every fleet test (tests/run-all.sh: discovery, census, run),
+#                   in two parts at the same time, each on a runner of its own
+#   test            the word on both: green only when both parts are, and when
+#                   their lists together are every test of the repository. It is
+#                   the one of the two that `fleet upgrade` asks for (CI_CHECKS
+#                   in bin/fleet), so neither part can be missing unnoticed
 #   gates           the structural gates (tests/gates/run.sh)
 #   leak            public leak patterns, allow list and gitleaks over the
 #                   pushed range; never the private deny list, which never
@@ -10,8 +15,8 @@
 #
 # Where it runs: the repository owner's self-hosted Linux runner, labels
 # [self-hosted, Linux, X64, agent-fleet-linux]. What that runner carries and
-# how it behaves is the runner contract in CONTRIBUTING.md section 9; the test
-# job's first step checks it. Its tool cache is /opt/hostedtoolcache, the prefix
+# how it behaves is the runner contract in CONTRIBUTING.md section 9; the
+# first step of test-part checks it. Its tool cache is /opt/hostedtoolcache, the prefix
 # setup-python's Linux builds are compiled for: no step here may set
 # RUNNER_TOOL_CACHE or AGENT_TOOLSDIRECTORY, or setup-python fails.
 #
@@ -51,15 +56,29 @@ defaults:
     shell: bash
 
 jobs:
-  test:
+  test-part:
+    # Which test is in which part follows from its path alone (tests/runner.py
+    # part), so nobody assigns one. Another number of parts is one more number in
+    # `part` and one more line in `outputs`; without that line `test` is red.
+    strategy:
+      # Both parts to their end: a red one says nothing about the other's tests.
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    # A name of its own for each part: of two outputs with one name only the last
+    # one's would be left.
+    outputs:
+      part-1: ${{ steps.tests.outputs.part-1 }}
+      part-2: ${{ steps.tests.outputs.part-2 }}
     # The runner is Ubuntu 26.04 for x11vnc 0.9.17, the first with more than 5 mouse
     # buttons: share.test.mjs proves side buttons 6-8 cannot reach X, and on 0.9.16
     # its control cannot deliver them at all, so the test (correctly) issues no verdict.
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
-    # The suite runs one test at a time and the runner shares its host with other
-    # work: on the throwaway runners the job took 21 to 29 minutes, and twice ran
-    # past 30 with every test passed (84 tests, 1774 s; measured 2026-12-18). A
-    # cancelled job is no verdict, and `fleet upgrade` refuses its commit.
+    # A part runs one test at a time and the runner shares its host with other
+    # work: in one job all 98 tests took 2,700 s, and that job was cancelled
+    # during the last one with every other one passed (measured 2026-12-30). A
+    # cancelled job is no verdict, and `fleet upgrade` refuses its commit. A part
+    # needs about half of that.
     timeout-minutes: 45
     steps:
       - name: Runner contract (CONTRIBUTING.md section 9)
@@ -165,8 +184,8 @@ jobs:
         # libraries Chromium needs are on the runner (the contract); one a future
         # Chromium needs is named by `playwright install`'s host validation warning
         # and fails Chromium's launch. timeout-minutes: a download too slow fails
-        # HERE, naming this step. 12, with ~1 minute of steps before it and the test
-        # step's ~6 after, stays inside the job's 20; it covers the full ~300 MB at
+        # HERE, naming this step. 12, with ~1 minute of steps before it and a
+        # part's ~25 after, stays inside the job's 45; it covers the full ~300 MB at
         # 0.45 MB/s, and a slower link fills the directory over two jobs.
         timeout-minutes: 12
         run: |
@@ -174,8 +193,37 @@ jobs:
           echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"
           cd .claude/skills/agent-revive/signin_driver
           PLAYWRIGHT_BROWSERS_PATH="$browsers" npx playwright install chromium
-      - name: Run every test
-        run: bash tests/run-all.sh
+      - name: Run this part of the tests
+        # The list of what it ran is an output only when every test of it passed.
+        id: tests
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          list="$(mktemp "$RUNNER_TEMP/tests.XXXXXX")"
+          bash tests/run-all.sh --part "$PART/$PARTS" "$list"
+          echo "part-$PART=$(cat "$list")" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: test-part
+    # Also after a red or cancelled part, so that this job is red and says why. Any
+    # other condition can skip it then, and GitHub takes a skipped required check for
+    # one that does not stand in the way: the red commit could go onto main.
+    if: always()
+    runs-on: [self-hosted, Linux, X64, agent-fleet-linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Both parts are green, and together they ran every test
+        env:
+          RESULT: ${{ needs.test-part.result }}
+          LISTS: ${{ toJSON(needs.test-part.outputs) }}
+        run: bash tests/run-all.sh --together "$RESULT" "$LISTS"
 
   gates:
     runs-on: [self-hosted, Linux, X64, agent-fleet-linux]

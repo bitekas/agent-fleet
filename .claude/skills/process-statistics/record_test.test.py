@@ -12,6 +12,7 @@ the case above it measures nothing.
 
 Run: python3 .claude/skills/process-statistics/record_test.test.py [-k <name>]
 """
+import contextlib
 import importlib.util
 import os
 import re
@@ -260,6 +261,13 @@ class Results(Case):
             self.settled([(None, int(not waits), 0)], self.WHOLE, of=p)
             time.sleep(0.3)
             (os.killpg if group else os.kill)(p.pid, one)
+            if group and waits and one == signal.SIGINT:
+                # A bash whose `sleep` ends by itself in the moment an INT comes goes on as if the sleep had dealt with it: 9 of 250 did, and
+                # none after a second one. Whoever presses Ctrl-C and sees that nothing stopped presses it again.
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(timeout=3)
+                if p.poll() is None:
+                    os.killpg(p.pid, one)
             code = p.wait(timeout=20)
         finally:
             self.stop(p)

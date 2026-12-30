@@ -114,16 +114,16 @@ Pull requests from outside contributors are welcome. Fork the repository, enable
 
 ## 9. CI
 
-Five checks run on every push to this repository (any branch, and `v*` tags) and on a manual dispatch; no pull request starts one:
+Seven checks run on every push to this repository (any branch, and `v*` tags) and on a manual dispatch; no pull request starts one:
 
 | Check | Workflow | Runner labels |
 |---|---|---|
-| `test`, `gates`, `leak`, `commit-hygiene` | `.github/workflows/ci.yml` | `self-hosted`, `Linux`, `X64`, `agent-fleet-linux` |
+| `test-part (1)`, `test-part (2)`, `test`, `gates`, `leak`, `commit-hygiene` | `.github/workflows/ci.yml` | `self-hosted`, `Linux`, `X64`, `agent-fleet-linux` |
 | `test-macos` | `.github/workflows/ci-macos.yml` | `self-hosted`, `macOS`, `ARM64`, `agent-fleet-mac` |
 
-The four `ci.yml` checks are the ones section 6 waits for and `fleet upgrade` requires on a tag (`CI_CHECKS` in `bin/fleet`); `test-macos` is not one of them. The runners are machines of the repository owner. A job runs on any runner that carries its labels, so every such runner meets its system's half of the runner contract below.
+`test`, `gates`, `leak` and `commit-hygiene` are the four that section 6 waits for and `fleet upgrade` requires on a tag (`CI_CHECKS` in `bin/fleet`); `test-macos` is not one of them. The Linux tests run in two parts at the same time, `test-part`, and `test` stands for both: it is green only when both parts are and when the lists of what they ran are together every test of the repository, each once. A test's part follows from its path, so a new one needs no assignment (`tests/run-all.sh`, `--part` and `--together`). The runners are machines of the repository owner. A job runs on any runner that carries its labels, so every such runner meets its system's half of the runner contract below.
 
-**The runner contract.** A job cannot install anything system-wide, so what the tests need from the system comes with the runner. Each test job's first step checks its runner's half and fails naming every command that is missing.
+**The runner contract.** A job cannot install anything system-wide, so what the tests need from the system comes with the runner. The first step of `test-part` and of `test-macos` checks its runner's half and fails naming every command that is missing.
 
 - **Linux** (`agent-fleet-linux`): Ubuntu 26.04, x86_64. 26.04 because its x11vnc, 0.9.17, is the first with more than 5 mouse buttons: `share.test.mjs` proves side buttons 6-8 cannot reach X, and with 0.9.16 its control cannot deliver them at all, so the test issues no verdict. The runner and its jobs run as a dedicated unprivileged user without sudo, either in a service that gives them their own `/tmp`, `/var/tmp` and `/dev/shm`, hides other users' processes and home directories, and makes the rest of the file system read-only except that user's home and the tool cache (a persistent runner), or in a container started for one job and removed after it, with no capabilities and no route to the local network (a throwaway runner, `.github/runners/`, whose image carries everything below). The runner carries these packages, each installed with `--no-install-recommends`:
   - the browser tests' tools: `xvfb`, `x11vnc`, `websockify`, `xinput`, `x11-utils`, `x11-apps`, `imagemagick`;
