@@ -475,10 +475,45 @@ class ThePage(Case):
         self.assertIn("Nothing is in progress for these filters.", b.text("#sec-now"))
         self.assertEqual(b.errors, [])
 
+    def test_where_the_time_goes(self):
+        b = self.open()
+        self.assertEqual([self.value(f"h-hours-{x}") for x in ("work", "run", "wait")], ["11 h", "5 h 52 min", "101 h"])
+        self.assertEqual(self.value("h-hours-work"), self.value("h-time"), "the same as the section of its own")
+        self.assertEqual(self.value("h-hours-run"), self.value("h-run"))
+        b.click('[data-k="hours"]')
+        text = re.sub(r"\s+", " ", b.text("#b-hours"))
+        for words in ("these hours are longer than the clock", "Waiting for another agent", "Blocked on a person", "Waiting Not recorded: waiting for a person and for another agent before Mar\u00a09",
+                      "Implementation i 22% 3 h", "Unit i 19% 1 h 9 min", "For a free place: e2e i 2% 2 h"):
+            self.assertIn(words.replace("\u00a0", " "), text)
+        # what the last kind of tests is made of, in the words of the install and of a run without any
+        self.assertNotIn("Planted mistakes", text)
+        b.click('[data-k="k-hours-running-other"]')
+        self.assertRegex(b.text("#k-k-hours-running-other"), r"^\s*Planted mistakes\s+i\s+1%\s+3 min")
+        b.click('[data-k="k-hours-waiting-other"]')
+        self.assertIn("Kind not recorded", b.text("#k-k-hours-waiting-other"))
+        b.click('[data-n="hours-running-other-planted mistakes"]')
+        b.until("document.querySelectorAll('#pl [data-tk]').length")
+        self.assertRegex(b.text("#panel"), r"Other checks, planted mistakes[^$]+7F3")
+        b.click('[data-n="h-hours-wait"]')
+        self.assertRegex(b.text("#pl"), r"For a free place: e2e\s+2 h[^$]+Blocked on a person\s+95 h")
+        self.assertEqual(b.errors, [])
+
+    def test_questions_before_their_first_whole_day(self):
+        """The first question came on the last day. So their hours count from the next one, and no line calls them "not recorded yet"."""
+        b = self.open(change=[("DELETE FROM questions WHERE asked_at < '2027-03-16'",)])
+        b.click("#all")
+        text = re.sub(r"\s+", " ", b.text("#b-hours"))
+        self.assertIn("Blocked on a person counts from Mar 17 i not recorded", text)
+        self.assertIn("Waiting for another agent counts from Mar 17 i not recorded", text)
+        self.assertIn("Questions count from Mar 17, 2027, the first whole day.", b.text("#sec-s6"))
+        self.assertEqual(self.value("h-hours-wait"), "3 h 21 min", "what is there: the tests that waited")
+        self.assertIn("Questions: whole days from March 17, 2027.", b.run("return document.querySelector('#i-hours').textContent"))
+        self.assertEqual(b.errors, [])
+
     def test_an_older_server_than_the_page(self):
         """A tab stays open while the program of the server is changed."""
         answer = dashboard.dashboard_numbers.Numbers.answer
-        for change, words in ((lambda now: now.pop("in_progress"), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
+        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("hours")), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
             def other(numbers, *asked, change=change):
                 found = answer(numbers, *asked)
                 change(found["numbers"])
@@ -488,13 +523,13 @@ class ThePage(Case):
                 b.click("#all")
                 self.assertEqual(b.errors, [])
                 names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
-                self.assertEqual((names[0], names[-1], "In progress" in names), ("Tasks", "Machines", bool(words)))
+                self.assertEqual((names[0], names[-1], "In progress" in names, "Time" in names), ("Tasks", "Machines", bool(words), bool(words)))
                 if words:
                     self.assertIn(words, b.text("#sec-now"))
 
     def test_what_somebody_wrote_is_only_text(self):
         """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
-        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of test runs and of lines (phase, kind) and who found a
+        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of lines (kind) and who found a
         bug, which only choose among the words of the page, and a person's address in the chat, which only finds his name. They are changed,
         too, and must not come up anywhere."""
         settings = {**example.SETTINGS, "agents": {a: EVIL + a for a in example.SETTINGS["agents"]}, "people": {p: EVIL + n for p, n in example.SETTINGS["people"].items()}, "zone_name": EVIL}
@@ -510,7 +545,7 @@ class ThePage(Case):
             ("UPDATE landed_lines SET agent = ? WHERE assignment IS NULL", (EVIL + "lines",)), ("UPDATE account_switches SET agent = ? WHERE agent = 'ada'", (EVIL + "switch",)),
             ("UPDATE questions SET agent = ? WHERE question_id = 3", (EVIL + "asks",)), ("UPDATE questions SET asked_agent = ? WHERE question_id = 2", (EVIL + "asked",)),
             ("UPDATE questions SET person_chat_id = ? WHERE question_id = 5", (EVIL + "nowhere",)), ("UPDATE steps SET agent = ?", (EVIL + "nowhere",)),
-            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "nowhere",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
+            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "phase",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
             ("UPDATE tickets SET found_by = ? WHERE code = '7B31'", (EVIL + "nowhere",))])
         with contextlib.closing(sqlite3.connect(self.folder / dashboard.NUMBERS)) as db:
             for table, field in (("test_runs", "phase"), ("landed_lines", "kind"), ("landed_lines", "agent"), ("questions", "asked_agent"), ("account_switches", "agent"), ("tickets", "found_by")):
@@ -523,12 +558,15 @@ class ThePage(Case):
             b.click(f'[data-n="{number}"]')
             b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
             seen.append(b.text("#panel"))
+        b.click('[data-n^="hours-running-other-"][data-n$="phase"]')
+        b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
+        self.assertIn(EVIL + "phase", b.text("#pt"))
         for menu in ("m-agent", "m-ver", "m-span"):
             b.click(f'[data-menu="{menu}"]')
         self.assertIn(EVIL, self.ticket("7F3"))
         seen += [self.ticket(code) for code in ("8F1", "7B31", "8B2" + EVIL)]
         seen.append(b.text("#list"))
-        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", "8B2" + EVIL):
+        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", EVIL + "phase", "8B2" + EVIL):
             self.assertIn(words, "\n".join(seen))
         self.assertNotIn("nowhere", "\n".join(seen))
         time.sleep(0.3)
@@ -740,7 +778,9 @@ class ThePage(Case):
         size = {"min": 1, "h": 60, "M": 1_000_000, "": 1}
         shown = lambda text: 0 if text.startswith("under") else sum(round(float(n.replace(",", "")) * size[unit]) for n, unit in re.findall(r"([\d.,]+) ?(min|h|M|)", text))       # noqa: E731
         for total, parts, most in (("h-lines", "ln-impl ln-pen ln-e2e ln-unit", 315), ("h-time", "[data-n^=at-]", 11 * 60), ("ts-all-w", "[data-n^=ts-][data-n$=-w]", 201),
-                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
+                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("hours-work", "[data-n^=hours-work-]", 11 * 60),
+                                   ("hours-run", "[data-n^=hours-running-]:not([data-n^=hours-running-other-])", 352),
+                                   ("hours-wait", "[data-n^=hours-waiting-]:not([data-n^=hours-waiting-other-]),[data-n=hours-person],[data-n=hours-agent]", 101 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
                                    ("tk-all", "tk0 tk1 tk2 tk3", 110_000), ("tk-all", "tk-all-n tk-all-c", None), ("mis", "[data-n^=mis-]", 4)):
             selector = parts if parts.startswith("[") else ",".join(f"[data-n={n}]" for n in parts.split())
             with self.subTest(f"{total}: {parts}"):
@@ -797,7 +837,7 @@ class ThePage(Case):
         b = self.stack.enter_context(kit.Browser())
         b.say("Page.navigate", url=front.address)
         b.until("document.querySelector('#list .sec')")
-        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+Lines of code\s+Tokens")
+        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+Time\s+Lines of code\s+Tokens")
         self.assertNotRegex(b.text("#list"), r"\d")
         self.assertTrue(b.run("return document.querySelector('#state').hidden"), "the server is still reading, which is no mistake")
         self.numbers.look()
@@ -914,6 +954,10 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
+    ("dashboard/page.js", "if (!hours) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "(entry.raw / group.raw) * 100", "(group.raw / entry.raw) * 100", "test_where_the_time_goes"),
+    ("dashboard/page.js", "since ? dayOf(since) + 1 : null", "null", "test_questions_before_their_first_whole_day"),
+    ("dashboard/page.js", "'Waiting for another agent', agent]],", "'Waiting for another agent', agent]].slice(1),", "test_where_the_time_goes"),
     ("dashboard/page.js", "quietDays >= 1 ?", "quietDays >= 3 ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "list.slice(SHOWN_AT_ONCE)", "list.slice(SHOWN_AT_ONCE + 1)", "test_what_is_in_progress"),
     ("dashboard/page.js", "ticket.start_recorded === false ? 'First recorded' :", "", "test_what_is_in_progress"),

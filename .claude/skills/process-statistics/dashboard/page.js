@@ -2,7 +2,7 @@
 /* The statistics page. dashboard.py hands over every number; this file draws them and never adds rows up.
 
    1  markup, words, the clock        5  one zoom for the machines and the history of a ticket
-   2  what the server says            6  the ten sections
+   2  what the server says            6  the eleven sections
    3  the (i) of every line           7  the pane: behind a number, and one ticket
    4  charts                          8  loading, controls, keys
 
@@ -174,9 +174,16 @@ const modelName = model => {
   const parts = model.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   return model === '' ? 'Model not known' : parts ? parts[1][0].toUpperCase() + parts[1].slice(1) + ' ' + parts[2] + (parts[3] ? '.' + parts[3] : '') : model;
 };
+/* Questions can be recorded already while no whole day of them is there. Then it is the first day that will be one */
 const firstDayOf = what => {
-  const day = DATA.start.first_days[what];
-  return day == null ? null : dayNumber(day);
+  const day = DATA.start.first_days[what],
+    since = what === 'questions' && DATA.numbers?.numbers.in_progress?.questions_since;
+  return day != null ? dayNumber(day) : since ? dayOf(since) + 1 : null;
+};
+/* the hours of waiting for an answer, which know their first day also before it is over */
+const questionEntry = (name, part) => {
+  const entry = entryOf(name, 'hours', part);
+  return {...entry, first: entry.first ?? firstDayOf('questions')};
 };
 function takeStart(start) {
   DATA.start = start;
@@ -509,6 +516,23 @@ function fixedTexts() {
       'Bugs, and tasks begun before the recording, because their first steps were not recorded.',
       recordedFrom('tokens')
     ],
+    hours: [
+      ['What it counts', 'All hours in the chosen days: agents working, tests running, and waiting. Work and tests without a ticket are in it, as in the sections below.'],
+      [
+        'Longer than the clock',
+        "Every agent and every run counts by itself, so two at the same time for one hour make two hours. In a ticket's history a minute counts once."
+      ],
+      ['The share', 'What part it is of its own group: of the work, of the tests running, or of the waiting.'],
+      ['For which days', 'The day of the work and of the waiting for an answer. A test run counts on the day it began, with its waiting.'],
+      ["What isn't in it", 'The session of a lead agent itself: only the agents it starts are counted. And hours in which nothing went on.'],
+      ['Recorded since', `Work: ${lowerFirst(sinceWorkingTimes)} Tests: ${lowerFirst(sinceTestRuns)} Questions: ${lowerFirst(sinceQuestions)}`]
+    ],
+    'hours-wait': [
+      ['What it counts', 'Tests waiting for a free place to run, agents waiting for an answer from a person, and agents waiting for another agent.'],
+      ['The tests', 'Few runs fit on the machine at once. A run in the queue counts as long as it stands there, also when nobody waits for it any more.'],
+      ["What isn't in it", 'Waiting for a review. In a review an agent works, so it is under "Working".'],
+      ['Recorded since', `Tests: ${lowerFirst(sinceTestRuns)} Questions: ${lowerFirst(sinceQuestions)}`]
+    ],
     s4: [
       'The hours agents worked on tickets, added up over all agents.',
       onWorkDay,
@@ -548,7 +572,7 @@ function fixedTexts() {
     ],
     'at-writing tests': ['Writing the tests that check the new part from now on.', onWorkDay, 'Running the tests. That is under Tests.', sinceWorkingTimes],
     'at-not recorded': [
-      'Hours of work where nobody wrote down which step it was.',
+      'Hours of work where nobody wrote down which step it was: the agent saved none, the work belongs to no ticket, or it was already going on when the recording began.',
       onWorkDay,
       'Hours whose step is known. They are in the lines above.',
       sinceWorkingTimes
@@ -786,7 +810,8 @@ const COLORS = {
     '': 0,
     fixed: 7
   },
-  CHARTS = {};
+  CHARTS = {},
+  colorOf = color => (typeof color === 'number' ? '--c' + color : color); // or the name of one, as the history has them
 const colorInLine = (list, item) => {
   const place = list.indexOf(item);
   return place < 0 ? 0 : (place % 8) + 1;
@@ -848,7 +873,7 @@ const stackedAreas = (chart, highest) => {
       bottomEdge.unshift(xAt(i) + ' ' + yAt(below[i]));
     }
     areas.push([
-      html`<path class="ar" data-q="${part}" style="fill:var(--c${chart.parts[part].c})" d="M${topEdge.join('L')}L${bottomEdge.join('L')}Z"/>`,
+      html`<path class="ar" data-q="${part}" style="fill:var(${colorOf(chart.parts[part].c)})" d="M${topEdge.join('L')}L${bottomEdge.join('L')}Z"/>`,
       html`<path class="ed" d="M${topEdge.join('L')}"/>`
     ]);
   }
@@ -860,7 +885,7 @@ const chartSpoken = chart =>
 function chartPlot(id, size, highest, inside = NOTHING) {
   const chart = CHARTS[id];
   if (chart.flat)
-    return html`<div class="ch ${size} flat" data-ch="${id}" tabindex="0" role="group" aria-label="${chartSpoken(chart)}">${chart.parts.map((p, i) => (p.e.raw > 0 ? html`<i class="sg" data-q="${i}" style="flex:${p.e.raw} 1 0;background:var(--c${p.c})"></i>` : NOTHING))}</div>`;
+    return html`<div class="ch ${size} flat" data-ch="${id}" tabindex="0" role="group" aria-label="${chartSpoken(chart)}">${chart.parts.map((p, i) => (p.e.raw > 0 ? html`<i class="sg" data-q="${i}" style="flex:${p.e.raw} 1 0;background:var(${colorOf(p.c)})"></i>` : NOTHING))}</div>`;
   /* the line stands on the true day, also when a point is a week */
   const firstDay = SPAN.bins[0].b,
     recordedLeft = chart.cut ? Math.max(0, +(((chart.tot.first - firstDay) / (VIEW.b - firstDay)) * 100).toFixed(2)) : 0;
@@ -893,7 +918,7 @@ function bigChart(id) {
   if ((count - 1) / spacing >= 6) spacing++;
   const labelled = [];
   for (let i = count - 1; i >= 0; i -= spacing) labelled.unshift(i);
-  const legend = html`<ul class="lg">${chart.parts.map((p, i) => html`<li data-lg="${id}" data-q="${i}"><i style="background:var(--c${p.c})"></i>${p.name} <b>${entryText(p.e)}</b></li>`)}</ul>`;
+  const legend = html`<ul class="lg">${chart.parts.map((p, i) => html`<li data-lg="${id}" data-q="${i}"><i style="background:var(${colorOf(p.c)})"></i>${p.name} <b>${entryText(p.e)}</b></li>`)}</ul>`;
   const what =
     (chart.cut && (chart.flat || (chart.tot.first - SPAN.bins[0].b) / (VIEW.b - SPAN.bins[0].b) < 0.45)
       ? `Recorded since ${shortDate(chart.tot.first)}. `
@@ -932,6 +957,11 @@ const chartWords = id =>
       'How many tokens agents used, new ones and those read again from the cache together.',
       {step: 'Every color is a step of the work.', agent: 'Every color is an agent.', model: 'Every color is a model.'}[CONTROLS.by],
       'Tokens used outside of tickets.'
+    ],
+    'c-hours': [
+      'All hours of agents working, tests running and waiting, added up. Every agent and every run counts by itself.',
+      "Every color is what the time went into, in the colors of a ticket's history.",
+      'Hours in which nothing went on.'
     ],
     'c-time': [
       'How many hours agents worked, added up over all agents.',
@@ -1054,7 +1084,7 @@ function showTip(element, index, part, pointerX, say) {
   }
   put(
     tip,
-    html`<p>${numbers.t}</p>${numbers.off ? html`<div class="t0">${numbers.off}</div>` : html`<table>${chart.parts.map((q, k) => html`<tr class="${k === part ? 'on' : ''}"><td><i style="background:var(--c${q.c})"></i>${q.name}</td><td>${numbers.ps[k]}</td></tr>`)}${chart.parts.length > 1 ? html`<tr class="tt"><td>Together</td><td>${numbers.tot}</td></tr>` : NOTHING}</table>`}`
+    html`<p>${numbers.t}</p>${numbers.off ? html`<div class="t0">${numbers.off}</div>` : html`<table>${chart.parts.map((q, k) => html`<tr class="${k === part ? 'on' : ''}"><td><i style="background:var(${colorOf(q.c)})"></i>${q.name}</td><td>${numbers.ps[k]}</td></tr>`)}${chart.parts.length > 1 ? html`<tr class="tt"><td>Together</td><td>${numbers.tot}</td></tr>` : NOTHING}</table>`}`
   );
   tip.hidden = false;
   const width = tip.offsetWidth,
@@ -1488,7 +1518,7 @@ document.addEventListener('focusout', event => {
 });
 addEventListener('resize', hideZoomTip);
 
-/* ---------- 6. the ten sections ---------- */
+/* ---------- 6. the eleven sections ---------- */
 const icon = (width, height, path, strokeWidth) =>
   html`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const arrow = up => icon(9, 10, up ? 'M4.5 9V1.4M1 4.8 4.5 1.3 8 4.8' : 'M4.5 1v7.6M1 5.2l3.5 3.5L8 5.2', 1.5),
@@ -1659,8 +1689,9 @@ function section(key, name, heads, body, options = {}) {
       : options.ch && CHARTS[options.ch]
         ? [['The small chart', `${CHARTS[options.ch].title}. The same as the big chart below, only smaller.`]]
         : [];
-  return html`<section class="sec" id="sec-${key}"><div class="row ${heads.length > 1 ? 'two' : ''}"><div class="name"><h2><button type="button" class="tog" aria-expanded="${String(open)}" aria-controls="b-${key}" data-k="${key}">${CHEVRON}<span>${name}${recordedWords}</span></button></h2>${infoButton(key, name)}</div>${options.sm || (options.ch ? smallChart(options.ch, options.cap) : NOTHING)}${headLines}</div>${explanation(key, '', more)}${comparisons.map(c => explanation(c))}<div class="body ${options.cls || ''}" id="b-${key}" ${open ? NOTHING : html`hidden`}>${options.figs || NOTHING}${body}</div></section>`;
+  return html`<section class="sec" id="sec-${key}"><div class="row ${linesInBar(heads.length)}"><div class="name"><h2><button type="button" class="tog" aria-expanded="${String(open)}" aria-controls="b-${key}" data-k="${key}">${CHEVRON}<span>${name}${recordedWords}</span></button></h2>${infoButton(key, name)}</div>${options.sm || (options.ch ? smallChart(options.ch, options.cap) : NOTHING)}${headLines}</div>${explanation(key, '', more)}${comparisons.map(c => explanation(c))}<div class="body ${options.cls || ''}" id="b-${key}" ${open ? NOTHING : html`hidden`}>${options.figs || NOTHING}${body}</div></section>`;
 }
+const linesInBar = count => (count > 2 ? 'two three' : count > 1 ? 'two' : '');
 const HEAD_NOT_RECORDED = {num: html`<span class="off nr">not recorded</span>`, chg: NO_CHANGE};
 const notRecordedNote = (what, first, last) => {
   const when =
@@ -1668,7 +1699,9 @@ const notRecordedNote = (what, first, last) => {
       ? "aren't recorded yet"
       : last != null && last < VIEW.a
         ? `are recorded from ${shortDateAndYear(first)} to ${shortDateAndYear(last)}`
-        : 'are recorded since ' + shortDateAndYear(first);
+        : first > LAST
+          ? `count from ${shortDateAndYear(first)}, the first whole day`
+          : 'are recorded since ' + shortDateAndYear(first);
   return html`<p class="note nrl">Not recorded for these days. ${what} ${when}.</p>`;
 };
 /* begins before the recording, and nothing since: not a zero */
@@ -1682,7 +1715,9 @@ const emptySection = (key, name, what, entry) =>
       : null;
 /* a line whose own recording began after the first chosen day */
 const nameSince = (name, first) =>
-  first != null && first > VIEW.a && first <= VIEW.b ? html`${name}<span class="oldq">recorded since ${shortDate(first)}</span>` : name;
+  first != null && first > VIEW.a && (first <= VIEW.b || first > LAST)
+    ? html`${name}<span class="oldq">${first > LAST ? 'counts from' : 'recorded since'} ${shortDate(first)}</span>`
+    : name;
 /* the same for a part whose sum began earlier */
 const partSince = (name, entry, sum) => (entry.first !== sum.first ? nameSince(name, entry.first) : name);
 /* the parts of a sum that nobody recorded for all of the chosen days. first: a day, or null for never */
@@ -2073,6 +2108,123 @@ function progressSection() {
   );
 }
 
+/* ---- time: what the hours of all tickets went into. They are the numbers of the sections below, side by side ---- */
+const HISTORY_KIND = {building: 3, reviewing: 4, e2e: 0, unit: 1, other: 2, 'waiting for a place': 5, 'waiting for a person': 6};
+const phaseName = phase => ({'': 'Kind not recorded', other: 'Commands without a kind'})[phase] ?? phase[0].toUpperCase() + phase.slice(1);
+/* one kind of hours. textOf: the line below whose explanation it shares */
+function hoursRow(id, name, entry, group, options = {}) {
+  DRAWN_INFO[id] = options.text || infoOf(options.textOf);
+  const share = !options.sum && !entry.nr && group.raw ? html`<span class="parts"><span class="cell" data-l="Share">${percentText((entry.raw / group.raw) * 100)}</span></span>` : NOTHING,
+    title = options.title || name;
+  return row(options.sum ? name : nameSince(name, entry.first === group.first ? null : entry.first), [share, cell(options.button || sumButton(id, entry, title, options.how)), entryChange(entry, options.judge)], {
+    cls: options.sum ? 'tot' : '',
+    info: id,
+    it: title,
+    ...(options.kids ? {id: 'k-' + id, kids: options.kids} : {})
+  });
+}
+function hoursSection() {
+  const hours = DATA.numbers.numbers.hours;
+  if (!hours) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const together = numberEntry(hours.together, 'hours'),
+    nothing = emptySection('hours', 'Time', 'Hours', together);
+  if (nothing) return nothing;
+  const work = entryOf('time', 'hours'),
+    running = entryOf('running', 'hours'),
+    waiting = numberEntry(hours.waiting, 'hours'),
+    howWork = 'Hours an agent worked, counted on the day of the work.',
+    howRunning = 'Time a test run took, without the waiting.',
+    howPlace = 'Time a test run waited in the queue before it began.';
+  const kinds = hours.kinds
+    .map(kind => {
+      const [name, color] = MINUTE_KINDS[HISTORY_KIND[kind.name]] || ['Waiting for another agent', '--c6'];
+      return {name, c: color, e: numberEntry(kind, 'hours')};
+    })
+    .filter(kind => !kind.e.nr);
+  splitToSum(
+    together,
+    kinds.map(kind => kind.e)
+  );
+  makeChart('c-hours', {title: 'Where the time goes', unit: 'hours', tot: together, parts: kinds});
+  const workParts = splitToSum(
+      work,
+      WORK_STEPS.map(([k]) => entryOf('time', 'hours', k))
+    ),
+    runningParts = splitToSum(
+      running,
+      TEST_KINDS.map(([k]) => entryOf('running', 'hours', k))
+    ),
+    person = questionEntry('blocked'),
+    agent = questionEntry('agents_wait'),
+    waitingParts = splitToSum(waiting, [...TEST_KINDS.map(([k]) => entryOf('waiting', 'hours', k)), person, agent]);
+  /* the last kind of tests is a mixture, so it opens into what the install calls each of them */
+  const testRows = (which, group, parts, named, options) =>
+    TEST_KINDS.map(([kind, name], i) => {
+      const id = `hours-${which}-${kind}`,
+        phases = kind === 'other' ? partsOf(which + '_others').map(phase => [phase, entryOf(which + '_others', 'hours', phase)]) : [];
+      phases.sort((a, b) => b[1].raw - a[1].raw);
+      splitToSum(
+        parts[i],
+        phases.map(([, entry]) => entry)
+      );
+      return hoursRow(id, named(name), parts[i], group, {
+        ...options,
+        textOf: 'ts-' + kind,
+        kids: phases.length
+          ? phases.map(([phase, entry]) =>
+              hoursRow(`${id}-${phase}`, phaseName(phase), entry, group, {
+                ...options,
+                title: `${named(name)}, ${lowerFirst(phaseName(phase))}`,
+                text: [
+                  phase === 'other'
+                    ? "Runs whose command fits none of the kinds in this install's settings, so nobody can tell what they checked."
+                    : phase
+                      ? `The runs that this install's settings call "${phase}".`
+                      : 'Runs that were saved without their kind.',
+                  FIXED_INFO['ts-other'][1],
+                  'All other kinds of tests.',
+                  FIXED_INFO['ts-other'][3]
+                ]
+              })
+            )
+          : null
+      });
+    });
+  const waitingButton = id =>
+      waiting.nr
+        ? NOT_RECORDED
+        : numberButton(id, entryText(waiting), {
+            type: 'kinds',
+            title: 'Waiting',
+            how: 'For a free place to test, for a person, and for another agent.',
+            items: [...TEST_KINDS.map(([, name], i) => [placeFor(name), waitingParts[i]]), ['Blocked on a person', person], ['Waiting for another agent', agent]],
+            cg: () => entryChange(waiting, 'less', 1)
+          }),
+    placeFor = name => 'For a free place: ' + name;
+  const missing = missingParts([
+    {name: 'waiting for a person', first: person.first},
+    {name: 'for another agent', first: agent.first}
+  ]);
+  return section(
+    'hours',
+    'Time',
+    [
+      {lab: 'working', num: sumButton('h-hours-work', work, 'Working', howWork), chg: entryChange(work, null, 1)},
+      {lab: 'tests running', num: sumButton('h-hours-run', running, 'Tests running', howRunning), chg: entryChange(running, null, 1)},
+      {lab: 'waiting', num: waitingButton('h-hours-wait'), chg: entryChange(waiting, 'less', 1)}
+    ],
+    [
+      html`<p class="note">Several agents and tests run at the same time, so these hours are longer than the clock.</p>`,
+      html`<div class="row head"><div class="name"></div><span class="parts"><span class="cell">Share of <br>its group</span></span><span class="cell" style="grid-column:4">Hours</span></div>`,
+      html`<div class="grp">${hoursRow('hours-work', 'Working', work, work, {sum: true, textOf: 's4', how: howWork})}${WORK_STEPS.map(([kind, name], i) => hoursRow('hours-work-' + kind, name, workParts[i], work, {textOf: 'at-' + kind, how: howWork, judge: kind === 'repairs' ? 'less' : null}))}</div>`,
+      html`<div class="grp">${hoursRow('hours-run', 'Tests running', running, running, {sum: true, textOf: 'ts-r', how: howRunning})}${testRows('running', running, runningParts, name => name, {how: howRunning})}</div>`,
+      html`<div class="grp">${hoursRow('hours-wait', html`Waiting${missing}`, waiting, waiting, {sum: true, text: FIXED_INFO['hours-wait'], title: 'Waiting', button: waitingButton('hours-wait'), judge: 'less'})}${testRows('waiting', waiting, waitingParts, placeFor, {how: howPlace, judge: 'less'})}${hoursRow('hours-person', 'Blocked on a person', person, waiting, {textOf: 'bl-all', how: 'From the question until the answer, day and night.', judge: 'less'})}${hoursRow('hours-agent', 'Waiting for another agent', agent, waiting, {textOf: 'agw', how: 'From the question until the answer.', judge: 'less'})}</div>`,
+      leftOutNotes(running)
+    ],
+    {first: together.first, last: together.last, cls: 'bl', ch: 'c-hours', figs: figures('c-hours')}
+  );
+}
+
 /* ---- lines of code ---- */
 const LINE_KINDS = [
   ['implementation', 'Implementation', 'impl'],
@@ -2416,7 +2568,7 @@ const personName = person => person || 'Person not known';
 function blockedSection() {
   const howAllHours = 'From the question until the answer, day and night.',
     howWorkingHours = person => `Only the part of the waiting that falls into ${person ? person + "'s" : 'their'} working hours.`,
-    all = entryOf('blocked', 'hours'),
+    all = questionEntry('blocked'),
     nothing = emptySection('s6', 'Blocked time', 'Questions', all);
   if (nothing) return nothing;
   const working = entryOf('blocked_working', 'hours'),
@@ -3018,12 +3170,13 @@ function ticketItem(row, right, options = {}) {
 const plainItem = (name, value, note) =>
   html`<li class="it"><div class="g"><span class="nm">${name}</span><span class="v">${value}</span>${note ? html`<span class="m"><span>${note}</span></span>` : NOTHING}</div></li>`;
 const QUESTION_NUMBERS = ['blocked', 'blocked_working', 'agents_wait'],
-  TEST_NUMBERS = ['waiting', 'running', 'repeats'],
+  TEST_NUMBERS = ['waiting', 'running', 'waiting_others', 'running_others', 'repeats'],
   askedWhom = question => (question.asked_agent ? agentName(question.asked_agent) : personName(question.person)) + ' was asked';
 /* behind: what NUMBERS_SHOWN holds; answer: the server's rows, for the numbers that ask for them. Gives [the sentence above the list, the list] */
 function panelBody(behind, answer) {
   const type = behind.type,
     entry = behind.e;
+  if (type === 'kinds') return ['', html`${behind.items.map(([name, part]) => plainItem(name, part.nr ? 'not recorded' : entryText(part)))}`];
   if (type === 'sum') {
     const rows = [...answer.with_ticket, ...answer.without_ticket],
       perUnit = entry.unit === 'hours' ? 60 : 1,
@@ -3762,6 +3915,7 @@ function closePanel(back = true) {
 const SECTION_NAMES = [
   ['Tasks', 2],
   ['In progress', 2],
+  ['Time', 3],
   ['Lines of code', 1],
   ['Tokens', 1],
   ['Agentic time', 1],
@@ -3776,7 +3930,7 @@ function drawWaiting(bars) {
   find('#list').classList.add('wait');
   put(
     find('#list'),
-    html`${SECTION_NAMES.map(([n, k]) => html`<section class="sec"><div class="row ${k > 1 ? 'two' : ''}"><div class="name"><h2><span>${CHEVRON}${n}</span></h2></div>${bars ? html`<div class="spk">${bar}</div>` : NOTHING}${Array.from({length: k}, () => html`<div class="hl"><span class="hn"><span class="num">${bar}</span></span><div class="cw">${bar}</div></div>`)}</div></section>`)}`
+    html`${SECTION_NAMES.map(([n, k]) => html`<section class="sec"><div class="row ${linesInBar(k)}"><div class="name"><h2><span>${CHEVRON}${n}</span></h2></div>${bars ? html`<div class="spk">${bar}</div>` : NOTHING}${Array.from({length: k}, () => html`<div class="hl"><span class="hn"><span class="num">${bar}</span></span><div class="cw">${bar}</div></div>`)}</div></section>`)}`
   );
 }
 /* the one line under the header: nothing, or what is wrong, and whether trying again can help */
@@ -3908,7 +4062,7 @@ function draw() {
   SPAN = {n: numbers.days, pre: before, bins: points, week: points.some(b => b.b > b.a), cmpAll: before.a >= FIRST};
   fixedTexts();
   takeMachines(DATA.machines);
-  const sections = [tasksSection, progressSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
+  const sections = [tasksSection, progressSection, hoursSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
     f => f()
   );
   put(find('#list'), html`${sections}`);

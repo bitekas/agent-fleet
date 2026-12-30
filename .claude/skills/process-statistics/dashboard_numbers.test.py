@@ -55,6 +55,8 @@ OF_THE_MONTH = {
         "not recorded": (30 + 20 + 10 + 30 + 50) * 60}),        # b3, b4, c2, c1, b2: folders without a step
     "waiting": (H + 1200 + 60 + H + H, {"e2e": 2 * H, "other": 1200, "unit": 60, "phones": H, "attacks": 0}),       # runs 11, 25, 16, 19, 24
     "running": (21100, {"e2e": 140 * 60, "unit": 80 + 300 + H + 120, "phones": 2 * H, "attacks": 1200, "other": 200}),
+    "waiting_others": (1200, {"": 1200}),                       # run 25, of which nobody said the kind
+    "running_others": (200, {"planted mistakes": 200}),         # run 15
     "repeats": (2, {}),                                         # 12 after 11, and 20 after 18, because 19 never got to start
     "blocked": (95 * H + 660, {"Dana": 60, "Eli": 95 * H + 600}),   # one minute; from March 12, 20:00 to 17:10 on March 16, and 2 h on March 9
     "blocked_working": (15 * H + 1200, {"Eli": 15 * H + 1200}),     # 2 h, 8 h, 4 h 10 min; and 1 h 10 min on March 9
@@ -128,11 +130,34 @@ class ByHand(Case):
             with self.subTest(name):
                 self.assertEqual((found[name]["total"], {p["name"]: p["total"] for p in found[name]["parts"]}), (total, parts))
                 # only the hours of tests reach back so far that all of the 30 days before were recorded, and there were none
-                self.assertEqual(found[name]["before"], 0 if name in ("waiting", "running") else None)
+                self.assertEqual(found[name]["before"], 0 if name in ("waiting", "running", "waiting_others", "running_others") else None)
 
     def test_the_week_and_the_one_before(self):
         found = self.numbers(WEEK)
         self.assertEqual({n: (found[n]["total"], found[n]["before"]) for n in OF_THE_WEEK}, OF_THE_WEEK)
+
+    def test_what_all_hours_went_into(self):
+        x = self.numbers()["hours"]
+        self.assertEqual({k["name"]: k["total"] for k in x["kinds"]}, {
+            "building": 11 * H - 300 - 135 * 60, "reviewing": 135 * 60,       # all work, and of it the attack. Nobody reviewed
+            "e2e": 140 * 60, "unit": 80 + 300 + H + 120, "other": 2 * H + 1200 + 200,       # the phones and the attack tests are in it, as in a ticket's history
+            "waiting for a place": 3 * H + 1260, "waiting for a person": 95 * H + 660, "waiting for another agent": 2400 + 2 * H})
+        self.assertEqual((x["waiting"]["total"], x["together"]["total"]), (3 * H + 1260 + 95 * H + 660 + 2400 + 2 * H, 11 * H - 300 + 21100 + 101 * H + 720))
+        self.assertEqual((x["waiting"]["before"], x["together"]["before"]), (None, None), "nobody recorded the questions of all the days before")
+        self.assertEqual(sum(v or 0 for v in x["together"]["bars"]), x["together"]["total"])
+        # On the two days before the first whole day of the questions, the waiting is what tests waited, and it can be compared
+        early = self.numbers((date(2027, 3, 4), date(2027, 3, 5)))
+        self.assertEqual((early["blocked"]["total"], early["hours"]["waiting"]["total"], early["hours"]["waiting"]["before"]), (None, H, 0))
+        self.assertIsNone(early["hours"]["kinds"][0]["total"], "no hours of agents, which is not none")
+        self.assertIsNone(self.numbers((date(2026, 10, 1), date(2026, 10, 2)), self.with_rows(sql=["UPDATE tickets SET asked_at = '2026-09-01' WHERE code = '7F9'"]))["hours"]["together"]["total"])
+        # An install in which nobody ever asks anybody still gets its comparison
+        self.assertEqual(self.numbers(of=self.with_rows(sql=["DELETE FROM questions"]))["hours"]["waiting"]["before"], 0)
+
+    def test_behind_one_of_the_other_checks(self):
+        of = self.with_rows(test_runs=[example.run(31, "ada/dark-mode", "planted mistakes", "2027-03-09 08:40:00", "2027-03-09 08:40:00", "2027-03-09 08:41:00", "ada", 1, "c" * 16)])
+        for name, part, value, runs in (("waiting_others", "", 1200, 1), ("running_others", "planted mistakes", 260, 2)):
+            rows = of.behind(name, part, *MONTH, self.program.Chosen())
+            self.assertEqual([(r["value"], r["count"], r["codes"], r["agent"]) for r in rows["with_ticket"] + rows["without_ticket"]], [(value, runs, ("7F3",), "ada")], name)
 
     def test_shares_middles_and_averages(self):
         x = self.numbers()
@@ -738,6 +763,11 @@ PLANTED = [
     ('at_work.keys() & self.counted.keys()', 'at_work.keys() & self.tickets.keys()', "InProgress.test_which_tickets"),
     ('in {**self.first_step, **self.first_work}:', 'in self.first_step:', "InProgress.test_which_tickets"),
     ('self.in_progress.sort(key=lambda x: x[1]["last_at"], reverse=True)', '', "InProgress.test_which_tickets"),
+    ('if k not in ("review", "attack")]', ']', "ByHand.test_what_all_hours_went_into"),
+    ('"other": ("running", [k for k in KINDS_OF_TESTS if k not in ("e2e", "unit")])', '"other": ("running", ["other"])', "ByHand.test_what_all_hours_went_into"),
+    ('        there = [p for p in parts if p["total"] is not None]\n        before = [p["before"] for p in there]', '        there = [p for p in parts if p["total"] is not None]\n        before = [p["before"] for p in parts]', "ByHand.test_what_all_hours_went_into"),
+    ('{n: own[n] or "" for n, kind in kinds.items() if kind == "other"}', '{n: own[n] or "" for n, kind in kinds.items()}', "ByHand.test_the_month"),
+    ('"waiting_others": "runs_others", "running_others": "runs_others"}', '}', "ByHand.test_behind_one_of_the_other_checks"),
     ('[self.key(agent, (code,)) for agent in at_work[code]]', '[self.tickets[code]["key"]]', "InProgress.test_the_filters_and_the_days"),
     ('            except Exception as e:\n', '            except KeyError as e:\n', "InProgress.test_a_ticket_that_cannot_be_worked_out"),
     ('or x["joined_queue_at"] or x["ended_at"] or "~")', 'or x["joined_queue_at"] or "~")', "InProgress.test_a_run_of_which_only_the_end_is_known"),
@@ -757,7 +787,7 @@ PLANTED = [
     ('None not in of and max(of) <= 2 * lo', 'first <= 2 * lo', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
     ('self.first["tokens"], self.first["finished_tasks"]', 'self.first["tokens"], self.first["tickets"]', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
     ('elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):', 'elif False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
-    ('if name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
+    ('if found["total"] is not None and name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('for x in lines if x["kind"] == LINES_OF_CODE[0]] or', 'for x in lines] or', "TheEnd.test_a_document_or_a_test_that_came_later"),
     ('+ 30) // 60', ') // 3600', "AtTheSameTime.test_one_after_the_other_in_the_same_hour"),
     ('change[x >> 24 & 0x7FF] -= 1', 'change[min(x >> 24 & 0x7FF, len(change) - 2) + 1] -= 1', "AtTheSameTime.test_the_sum_is_the_agentic_time"),

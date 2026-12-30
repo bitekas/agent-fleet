@@ -48,6 +48,10 @@ KINDS_OF_TESTS = ("e2e", "unit", "phones", "attacks", "other")
 MINUTES = ("e2e", "unit", "other", "building", "reviewing", "waiting for a place", "waiting for a person", "idle", "not recorded",
            "not started", "not counted yet", "finished")
 RUNS_TESTS, WORKS = (0, 1, 2), (3, 4)
+# The hours of all tickets, by the same words: where each stands among the numbers. Here every agent and every run counts by itself.
+HOURS = {"building": ("time", [k for k in KINDS_OF_WORK if k not in ("review", "attack")]), "reviewing": ("time", ["review", "attack"]),
+         "e2e": ("running", ["e2e"]), "unit": ("running", ["unit"]), "other": ("running", [k for k in KINDS_OF_TESTS if k not in ("e2e", "unit")]),
+         "waiting for a place": ("waiting", None), "waiting for a person": ("blocked", None), "waiting for another agent": ("agents_wait", None)}
 # What was filled in from the past counts from the day of its first row. Everything else began in the middle of a day, which was not
 # recorded whole, so it counts from the next one.
 FILLED_IN = {"tickets", "landed_lines", "releases", "store_releases", "account_switches", "logs"}
@@ -514,6 +518,7 @@ class Numbers:
         judged = ("test_results", None, None, "")
         found = {n: "tests" for n in kinds}
         everything = {n: None for n in kinds}
+        others = {n: own[n] or "" for n, kind in kinds.items() if kind == "other"}       # by the install's own names for them
         self.of = {
             "tasks": ("finished_tasks", "tickets", None, "", None), "fixed": ("finished_bugs", "tickets", None, "", None), "reported": ("tickets", "tickets", None, "", None),
             "found_after": ("finders", "tickets", ("tester", "user"), "", None),
@@ -523,6 +528,8 @@ class Numbers:
             "lines_no_ticket": ("landed_lines", "landed_lines", None, "none", ("lines", 4, 1, dict.fromkeys(code), (2,))),
             "time": ("working_times", "working_times", KINDS_OF_WORK, "", ("times", 3, 1, steps, (2,))),
             "waiting": (*tested, ("runs", RUN, PHASE, kinds, (WAITED,))), "running": (*tested, ("runs", RUN, PHASE, kinds, (RAN,))),
+            "waiting_others": ("test_runs", None, None, "", ("runs", RUN, PHASE, others, (WAITED,))), "running_others": ("test_runs", None, None, "", ("runs", RUN, PHASE, others, (RAN,))),
+            "runs_others": ("test_runs", None, None, "", ("runs", RUN, PHASE, others, (RUNS,))),
             "test_runs": (*tested, ("runs", RUN, PHASE, kinds, (RUNS,))), "first_runs": (*judged, ("runs", RUN, PHASE, everything, (FIRST,))), "first_green": (*judged, ("runs", RUN, PHASE, everything, (GREEN,))),
             "repeats": (*judged, ("runs", RUN, PHASE, everything, (REPEATS,))), "by_tests": (*judged, ("runs", RUN, PHASE, found, (SAVED,))),
             "runs_gone": (*judged, ("runs", RUN, PHASE, everything, (GONE,))), "runs_unknown": (*judged, ("runs", RUN, PHASE, everything, (UNKNOWN,))),
@@ -619,17 +626,25 @@ class Numbers:
         made = [self._part(p, values, lo, hi, *self.recorded(name, p)) for p, values in days.items()]
         if not made:
             made = [self._part(None, [0] * (2 * n), lo, hi, *self.recorded(name))]
-        there = [p for p in made if p["total"] is not None]
-        first = min((p["first"] for p in made if p["first"]), default=None)
+        found = self.added(made)
+        if found["total"] is not None and name not in ("mistakes", "standstill"):       # what a part lacks before its own first day stands in another part, so the sum is known
+            found["before"] = self._part(None, [sum(v) for v in zip(*days.values())] or [0] * (2 * n), lo, hi, *self.recorded(name))["before"]
+        return found | {"parts": [p for p in made if p["name"] is not None], "not_recorded": [p["name"] for p in made if p["total"] is None and p["name"] is not None],
+                        "left_out": [{"why": why, "count": c} for why, c in left_out if c]}
+
+    @staticmethod
+    def added(parts):
+        """These as one. Those recorded in the chosen days count, and only such a one can take the comparison with the days before away."""
+        there = [p for p in parts if p["total"] is not None]
         before = [p["before"] for p in there]
-        if name not in ("mistakes", "standstill"):      # what a part lacks before its own first day stands in another part, so the sum is known
-            before = [self._part(None, [sum(v) for v in zip(*days.values())] or [0] * (2 * n), lo, hi, *self.recorded(name))["before"]]
-        return {"total": sum(p["total"] for p in there) if there else None,
-                "before": sum(before) if there and None not in before else None,
-                "bars": [sum(v for v in bar if v is not None) if any(v is not None for v in bar) else None for bar in zip(*(p["bars"] for p in made))],
-                "parts": [p for p in made if p["name"] is not None], "not_recorded": [p["name"] for p in made if p["total"] is None and p["name"] is not None],
-                "first": first, "last": max(p["last"] for p in made),
-                "left_out": [{"why": why, "count": c} for why, c in left_out if c]}
+        return {"total": sum(p["total"] for p in there) if there else None, "before": sum(before) if there and None not in before else None,
+                "bars": [sum(v for v in bar if v is not None) if any(v is not None for v in bar) else None for bar in zip(*(p["bars"] for p in parts))],
+                "first": min((p["first"] for p in parts if p["first"]), default=None), "last": max(p["last"] for p in parts)}
+
+    def hours(self, numbers):
+        """What the hours of all tickets went into. It only adds up numbers that are there already, so an hour has one calculation."""
+        kinds = [{"name": kind} | self.added([p for p in numbers[name]["parts"] if p["name"] in parts] if parts else [numbers[name]]) for kind, (name, parts) in HOURS.items()]
+        return {"kinds": kinds, "waiting": self.added([k for k in kinds if k["name"].startswith("waiting")]), "together": self.added(kinds)}
 
     def _whose(self, name):
         whose = self.of[name][3] if name in self.of else ""
@@ -704,7 +719,7 @@ class Numbers:
         lost = [("logs that are gone", self._counted("lost_logs", lo, hi, chosen))]
         numbers = {name: self.number(name, lo, hi, chosen, more, merged) for name, more in (
             ("tasks", [("without a day", no_day["task"])]), ("fixed", [("without a day", no_day["bug"])]), ("reported", ()), ("lines", ()), ("lines_documents", ()),
-            ("lines_deleted", ()), ("lines_no_ticket", ()), ("time", ()), ("waiting", ends), ("running", ends), ("repeats", asks), ("blocked", ()),
+            ("lines_deleted", ()), ("lines_no_ticket", ()), ("time", ()), ("waiting", ends), ("running", ends), ("waiting_others", ()), ("running_others", ()), ("repeats", asks), ("blocked", ()),
             ("blocked_working", [("questions without working hours", self._counted("no_working_hours", lo, hi, chosen))]), ("agents_wait", ()), ("mistakes", unnumbered(lo, hi)),
             ("found_after", unnamed(lo, hi)), ("switches", ()), ("standstill", ()),
             *((f"{which}_by_{by}", lost) for which in ("new", "read", "tokens") for by in ("step", "agent", "model")))}
@@ -716,7 +731,7 @@ class Numbers:
                     "releases": self.released(lo, hi, chosen), "versions": self.days_of_versions(lo, hi, chosen),
                     "green": self.share("first_green", "first_runs", lo, hi, chosen, asks, merged), "accepted": self.reviews(lo, hi, chosen),
                     "together": self.at_once(lo, hi, chosen), "for_a_task": self.for_a_task(lo, hi, chosen), "oldest": self.oldest(hi, chosen),
-                    "in_progress": self.now_in_progress(chosen)}}
+                    "in_progress": self.now_in_progress(chosen), "hours": self.hours(numbers)}}
 
     def now_in_progress(self, chosen):
         """At the end of these numbers, whatever days are chosen. For an agent: the tickets he worked on, whoever owns them."""
@@ -930,10 +945,11 @@ class Numbers:
             row["value"] += value
             row["count"] += 1
             row["day"] = max(row["day"], day)
-        if name in ("waiting", "running"):      # their facts are the runs of a whole day, so how many there were is asked by itself
+        runs = {"waiting": "test_runs", "running": "test_runs", "waiting_others": "runs_others", "running_others": "runs_others"}.get(name)
+        if runs:      # their facts are the runs of a whole day, so how many there were is asked by itself
             for row in rows.values():
                 row["count"] = 0
-            for _, key, p, value, more in self.facts("test_runs", lo, hi, fits):
+            for _, key, p, value, more in self.facts(runs, lo, hi, fits):
                 agent, codes = self.keys.all[key]
                 row = rows.get((codes if codes else (agent, codes), more))
                 if row and part in (None, p):
