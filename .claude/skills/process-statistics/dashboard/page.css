@@ -124,9 +124,9 @@ main{padding-top:6px;padding-bottom:72px}
 .sum .n{color:var(--ink);font-size:15px}
 .sum .n:hover,.sum .n.cur{color:var(--accent)}
 
-/* a heading is a gray bar, folded and open. What opens under it hangs on a line that begins under its arrow */
+/* a heading is a gray bar, folded and open. Its numbers and comparisons stand over those of the rows below. What opens under it hangs on a line that begins under its arrow */
 .sec{margin-top:6px}
-.sec>.row{grid-template-columns:minmax(0,1fr) 224px 204px 226px;min-height:76px;margin:0 -12px;padding:8px 12px;border-bottom:0;row-gap:0;background:var(--head);border-radius:8px}
+.sec>.row{grid-template-columns:minmax(0,1fr) 224px 204px 208px;min-height:76px;margin:0 -12px;padding:8px 12px;border-bottom:0;row-gap:0;background:var(--head);border-radius:8px}
 .sec>.row:has(>.name .tog):hover{background:var(--headh)}
 .sec>.row .off{color:var(--soft)}
 .body,.kids{margin-left:7px;border-left:2px solid var(--tree);padding-left:15px}
@@ -138,7 +138,7 @@ main{padding-top:6px;padding-bottom:72px}
 .sec h2 small{display:block;font-size:12.5px;line-height:15px;font-weight:400;color:var(--soft)}
 .hl{display:contents}
 .hn{grid-column:3;justify-self:end;margin-left:-12px;display:flex;align-items:baseline;gap:10px}
-.cw{grid-column:4;display:flex;align-items:center;justify-content:space-between;gap:4px}.cw .chg{padding:0}
+.cw{grid-column:4;display:flex;align-items:center;justify-content:space-between}.cw .chg{padding:0;white-space:normal;min-width:0}
 .hl .lab{color:var(--soft);font-size:14px;text-align:right}
 .hl .n,.hl .off{font-size:18px;font-weight:600}
 .hl .off{font-weight:400;font-size:15px}
@@ -390,7 +390,7 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .seg button{min-height:44px}
   .txt{min-height:44px}.chip{min-height:36px;border-radius:18px;padding:0 12px}
   .ib{width:44px;height:44px;margin:0 -12px}.n{min-height:44px;min-width:24px;text-align:right}[data-tk]{min-height:44px}
-  .sec>.row{grid-template-columns:minmax(0,1fr) 130px 200px 226px;column-gap:12px}.cw{gap:0}
+  .sec>.row{grid-template-columns:minmax(0,1fr) 130px 200px 212px;column-gap:12px}
   .figs{gap:4px 24px}
 }
 @container page (max-width:480px){

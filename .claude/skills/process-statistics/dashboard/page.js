@@ -679,7 +679,7 @@ function fixedTexts() {
       'How often work was right the first time, and what was found before and after the merge.',
       'Each line has its own rule, behind its own (i).',
       'Test runs. They are under Tests.',
-      `Reviews and mistakes before the merge: ${sinceFindings.toLowerCase()} Bugs after the merge: the days before were filled in from Notion.`
+      `Reviews and mistakes before the merge: ${lowerFirst(sinceFindings)} Bugs after the merge: the days before were filled in from Notion.`
     ],
     'q-all': [
       `Of all plans and code the expert said yes to, how many got the yes at the first review. The expert is a second agent that didn't write them. ${HANDOVER}`,
@@ -760,7 +760,7 @@ function fixedTexts() {
         ? `${dateRange(SPAN.pre.a, SPAN.pre.b)}, the same number of days.`
         : `The days before would begin before ${shortDateAndYear(FIRST)}, and there is no data.`,
       'Lines that were not recorded in the days before. They show no "more" or "fewer". "Better" and "worse" are written only where it is clear which one is better.',
-      `Tasks, bugs, lines, releases and switches: the past is filled in. Time standing still: a different day for every agent. Everything else: ${recordedFrom('steps').toLowerCase()}`
+      `Tasks, bugs, lines, releases and switches: the past is filled in. Time standing still: a different day for every agent. Everything else: ${lowerFirst(recordedFrom('steps'))}`
     ]
   });
 }
@@ -3922,7 +3922,7 @@ function makeTicketInfo(ticket) {
         ? 'Commits that don\'t name the ticket. Lines that haven\'t reached "main" yet stand only in the line about its branch.'
         : 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'
     ],
-    ['Recorded since', `Lines: ${FIXED_INFO.s2[3].toLowerCase()} Tokens: ${sinceText}${wholeDays}`]
+    ['Recorded since', `Lines: ${lowerFirst(FIXED_INFO.s2[3])} Tokens: ${sinceText}${wholeDays}`]
   ];
 }
 const agentKinds = counts =>

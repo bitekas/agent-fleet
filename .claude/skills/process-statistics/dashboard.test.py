@@ -989,6 +989,7 @@ class ThePage(Case):
                 words = b.run("return DRAWN_INFO['tv-size'].map(x=>x[1]).join(' ')")
                 self.assertEqual(["New lines on its branch" in text, "only in the line about its branch" in words, "The lines on its branch are counted" in words, "Lines that haven't reached \"main\" yet, and" in words],
                                  [there, there, there, not there])
+                self.assertIn("Lines: the days before March 9, 2027 were filled in from Git.", words, "names keep their capital letters inside a sentence")
 
     def test_the_parts_make_the_sum_beside_them(self):
         """As the page shows them, each in the step of its sum."""
@@ -1107,6 +1108,9 @@ class ThePage(Case):
                     b.open(front.address, READY)
                     b.click("#all")
                     self.assertLessEqual(b.run("return document.documentElement.scrollWidth"), width)
+                    edges = b.run("const of=s=>[...new Set([...document.querySelectorAll(s)].map(x=>Math.round(x.getBoundingClientRect().right)))];return ['.sec>.row .hn .n','.sec>.row .cw .ib span','#sec-s1 .body .row>.num .n','.body .row'].map(of)")
+                    if width > 760:
+                        self.assertEqual((edges[0], edges[1]), (edges[2], edges[3]), "the numbers of the heads stand over those of the rows, and their (i) ends where the rows end")
                     b.click('[data-n="h-run"]')
                     b.until("document.querySelectorAll('#pl [data-tk]').length")
                     b.click('#pl [data-tk="7F3"]')
