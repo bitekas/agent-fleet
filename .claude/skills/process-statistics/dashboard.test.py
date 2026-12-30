@@ -439,7 +439,8 @@ class ThePage(Case):
         change = []
         for k in range(1, 12):
             at = (datetime.fromisoformat("2027-03-16 17:10:00") - timedelta(hours=12 * k)).strftime("%Y-%m-%d %H:%M:%S")
-            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, ?, 'In work', '1.3', '2027-03-01 15:00:00')", (f"more-{k}", f"9F{k}", f"Number {k}")),
+            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, ?, 'In work', ?, '2027-03-01 15:00:00')",
+                        (f"more-{k}", f"9F{k}", f"Number {k}", {1: None, 3: "Someday"}.get(k, "1.3"))),
                        ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"cy/more-{k}", f"9F{k}")),
                        ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (?, ?, 'plan declined', ?, 'cy')", (100 + k, f"cy/more-{k}", at))]
         b = self.open(change=change)
@@ -447,10 +448,12 @@ class ThePage(Case):
         b.click('[data-k="now"]')
         rows = b.run("return [...document.querySelectorAll('#fl-now li')].map(x=>x.innerText.replace(/\\s+/g,' '))")
         self.assertEqual(len(rows), 10)
-        for words in ("8F1 Offline lists Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
+        for words in ("8F1 Offline lists Version 1.3 Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
             self.assertIn(words, rows[0])
         self.assertNotIn("nothing for", rows[1], "twelve hours are no day")
-        self.assertRegex(rows[2], "9F2 Number 2 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
+        self.assertRegex(rows[2], "9F2 Number 2 Version 1.3 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
+        self.assertIn("9F1 Number 1 No version Cy ", rows[1])
+        self.assertIn("9F3 Number 3 Someday Cy ", rows[3])
         self.assertIn("nothing for 4 days", rows[9])
         self.assertIn("2 more", b.text("#sec-now"))
         b.click('[data-k="now-more"]')
@@ -910,6 +913,7 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded", "found.without_a_number", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
     ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
+    ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
     ("dashboard/page.js", "quietDays >= 1 ?", "quietDays >= 3 ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "list.slice(SHOWN_AT_ONCE)", "list.slice(SHOWN_AT_ONCE + 1)", "test_what_is_in_progress"),
     ("dashboard/page.js", "ticket.start_recorded === false ? 'First recorded' :", "", "test_what_is_in_progress"),

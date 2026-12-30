@@ -2030,6 +2030,7 @@ function progressRow(ticket) {
     quietDays = Math.floor((NUMBERS_END - last) / 24 + 1e-9),
     others = ticket.together_with,
     facts = [
+      versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),
       joinedWords(ticket.leads),
       ticket.step ? stepWords(ticket.step) : 'no step recorded',
       `last active ${dayOf(ticket.last_at) === dayOf(DATA.start.until) ? clockTime(wallHour(last)) : dateAndTime(ticket.last_at)}`,
