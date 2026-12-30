@@ -122,7 +122,8 @@ python3 "$SERVER" setup --update-hour 4
   the data, with its right time, and is saved with the next one.
 - **The container itself is never restarted**, because that moves the host's other containers to
   other CPUs. So its small system services keep an old library until the host's next start. `check`
-  looks each time that nothing in it listens on a TCP port.
+  looks each time that nothing in it listens on a TCP port, but for a Tailscale of its own where the page has one
+  (`technical/dashboard.md`, section 2).
 - **There is no snapshot to go back to.** When an update breaks the server, a new one would get the
   same update: put the last backup back into SQLite, as section 5 says for a server that never comes
   back.
@@ -135,6 +136,7 @@ python3 "$SERVER" setup --update-hour 4
 | the container is gone or beyond repair | delete it if it is still there (`incus delete --force fleet-statistics-db`), run `setup`, with the `--folder` it had if that was not the default, then put the last backup back with `process_statistics.py create --from <backup>` |
 | the server never comes back, and nobody wants another | delete `process-statistics/<id>.database.json` in the claims directory, then `process_statistics.py create --from <backup>`. The numbers are in SQLite again, and what waits in files comes in with the next step. Only what was recorded between that backup and the server's end is lost (tried 2026-12-29) |
 | the tables are nearly full | raise `LARGEST` in the script, a change to the fleet, then `setup`. Once they are full, steps wait in files and come in when there is room again |
+| Tailscale in it lets the internet in or brings out something else than the page | somebody changed it: `incus exec fleet-statistics-db -- tailscale serve reset </dev/null` closes all of it, then the way in once more by `technical/dashboard.md`, section 2 |
 | something in it listens on a network | nobody of ours starts it: look at it with `incus exec fleet-statistics-db -- ss -ltnp </dev/null` before you stop it |
 
 **To take it away** (and the page with it, where there is one), first move every install's data to SQLite (`process_statistics.py move --to

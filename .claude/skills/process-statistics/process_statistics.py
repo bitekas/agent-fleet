@@ -17,7 +17,7 @@ where the numbers are in MySQL.
     process_statistics.py page-settings [--give]
 
 STEP is plan-started, plan-ready, plan-declined, plan-accepted, or the same four for code, or tests-started,
-tests-ready, attack-started, attack-ready. Test runs are recorded by record_test.sh, never by hand. SKILL.md
+tests-ready, security-review-started, security-review-ready. Test runs are recorded by record_test.sh, never by hand. SKILL.md
 says who records what, how every number is calculated and what it does not mean. This header holds what the
 code must keep true.
 
@@ -27,9 +27,11 @@ code must keep true.
     the wrong ticket, and at the start of the work a new folder costs nothing.
   * ONE CLOCK PER SUBJECT. replay() is the only place that turns steps into hours and rounds. The plan
     and the code have a clock each, because building often starts while the plan is still in review.
-  * AN ATTACK AND THE WRITING OF TESTS HAVE NO CLOCK. pieces() is the only place that reads their steps. They
-    change no hours, no rounds and no lines of the plan and the code, and an attacker's tokens never count as
+  * A SECURITY REVIEW AND THE WRITING OF TESTS HAVE NO CLOCK. pieces() is the only place that reads their steps. They
+    change no hours, no rounds and no lines of the plan and the code, and a security reviewer's tokens never count as
     anybody else's (span_at()).
+  * AN OLD NAME IS KNOWN IN ONE PLACE. A security review was an attack once. Such a row stays as it was saved, CALLED gives it its name of
+    today when it is read, and nothing behind that knows two names. The old commands go on working, and save the new name.
   * AN OLDER VERSION GOES ON WORKING ON WHAT A LATER ONE HAS STORED: it skips what it does not know, a step with
     known_steps() and a question to nobody in add_questions(), and nothing it does not know is lost.
   * THE LINE OF STEPS HAS NO SILENT GAP. in_order() cuts the time from the first record to the last at every
@@ -136,10 +138,14 @@ STEPS = ("started", "ready", "received", "declined", "accepted")
 KIND = {("plan", "work"): "plan writing", ("plan", "review"): "plan review",
         ("code", "work"): "implementation", ("code", "review"): "code review"}
 CLOCKED = {f"{c} {s}" for c in CLOCKS for s in STEPS}
-PIECES = {"tests": "writing tests", "attack": "attack"}     # work beside the clocks, and what the line of steps calls it
+SECURITY = "security review"
+PIECES = {"tests": "writing tests", SECURITY: SECURITY}     # work beside the clocks, and what the line of steps calls it
 KNOWN = CLOCKED | {f"{p} {s}" for p in PIECES for s in ("started", "ready")}
-STARTS = ("plan started", "code started", "tests started")  # an attack comes after the work
-FINDINGS = {"plan declined": 1, "code declined": 1, "attack ready": 0}      # who says a number of findings, and the least there can be
+OLD_NAMES = {f"attack {s}": f"{SECURITY} {s}" for s in ("started", "ready")}
+CALLED = {s: s for s in KNOWN} | OLD_NAMES      # a step as it is saved -> its name today
+STARTS = ("plan started", "code started", "tests started")  # a security review comes after the work
+FINDINGS = {"plan declined": 1, "code declined": 1, f"{SECURITY} ready": 0}     # who says a number of findings, and the least there can be
+REVIEWER, OLD_SIDES = "security reviewer", {"attacker": "security reviewer"}    # whose tokens they are, and what such a row was saved with
 
 TOKENS = dict(zip(store.TOKENS, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")))   # ours -> the log's name
 
@@ -451,11 +457,16 @@ def used(db, name, other):
                    "Please make a new folder.")
 
 
-def begun_before(db, assignment):
-    """Whether the first record of this assignment is something else than a start: its work was under way already."""
+def first_record(db, assignment):
+    """The step an assignment begins with, "" for a test run, and None for nothing."""
     records = [(r["happened_at"], r["step"]) for r in known_steps(db.steps_of(assignment))] + [(r["joined_queue_at"], "") for r in db.test_runs_of(assignment)]
     began = min((at for at, _ in records), default=None)
-    return began is not None and max(step for at, step in records if at == began) not in STARTS
+    return max((step for at, step in records if at == began), default=None)
+
+
+def begun_before(db, assignment):
+    """Whether the first record of this assignment is something else than a start: its work was under way already."""
+    return first_record(db, assignment) not in (None, *STARTS)
 
 
 def attach(db, assignment, wanted):
@@ -464,8 +475,8 @@ def attach(db, assignment, wanted):
     if sorted(wanted) == have:
         return None
     if not have and begun_before(db, assignment):
-        return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins, "
-                "make a new folder for it")
+        return ("A test ran in this folder before its first step" if first_record(db, assignment) == "" else "The work in this folder began before it was recorded"
+                ) + ", so it counts for no ticket. If something new begins, make a new folder for it"
     rows = db.count_records(assignment)
     db.set_tickets(assignment, wanted)
     if have and rows:
@@ -493,18 +504,17 @@ def seen(target):
 
 NO_TICKET = ("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
              "Work that had begun before it was recorded counts for none: `tickets: none`.")
+ON_PURPOSE = "It is for no ticket, as the workspace.md of its folder says, so it is saved and counts for none."
 
 
 def named(db, work, starting=False):
-    """(assignment or None for `tickets: none`, sentences to say) for what seen() found."""
+    """(assignment, sentences to say) for what seen() found."""
     name, wanted, line, said = work["assignment"], work["tickets"], work["tickets_line"], []
+    on_purpose = line is not None and wanted == []      # `tickets: none`, and not only no line
     if work["flag"] == "in":
         if not work["root"] and not db.count_records(name) and not db.tickets_of(name):
             raise Refused(f"no assignment: {work['folder']} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
-        if wanted == [] and line is not None:
-            moved = None if finished(db, name) else attach(db, name, [])
-            return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
         if starting:
             refuse_used(db, name, wanted)
         if wanted is not None and sorted(wanted) != db.tickets_of(name) != [] and finished(db, name):
@@ -513,14 +523,16 @@ def named(db, work, starting=False):
     if wanted is not None:
         moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
+    if on_purpose and name not in db.folder_tickets():
+        db.set_folder_tickets({name: []})       # so that nobody is asked about it, also when the folder is gone: forgotten()
     if not wanted and not db.tickets_of(name):
-        said.append(NO_TICKET)
+        said.append(ON_PURPOSE if on_purpose else NO_TICKET)
     return name, said
 
 
-def where_an_attack_belongs(said, number):
-    """The same sentences for a step of an attack. An attacker who names his own folder needs another one, and no line in this."""
-    return [s if s != NO_TICKET else "It is for no ticket. An attack names the folder it attacks: where that is another one, take this back (`record withdraw "
+def where_a_security_review_belongs(said, number):
+    """The same sentences for a step of a security review. A reviewer who names his own folder needs another one, and no line in this."""
+    return [s if s not in (NO_TICKET, ON_PURPOSE) else "It is for no ticket. A security review names the folder it reviews: where that is another one, take this back (`record withdraw "
             f"--step {number} --reason \"wrong folder\"`) and record it there." for s in said]
 
 
@@ -617,7 +629,7 @@ class Clock:
 
 
 class Piece:
-    """Work beside the clocks, from "started" to "ready": an attack, or tests as work of their own. No rounds and no verdict."""
+    """Work beside the clocks, from "started" to "ready": a security review, or tests as work of their own. No rounds and no verdict."""
 
     def __init__(self, subject):
         self.subject, self.since, self.step, self.entries, self.gaps = subject, None, None, [], []
@@ -648,15 +660,31 @@ def clocked(rows):
 
 
 def known_steps(rows):
-    """Those of these steps that this version knows. A later one may have stored others."""
-    return [r for r in rows if r["step"] in KNOWN]
+    """Those of these steps that this version knows, each with its name of today. A later one may have stored others."""
+    return [{**r, "step": CALLED[r["step"]]} for r in rows if r["step"] in CALLED]
+
+
+def parts(step):
+    """(subject, what happened) of a step: ("security review", "started")."""
+    return tuple(step.rsplit(" ", 1))
+
+
+def typed(step):
+    """Every command that saves this step, the one of today first."""
+    return [name.replace(" ", "-") for name in (step, *(old for old, new in OLD_NAMES.items() if new == step))]
+
+
+def side_of(role):
+    """Whose tokens these are, without a word for the helpers."""
+    side = (role or "").removesuffix("'s helper")
+    return OLD_SIDES.get(side, side)
 
 
 def replay(rows):
     """{subject: its Clock} after these steps, in the order they were saved."""
     clocks = {c: Clock(c) for c in CLOCKS}
     for r in clocked(rows):
-        subject, step = r["step"].split()
+        subject, step = parts(r["step"])
         at = moment(r["happened_at"])
         for clock in clocks.values():
             clock.now = r["step_id"]
@@ -670,10 +698,10 @@ def replay(rows):
 
 
 def pieces(rows):
-    """{"tests" or "attack": its Piece} after these steps, in the order they were saved."""
+    """{"tests" or "security review": its Piece} after these steps, in the order they were saved."""
     found = {p: Piece(p) for p in PIECES}
     for r in known_steps(rows):
-        subject, step = r["step"].split()
+        subject, step = parts(r["step"])
         if subject in found:
             found[subject].move(step, moment(r["happened_at"]), r["step_id"])
     return found
@@ -773,7 +801,8 @@ def base(root, until, commit="HEAD"):
 
 
 def record_step(args):
-    subject, step = args.what.split("-")
+    now_called = CALLED[args.what.replace("-", " ")]
+    subject, step = parts(now_called)
     if args.received:
         if step != "ready":
             raise Refused(f"--received belongs to a hand-over ({subject}-ready), not to {args.what}")
@@ -793,6 +822,8 @@ def record_step(args):
         for line in bring_in(db):
             print(line)
         save_step(db, facts, now)
+        if typed(now_called)[0] != args.what:
+            print(f"`record {args.what}` is called `record {typed(now_called)[0]}` now.")
     except store.failures() as e:
         facts["happened_at"] = facts["happened_at"] or stamp(now())     # its turn never came
         file = keep(facts, e)
@@ -831,21 +862,20 @@ def bring_in(db):
 def save_step(db, facts, clock=None):
     """Save one recorded step for all its folders, or nothing of it. `clock` is asked inside the turn; without one the step has
     waited, and its time is the one in the facts."""
-    subject, step = facts["step"].split()
+    as_kept, facts["step"] = facts["step"], CALLED.get(facts["step"], facts["step"])     # one that waited may have its old name, and be saved with it
+    subject, step = parts(facts["step"])
     agent, said, done, saved = facts["agent"], [], [], []
     with store.writing(db):
         if clock:
             facts["happened_at"] = stamp(clock())       # so that it is the same step when it has to be kept after all
         at = moment(facts["happened_at"])
         for work in facts["work"]:
-            if clock is None and db.has_step(assignment=work["assignment"], step=facts["step"], happened_at=facts["happened_at"], agent=agent):
+            if clock is None and any(db.has_step(assignment=work["assignment"], step=name, happened_at=facts["happened_at"], agent=agent)
+                                     for name in (as_kept, facts["step"])):
                 done.append(work)       # its answer or its file's end was lost, not the step
                 saved.append(work)
                 continue
             assignment, extra = named(db, work, facts["step"] in STARTS)
-            if assignment is None:
-                said.append(" ".join(extra))
-                continue
             if assignment in [w["assignment"] for w in done]:
                 continue            # the same folder named twice
             done.append(work)
@@ -858,7 +888,7 @@ def save_step(db, facts, clock=None):
                 if subject in CLOCKS and last["step"].endswith("started") and last["agent"] != agent:
                     line.append(f"{last['agent']} started it. If you took over, all is well. If you work beside {last['agent']}, "
                                 "take a folder of your own: only then do your hours add up.")
-                said.append(" ".join(line + (where_an_attack_belongs(extra, before.step) if subject == "attack" else extra)))
+                said.append(" ".join(line + (where_a_security_review_belongs(extra, before.step) if subject == SECURITY else extra)))
                 continue
             saved.append(work)
             findings = work.get("findings")         # a step that waited may come from a version that asked for none
@@ -876,7 +906,7 @@ def save_step(db, facts, clock=None):
                 line.append(f"The hand-over was {other} at {short(after.since)} UTC, and that time counts.")
             if not work["engineers"] and step in ("declined", "accepted") and not any(e["model"] for e in db.engagements_of(assignment)):
                 line.append("Its model is unknown: name the engineer with --engineer at the next verdict.")
-            said.append(" ".join(line + (where_an_attack_belongs(extra, row) if subject == "attack" else extra)))
+            said.append(" ".join(line + (where_a_security_review_belongs(extra, row) if subject == SECURITY else extra)))
     if clock:
         print("\n".join(said), flush=True)      # the step is saved, whatever follows
     for work in done:
@@ -981,17 +1011,16 @@ def record_question(args):
     db = open_database()
     with store.writing(db):
         assignment, said = named(db, work)
-        if assignment is not None:
-            asked = sent_at(address, now()) if address else now()
-            # Without a message nothing tells two questions apart, and while one is open the work stands still for it already.
-            old = [q for q in db.questions_of(assignment) if (q["person_chat_id"], q["asked_agent"], q["question_address"]) == (
-                args.person, args.agent, args.message) and (address or q["wait_ended_at"] is None)]
-            asked = moment(old[0]["asked_at"]) if old else asked
-            number = old[0]["question_id"] if old else db.add_question(
-                assignment=assignment, person_chat_id=args.person, asked_agent=args.agent, question_address=args.message, asked_at=stamp(asked),
-                agent=agent_of(os.getcwd()))
-            said.insert(0, f"{label(db, assignment)}: question {number}, asked {short(asked)} UTC"
-                        + (", is there already." if old else ".") + f" The answer: `record answer --question {number}`.")
+        asked = sent_at(address, now()) if address else now()
+        # Without a message nothing tells two questions apart, and while one is open the work stands still for it already.
+        old = [q for q in db.questions_of(assignment) if (q["person_chat_id"], q["asked_agent"], q["question_address"]) == (
+            args.person, args.agent, args.message) and (address or q["wait_ended_at"] is None)]
+        asked = moment(old[0]["asked_at"]) if old else asked
+        number = old[0]["question_id"] if old else db.add_question(
+            assignment=assignment, person_chat_id=args.person, asked_agent=args.agent, question_address=args.message, asked_at=stamp(asked),
+            agent=agent_of(os.getcwd()))
+        said.insert(0, f"{label(db, assignment)}: question {number}, asked {short(asked)} UTC"
+                    + (", is there already." if old else ".") + f" The answer: `record answer --question {number}`.")
     print(" ".join(said))
 
 
@@ -1080,8 +1109,8 @@ def record_withdraw(args):
             for step, _ in had - {(e.step, e.last) for e in spans(left)}:
                 db.change_step(step, **dict.fromkeys(LINES))
             # The tokens are read again in the night. Until then, and when a log is gone, its own stand with the step before. Those of
-            # an attack that was none stay where they are and count for nothing, because they are nobody else's.
-            if not r["step"].startswith("attack"):
+            # a security review that was none stay where they are and count for nothing, because they are nobody else's.
+            if parts(CALLED.get(r["step"], r["step"]))[0] != SECURITY:
                 db.move_tokens(n, max([s["step_id"] for s in clocked(left) if s["step_id"] < n], default=n))
             db.forget_when_tokens_were_counted(r["assignment"])
         clocks = [*replay(left).values(), *(p for p in pieces(left).values() if p.goes_on())]
@@ -1191,11 +1220,7 @@ def record_test(args):
     at = stamp(datetime.fromtimestamp(args.at, UTC))
     root, text = workspace(args.folder)
     line = TICKETS.search(text or "")
-    wanted = codes(line.group(1)) if line else None
-    if wanted == []:
-        return
-    if text is not None and not line:
-        wanted = []
+    wanted = codes(line.group(1)) if line else None if text is None else []
     phase = None
     if args.command:
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), OTHER_PHASE)
@@ -1546,7 +1571,7 @@ def short_number(n):
 def lines_changed(db, assignments):
     """(lines of code added and removed for this ticket, or None; sentences for the notes). It is the difference from
     the first step to the last, and not the sum of the steps: what was written and taken out again is no change. With
-    several tickets an assignment gives each an even part. One with nothing but an attack or tests has no lines to know of."""
+    several tickets an assignment gives each an even part. One with nothing but a security review or tests has no lines to know of."""
     total, notes, unknown, early, late = [0] * 4, [], [], 0, 0
     assignments = [(assignment, clocked(rows), tickets) for assignment, rows, tickets in assignments if clocked(rows) or not rows]
     for assignment, rows, tickets in assignments:
@@ -1581,7 +1606,7 @@ def tokens_spent(db, assignments):
                 continue
             for n, number in enumerate(numbers):
                 sums_by_kind[n] += number / len(tickets)
-            side = role.removesuffix("'s helper")
+            side = side_of(role)
             sides[side] = sides.get(side, 0) + sum(numbers) / len(tickets)
             elsewhere |= {*db.assignments_of_subagent(subagent)} - {assignment}
         unnamed += sum(r["recorded_by_subagent_id"] is None for r in rows)
@@ -1711,7 +1736,7 @@ def show_ticket(db, code):
     for assignment in db.assignments_of_ticket(code):
         print(f"\n{label(db, assignment)}")
         for x in db.steps_of(assignment):
-            print(f"  step {x['step_id']}  {x['happened_at']}  {x['step']}  {x['agent'] or '-'}"
+            print(f"  step {x['step_id']}  {x['happened_at']}  {CALLED.get(x['step'], x['step'])}  {x['agent'] or '-'}"
                   + (f"  {in_findings(x['findings'])}" if x["findings"] is not None else ""))
         for q in db.questions_of(assignment):
             print(f"  question {q['question_id']}  {q['asked_at']}  until {q['wait_ended_at'] or 'open'}  {q['agent'] or '-'}"
@@ -1756,10 +1781,11 @@ def name_recorders(db):
             except OSError:
                 continue
             for r in mine:
-                at, (subject, step) = moment(r["happened_at"]), r["step"].split()
-                words = [r["assignment"].split("/")[-1], *([f"{subject}-ready", "--received"] if step == "received" else [f"{subject}-{step}"])]
+                at, (subject, step) = moment(r["happened_at"]), parts(r["step"])
+                folder, commands = r["assignment"].split("/")[-1], [f"{subject}-ready"] if step == "received" else typed(r["step"])
                 for begun, ended, command in calls:
-                    if begun < at + timedelta(seconds=1) and (ended or begun + timedelta(seconds=CALL_SECS)) >= at and all(w in command for w in words):
+                    if begun < at + timedelta(seconds=1) and (ended or begun + timedelta(seconds=CALL_SECS)) >= at and (
+                            folder in command and any(c in command for c in commands) and (step != "received" or "--received" in command)):
                         found.setdefault(r["step_id"], set()).add(log)
     with store.writing(db):
         for step, logs in found.items():
@@ -1903,21 +1929,21 @@ def answers(log):
 
 
 def people_of(db, every):
-    """{subagent: {assignment: "engineer", "expert" or "attacker"}}, from who recorded which step and who was named as the engineer. Who
-    also had another part there is no attacker."""
+    """{subagent: {assignment: "engineer", "expert" or "security reviewer"}}, from who recorded which step and who was named as the engineer. Who
+    also had another part there is no security reviewer."""
     people = {}
     for assignment, rows in every.items():
         for e in db.engagements_of(assignment):
             people.setdefault(e["subagent_id"], {})[assignment] = "engineer"
-        for r in sorted(rows, key=in_attack):
+        for r in sorted(rows, key=in_security_review):
             if r["recorded_by_subagent_id"]:
                 people.setdefault(r["recorded_by_subagent_id"], {}).setdefault(
-                    assignment, "attacker" if in_attack(r) else "engineer" if r["step"].endswith(("started", "ready")) else "expert")
+                    assignment, REVIEWER if in_security_review(r) else "engineer" if r["step"].endswith(("started", "ready")) else "expert")
     return people
 
 
-def in_attack(row):
-    return row["step"].startswith("attack")
+def in_security_review(row):
+    return parts(row["step"])[0] == SECURITY
 
 
 def without_tests_of_others(rows, person):
@@ -1954,11 +1980,11 @@ def with_helpers(person, folder, people, since):
 def span_at(when, rows, entries, side):
     """The step whose span an answer at this time belongs to, or None outside the work. It belongs to one span only: an
     engineer's to the tests it writes or else to the work, an expert's to the review, and to what runs beside it when there is none. An
-    attacker's belong to the attack, and nobody else's do. In a gap between two spans it is the last step before it. `rows` are his,
+    security reviewer's belong to that review, and nobody else's do. In a gap between two spans it is the last step before it. `rows` are his,
     without_tests_of_others()."""
-    attacks = side == "attacker"
-    rows = [r for r in rows if in_attack(r) == attacks]
-    there = [e for e in entries if (e.words == PIECES["attack"]) == attacks and e.start <= when and (e.end is None or when < e.end)]
+    of_security = side == REVIEWER
+    rows = [r for r in rows if in_security_review(r) == of_security]
+    there = [e for e in entries if (e.words == PIECES[SECURITY]) == of_security and e.start <= when and (e.end is None or when < e.end)]
     if there:
         order = [PIECES["tests"], "", "review"] if side == "expert" else ["review", "", PIECES["tests"]]     # the last one first
         return max(there, key=lambda e: (order.index(e.words if e.words in order else ""), e.start)).step
@@ -2799,13 +2825,14 @@ def write_back(db, apply, names, rows, recorded, accepted):
 
 
 def forgotten(db, cfg):
-    """What looks like a step nobody recorded, one line each, the agent first."""
+    """What looks like a step nobody recorded, one line each, the agent first. Of a folder that is for no ticket on purpose only an open
+    question to a person is named: nobody promised a verdict there."""
     limit = now() - timedelta(days=cfg["report_after_days"])
-    out = []
+    out, tickets = [], db.tickets_of_all_assignments()
     done = set()
     for a in db.assignments():
         rows = known_steps(db.steps_of(a))
-        if not rows:
+        if not rows or tickets.get(a) == []:
             continue
         clocks, agent = replay(rows), rows[-1]["agent"] or "-"
         if any(s["step"] == "code accepted" for s in rows):
@@ -2820,11 +2847,11 @@ def forgotten(db, cfg):
         if not db.tickets_of(a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
             out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
     for q in db.open_questions(stamp(limit)):
-        if q["last_seen_in_blockers_at"]:
-            continue            # the agent has it on its list, and the copy ends it when the row is gone
+        if q["last_seen_in_blockers_at"] or q["asked_agent"] and tickets.get(q["assignment"]) == []:
+            continue            # the first: the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
     # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
-    tickets, unsaid = db.tickets_of_all_assignments(), collections.defaultdict(collections.Counter)
+    unsaid = collections.defaultdict(collections.Counter)
     for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
         if folder and folder not in tickets and began >= stamp(limit):
             unsaid[folder.partition("/")[0]][folder] += (moment(ended) - moment(began)).total_seconds() / 3600
@@ -2880,21 +2907,22 @@ def parser():
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(run=measure)
     rec = sub.add_parser("record").add_subparsers(dest="what", required=True)
-    for name in [*(f"{c}-{s}" for c in CLOCKS for s in STEPS if s != "received"), *(f"{p}-{s}" for p in PIECES for s in ("started", "ready")), "question"]:
+    for name in [*(c for step in sorted(KNOWN) if parts(step)[1] != "received" for c in typed(step)), "question"]:
+        step = CALLED.get(name.replace("-", " "))
         s = rec.add_parser(name)
         s.add_argument("--in", dest="in", action=Ordered, metavar="FOLDER")
         s.add_argument("--ticket", action=Ordered, metavar="CODE")
         s.set_defaults(run=record_question if name == "question" else record_step, pairs=[], received=False)
-        if name.split("-")[0] not in PIECES:
+        if not step or parts(step)[0] in CLOCKS:
             s.add_argument("--engineer", action=Ordered, metavar="ID")
-        if name.replace("-", " ") in FINDINGS:
+        if step in FINDINGS:
             s.add_argument("--findings", action=Ordered, metavar="N")
         if name == "question":
             who = s.add_mutually_exclusive_group(required=True)
             who.add_argument("--person", metavar="CHAT-ID")
             who.add_argument("--agent", metavar="NAME")
             s.add_argument("--message", metavar="ADDRESS")
-        elif name.split("-")[0] in CLOCKS:
+        elif parts(step)[0] in CLOCKS:
             s.add_argument("--received", action="store_true")
     s = rec.add_parser("answer")
     s.add_argument("--question", type=int, required=True, metavar="N")

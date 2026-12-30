@@ -156,8 +156,8 @@ class Case(_testkit.IsolatedTest):
     def step(self, when, step, folder, *more):
         """`step("10:00", "plan received", folder)` as the command says it."""
         self.time = at(when) if isinstance(when, str) else when
-        subject, what = step.split()
-        named = f"{subject}-{'ready' if what == 'received' else what}"
+        subject, what = step.rsplit(" ", 1)
+        named = f"{subject.replace(' ', '-')}-{'ready' if what == 'received' else what}"
         return self.do("record", named, "--in", folder, *(["--received"] if what == "received" else []), *more)
 
     def steps(self, folder, *lines):
@@ -464,7 +464,7 @@ class Assignments(Case):
         self.folder("before")
         said = self.steps(d, "10:00 code started")
         self.assertIn("before (no ticket)", said)
-        self.assertIn("began before it was recorded, so it counts for no ticket", said)
+        self.assertIn("A test ran in this folder before its first step, so it counts for no ticket", said)
         self.assertNotIn("add a line", said)
         self.run_of_test(d, "10:10", "10:10", "10:20", n=2)
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [])
@@ -512,8 +512,9 @@ class Assignments(Case):
         self.steps(d, "10:00 plan started", "11:00 plan ready", "11:10 plan declined")
         self.folder("a", "7B12")                                # in the middle of the work
         self.refused("11:20", "plan-started", d, "7F3")
-        self.folder("a", "7F3, 7B12")
-        self.refused("11:20", "plan-started", d, "7F3")
+        for other in ("7F3, 7B12", "none"):
+            self.folder("a", other)
+            self.refused("11:20", "plan-started", d, "7F3")
         self.folder("a")                                        # the same work goes on after a "no"
         self.assertIn("plan started", self.steps(d, "11:20 plan started"))
         self.steps(d, "12:00 plan ready", "12:10 plan accepted", "12:20 code started", "13:00 code ready", "13:30 code accepted")
@@ -529,8 +530,11 @@ class Assignments(Case):
         self.run_of_test(d, "16:00", "16:00", "16:30")          # its time is not the finished ticket's
         self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [(None,)])
         self.assertEqual(self.hours("implementation_hours", "test_running_hours"), (1.17, None))
-        self.folder("a", "none")
-        self.assertNotIn("moved", self.do("record", "code-ready", "--in", d))
+        self.folder("a", "none")                                # an errand in it neither: its hours would be the finished ticket's
+        self.refused("16:40", "code-started", d, "7F3")
+        self.refused("16:40", "code-ready", d, "7F3")
+        self.run_of_test(d, "16:41", "16:41", "16:42")
+        self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [(None,)] * 2)
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F3")])
 
     def test_a_folder_with_test_runs_and_no_ticket_is_not_used(self):
@@ -581,11 +585,43 @@ class Assignments(Case):
         shutil.rmtree(ben)
         self.assertIn("ben/tests (7F2): code accepted", self.steps(ben, "13:00 code accepted"), "a folder that is gone is still its agent's")
 
-    def test_none_records_nothing_and_an_unread_line_loses_nothing(self):
+    def test_an_errand_is_saved_and_counts_for_no_ticket(self):
+        self.steps(self.folder("b", "7F3"), "09:00 code started", "10:00 code ready", "10:10 code accepted")
+        before = self.of()
         d = self.folder("a", "none")
-        self.assertIn("nothing was recorded", self.steps(d, "10:00 code started"))
+        for step in ("10:00 code started", "11:10 code ready", "11:20 security review started"):
+            said = self.steps(d, step)
+            self.assertRegex(said, r"^ada/a \(no ticket\): (code|security)")
+            self.assertEqual(("counts for none" in said, "names the folder it reviews" in said, "add a line" in said), ("code" in step, "review" in step, False), said)
+        self.assertIn("ada/a (no ticket): question 1, asked", self.do("record", "question", "--in", d, "--agent", "ada"))
         self.run_of_test(d, "10:00", "10:30", "11:00")
-        self.assertEqual(self.rows("SELECT count(*) FROM steps") + self.rows("SELECT count(*) FROM test_runs"), [(0,), (0,)])
+        self.assertEqual(self.rows("SELECT assignment, step FROM steps WHERE assignment = 'ada/a'"), [("ada/a", s) for s in ("code started", "code ready", "security review started")])
+        self.assertEqual(self.rows("SELECT assignment, ended_at FROM test_runs") + self.rows("SELECT assignment FROM questions"), [("ada/a", "2027-01-11 11:00:00"), ("ada/a",)])
+        self.assertEqual((self.rows("SELECT * FROM assignment_tickets"), self.rows("SELECT * FROM folder_tickets")), ([("ada/b", "7F3")], [("ada/a", "")]))
+        self.assertEqual(self.of(), before)
+
+    def test_an_errand_that_becomes_a_ticket(self):
+        """With its start it takes everything along. Where a test ran before the start, the ticket would begin with that."""
+        for name, first, answer in (("a", (), "ada/a (7F4): code ready, round 1"), ("b", ("08:00", "08:00", "08:10"), "A test ran in this folder before its first step, so it counts for no ticket.")):
+            d = self.folder(name, "none")
+            if first:
+                self.run_of_test(d, *first)
+            self.steps(d, "10:00 code started")
+            self.run_of_test(d, "10:10", "10:10", "10:40", n=2)
+            self.folder(name, "7F4")
+            said = self.steps(d, "11:00 code ready")
+            self.assertIn(answer, said)
+            self.assertNotIn("began before it was recorded", said)
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F4")])
+        self.assertEqual(self.hours("implementation_hours", "test_running_hours", code="7F4"), (1.0, 0.5))
+        self.assertTrue(ps.from_the_start(self.db(), "7F4"))
+
+    def test_what_was_said_of_a_folder_by_hand_stays(self):
+        self.db().execute("INSERT INTO folder_tickets VALUES ('ada/a', '7F9')")
+        self.steps(self.folder("a", "none"), "10:00 code started")
+        self.assertEqual(self.rows("SELECT * FROM folder_tickets"), [("ada/a", "7F9")])
+
+    def test_an_unread_line_loses_nothing(self):
         d = self.folder("b", "7F3 and the other one")
         said = self.steps(d, "10:00 code started")
         self.assertIn("cannot be read", said)
@@ -593,7 +629,7 @@ class Assignments(Case):
         self.assertEqual(self.rows("SELECT assignment, step FROM steps"), [("ada/b", "code started")])
 
     def test_a_wrong_line_can_be_taken_back(self):
-        for n, (now, answer) in enumerate((("none", "nothing was recorded. 2 steps, runs and questions moved from 7F3 to no ticket"),
+        for n, (now, answer) in enumerate((("none", "2 steps, runs and questions moved from 7F3 to no ticket. It is for no ticket, as the workspace.md of its folder says"),
                                            (None, "2 steps, runs and questions moved from 7F3 to no ticket. It is for no ticket."))):
             with self.subTest(now):
                 d = self.folder(f"a{n}")
@@ -859,33 +895,42 @@ class InOrder(Case):
 
 
 class Pieces(Case):
-    """An attack and tests as work of their own, how many findings there were, and a wait for another agent."""
+    """A security review and tests as work of their own, how many findings there were, and a wait for another agent."""
     WORK = ("10:00 code started", "12:00 code ready", "14:00 code accepted")
 
-    def test_an_attack_and_tests_stand_in_the_line_and_change_no_other_number(self):
+    def test_a_security_review_and_tests_stand_in_the_line_and_change_no_other_number(self):
         def others(code):
             s = {k: v for k, v in self.of(code).items() if k not in ("ticket_code", "steps_in_order")}
             return {**s, "measurement_notes": re.sub(r"ada/a\d", "ada/its-folder", s["measurement_notes"])}
         self.steps(self.folder("a1", "7F1"), *self.WORK)
         self.assertEqual((others("7F1")["implementation_hours"], others("7F1")["code_review_rounds"]), (2, 1))
         for n, (more, line) in enumerate((
-                (("12:20 attack started", "13:00 attack ready"), "implementation 2h - review 2h (in it: attack 40m)"),
-                (("10:30 tests started", "11:00 tests ready", "12:20 attack started", "12:40 attack ready", "13:00 attack started", "13:30 attack ready"),
-                 "implementation 2h (in it: writing tests 30m) - review 2h (in it: attack 50m)"),
-                (("11:30 attack started", "12:30 attack ready"), "implementation 2h (in it: attack 30m) - review 2h (in it: attack 30m)"),
+                (("12:20 security review started", "13:00 security review ready"), "implementation 2h - review 2h (in it: security review 40m)"),
+                (("10:30 tests started", "11:00 tests ready", "12:20 security review started", "12:40 security review ready", "13:00 security review started", "13:30 security review ready"),
+                 "implementation 2h (in it: writing tests 30m) - review 2h (in it: security review 50m)"),
+                (("11:30 security review started", "12:30 security review ready"), "implementation 2h (in it: security review 30m) - review 2h (in it: security review 30m)"),
                 (("08:00 tests started", "09:30 tests ready"), "writing tests 1h 30m - not measured 30m - implementation 2h - review 2h"),
-                (("15:00 attack started", "15:30 attack ready"), "implementation 2h - review 2h - not measured 1h - attack 30m")), 2):
+                (("15:00 security review started", "15:30 security review ready"), "implementation 2h - review 2h - not measured 1h - security review 30m")), 2):
             with self.subTest(more):
                 self.steps(self.folder(f"a{n}", f"7F{n}"), *sorted((*self.WORK, *more)))
                 self.assertEqual(self.of(f"7F{n}")["steps_in_order"], line)
                 self.assertEqual(others(f"7F{n}"), others("7F1"))
                 self.assertTrue(ps.from_the_start(self.db(), f"7F{n}"))
 
+    def test_the_old_commands_go_on_working_and_save_the_new_names(self):
+        d = self.folder("a")
+        for old, more, new in (("attack-started", (), "security review started"), ("attack-ready", ("--findings", 2), "security review ready")):
+            self.assertIn(f"`record {old}` is called `record {new.replace(' ', '-')}` now.", self.do("record", old, "--in", d, *more))
+            self.assertEqual(self.rows("SELECT step FROM steps ORDER BY step_id DESC LIMIT 1"), [(new,)])
+        self.assertNotIn("is called", self.do("record", "security-review-started", "--in", d) + self.do("record", "code-ready", "--in", d, "--received"))
+        self.do("record", "attack-ready", "--in", d, "--received", code=2)
+        self.do("record", "attack-accepted", "--in", d, code=2)
+
     def test_an_end_without_a_start_is_saved_and_named(self):
         for n, (when, line) in enumerate((("13:00", "implementation 2h - review 2h"), ("15:00", "implementation 2h - review 2h - not measured 1h"))):
-            for what, words in (("attack", "attack"), ("tests", "writing tests")):
+            for what, words in (("security review", "security review"), ("tests", "writing tests")):
                 with self.subTest(when, what=what):
-                    d, code = self.folder(f"{what}{n}", f"{n + 1}{what}"), f"{n + 1}{what}".upper()
+                    d, code = self.folder(f"{what[:5]}{n}", f"{n + 1}{what[:5]}"), f"{n + 1}{what[:5]}".upper()
                     for step in sorted((*self.WORK, f"{when} {what} ready")):
                         said = self.steps(d, step)
                         self.assertEqual("The start before 2027-01-11 " + when in said, what in step, said)
@@ -894,9 +939,9 @@ class Pieces(Case):
                     self.assertIn(f"{words}: the start before 2027-01-11 {when} UTC is missing.", s["measurement_notes"])
 
     def test_an_end_before_its_start_is_saved_and_named_and_covers_no_time(self):
-        for what, words in (("attack", "attack"), ("tests", "writing tests")):
+        for what, words in (("security review", "security review"), ("tests", "writing tests")):
             with self.subTest(what):
-                d, code = self.folder(what, f"7{what}"), f"7{what}".upper()
+                d, code = self.folder(what[:5], f"7{what[:5]}"), f"7{what[:5]}".upper()
                 self.steps(d, "10:00 code started", "12:00 code ready", f"12:40 {what} started")
                 self.assertIn("The end at 2027-01-11 12:20 UTC is before its start.", self.steps(d, f"12:20 {what} ready"))     # the host's clock went back
                 self.steps(d, "14:00 code accepted")
@@ -907,57 +952,57 @@ class Pieces(Case):
 
     def test_one_runs_at_a_time_and_a_second_start_changes_nothing(self):
         d = self.folder("a")
-        self.steps(d, "10:00 code started", "12:00 code ready", "12:20 attack started")
+        self.steps(d, "10:00 code started", "12:00 code ready", "12:20 security review started")
         s = self.of()
-        self.assertEqual(s["steps_in_order"], "implementation 2h - review (open since 2027-01-11 12:00 UTC) + attack (open since 2027-01-11 12:20 UTC)")
-        self.assertIn("Still open: code review, attack.", s["measurement_notes"])
+        self.assertEqual(s["steps_in_order"], "implementation 2h - review (open since 2027-01-11 12:00 UTC) + security review (open since 2027-01-11 12:20 UTC)")
+        self.assertIn("Still open: code review, security review.", s["measurement_notes"])
         self.be("ben")
-        said = self.steps(d, "12:30 attack started")
-        self.assertIn("ada/a (7F3): nothing to record, attack is running since 2027-01-11 12:20 UTC.", said)
-        self.assertNotIn("folder of your own", said, "whoever attacks names the folder he attacks")
+        said = self.steps(d, "12:30 security review started")
+        self.assertIn("ada/a (7F3): nothing to record, security review is running since 2027-01-11 12:20 UTC.", said)
+        self.assertNotIn("folder of your own", said, "a security reviewer names the folder he reviews")
         self.assertIn("ada/a (7F3): tests started, 2027-01-11 12:40 UTC (step 4).", self.steps(d, "12:40 tests started"))
         self.assertIn("ada/a (7F3): tests ready, 2027-01-11 12:50 UTC (step 5).", self.steps(d, "12:50 tests ready"))
-        self.assertIn("ada/a (7F3): attack ready, 2027-01-11 13:00 UTC (step 6). How many findings", self.steps(d, "13:00 attack ready"))
+        self.assertIn("ada/a (7F3): security review ready, 2027-01-11 13:00 UTC (step 6). How many findings", self.steps(d, "13:00 security review ready"))
         self.assertIn("ada/a: step 6 no longer counts. ".replace("ada/a", "ada/a (7F3)"), said := self.do("record", "withdraw", "--step", 6, "--reason", "too early"))
-        self.assertIn("code handed over, round 1; attack is running since 2027-01-11 12:20 UTC.", said)
-        # An end between two starts is taken back: it is one attack, and it runs since the first of them.
-        for when, what in (("13:10", "attack ready"), ("13:20", "attack started")):
+        self.assertIn("code handed over, round 1; security review is running since 2027-01-11 12:20 UTC.", said)
+        # An end between two starts is taken back: it is one review, and it runs since the first of them.
+        for when, what in (("13:10", "security review ready"), ("13:20", "security review started")):
             self.steps(d, f"{when} {what}")
-        self.assertIn("attack is running since 2027-01-11 12:20 UTC.", self.do("record", "withdraw", "--step", 7, "--reason", "too early"))
-        self.steps(d, "13:40 attack ready", "14:00 code accepted")
-        self.assertIn("review 2h (in it: attack 1h 20m, writing tests 10m)", self.of()["steps_in_order"])
+        self.assertIn("security review is running since 2027-01-11 12:20 UTC.", self.do("record", "withdraw", "--step", 7, "--reason", "too early"))
+        self.steps(d, "13:40 security review ready", "14:00 code accepted")
+        self.assertIn("review 2h (in it: security review 1h 20m, writing tests 10m)", self.of()["steps_in_order"])
         for wrong in (["--received"], ["--engineer", ENGINEER]):
-            self.do("record", "attack-ready", "--in", d, *wrong, code=2)
-        self.do("record", "attack-accepted", "--in", d, code=2)
+            self.do("record", "security-review-ready", "--in", d, *wrong, code=2)
+        self.do("record", "security-review-accepted", "--in", d, code=2)
 
-    def test_an_attacker_in_his_own_folder_is_sent_to_the_one_he_attacks(self):
-        d, own = self.folder("dark-mode"), self.folder("my-attack", None)
+    def test_a_security_reviewer_in_his_own_folder_is_sent_to_the_one_he_reviews(self):
+        d, own = self.folder("dark-mode"), self.folder("my-review", None)
         self.steps(d, "10:00 code started", "12:00 code ready")
         self.be("ben")
         for when, what, number in (("12:10", "started", 3), ("12:15", "started", 3), ("12:20", "ready", 4)):       # the second is not saved
-            said = self.steps(own, f"{when} attack {what}")
-            self.assertIn("It is for no ticket. An attack names the folder it attacks: where that is another one, take this back (`record withdraw "
+            said = self.steps(own, f"{when} security review {what}")
+            self.assertIn("It is for no ticket. A security review names the folder it reviews: where that is another one, take this back (`record withdraw "
                           f"--step {number} --reason \"wrong folder\"`) and record it there.", said)
             self.assertNotIn("add a line", said)
         for number in (4, 3):
             self.do("record", "withdraw", "--step", number, "--reason", "wrong folder")
-        self.assertNotIn("no ticket", self.steps(d, "12:30 attack started", "13:00 attack ready", "14:00 code accepted"))
-        self.assertEqual(self.of()["steps_in_order"], "implementation 2h - review 2h (in it: attack 30m)")
+        self.assertNotIn("no ticket", self.steps(d, "12:30 security review started", "13:00 security review ready", "14:00 code accepted"))
+        self.assertEqual(self.of()["steps_in_order"], "implementation 2h - review 2h (in it: security review 30m)")
         self.assertIn("add a line like", self.steps(own, "15:00 tests started"), "tests can begin a work, so their folder may need the line")
 
-    def test_tests_are_a_start_and_an_attack_is_none(self):
+    def test_tests_are_a_start_and_a_security_review_is_none(self):
         self.steps(self.folder("a", "7F1"), "09:00 tests started", "09:30 tests ready", "10:00 code started")
-        self.steps(self.folder("b", "7F2"), "09:00 attack started", "09:30 attack ready", "10:00 code started")
+        self.steps(self.folder("b", "7F2"), "09:00 security review started", "09:30 security review ready", "10:00 code started")
         self.assertEqual([ps.from_the_start(self.db(), code) for code in ("7F1", "7F2")], [True, False])
         self.assertIn("the first saved step is not the start of a plan, of code or of its tests.", self.do("show", "7F2"))
         self.assertNotIn("None of this goes to the tracker", self.do("show", "7F1"))
-        # A ticket that comes later: the attack says that the work had begun before.
-        for name, what, answer in (("c", "attack", "began before it was recorded"), ("d", "tests", "(7F4)")):
+        # A ticket that comes later: the security review says that the work had begun before.
+        for name, what, answer in (("c", "security review", "began before it was recorded"), ("d", "tests", "(7F4)")):
             self.steps(self.folder(name, None), f"09:00 {what} started")
             self.assertIn(answer, self.steps(self.folder(name, "7F4"), f"09:10 {what} ready"))
-        # Ben worked in a folder of this name. Whoever attacks ada's cannot choose another one, and whoever writes tests can.
+        # Ben worked in a folder of this name. Whoever reviews ada's cannot choose another one, and whoever writes tests can.
         self.steps(self.folder("e", "7F5", agent="ben"), "09:00 code started")
-        self.assertIn("(7F6): attack started", self.steps(self.folder("e", "7F6"), "09:10 attack started"))
+        self.assertIn("(7F6): security review started", self.steps(self.folder("e", "7F6"), "09:10 security review started"))
         self.steps(self.folder("f", "7F5", agent="ben"), "09:00 code started")
         self.assertIn("already used for 7F5", self.do("record", "tests-started", "--in", self.folder("f", "7F6"), code=2))
 
@@ -1004,11 +1049,11 @@ class Pieces(Case):
                      ["--in", a, "--findings", "many"], ["--in", a, "--findings", "12345"], ["--in", a, "--findings", "\u0663"]):
             with self.subTest(what):
                 self.assertEqual(found(*what, code=2)[1], [])
-        said, rows = found("--in", a, "--findings", 0, step="attack-ready")
+        said, rows = found("--in", a, "--findings", 0, step="security-review-ready")
         self.assertEqual(rows, [("ada/a", 0)])
-        self.assertIn("attack ready, 0 findings, ", said, "none is a number too, and the attacker sees that it is saved")
+        self.assertIn("security review ready, 0 findings, ", said, "none is a number too, and the reviewer sees that it is saved")
         self.assertIn("0 findings", self.do("show", "7F1"))
-        for step in ("plan-accepted", "code-accepted", "code-ready", "tests-ready", "attack-started"):
+        for step in ("plan-accepted", "code-accepted", "code-ready", "tests-ready", "security-review-started"):
             found("--in", a, "--findings", 1, step=step, code=2)
 
     def test_a_forgotten_number_is_added_the_way_the_answer_says(self):
@@ -1558,13 +1603,24 @@ class WhoAndWhere(Case):
             ps.name_recorders(db)
         self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, ENGINEER, SECOND, *[None] * 5])
 
-    def test_an_attack_gets_its_attacker(self):
-        self.steps(self.folder("dark-mode"), "10:00 attack started", "11:00 attack ready")
-        for i, (who, what, when) in enumerate(((ENGINEER, "attack-started", "10:00"), (SECOND, "attack-ready", "11:00"))):
+    def test_a_security_review_gets_its_reviewer(self):
+        self.steps(self.folder("dark-mode"), "10:00 security review started", "11:00 security review ready")
+        for i, (who, what, when) in enumerate(((ENGINEER, "security-review-started", "10:00"), (SECOND, "security-review-ready", "11:00"))):
             self.log_of(who, {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"step.sh record {what} --in x/dark-mode"}}, when=at(when))
         with contextlib.closing(connect(self.path)) as db:
             ps.name_recorders(db)
         self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER, SECOND])
+
+    def test_the_reviewer_is_found_by_the_old_command_too(self):
+        for n, (typed, saved) in enumerate(((a, b) for a in ("attack", "security-review") for b in ("attack", "security review"))):
+            with self.subTest(typed, saved=saved):
+                self.db().execute("DELETE FROM steps")
+                self.steps(self.folder(f"work-{n}"), "10:00 security review started")
+                self.db().execute("UPDATE steps SET step = ?", (f"{saved} started",))
+                self.log_of(ENGINEER, {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": f"step.sh record {typed}-started --in x/work-{n}"}}, when=at("10:00"))
+                with contextlib.closing(connect(self.path)) as db:
+                    ps.name_recorders(db)
+                self.assertEqual([who for who, _, _ in self.saved()], [ENGINEER])
 
     def test_a_step_never_waits_long_for_its_commit(self):
         self.addCleanup(setattr, ps, "LOOKING_SECS", ps.LOOKING_SECS)
@@ -1972,40 +2028,71 @@ class Tokens(Case):
             self.count("20:30")
         self.assertEqual(self.models(), {("code started", None): 1}, "what was counted stays")
 
-    def test_an_attackers_tokens_go_to_the_attack_and_nobody_elses_do(self):
-        ATTACKER, d = "a0000000000000008", self.folder("dark-mode")
+    def test_a_security_reviewers_tokens_go_to_that_review_and_nobody_elses_do(self):
+        REVIEWER, d = "a0000000000000008", self.folder("dark-mode")
         self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 tests started", ENGINEER), ("11:30 tests ready", ENGINEER),
-                      ("12:00 code ready", ENGINEER), ("12:20 attack started", ATTACKER), ("13:00 attack ready", ATTACKER),
-                      ("13:20 attack started", ATTACKER), ("13:40 attack ready", ATTACKER), ("14:00 code accepted", self.EXPERT))
+                      ("12:00 code ready", ENGINEER), ("12:20 security review started", REVIEWER), ("13:00 security review ready", REVIEWER),
+                      ("13:20 security review started", REVIEWER), ("13:40 security review ready", REVIEWER), ("14:00 code accepted", self.EXPERT))
         for who, when, number in (
                 (ENGINEER, "10:30", 1), (ENGINEER, "11:10", 2), (ENGINEER, "12:30", 4), (self.EXPERT, "11:15", 8), (self.EXPERT, "12:30", 16),
-                (ATTACKER, "12:10", 999), (ATTACKER, "12:30", 32), (ATTACKER, "13:10", 64), (ATTACKER, "13:50", 512)):
-            self.answer(who, when, number, parent=ENGINEER if who == ATTACKER else None)       # started by the engineer, and nobody's helper
-        self.answer(self.HELPER, "12:40", 128, parent=ATTACKER)
+                (REVIEWER, "12:10", 999), (REVIEWER, "12:30", 32), (REVIEWER, "13:10", 64), (REVIEWER, "13:50", 512)):
+            self.answer(who, when, number, parent=ENGINEER if who == REVIEWER else None)       # started by the engineer, and nobody's helper
+        self.answer(self.HELPER, "12:40", 128, parent=REVIEWER)
         self.count()
         e, x = "engineer", "expert"
         self.assertEqual(self.output(), {
             ("code started", ENGINEER, e): 1, ("tests started", ENGINEER, e): 2, ("code ready", ENGINEER, e): 4, ("code started", self.EXPERT, x): 8,
-            ("code ready", self.EXPERT, x): 16, ("attack started", ATTACKER, "attacker"): 32, ("attack ready", ATTACKER, "attacker"): 64,
-            ("attack started", self.HELPER, "attacker's helper"): 128})
+            ("code ready", self.EXPERT, x): 16, ("security review started", REVIEWER, "security reviewer"): 32, ("security review ready", REVIEWER, "security reviewer"): 64,
+            ("security review started", self.HELPER, "security reviewer's helper"): 128})
         s = self.of()
         self.assertEqual(s["tokens_used"], (1 + 2 + 4 + 8 + 16 + 32 + 64 + 128) * 1111)
-        self.assertIn("(attacker 248.9k, engineer 7.8k, expert 26.7k).", s["measurement_notes"])
-        self.assertEqual(s["steps_in_order"], "implementation 2h, 10k tokens (in it: writing tests 30m) - review 2h, 22.2k tokens (in it: attack 1h)")
-        # An attack that comes after the end: the finished work is read again, and it stands there with its tokens.
+        self.assertIn("(engineer 7.8k, expert 26.7k, security reviewer 248.9k).", s["measurement_notes"])
+        self.assertEqual(s["steps_in_order"], "implementation 2h, 10k tokens (in it: writing tests 30m) - review 2h, 22.2k tokens (in it: security review 1h)")
+        # A security review that comes after the end: the finished work is read again, and it stands there with its tokens.
         self.count("20:01")
-        self.recorded(d, ("21:00 attack started", ATTACKER), ("21:30 attack ready", ATTACKER))
-        self.answer(ATTACKER, "21:10", 256)
+        self.recorded(d, ("21:00 security review started", REVIEWER), ("21:30 security review ready", REVIEWER))
+        self.answer(REVIEWER, "21:10", 256)
         self.answer(ENGINEER, "21:10", 999)         # the work was over
         self.count("22:00")
-        self.assertIn(" - not measured 7h - attack 30m, 284.4k tokens", self.of()["steps_in_order"])
-        self.assertEqual(self.of()["tokens_used"], (255 + 256 + 512) * 1111, "between two attacks it is the first one's, as with everybody's work")
+        self.assertIn(" - not measured 7h - security review 30m, 284.4k tokens", self.of()["steps_in_order"])
+        self.assertEqual(self.of()["tokens_used"], (255 + 256 + 512) * 1111, "between two of them it is the first one's, as with everybody's work")
         # Taken back, it was none, and what it cost is nobody else's.
         for step in (10, 11):
             self.do("record", "withdraw", "--step", step, "--reason", "wrong folder")
         self.assertEqual(self.of()["tokens_used"], (255 + 512) * 1111)
         self.count("23:00")
         self.assertEqual(self.of()["tokens_used"], 255 * 1111)
+
+    def test_what_was_saved_under_the_old_names_gives_the_same_answers(self):
+        REVIEWER, d = "a0000000000000008", self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("12:00 code ready", ENGINEER), ("12:20 security review started", REVIEWER), ("13:00 security review ready", REVIEWER),
+                      ("13:20 security review started", REVIEWER), ("14:00 code accepted", self.EXPERT))
+        for who, when, number, parent in ((ENGINEER, "10:30", 1, None), (self.EXPERT, "12:30", 2, None), (REVIEWER, "12:30", 4, None), (self.HELPER, "12:40", 8, REVIEWER)):
+            self.answer(who, when, number, parent=parent)
+        self.count()
+        before = sqlite3.connect(":memory:")
+        self.addCleanup(before.close)
+        self.db().database.db.backup(before)
+
+        def answers():
+            told = [self.of(), self.do("show", "7F3")]
+            log = self.do("record", "withdraw", "--step", 3, "--reason", "too early")
+            told += [log, self.of()]
+            self.count("21:00")
+            return [*told, self.of(), self.output()]
+        new = answers()
+        self.assertIn("(engineer 1.1k, expert 2.2k, security reviewer 13.3k)", new[0]["measurement_notes"])
+        for which in ("step_id > 0", "step_id = 3"):         # all of the past, and one that began before the update and ended after it
+            with self.subTest(which):
+                changed = self.db()
+                before.backup(changed.database.db)
+                changed.execute(f"UPDATE steps SET step = replace(step, 'security review', 'attack') WHERE {which}")
+                changed.execute(f"UPDATE step_tokens SET role = replace(role, 'security reviewer', 'attacker') WHERE {which}")
+                self.assertEqual(self.rows("SELECT count(*) FROM steps WHERE step LIKE 'attack%'"), [(1 if "=" in which else 3,)])
+                self.assertEqual(self.rows("SELECT count(*) FROM step_tokens WHERE role LIKE 'attacker%'"), [(2,)])
+                got = answers()
+                self.assertEqual({(s.replace("attack", "security review"), *who): n for (s, *who), n in got.pop().items()}, {(s, *who): n for (s, *who), n in new[-1].items()})
+                self.assertEqual(got, new[:-1])
 
     def test_tests_that_somebody_else_writes_take_no_tokens_of_the_engineer(self):
         TESTER, e = "a0000000000000009", "engineer"
@@ -2045,19 +2132,19 @@ class Tokens(Case):
         self.assertEqual({k[:2]: v for k, v in self.output().items() if v is not None}, {
             ("plan accepted", ENGINEER): 1, ("tests ready", TESTER): 2, ("code accepted", ENGINEER): 4, ("tests started", TESTER): 8, ("tests started", ENGINEER): 16})
 
-    def test_an_attack_that_goes_on_after_the_nightly_count_is_counted_again(self):
-        ATTACKER, d = "a0000000000000008", self.folder("dark-mode")
-        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 code ready", ENGINEER), ("11:30 code accepted", self.EXPERT), ("12:00 attack started", ATTACKER))
-        self.answer(ATTACKER, "12:10", 1)
+    def test_a_security_review_that_goes_on_after_the_nightly_count_is_counted_again(self):
+        REVIEWER, d = "a0000000000000008", self.folder("dark-mode")
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 code ready", ENGINEER), ("11:30 code accepted", self.EXPERT), ("12:00 security review started", REVIEWER))
+        self.answer(REVIEWER, "12:10", 1)
         self.count("13:00")
-        self.answer(ATTACKER, "13:10", 2)
+        self.answer(REVIEWER, "13:10", 2)
         self.count("14:00")
-        self.assertEqual(self.output(), {("attack started", ATTACKER, "attacker"): 3, ("code started", ENGINEER, "engineer"): None,
+        self.assertEqual(self.output(), {("security review started", REVIEWER, "security reviewer"): 3, ("code started", ENGINEER, "engineer"): None,
                                          ("code started", self.EXPERT, "expert"): None})
 
-    def test_who_also_had_another_part_is_no_attacker(self):
+    def test_who_also_had_another_part_is_no_security_reviewer(self):
         d = self.folder("dark-mode")
-        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 attack started", self.EXPERT), ("11:10 attack ready", self.EXPERT),
+        self.recorded(d, ("10:00 code started", ENGINEER), ("11:00 security review started", self.EXPERT), ("11:10 security review ready", self.EXPERT),
                       ("12:00 code ready", ENGINEER), ("13:00 code accepted", self.EXPERT))
         self.answer(self.EXPERT, "11:05", 1)
         self.answer(self.EXPERT, "12:30", 2)
@@ -2819,8 +2906,12 @@ class Fill(WithTracker):
         self.time = at("12:00", 12)
         self.run_of_test(str(self.tmp), "20:00", "20:10", "20:20")
         self.run_of_test(self.folder("other", None), "20:00", "20:10", "20:20", n=2)
+        # An errand. Nobody promised a verdict there, but a person may still owe an answer.
+        self.steps(self.folder("errand", "none"), "10:00 code started", "10:10 security review started")
+        self.do("record", "question", "--in", self.folder("errand", "none"), "--agent", "ada")
+        self.do("record", "question", "--in", self.folder("errand", "none"), "--person", PERSON, "--message", message(at("10:01")))
         self.be("ben")
-        self.steps(self.folder("a"), "10:30 attack started", "10:35 tests started", "10:40 tests ready")
+        self.steps(self.folder("a"), "10:30 security review started", "10:35 tests started", "10:40 tests ready")
         self.do("record", "question", "--in", self.folder("a"), "--agent", "ada")
         self.be("ada")
         self.steps(self.folder("a"), "10:50 code ready", "10:55 code declined")
@@ -2830,11 +2921,12 @@ class Fill(WithTracker):
         self.assertIn("FORGOTTEN ada: ada/b has steps and no ticket: if its work is new, add `tickets:`", early)
         self.time = at("12:00", 15)
         out = self.fill()
-        for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:55 UTC", "ben: ada/a (7F3): attack open since 2027-01-11 10:30 UTC",
-                     "ben: question 2 (ada/a (7F3)) open since", "ada: ada/b (no ticket): plan writing open since",
+        for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:55 UTC", "ben: ada/a (7F3): security review open since 2027-01-11 10:30 UTC",
+                     "ben: question 4 (ada/a (7F3)) open since", "ada: question 3 (ada/errand (no ticket)) open since", "ada: ada/b (no ticket): plan writing open since",
                      "ada: question 1 (ada/a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
             self.assertIn(f"FORGOTTEN {line}", out)
         self.assertNotIn("b has steps and no ticket", out, "nobody is asked about it for ever")
+        self.assertEqual((early.count("errand"), out.count("errand")), (0, 1))
         self.assertNotIn("writing tests", out, "they are written")
         for said in (early, out):       # nothing asks anybody to put work from before on a ticket
             for quiet in ("7F4", "before", "other", "test runs", "7F6 was merged", "accepted code recorded for"):
@@ -4093,11 +4185,29 @@ class Away(Case):
                         del work["findings"]
                     file.write_text(json.dumps(facts))
                 self.time = at("10:00")
-                self.assertIn("BROUGHT IN: code declined", self.do("record", "attack-started", "--in", d))
+                self.assertIn("BROUGHT IN: code declined", self.do("record", "security-review-started", "--in", d))
                 self.assertFalse(self.waiting.exists())
                 [declined, _], [ended] = self.all_of("steps"), self.all_of("test_runs")
                 self.assertEqual((declined["findings"], ended["exit_code"], ended["command_fingerprint"], ended["ended_at"]),
                                  (None, None, None, "2027-01-11 09:10:00") if older else (5, 1, ps.fingerprint("probes"), "2027-01-11 09:10:00"))
+
+    def test_a_step_that_waited_with_its_old_name_comes_in_once_with_the_new_one(self):
+        d = self.folder("a")
+        for n, saved in enumerate((None, "attack ready", "security review ready")):       # before, its end was lost after it was saved: by the old version, by this one
+            with self.subTest(saved):
+                self.db().execute("DELETE FROM steps")
+                self.time = at(f"1{n}:00")
+                with self.held():
+                    self.do("record", "security-review-ready", "--in", d)
+                [file] = self.wait_files()
+                facts = json.loads(file.read_text())
+                self.assertEqual(facts["step"], "security review ready")
+                file.write_text(json.dumps({**facts, "step": "attack ready"}))
+                if saved:
+                    self.db().execute("INSERT INTO steps (assignment, step, happened_at, agent) VALUES ('ada/a', ?, ?, 'ada')", (saved, facts["happened_at"]))
+                self.assertIn("BROUGHT IN: security review ready", self.do("record", "tests-started", "--in", d))
+                self.assertFalse(self.waiting.exists())
+                self.assertEqual(self.rows("SELECT step FROM steps ORDER BY step_id"), [(saved or "security review ready",), ("tests started",)])
 
     def test_a_test_call_is_kept_before_anything_else_can_go_wrong(self):
         d, number = self.folder("a"), f"{int(at('10:00').timestamp())}-77"

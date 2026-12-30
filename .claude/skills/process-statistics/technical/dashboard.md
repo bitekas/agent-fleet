@@ -25,9 +25,10 @@ hourly backup  ->  <the id>.page/statistics.sqlite3  ->  dashboard.py in the con
   so when none have come for two hours. Whoever took the page over could change nothing and could not even ask MySQL.
 - **Nothing is added up beforehand.** The server reads all rows once into its memory, day by day, and answers every span and
   every filter from there. A new file is read beside the old numbers, which go on answering until it is done.
-- **One year of a busy install** (3,000 test runs a day, a file of 630 MB) is read in 10 to 40 seconds, by how busy the machine is, and
-  takes 140 MB of the page's 400, 205 MB while a new file is read beside it. Thirty days are answered in a quarter of a second, the year in
-  three quarters.
+- **One year of a busy install** (5,000 test runs a day, 110,000 folders, a file of 750 MB) is read in about two minutes, and a month
+  in ten seconds. A year takes 220 MB of the page's 400, and 360 MB while a new file is read beside it. An install that records much
+  more needs a higher `MemoryMax`, which stands in `database_container.py`. Up to thirty days are answered in a quarter of a second, the
+  year in a second and a half.
 
 ## 2. Setting it up
 
@@ -55,6 +56,22 @@ tailscale serve --https=8444 off                                                
 
 Take a port that `tailscale serve status` doesn't show, and never `tailscale funnel`, which would open it to the internet.
 
+**Or a Tailscale of the container's own.** Then the page has a name of its own in the network, the port every browser takes
+by itself, and nothing to do with what the host brings out. Install Tailscale in the container from its own package source
+(its page for this Ubuntu release says how), then:
+
+```bash
+incus exec <the container> -- tailscale up --accept-dns=false </dev/null            # prints a link: whoever owns the network opens it
+incus exec <the container> -- tailscale serve --bg unix:/run/statistics-page/page.sock </dev/null      # prints the address of the page
+incus exec <the container> -- tailscale serve --https=443 off </dev/null                # closes it at once
+```
+
+- `check` knows such a Tailscale: it may listen in its own network. Everything it brings out
+  beside the page is a finding, and so is a way in from the internet. Give it no `--ssh` and no routes, because `check` can't see those.
+- Its updates come with the nightly ones. In a night in which its package source doesn't answer, nothing is updated at
+  all, the database's server included, and `check` says so after 14 days.
+- `setup` doesn't make it. A container that was made anew has none, so do these steps again, and take the old one out of the network by hand.
+
 **Who may open it** stands in `page.may_open` of `config.json`: each person by the name Tailscale knows him by, with the
 address of each of his devices. `page-settings --give` brings a change to the page, and it counts from the next click
 on. Somebody on the list whose device isn't sees the address to pass on.
@@ -79,6 +96,19 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
 | `ticket?code=` | one ticket with its history. The only answer that holds a person's own words |
 | `machines?from=&to=&points=` | the looks at each machine |
 | `health` | for the host alone; refused as soon as a request comes through Tailscale |
+
+**Three parts of `numbers` go beyond a single number:**
+
+- `in_progress`: every ticket with recorded work that isn't merged, finished or dropped, at the moment of the copy and whatever days are chosen. Each row
+  has the fields of the same name in `ticket`: the last step (`step`), when anything of it was last recorded (`last_at`), whether the first
+  thing recorded is its start (`start_recorded`), the other tickets that share a folder with it (`together_with`) and the lines on its branch at the last step
+  (`size.branch_lines`). `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are missing because of a broken row.
+- `hours`: what the hours of all tickets went into. It only adds up other numbers of the same answer. `waiting_others` and `running_others` are the
+  test runs of the kind `other` by the install's own names for them.
+- `in_flight`: what each ticket and each errand was doing at up to 2,880 moments of the chosen days, `every` so many minutes. A task has `begins`, the first moment
+  at which it is there, and `pieces`, pairs of a status and a count of moments, which go on from there. The statuses are those of a ticket's `history`. The last
+  moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket. The answer
+  holds its agent, its times and a key made of the minute it began in: folders, commands and questions are words somebody wrote, so none of them is there.
 
 `dashboard_numbers.py` says at each number what counts. From 60 days on, a bar stands for a week. A day counts for a number only when
 it was recorded whole, and what nobody recorded is `null` and never 0.

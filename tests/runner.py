@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""runner.py - the two jobs tests/run-all.sh cannot do in portable bash.
+"""runner.py - what tests/run-all.sh cannot do in portable bash.
 
 run-all.sh runs under /bin/bash 3.2 (macOS) as well as bash 5, and macOS ships
 no GNU `timeout`; bash 3.2 has no associative arrays to look a test up in a
@@ -23,6 +23,24 @@ Usage:
       "platforms: <finding>", when the file cannot be read or parsed, or an
       entry names no discovered test, repeats a path, has an "only" that is
       neither linux nor macos, has an empty reason, or carries an unknown key.
+
+  python3 tests/runner.py part <k>/<n> <test>...
+      Print the <test>s of part <k> of <n>, one per line. A test's part is a
+      checksum of its own path, so it depends on no other test and on no list
+      somebody has to keep, and no test can be in two parts or in none. Exit 2
+      when there is no such part, or no test in it: a job with nothing to run
+      must not be green.
+
+  python3 tests/runner.py list <test>...
+      Print the <test>s as one line of JSON.
+
+  python3 tests/runner.py together <result> <lists> <test>...
+      Whether parts that ran elsewhere make a whole run. <result> is what CI
+      says of all of them, and <lists> is {"<part>": "<its line of list>", ...}.
+      Exit 1, with every finding, unless the result is "success" and the lists
+      name every <test> once and nothing else. Without this check a part that
+      never ran, or whose list never arrived, would be a green run with half of
+      the tests.
 """
 
 import json
@@ -31,6 +49,7 @@ import signal
 import subprocess
 import sys
 import threading
+import zlib
 
 GRACE = 10
 OSES = ("linux", "macos")
@@ -127,6 +146,32 @@ def platform_skips(path, os_name, tests):
     return findings, skips
 
 
+def in_part(which, tests):
+    """The tests of part "k/n", or None when there is no such part."""
+    k, _, n = which.partition("/")
+    if not (k.isdecimal() and n.isdecimal() and 1 <= int(k) <= int(n)):
+        return None
+    return [t for t in tests if zlib.crc32(t.encode()) % int(n) == int(k) - 1]
+
+
+def gaps(result, lists, tests):
+    """What keeps these parts from being one green run of all tests."""
+    findings = [] if result == "success" else [f"the parts ended with {result or 'no result'!r}, not with 'success'"]
+    ran = []
+    try:
+        for part, line in json.loads(lists).items():
+            names = json.loads(line or "[]")
+            if not names:
+                findings.append(f"{part} gave no list of its tests")
+            ran += names
+    except (ValueError, AttributeError, TypeError) as exc:
+        return [*findings, f"the lists of the parts cannot be read: {type(exc).__name__}: {exc}"]
+    times = {t: ran.count(t) for t in [*tests, *ran]}
+    return [*findings, *(f"{t}: no part ran it" for t in tests if not times[t]),
+            *(f"{t}: {n} parts ran it" for t, n in times.items() if n > 1),
+            *(f"{t}: a part ran it, and it is no test here" for t in dict.fromkeys(ran) if t not in set(tests))]
+
+
 def main(argv):
     if len(argv) >= 4 and argv[0] == "timeout" and argv[2] == "--":
         try:
@@ -144,8 +189,29 @@ def main(argv):
         for test, only, reason in skips:
             print(f"{test}\t{only}\t{reason}")
         return 0
+    elif len(argv) >= 2 and argv[0] == "part":
+        mine = in_part(argv[1], argv[2:])
+        if not mine:
+            print(f"part: {argv[1]!r} is no <k>/<n> with k from 1 to n" if mine is None else f"part: no test is in {argv[1]}", file=sys.stderr)
+            return 2
+        print("\n".join(mine))
+        return 0
+    elif argv and argv[0] == "list":
+        print(json.dumps(argv[1:]))
+        return 0
+    elif len(argv) >= 4 and argv[0] == "together":
+        findings = gaps(argv[1], argv[2], argv[3:])
+        for f in findings:
+            print(f"together: {f}", file=sys.stderr)
+        if findings:
+            return 1
+        print(f"== {len(argv) - 3} test(s), each run by one part, and every part is green")
+        return 0
     print("usage: runner.py timeout <seconds> -- <command> [<arg>...]\n"
-          "       runner.py platforms <platforms.json> <os> <test>...", file=sys.stderr)
+          "       runner.py platforms <platforms.json> <os> <test>...\n"
+          "       runner.py part <k>/<n> <test>...\n"
+          "       runner.py list <test>...\n"
+          "       runner.py together <result> <lists> <test>...", file=sys.stderr)
     return 2
 
 

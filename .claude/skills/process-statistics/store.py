@@ -53,7 +53,7 @@ TABLES = {
                 "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT",
                 "asked_at TEXT", "found_by TEXT", "live_at TEXT", "summary TEXT"],
     "assignment_tickets": ["assignment TEXT", "ticket_code TEXT"],
-    "folder_tickets": ["assignment TEXT", "ticket_code TEXT"],      # said later, for the page alone; an empty code: for no ticket
+    "folder_tickets": ["assignment TEXT", "ticket_code TEXT"],      # said later or by `tickets: none`, never for the tracker's numbers; an empty code: for no ticket
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
                           "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
@@ -595,6 +595,9 @@ class Store:
         """`code` in capitals."""
         return self._read("tickets", "WHERE upper(code) = ?", code)
 
+    def ticket_on_page(self, page):
+        return next(iter(self._read("tickets", "WHERE notion_page_id = ?", page)), None)
+
     def save_tickets(self, pages):
         """{page id: {field: value}}. A page that is known keeps what is not given here, also a field of a later version."""
         have = {*self._names("SELECT notion_page_id FROM tickets")}
@@ -766,7 +769,7 @@ class Store:
     def tickets_of_all_assignments(self):
         """{assignment: [its tickets]}, [] for one that is for no ticket. One that is not in it: nobody has said so yet. What a
         step or a test saved comes first, and what was said later about the folder only where that has nothing. For the page
-        alone: the numbers in the tracker go by tickets_of() and assignments_of_ticket(), and only by what was recorded."""
+        and for whom the nightly list asks: the numbers in the tracker go by tickets_of() and assignments_of_ticket(), and only by what was recorded."""
         return self.folder_tickets() | self._tickets_in("assignment_tickets")
 
     def _tickets_in(self, table):
@@ -777,13 +780,6 @@ class Store:
 
     def releases(self):
         return sorted(self.all_rows("releases"), key=lambda r: min(filter(None, (r["server_live_at"], r["stores_live_at"])), default=""))
-
-    def landed_lines_of(self, code):
-        """Those that name this ticket, and those that name none and were made in work for it."""
-        mine = [a for a, codes in self.tickets_of_all_assignments().items() if code in codes]
-        rows = self._read("landed_lines", f"WHERE instr(ticket_codes, ?) > 0 OR ticket_codes IS NULL AND assignment IN ({places(mine) or 'NULL'}) "
-                          "ORDER BY committed_at, git_commit, kind", code, *mine)
-        return [r for r in rows if r["ticket_codes"] is None or code in r["ticket_codes"].split(", ")]      # not 7F31 for 7F3
 
     def working_times_of(self, assignment):
         return self._read("working_times", "WHERE assignment = ? ORDER BY began_at, subagent_id", assignment)

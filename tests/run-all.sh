@@ -3,7 +3,18 @@
 # exit non-zero unless every discovered test ran and passed, or was skipped on
 # this operating system by tests/platforms.json.
 #
-# Usage: bash tests/run-all.sh        (from any directory; CI's test jobs run it)
+# Usage: bash tests/run-all.sh        (from any directory; the macOS job runs it)
+#        bash tests/run-all.sh --part <k>/<n> <list>
+#        bash tests/run-all.sh --together <result> <lists>
+#
+# --part runs only part k of n, for the Linux job, which runs its parts at the
+# same time on two runners. A test's part comes from its own path alone
+# (`tests/runner.py part`), so a new test moves no other one. When every test of
+# the part passed, their paths go into the file <list>, as JSON.
+# --together runs no test. It is the last word on a run in parts: <result> has to
+# be "success", and <lists>, {"<part>": "<its list>", ...}, have to name every
+# test discovered here, each once. That is what makes two green halves a green
+# whole: a test that no part ran is named, and the exit is 1.
 #
 # Portable bash: it runs under macOS's /bin/bash 3.2 as well as bash 5. So no
 # associative arrays (results are indexed by the test's position), no GNU
@@ -41,11 +52,20 @@
 # Exit codes: 0 every discovered test ran and passed, or was skipped by
 # tests/platforms.json; 1 a test failed, a discovered test has no recorded
 # result (the run did not cover the census), or tests/platforms.json is
-# invalid; 2 nothing was discovered, so there is no verdict.
+# invalid, or --together found a gap; 2 nothing was discovered, or there is no
+# such part or no test in it, so there is no verdict.
 set -uo pipefail
 
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$root" || exit 2
+
+part="" list="" result_of_parts="" lists=""
+case "${1:-}/$#" in
+  /0) ;;
+  --part/3) part=$2 list=$3 ;;
+  --together/3) result_of_parts=$2 lists=$3 ;;
+  *) echo "== NO VERDICT: usage: run-all.sh [--part <k>/<n> <list> | --together <result> <lists>]"; exit 2 ;;
+esac
 
 unset FLEET_LEAK_DENY_FILE
 export FLEET_HOST_CONFIG="$root/tests/fixtures/host.json"
@@ -77,6 +97,9 @@ if [ "${#tests[@]}" -eq 0 ]; then
   echo "== NO VERDICT: no test was discovered"
   exit 2
 fi
+if [ "${1:-}" = --together ]; then
+  exec python3 "$root/tests/runner.py" together "$result_of_parts" "$lists" "${tests[@]}"
+fi
 
 logdir="$(mktemp -d)" || { echo "== NO VERDICT: cannot create a log directory"; exit 2; }
 trap 'rm -rf -- "${logdir:?}"' EXIT
@@ -89,6 +112,13 @@ if ! python3 "$root/tests/runner.py" platforms "$platforms" "$os" "${tests[@]}" 
   echo "== FAIL: $platforms is invalid (findings above); no test ran"
   exit 1
 fi
+# Only now: tests/platforms.json is about every test, not about one part.
+if [ "${1:-}" = --part ]; then
+  python3 "$root/tests/runner.py" part "$part" "${tests[@]}" >"$logdir/part" || { echo "== NO VERDICT: no part $part to run"; exit 2; }
+  tests=()
+  while IFS= read -r t; do tests+=("$t"); done <"$logdir/part"
+  echo "   part $part: ${#tests[@]} of them"
+fi
 why=()
 i=0
 for t in "${tests[@]}"; do
@@ -99,7 +129,8 @@ for t in "${tests[@]}"; do
   i=$((i + 1))
 done
 
-nskip="$(grep -c . "$logdir/skips")"
+nskip=0
+for w in "${why[@]}"; do [ -z "$w" ] || nskip=$((nskip + 1)); done
 echo "   platform: $os, bash $BASH_VERSION ($platforms: $nskip test(s) skipped here)"
 i=0
 for t in "${tests[@]}"; do
@@ -154,4 +185,5 @@ for t in "${tests[@]}"; do
 done
 echo "== ${#tests[@]} discovered, $((${#result[@]} - skipped)) ran ($partial with a SKIPPED part), $skipped skipped, $fails failed, $missing not run"
 [ "$fails" -eq 0 ] && [ "$missing" -eq 0 ] && [ "${#result[@]}" -eq "${#tests[@]}" ] || exit 1
+if [ -n "$list" ]; then python3 "$root/tests/runner.py" list "${tests[@]}" >"$list" || exit 1; fi
 exit 0

@@ -427,8 +427,9 @@ MIN_PYTHON = (3, 11)                       # the units' interpreter on a launchd
 TCC_DIRS = ("Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music",
             os.path.join("Library", "Mobile Documents"))
 # The checks fleet CI runs (.github/workflows/ci.yml jobs); a tag's commit needs
-# all of them successful before `upgrade` moves the host to it. fleet.test.py
-# pins this tuple to ci.yml's job ids.
+# all of them successful before `upgrade` moves the host to it. A job that runs
+# in parts is here by the job that needs it and is green only when every part is
+# (`test` for test-part). fleet.test.py pins this tuple to ci.yml's job ids.
 CI_CHECKS = ("test", "gates", "leak", "commit-hygiene")
 TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 GIT_LOCATORS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",

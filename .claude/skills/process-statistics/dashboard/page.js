@@ -2,7 +2,7 @@
 /* The statistics page. dashboard.py hands over every number; this file draws them and never adds rows up.
 
    1  markup, words, the clock        5  one zoom for the machines and the history of a ticket
-   2  what the server says            6  the nine sections
+   2  what the server says            6  the eleven sections
    3  the (i) of every line           7  the pane: behind a number, and one ticket
    4  charts                          8  loading, controls, keys
 
@@ -174,9 +174,16 @@ const modelName = model => {
   const parts = model.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   return model === '' ? 'Model not known' : parts ? parts[1][0].toUpperCase() + parts[1].slice(1) + ' ' + parts[2] + (parts[3] ? '.' + parts[3] : '') : model;
 };
+/* Questions can be recorded already while no whole day of them is there. Then it is the first day that will be one */
 const firstDayOf = what => {
-  const day = DATA.start.first_days[what];
-  return day == null ? null : dayNumber(day);
+  const day = DATA.start.first_days[what],
+    since = what === 'questions' && DATA.numbers?.numbers.in_progress?.questions_since;
+  return day != null ? dayNumber(day) : since ? dayOf(since) + 1 : null;
+};
+/* the hours of waiting for an answer, which know their first day also before it is over */
+const questionEntry = (name, part) => {
+  const entry = entryOf(name, 'hours', part);
+  return {...entry, first: entry.first ?? firstDayOf('questions')};
 };
 function takeStart(start) {
   DATA.start = start;
@@ -293,6 +300,7 @@ function fixedTexts() {
     onWorkDay = 'The day the work was done.',
     onStepDay = 'The day the step began.',
     onTestDay = 'The day the test run began.',
+    everyTestCounts = 'Many tests wait at the same time, and every one counts. When 100 tests wait for an hour, that\'s 100 h.',
     onCommitDay = 'The day of their commit, the moment somebody saved them. A past day can still grow when a piece of work reaches "main" later.',
     onWaitingDays = 'The days of the waiting. If a question was open for several days, each day gets its own hours.',
     onYesDay = 'The day of the yes.',
@@ -305,13 +313,34 @@ function fixedTexts() {
         : 'It is the state right now.',
     olderBugs = 'Older bugs only name the finder where the ticket says it.',
     wholeDays = "Tickets asked for on a day without a time show whole days. Tickets without a day aren't in the list.",
-    readBefore = 'Text it had read before in the same work.';
+    readBefore = 'Text it had read before in the same work.',
+    questionsSince = DATA.numbers.numbers.in_progress?.questions_since;
   return Object.assign(FIXED_INFO, {
     s1: [
       'What was finished in the chosen days: tasks, bugs, how long tickets took, and releases.',
       'Each line has its own rule, behind its own (i). Mostly it is the day a ticket was merged, that means its work was added to the branch of its release.',
-      'Work that is still going on.',
+      'Work that is still going on. It is under "In progress".',
       filledFromBoth
+    ],
+    now: [
+      ['What it counts', "Tickets that agents have worked on and that aren't merged yet. Those that were dropped aren't in it."],
+      ['For which days', 'The state right now, whatever dates are chosen above. All numbers of a ticket are those of its whole life until now.'],
+      [
+        'The numbers',
+        'Agentic time counts every agent by itself, so two agents make twice the time. Tests counts each minute once, however many ran in it. Blocked counts only the minutes in which nothing else of the ticket went on. New lines are the lines on its branch when its last step was saved. Several branches are added up, and where two went on with the same work, the lines they share count in both.'
+      ],
+      ['Work on several tickets', '"Together with" names the others. Such work counts in full at each of them.'],
+      ['With an agent chosen', "Every ticket that agent worked on, whoever it belongs to. Its numbers are still those of the whole ticket, so other agents' work is in them."],
+      [
+        "What isn't in it",
+        'Work from before the recording began. And tickets whose status says that somebody has begun, while no work on them is recorded.'
+      ],
+      [
+        'Recorded since',
+        DATA.start.recorded_from
+          ? `${dateAndTime(DATA.start.recorded_from)}.${questionsSince ? ` Questions to people: ${dateAndTime(questionsSince)}.` : ''}`
+          : 'Not recorded yet.'
+      ]
     ],
     tasks: [
       "Finished tasks. A task is every ticket that isn't a bug: new functions and chores.",
@@ -417,9 +446,9 @@ function fixedTexts() {
     s2: ['New lines that reached the main branch, "main".', onCommitDay, 'Documents, plans and deleted lines. They stand below, counted apart.', filledFromGit],
     'ln-impl': ['Lines of the app and the server themselves: what runs on phones and on our server.', onCommitDay, 'Lines of tests.', filledFromGit],
     'ln-pen': [
-      'Lines of small programs that attack the new part on purpose, to see if it holds. That is penetration testing.',
+      "Lines of tests that check if somebody could misuse the new part. Before there were security reviews, an agent attacked it on purpose with small programs of its own, and their lines count here too.",
       onCommitDay,
-      'The repairs after such an attack. They are lines of the implementation.',
+      'The repairs after a security review. They are lines of the implementation.',
       filledFromGit
     ],
     'ln-e2e': [
@@ -468,7 +497,7 @@ function fixedTexts() {
       recordedFrom('tokens')
     ],
     'tk-tests': [
-      'Tokens for writing tests and for the penetration testing, where an agent attacks the new part on purpose.',
+      'Tokens for writing tests and for the security review. Before there were security reviews, an agent attacked the new part on purpose, and that counts here too.',
       onStepDay,
       'The other steps, and tokens used outside of tickets.',
       recordedFrom('tokens')
@@ -487,6 +516,23 @@ function fixedTexts() {
       'The day the task was merged. The whole work on it counts, also the part before the chosen days.',
       'Bugs, and tasks begun before the recording, because their first steps were not recorded.',
       recordedFrom('tokens')
+    ],
+    hours: [
+      ['What it counts', 'All hours in the chosen days: agents working, tests running, and waiting. Work and tests without a ticket are in it, as in the sections below.'],
+      [
+        'Longer than the clock',
+        "Every agent and every run counts by itself, so two at the same time for one hour make two hours. In a ticket's history a minute counts once."
+      ],
+      ['The share', 'What part it is of its own group: of the work, of the tests running, or of the waiting.'],
+      ['For which days', 'The day of the work and of the waiting for an answer. A test run counts on the day it began, with its waiting.'],
+      ["What isn't in it", 'The session of a lead agent itself: only the agents it starts are counted. And hours in which nothing went on.'],
+      ['Recorded since', `Work: ${lowerFirst(sinceWorkingTimes)} Tests: ${lowerFirst(sinceTestRuns)} Questions: ${lowerFirst(sinceQuestions)}`]
+    ],
+    'hours-wait': [
+      ['What it counts', 'Tests waiting for a free place to run, agents waiting for an answer from a person, and agents waiting for another agent.'],
+      ['The tests', 'Few runs fit on the machine at once. A run in the queue counts as long as it stands there, also when nobody waits for it any more.'],
+      ["What isn't in it", 'Waiting for a review. In a review an agent works, so it is under "Working".'],
+      ['Recorded since', `Tests: ${lowerFirst(sinceTestRuns)} Questions: ${lowerFirst(sinceQuestions)}`]
     ],
     s4: [
       'The hours agents worked on tickets, added up over all agents.',
@@ -520,14 +566,14 @@ function fixedTexts() {
       sinceWorkingTimes
     ],
     'at-attack': [
-      'An agent attacks the new part on purpose, before anybody else can, to see if it holds.',
+      'An agent checks if somebody could misuse the new part, before it goes out. Before there were security reviews, an agent attacked it on purpose, and that counts here too.',
       onWorkDay,
-      'Repairs of what the attack found.',
+      'Repairs of what the security review found.',
       sinceWorkingTimes
     ],
     'at-writing tests': ['Writing the tests that check the new part from now on.', onWorkDay, 'Running the tests. That is under Tests.', sinceWorkingTimes],
     'at-not recorded': [
-      'Hours of work where nobody wrote down which step it was.',
+      'Hours of work where nobody wrote down which step it was: the agent saved none, or it was already going on when the recording began.',
       onWorkDay,
       'Hours whose step is known. They are in the lines above.',
       sinceWorkingTimes
@@ -546,13 +592,13 @@ function fixedTexts() {
     ],
     'ag-max': ['The most agents that worked in the same minute.', 'Every minute of the chosen days.', 'Agents that only waited then.', sinceWorkingTimes],
     s5: [
-      'Test runs of the agents: how long they waited in the queue, and how long they ran.',
+      'Test runs of the agents, also those of work without a ticket: how long they waited in the queue, and how long they ran. ' + everyTestCounts,
       onTestDay,
-      'Writing the tests. That is under Agentic time. And the runs of work that belongs to no ticket on purpose: they are never saved.',
+      'Writing the tests. That is under Agentic time. And some earlier runs of work that belongs to no ticket on purpose, because they were not saved.',
       sinceTestRuns
     ],
     'ts-w': [
-      'The time from the moment a run was asked for until it began. Few runs fit on the machine at once, so the others stand in a queue.',
+      'The time from the moment a run was asked for until it began. Few runs fit on the machine at once, so the others stand in a queue. ' + everyTestCounts,
       onTestDay,
       'The run itself.',
       sinceTestRuns
@@ -567,9 +613,9 @@ function fixedTexts() {
     'ts-unit': ['Unit tests check one small piece of the code by itself. They are quick, so there are many of them.', onTestDay, 'e2e tests.', sinceTestRuns],
     'ts-phones': ['The e2e tests on an iPhone and an Android phone.', onTestDay, 'What testers try by hand.', sinceTestRuns],
     'ts-attacks': [
-      'Runs of the small programs that attack the new part on purpose, to see if it holds.',
+      'Runs of the tests that check if somebody could misuse the new part. Before there were security reviews, an agent attacked it on purpose with small programs of its own, and their runs count here too.',
       onTestDay,
-      'Thinking of the attacks and writing them. That is under Agentic time.',
+      'Writing these tests. That is under Agentic time.',
       sinceTestRuns
     ],
     'ts-other': [
@@ -633,7 +679,7 @@ function fixedTexts() {
       'How often work was right the first time, and what was found before and after the merge.',
       'Each line has its own rule, behind its own (i).',
       'Test runs. They are under Tests.',
-      `Reviews and mistakes before the merge: ${sinceFindings.toLowerCase()} Bugs after the merge: the days before were filled in from Notion.`
+      `Reviews and mistakes before the merge: ${lowerFirst(sinceFindings)} Bugs after the merge: the days before were filled in from Notion.`
     ],
     'q-all': [
       `Of all plans and code the expert said yes to, how many got the yes at the first review. The expert is a second agent that didn't write them. ${HANDOVER}`,
@@ -660,11 +706,11 @@ function fixedTexts() {
     'mis-expert': [
       "Mistakes the expert found while reading the plan or the code. The expert is a second agent that didn't write it.",
       onFindingDay,
-      'What the attack and the tests found.',
+      'What the security review and the tests found.',
       sinceFindings
     ],
     'mis-attack': [
-      'Mistakes found by the attack: an agent tries on purpose to break the new part.',
+      'Mistakes found by the security review. Before there were security reviews, an agent tried on purpose to break the new part, and what it found counts here too.',
       onFindingDay,
       'What the expert and the tests found.',
       sinceFindings
@@ -714,7 +760,7 @@ function fixedTexts() {
         ? `${dateRange(SPAN.pre.a, SPAN.pre.b)}, the same number of days.`
         : `The days before would begin before ${shortDateAndYear(FIRST)}, and there is no data.`,
       'Lines that were not recorded in the days before. They show no "more" or "fewer". "Better" and "worse" are written only where it is clear which one is better.',
-      `Tasks, bugs, lines, releases and switches: the past is filled in. Time standing still: a different day for every agent. Everything else: ${recordedFrom('steps').toLowerCase()}`
+      `Tasks, bugs, lines, releases and switches: the past is filled in. Time standing still: a different day for every agent. Everything else: ${lowerFirst(recordedFrom('steps'))}`
     ]
   });
 }
@@ -765,7 +811,8 @@ const COLORS = {
     '': 0,
     fixed: 7
   },
-  CHARTS = {};
+  CHARTS = {},
+  colorOf = color => (typeof color === 'number' ? '--c' + color : color); // or the name of one, as the history has them
 const colorInLine = (list, item) => {
   const place = list.indexOf(item);
   return place < 0 ? 0 : (place % 8) + 1;
@@ -827,7 +874,7 @@ const stackedAreas = (chart, highest) => {
       bottomEdge.unshift(xAt(i) + ' ' + yAt(below[i]));
     }
     areas.push([
-      html`<path class="ar" data-q="${part}" style="fill:var(--c${chart.parts[part].c})" d="M${topEdge.join('L')}L${bottomEdge.join('L')}Z"/>`,
+      html`<path class="ar" data-q="${part}" style="fill:var(${colorOf(chart.parts[part].c)})" d="M${topEdge.join('L')}L${bottomEdge.join('L')}Z"/>`,
       html`<path class="ed" d="M${topEdge.join('L')}"/>`
     ]);
   }
@@ -839,7 +886,7 @@ const chartSpoken = chart =>
 function chartPlot(id, size, highest, inside = NOTHING) {
   const chart = CHARTS[id];
   if (chart.flat)
-    return html`<div class="ch ${size} flat" data-ch="${id}" tabindex="0" role="group" aria-label="${chartSpoken(chart)}">${chart.parts.map((p, i) => (p.e.raw > 0 ? html`<i class="sg" data-q="${i}" style="flex:${p.e.raw} 1 0;background:var(--c${p.c})"></i>` : NOTHING))}</div>`;
+    return html`<div class="ch ${size} flat" data-ch="${id}" tabindex="0" role="group" aria-label="${chartSpoken(chart)}">${chart.parts.map((p, i) => (p.e.raw > 0 ? html`<i class="sg" data-q="${i}" style="flex:${p.e.raw} 1 0;background:var(${colorOf(p.c)})"></i>` : NOTHING))}</div>`;
   /* the line stands on the true day, also when a point is a week */
   const firstDay = SPAN.bins[0].b,
     recordedLeft = chart.cut ? Math.max(0, +(((chart.tot.first - firstDay) / (VIEW.b - firstDay)) * 100).toFixed(2)) : 0;
@@ -872,7 +919,7 @@ function bigChart(id) {
   if ((count - 1) / spacing >= 6) spacing++;
   const labelled = [];
   for (let i = count - 1; i >= 0; i -= spacing) labelled.unshift(i);
-  const legend = html`<ul class="lg">${chart.parts.map((p, i) => html`<li data-lg="${id}" data-q="${i}"><i style="background:var(--c${p.c})"></i>${p.name} <b>${entryText(p.e)}</b></li>`)}</ul>`;
+  const legend = html`<ul class="lg">${chart.parts.map((p, i) => html`<li data-lg="${id}" data-q="${i}"><i style="background:var(${colorOf(p.c)})"></i>${p.name} <b>${entryText(p.e)}</b></li>`)}</ul>`;
   const what =
     (chart.cut && (chart.flat || (chart.tot.first - SPAN.bins[0].b) / (VIEW.b - SPAN.bins[0].b) < 0.45)
       ? `Recorded since ${shortDate(chart.tot.first)}. `
@@ -911,6 +958,11 @@ const chartWords = id =>
       'How many tokens agents used, new ones and those read again from the cache together.',
       {step: 'Every color is a step of the work.', agent: 'Every color is an agent.', model: 'Every color is a model.'}[CONTROLS.by],
       'Tokens used outside of tickets.'
+    ],
+    'c-hours': [
+      'All hours of agents working, tests running and waiting, added up. Every agent and every run counts by itself.',
+      "Every color is what the time went into, in the colors of a ticket's history. Building is all work but the two kinds of review, the expert's and the security review, and Reviewing is those two. Other checks running holds the tests on phones and the security tests too, so it can be more than the line \"Other checks\" below. Waiting for a free place to test holds all kinds of tests.",
+      'Hours in which nothing went on.'
     ],
     'c-time': [
       'How many hours agents worked, added up over all agents.',
@@ -1033,7 +1085,7 @@ function showTip(element, index, part, pointerX, say) {
   }
   put(
     tip,
-    html`<p>${numbers.t}</p>${numbers.off ? html`<div class="t0">${numbers.off}</div>` : html`<table>${chart.parts.map((q, k) => html`<tr class="${k === part ? 'on' : ''}"><td><i style="background:var(--c${q.c})"></i>${q.name}</td><td>${numbers.ps[k]}</td></tr>`)}${chart.parts.length > 1 ? html`<tr class="tt"><td>Together</td><td>${numbers.tot}</td></tr>` : NOTHING}</table>`}`
+    html`<p>${numbers.t}</p>${numbers.off ? html`<div class="t0">${numbers.off}</div>` : html`<table>${chart.parts.map((q, k) => html`<tr class="${k === part ? 'on' : ''}"><td><i style="background:var(${colorOf(q.c)})"></i>${q.name}</td><td>${numbers.ps[k]}</td></tr>`)}${chart.parts.length > 1 ? html`<tr class="tt"><td>Together</td><td>${numbers.tot}</td></tr>` : NOTHING}</table>`}`
   );
   tip.hidden = false;
   const width = tip.offsetWidth,
@@ -1261,9 +1313,10 @@ function showZoomTip(element, time, how = {}) {
     leftEdge = Math.max(6, room.left + 6),
     rightEdge = Math.min(innerWidth - 6, room.right - 6);
   /* above the chart, otherwise below it, otherwise beside the pointer */
-  let top = box.top - height - 8,
+  const [rowTop, rowBottom] = numbers.row ? numbers.row.map(y => box.top + y) : [box.top, box.bottom + 18]; // of a chart with rows, the one row
+  let top = rowTop - height - 8,
     left = Math.max(leftEdge, Math.min(rightEdge - width, box.left + middle - width / 2));
-  if (top < 6) top = box.bottom + 26;
+  if (top < 6) top = rowBottom + 8;
   if (top + height > innerHeight - 6) {
     top = Math.max(6, Math.min(innerHeight - height - 6, box.top));
     const besidePointer = box.left + middle + 16;
@@ -1311,7 +1364,8 @@ document.addEventListener(
 );
 /* drag with the mouse; on a touch screen one finger sideways moves, two fingers zoom. Up and down stays with the page (touch-action) */
 const POINTERS = new Map();
-let DRAG = null;
+let DRAG = null,
+  DRAGGED = false; /* the last press moved the chart, so the click that a mouse sends after it is none */
 const middleX = pointers => pointers.reduce((s, q) => s + q.x, 0) / pointers.length,
   distance = pointers => Math.max(20, Math.abs(pointers[0].x - pointers[1].x), Math.hypot(pointers[0].x - pointers[1].x, pointers[0].y - pointers[1].y));
 const grip = () => {
@@ -1329,6 +1383,7 @@ document.addEventListener('pointerdown', event => {
     return;
   }
   if (event.button) return;
+  DRAGGED = false;
   POINTERS.set(event.pointerId, {x: event.clientX, y: event.clientY});
   if (!DRAG) DRAG = {el: element, g: element.dataset.z, x0: event.clientX, moved: false};
   if (event.pointerType !== 'touch') element.setPointerCapture?.(event.pointerId);
@@ -1373,8 +1428,20 @@ const onRelease = event => {
   const drag = DRAG;
   DRAG = null;
   drag.el.classList.remove('dg');
-  if (event.type === 'pointerup' && !drag.moved) showZoomTip(drag.el, timeUnder(drag.el, event.clientX), {say: 1});
+  DRAGGED = drag.moved;
+  if (event.type === 'pointerup' && !drag.moved && !ZOOMS[drag.g]?.open) showZoomTip(drag.el, timeUnder(drag.el, event.clientX), {say: 1});
 };
+/* A chart that opens something does it with the click, never when the finger lifts: the click of a touch comes after that, and would press what
+   lies under the finger by then. */
+function chartClicked(event) {
+  const element = event.target.closest('.zc'),
+    zoom = element && ZOOMS[element.dataset.z];
+  if (!zoom?.open || DRAGGED) return;
+  /* a click has whole pixels only, and the pointer knew better: so the list is of the very moment that the tip shows */
+  const near = (own, pointer) => (Math.abs(own - pointer) < 1 ? pointer : own);
+  POINTER_Y = near(event.clientY, POINTER_Y);
+  zoom.open(element, timeUnder(element, near(event.clientX, POINTER_X)));
+}
 document.addEventListener('pointerup', onRelease);
 document.addEventListener('pointercancel', onRelease);
 /* keys: + and - zoom, the arrows move the mark and, zoomed in, the time under it */
@@ -1389,6 +1456,10 @@ function zoomKey(event) {
   if (event.key === 'Escape') {
     if (!ZOOM_TIP) return false;
     hideZoomTip();
+    return true;
+  }
+  if (event.key === 'Enter' && zoom.open && time != null) {
+    zoom.open(element, time);
     return true;
   }
   const factor = {'+': 0.5, '=': 0.5, '-': 2, _: 2}[event.key];
@@ -1467,7 +1538,7 @@ document.addEventListener('focusout', event => {
 });
 addEventListener('resize', hideZoomTip);
 
-/* ---------- 6. the nine sections ---------- */
+/* ---------- 6. the eleven sections ---------- */
 const icon = (width, height, path, strokeWidth) =>
   html`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const arrow = up => icon(9, 10, up ? 'M4.5 9V1.4M1 4.8 4.5 1.3 8 4.8' : 'M4.5 1v7.6M1 5.2l3.5 3.5L8 5.2', 1.5),
@@ -1630,14 +1701,17 @@ function section(key, name, heads, body, options = {}) {
       ? html`<small>recorded ${startsLate && options.first < options.last ? shortDate(options.first) + ' to' : 'until'} ${shortDate(options.last)}</small>`
       : startsLate
         ? html`<small>recorded since ${shortDate(options.first)}</small>`
-        : NOTHING,
+        : options.small
+          ? html`<small>${options.small}</small>`
+          : NOTHING,
     more = options.smt
       ? [['The small chart', options.smt]]
       : options.ch && CHARTS[options.ch]
         ? [['The small chart', `${CHARTS[options.ch].title}. The same as the big chart below, only smaller.`]]
         : [];
-  return html`<section class="sec" id="sec-${key}"><div class="row ${heads.length > 1 ? 'two' : ''}"><div class="name"><h2><button type="button" class="tog" aria-expanded="${String(open)}" aria-controls="b-${key}" data-k="${key}">${CHEVRON}<span>${name}${recordedWords}</span></button></h2>${infoButton(key, name)}</div>${options.sm || (options.ch ? smallChart(options.ch, options.cap) : NOTHING)}${headLines}</div>${explanation(key, '', more)}${comparisons.map(c => explanation(c))}<div class="body ${options.cls || ''}" id="b-${key}" ${open ? NOTHING : html`hidden`}>${options.figs || NOTHING}${body}</div></section>`;
+  return html`<section class="sec" id="sec-${key}"><div class="row ${linesInBar(heads.length)}"><div class="name"><h2><button type="button" class="tog" aria-expanded="${String(open)}" aria-controls="b-${key}" data-k="${key}">${CHEVRON}<span>${name}${recordedWords}</span></button></h2>${infoButton(key, name)}</div>${options.sm || (options.ch ? smallChart(options.ch, options.cap) : NOTHING)}${headLines}</div>${explanation(key, '', more)}${comparisons.map(c => explanation(c))}<div class="body ${options.cls || ''}" id="b-${key}" ${open ? NOTHING : html`hidden`}>${options.figs || NOTHING}${body}</div></section>`;
 }
+const linesInBar = count => (count > 2 ? 'two three' : count > 1 ? 'two' : '');
 const HEAD_NOT_RECORDED = {num: html`<span class="off nr">not recorded</span>`, chg: NO_CHANGE};
 const notRecordedNote = (what, first, last) => {
   const when =
@@ -1645,7 +1719,9 @@ const notRecordedNote = (what, first, last) => {
       ? "aren't recorded yet"
       : last != null && last < VIEW.a
         ? `are recorded from ${shortDateAndYear(first)} to ${shortDateAndYear(last)}`
-        : 'are recorded since ' + shortDateAndYear(first);
+        : first > LAST
+          ? `count from ${shortDateAndYear(first)}, the first whole day`
+          : 'are recorded since ' + shortDateAndYear(first);
   return html`<p class="note nrl">Not recorded for these days. ${what} ${when}.</p>`;
 };
 /* begins before the recording, and nothing since: not a zero */
@@ -1659,7 +1735,9 @@ const emptySection = (key, name, what, entry) =>
       : null;
 /* a line whose own recording began after the first chosen day */
 const nameSince = (name, first) =>
-  first != null && first > VIEW.a && first <= VIEW.b ? html`${name}<span class="oldq">recorded since ${shortDate(first)}</span>` : name;
+  first != null && first > VIEW.a && (first <= VIEW.b || first > LAST)
+    ? html`${name}<span class="oldq">${first > LAST ? 'counts from' : 'recorded since'} ${shortDate(first)}</span>`
+    : name;
 /* the same for a part whose sum began earlier */
 const partSince = (name, entry, sum) => (entry.first !== sum.first ? nameSince(name, entry.first) : name);
 /* the parts of a sum that nobody recorded for all of the chosen days. first: a day, or null for never */
@@ -1681,7 +1759,7 @@ const LEFT_OUT_WORDS = {
   'reviews without a number': n =>
     `${n} "no" of the expert ${plural(n, "doesn't", "don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
   'attacks without a number': n =>
-    `${n} ${plural(n, "attack doesn't", "attacks don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
+    `${n} security ${plural(n, "review doesn't", "reviews don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
   'logs that are gone': n => `The logs of ${n} ${plural(n, 'step')} are gone, so ${plural(n, 'its', 'their')} tokens aren't in it.`
 };
 const leftOutNotes = (entry, word) =>
@@ -1975,10 +2053,509 @@ function tasksSection() {
   );
 }
 
+/* ---- in progress: tickets that agents have begun and nobody has finished, whatever days are chosen ---- */
+const STEP_WORDS = {
+    'plan started': 'planning',
+    'plan ready': 'plan in review',
+    'plan received': 'plan in review',
+    'plan declined': 'plan sent back',
+    'plan accepted': 'plan accepted',
+    'code started': 'building',
+    'code ready': 'code in review',
+    'code received': 'code in review',
+    'code declined': 'code sent back',
+    'code accepted': 'code accepted',
+    'tests started': 'writing tests',
+    'tests ready': 'tests written',
+    'security review started': 'security review running',
+    'security review ready': 'security review finished'
+  },
+  stepWords = step => STEP_WORDS[step] || step;
+const SHOWN_AT_ONCE = 10;
+const NUMBERS_OF_A_TICKET = [
+  ['Agentic time', ticket => agentHours(ticket)],
+  ['Tests', ticket => testTime(ticket)],
+  ['Blocked', ticket => blockedTime(ticket)],
+  ['Tokens', ticket => tokensOf(ticket)],
+  ['New lines', ticket => branchLines(ticket)],
+  ['Mistakes', ticket => mistakesOf(ticket)]
+];
+function progressRow(ticket) {
+  const last = realHourOf(ticket.last_at),
+    quietDays = Math.floor((NUMBERS_END - last) / 24 + 1e-9),
+    others = ticket.together_with,
+    facts = [
+      versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),
+      joinedWords(ticket.leads),
+      ticket.step ? stepWords(ticket.step) : 'no step recorded',
+      `last active ${dayOf(ticket.last_at) === dayOf(DATA.start.until) ? clockTime(wallHour(last)) : dateAndTime(ticket.last_at)}`,
+      quietDays >= 1 ? `nothing for ${quietDays} ${plural(quietDays, 'day')}` : '',
+      others.length ? `together with ${others.length > 2 ? others.length + ' others' : joinedWords(others)}` : ''
+    ].filter(Boolean);
+  return html`<li class="fl run"><button type="button" data-tk="${ticket.code}"><span class="nm"><span>${ticket.code}</span> ${TICKET_BY_CODE[ticket.code]?.name}</span><span class="mt">${facts.map(fact => html`<span>${fact}</span> `)}</span>${NUMBERS_OF_A_TICKET.map(([name, value]) => html`<span class="nu"><span class="lb">${name} </span>${value(ticket)}</span> `)}${CHEVRON}</button></li>`;
+}
+function progressSection() {
+  const now = DATA.numbers.numbers.in_progress;
+  if (!now) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const list = now.list,
+    more = list.length - SHOWN_AT_ONCE,
+    names = html`<div class="run names" aria-hidden="true"><span></span>${NUMBERS_OF_A_TICKET.map(([name]) => html`<span>${name}</span>`)}</div>`,
+    rowsOf = (id, tickets) => html`<ol id="${id}">${tickets.map(progressRow)}</ol>`,
+    counted = (id, word, bugs) => {
+      const codes = list.filter(t => TICKET_BY_CODE[t.code]?.bug === bugs).map(t => t.code);
+      return {
+        lab: word,
+        num: codes.length
+          ? numberButton(id, String(now[word]), {type: 'codes', codes, ik: 'now', title: `${bugs ? 'Bugs' : 'Tasks'} in progress`, how: 'Right now, whatever dates are chosen.'})
+          : html`<span class="off">none</span>`,
+        chg: NO_CHANGE
+      };
+    };
+  return section(
+    'now',
+    'In progress',
+    [counted('now-tasks', 'tasks', false), counted('now-bugs', 'bugs', true)],
+    [
+      list.length
+        ? html`<div class="full">${names}${rowsOf('fl-now', list.slice(0, SHOWN_AT_ONCE))}</div>`
+        : html`<p class="note nrl">Nothing is in progress${VIEW.agents.size || VIEW.versions.size || VIEW.tickets.size ? ' for these filters' : ''}.</p>`,
+      more > 0 ? row(`${more} more`, [], {id: 'now-more', it: 'the other tickets', kids: html`<div class="full">${rowsOf('fl-now-more', list.slice(SHOWN_AT_ONCE))}</div>`}) : NOTHING,
+      now.not_worked_out
+        ? html`<p class="note un">${now.not_worked_out} ${plural(now.not_worked_out, 'ticket')} couldn't be worked out, so ${plural(now.not_worked_out, "it isn't", "they aren't")} in it.</p>`
+        : NOTHING
+    ],
+    {small: `for all dates, at ${numbersTime()}`}
+  );
+}
+
+/* ---- in flight: how many tickets and errands at every moment, by their status, and each of them. Both graphs have one time axis and one zoom ----
+   A moment is a number: 0 is the first one the server counted, and between two of them lie `every` minutes. */
+const FLIGHT_ROWS = 25,
+  FLIGHT_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 1440];
+let FLIGHT = null, /* {first, every, moments, tasks: [{key, pieces: [status, its first moment, the first one after it]}], counts: [how many, by status and moment], totals, top} */
+  FLIGHT_LIST = null, /* {moment, status}: what was clicked, as long as its list may be open */
+  FLIGHT_ALL = false, /* every task has its row */
+  POINTER_X = 0,
+  POINTER_Y = 0;
+for (const type of ['pointermove', 'pointerdown', 'pointerup']) document.addEventListener(type, event => ([POINTER_X, POINTER_Y] = [event.clientX, event.clientY]), {capture: true, passive: true});
+const isErrand = key => key[0] === '~',
+  minuteOf = moment => FLIGHT.first + moment * FLIGHT.every,
+  momentAt = time => Math.max(0, Math.min(FLIGHT.moments - 1, Math.floor((time * 60 - FLIGHT.first) / FLIGHT.every + 1e-6))),
+  minuteText = minute => `${shortDate(dayOfHour(wallHour(minute / 60) + 1e-6))}, ${clockTime(wallHour(minute / 60))}`,
+  pieceAt = (task, moment) => task.pieces.find(([, a, b]) => moment >= a && moment < b),
+  errandName = task => `Errand${task.agents.length ? ' of ' + agentName(task.agents[0]) : ', agent not known'}`,
+  flightName = task =>
+    task.code ? html`<span>${task.code}</span> ${TICKET_BY_CODE[task.code]?.name}` : html`${errandName(task)}, ${dateAndTime(task.began_at)}`,
+  flightNameText = task => (task.code ? `${task.code} ${TICKET_BY_CODE[task.code]?.name || ''}` : `${errandName(task)}, ${dateAndTime(task.began_at)}`);
+function takeFlight(answer) {
+  const tasks = answer.tasks.map(task => {
+      const pieces = [];
+      for (let i = 0, at = task.begins; i < task.pieces.length; i += 2) pieces.push([task.pieces[i], at, (at += task.pieces[i + 1])]);
+      return {...task, key: task.code || task.errand, pieces};
+    }),
+    counts = Array.from({length: IDLE_KIND + 1}, () => new Array(answer.moments).fill(0)),
+    totals = new Array(answer.moments).fill(0);
+  for (const task of tasks)
+    for (const [status, a, b] of task.pieces)
+      for (let i = a; i < b; i++) {
+        counts[status][i]++;
+        totals[i]++;
+      }
+  FLIGHT = {...answer, tasks, counts, totals, top: evenStep(Math.max(1, ...totals), 'count') * 2};
+}
+/* the first graph: at each moment the statuses lie on top of each other, tests at the bottom and idle at the top */
+function flightAreas(zoom, width) {
+  const {first, every, moments, counts, top} = FLIGHT,
+    pixels = width / ((zoom.b - zoom.a) * 60),
+    each = Math.max(1, Math.round((FLIGHT_STEPS.find(s => s >= every && s * pixels >= 2) || 1440) / every)), // between two drawn moments
+    drawn = [];
+  zoom.each = each * every;
+  /* counted back from the last moment, which is always drawn */
+  for (let i = (moments - 1) % each; i < moments; i += each)
+    if (minuteOf(i + each) >= zoom.a * 60 && minuteOf(i) <= zoom.b * 60) drawn.push(i);
+  const xAt = moment => ((first + moment * every - zoom.a * 60) * pixels).toFixed(1),
+    yAt = value => (100 - (value / top) * 100).toFixed(2),
+    heights = drawn.map(() => 0);
+  return counts.map((ofStatus, status) => {
+    const below = [...heights];
+    drawn.forEach((i, n) => (heights[n] += ofStatus[i]));
+    if (heights.every((v, n) => v === below[n])) return NOTHING;
+    const edge = (values, n) => `${xAt(drawn[n])} ${yAt(values[n])}L${xAt(Math.min(moments, drawn[n] + each))} ${yAt(values[n])}`,
+      back = (values, n) => `${xAt(Math.min(moments, drawn[n] + each))} ${yAt(values[n])}L${xAt(drawn[n])} ${yAt(values[n])}`,
+      places = drawn.map((_, n) => n);
+    return html`<path style="fill:var(${MINUTE_KINDS[status][1]})" d="M${places.map(n => edge(heights, n)).join('L')}L${places.reverse().map(n => back(below, n)).join('L')}Z"/>`;
+  });
+}
+/* the second one: a row for each task, all pieces of one status in one path */
+const flightRows = () => (FLIGHT_ALL ? FLIGHT.tasks : FLIGHT.tasks.slice(0, FLIGHT_ROWS));
+function flightStrips(zoom, width, underItsName) {
+  const pixels = width / ((zoom.b - zoom.a) * 60),
+    paths = MINUTE_KINDS.map(() => []),
+    [top, height] = underItsName ? [0.64, 0.24] : [0.2, 0.6];
+  flightRows().forEach((task, row) => {
+    for (const [status, a, b] of task.pieces) {
+      const left = Math.max(0, (minuteOf(a) - zoom.a * 60) * pixels),
+        right = Math.min(width, (minuteOf(b) - zoom.a * 60) * pixels);
+      if (right > 0 && left < width) paths[status].push(`M${left.toFixed(1)} ${row + top}h${Math.max(0.7, right - left).toFixed(1)}v${height}H${left.toFixed(1)}z`);
+    }
+  });
+  return paths.map((path, status) => (path.length ? html`<path style="fill:var(${MINUTE_KINDS[status][1]})" d="${path.join('')}"/>` : NOTHING));
+}
+const flightTask = element => {
+  const box = element.getBoundingClientRect(),
+    rows = flightRows();
+  return rows[Math.max(0, Math.min(rows.length - 1, Math.floor(((POINTER_Y - box.top) / box.height) * rows.length)))];
+};
+/* the status under the pointer, or null above all of them */
+function flightStatus(element, moment) {
+  const box = element.getBoundingClientRect();
+  let value = ((box.bottom - POINTER_Y) / box.height) * FLIGHT.top;
+  const status = FLIGHT.counts.findIndex(counts => (value -= counts[moment]) < 0);
+  return status < 0 ? null : status;
+}
+function flightZoom() {
+  const lo = FLIGHT.first / 60,
+    hi = minuteOf(FLIGHT.moments) / 60,
+    old = ZOOMS.flight;
+  ZOOMS.flight = {
+    lo,
+    hi,
+    a: old && !showsEverything(old) ? Math.max(lo, Math.min(old.a, hi - 1e-3)) : lo,
+    b: old && !showsEverything(old) ? Math.min(hi, Math.max(old.b, lo + 1e-3)) : hi,
+    each: FLIGHT.every,
+    first: () => ZOOMS.flight.b - 1e-3,
+    paint() {
+      const area = find('#fa'),
+        strips = find('#fs');
+      if (!area) return;
+      const width = area.clientWidth || 600,
+        wide = strips.clientWidth || 600,
+        rows = flightRows().length;
+      find('svg', area).setAttribute('viewBox', `0 0 ${width} 100`);
+      put(find('svg', area), html`${flightAreas(this, width)}`);
+      find('svg', strips).setAttribute('viewBox', `0 0 ${wide} ${rows}`);
+      put(find('svg', strips), html`${flightStrips(this, wide, getComputedStyle(strips).position === 'absolute')}`);
+      put(find('#fax'), timeAxis(this.a, this.b, width));
+      put(find('#fsx'), timeAxis(this.a, this.b, wide));
+    },
+    tip(element, time) {
+      const moment = momentAt(time),
+        when = minuteText(minuteOf(moment));
+      if (element.id === 'fa') {
+        const rows = FLIGHT.counts.flatMap((counts, status) => (counts[moment] ? [[status, counts[moment]]] : [])).reverse();
+        return {
+          at: minuteOf(moment) / 60,
+          html: html`<p>${when}</p><table>${rows.map(([status, n]) => html`<tr><td>${colorMark(status)}${MINUTE_KINDS[status][0]}</td><td>${n}</td></tr>`)}<tr class="tt"><td>In flight</td><td>${FLIGHT.totals[moment]}</td></tr></table>`,
+          say: `${when}: ${rows.map(([status, n]) => `${MINUTE_KINDS[status][0]} ${n}`).join(', ')}, in flight together ${FLIGHT.totals[moment]}`
+        };
+      }
+      const task = flightTask(element),
+        piece = pieceAt(task, moment),
+        rows = flightRows(),
+        height = element.clientHeight / rows.length,
+        top = rows.indexOf(task) * height,
+        mark = find('.zmk', element);
+      mark.style.top = top + 'px';
+      mark.style.height = height + 'px';
+      const name = flightNameText(task),
+        span = piece && timeRange(wallHour(minuteOf(piece[1]) / 60), wallHour(minuteOf(piece[2]) / 60)),
+        length = piece && (piece[1] && piece[2] < FLIGHT.moments ? '' : 'at least ') + minutesText((piece[2] - piece[1]) * FLIGHT.every); // cut by the chosen days
+      return {
+        ...(piece ? {range: [minuteOf(piece[1]) / 60, minuteOf(piece[2]) / 60]} : {at: minuteOf(moment) / 60}),
+        row: [top, top + height],
+        html: piece
+          ? html`<p>${name}</p><table><tr><td>${colorMark(piece[0])}${MINUTE_KINDS[piece[0]][0]}</td><td>${length}</td></tr></table><div class="t0">${span}</div>`
+          : html`<p>${name}</p><div class="t0">Not in flight on ${when}</div>`,
+        say: piece ? `${name}: ${MINUTE_KINDS[piece[0]][0]}, ${span}, ${length}` : `${name}: not in flight on ${when}`
+      };
+    },
+    step: (direction, time) => time + (direction * ZOOMS.flight.each) / 60,
+    open(element, time) {
+      hideZoomTip();
+      if (element.id === 'fs') {
+        const {key} = flightTask(element);
+        openTicket(key, find(`#fn [data-tk="${quoted(key)}"]`));
+        return;
+      }
+      const moment = momentAt(time);
+      FLIGHT_LIST = {moment, status: flightStatus(element, moment)};
+      NUMBERS_SHOWN['fl-at'] = flightList(FLIGHT_LIST);
+      openPanel('fl-at');
+    }
+  };
+}
+/* what the pane shows of one moment. only: the tickets or the errands */
+const flightList = ({moment, status, only}) => {
+  const there = FLIGHT.tasks.filter(task => (only ? isErrand(task.key) === (only === 'errands') : true) && pieceAt(task, moment));
+  return {
+    type: 'flight',
+    title: only ? `${only === 'errands' ? 'Errands' : 'Tickets'} in flight` : 'In flight',
+    text: String(there.length),
+    ik: 'fl-count',
+    when: minuteText(minuteOf(moment)),
+    there,
+    moment,
+    status
+  };
+};
+function flightListBody({there, moment, status}) {
+  const errands = there.filter(task => isErrand(task.key)).length,
+    tickets = there.length - errands,
+    day = dayOfHour(wallHour(minuteOf(moment) / 60)),
+    since = begun => {
+      const minute = minuteOf(begun);
+      return (begun ? 'since ' : 'since before ') + (dayOfHour(wallHour(minute / 60) + 1e-6) === day ? clockTime(wallHour(minute / 60)) : minuteText(minute));
+    },
+    groups = FLIGHT.counts.map((_, kind) => [kind, there.filter(task => pieceAt(task, moment)[0] === kind)]).filter(([, tasks]) => tasks.length);
+  groups.sort((a, b) => (b[0] === status) - (a[0] === status) || a[0] - b[0]);
+  return [
+    [tickets && `${tickets} ${plural(tickets, 'ticket')}`, errands && `${errands} ${plural(errands, 'errand')}`].filter(Boolean).join(' and '),
+    html`${groups.map(
+      ([kind, tasks]) =>
+        html`<li class="fg">${colorMark(kind)}${MINUTE_KINDS[kind][0]} <b>${tasks.length}</b></li>${tasks.map(
+          task =>
+            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${task.code && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button></li>`
+        )}`
+    )}`
+  ];
+}
+/* an errand has no answer of its own: what is recorded of it stands in its row. Its strip has the chosen days, its numbers have all of them */
+function errandOf(key) {
+  const task = FLIGHT?.tasks.find(t => t.key === key);
+  if (!task) return null;
+  const pieces = task.pieces.map(([status, a, b]) => [status, status === BLOCKED_KIND ? 1 : 0, minuteOf(a), minuteOf(b)]),
+    end = pieces.at(-1)[3],
+    days = [];
+  for (let from = pieces[0][2]; from < end; ) {
+    const day = dayOfHour(wallHour(from / 60) + 1e-6),
+      to = Math.min(end, Math.round(realHour((day + 1) * 24) * 60));
+    days.push({day: isoDate(day), from, to, sums: [], people: [], beside: []});
+    from = to;
+  }
+  return {
+    ...task,
+    code: key,
+    name: errandName(task),
+    isErrand: true,
+    finished: true,
+    start_recorded: false,
+    cut: minuteOf(task.begins) - realHourOf(task.began_at) * 60 > FLIGHT.every,
+    history: {
+      strip: true,
+      days,
+      pieces,
+      all: {sums: task.sums.map((minutes, kind) => (outsideOfWork(kind) ? 0 : minutes)), people: [task.sums[BLOCKED_KIND]], beside: []},
+      people: ['a person'],
+      finished: true,
+      questions_recorded: task.questions_recorded
+    }
+  };
+}
+function errandMarkup(errand) {
+  const helpers = [errand.worked && `${errand.worked} worked`, errand.reviewed && `${errand.reviewed} reviewed`].filter(Boolean).join(', '),
+    [historyPart, timePart] = historyAndTime(errand, true, true);
+  return html`<div class="ph tkh"><div class="l1">${OPEN_TICKET.list ? html`<button type="button" class="close bk" id="bk">${BACK_ICON}Back to the list</button>` : html`<span></span>`}<button type="button" class="close" data-close>${CLOSE_ICON}Close</button></div>
+<h2 id="tt" tabindex="-1">${errand.name}</h2><p class="cd">Work without a ticket. What it was about isn't recorded.</p></div>
+<div class="pl" id="tvs">${ticketSection('', 'Who', pairList([['Worked on it', errand.agents.length ? agentName(errand.agents[0]) : NOT_RECORDED], ['Its helpers', helpers || 'none']]))}${ticketSection(
+    '',
+    'When',
+    pairList([
+      ['First recorded', dateAndTime(errand.began_at)],
+      ['Last recorded', dateAndTime(errand.last_at)]
+    ])
+  )}${ticketSection('hist', 'History', html`${errand.cut ? html`<p class="note5">The strip begins with the chosen days. The numbers are those of the whole errand.</p>` : NOTHING}${historyPart}`)}${ticketSection('time', 'Time', timePart)}</div>`;
+}
+function flightSection() {
+  const answer = DATA.numbers.numbers.in_flight;
+  FLIGHT = null;
+  if (!answer) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const since = answer.recorded_from ? dateAndTime(answer.recorded_from) : null;
+  DRAWN_INFO.flight = [
+    ['What it shows', 'Every ticket that somebody works on and every errand, from its first recorded work to its end. A ticket ends when it is finished, and until then it is in flight also while nobody works on it: that is the gray part.'],
+    [
+      'What an errand is',
+      'Work without a ticket: everything in one folder that has no ticket, or everything one helper did outside of any folder. So several errands in one folder are one here, and in the main folder of a project that is always so. It can also be work whose ticket nobody wrote down. It goes from the first to the last thing that is recorded, because nobody records when it is over. What it was about isn\'t recorded either.'
+    ],
+    [
+      "What isn't in it",
+      'What an agent does itself, without a helper, a test run or a folder. That holds for many quick errands from Slack. Test runs in no folder. And tickets that were dropped.'
+    ],
+    ['Work on several tickets', 'It counts for each of them.'],
+    ['For which days', 'The chosen days. An agent, a version or a ticket chosen above holds here too. An errand has an agent at most, so with a version or a ticket chosen there are none.'],
+    ['Recorded since', since ? `${since}. What was already going on then begins there.` : 'Not recorded yet.']
+  ];
+  if (!answer.moments) {
+    delete ZOOMS.flight;
+    return section('flight', 'In flight', [HEAD_NOT_RECORDED], html`<p class="note nrl">Not recorded for these days.${since ? ` Work is recorded since ${since}.` : ''}</p>`);
+  }
+  takeFlight(answer);
+  if (!FLIGHT.tasks.length) {
+    delete ZOOMS.flight;
+    return section('flight', 'In flight', [{num: html`<span class="off">none</span>`, chg: NO_CHANGE}], html`<p class="note nrl">Nothing was in flight${chosenFilters() ? ' for these filters' : ''}.</p>`);
+  }
+  flightZoom();
+  const last = FLIGHT.moments - 1,
+    everyText = FLIGHT.every === 1 ? 'Every minute is counted.' : `With so many days it is counted every ${minutesText(FLIGHT.every)}, and what was shorter can be missing.`;
+  DRAWN_INFO['fl-count'] = [
+    ['What the height shows', 'How many tickets and errands were in flight at that moment.'],
+    [
+      'What the colors are',
+      `What each of them was doing, the same as in the history of a ticket. It has one status at a time, the first of these that is true: ${ORDER.map(p => lowerFirst(p[0])).join(', ')}, idle. Building holds the writing of a plan and of tests too.`
+    ],
+    ['A click', 'It opens the list of that moment, with the color you clicked first. The list has as many rows as the graph is high there.'],
+    ['How often', everyText]
+  ];
+  DRAWN_INFO['fl-tasks'] = [
+    ['What one row is', 'A ticket or an errand, from its first recorded work to its end. Those with the newest work stand on top, and of those the ones that began last.'],
+    ['What the colors are', 'The same as in the graph above, at the same time.'],
+    ['A click', 'It opens the details.'],
+    ['How often', everyText]
+  ];
+  const headOf = (id, only, lab) => {
+      const list = flightList({moment: last, status: null, only});
+      return {lab, num: list.there.length ? numberButton(id, list.text, list) : html`<span class="off">none</span>`, chg: NO_CHANGE};
+    },
+    heads = [headOf('fl-tickets', 'tickets', 'tickets'), headOf('fl-errands', 'errands', 'errands')],
+    rows = flightRows(),
+    zoomHead = html`<div class="zh"><span class="zt" data-zt="flight"></span>${zoomButtons('flight')}</div>`,
+    grid = html`<i class="gl" style="bottom:100%"></i><i class="gl" style="bottom:50%"></i>`,
+    keys = 'Plus and minus keys zoom, left and right arrow keys move, Enter opens.';
+  if (FLIGHT_LIST && CONTROLS.panel === 'fl-at' && FLIGHT_LIST.moment <= last) NUMBERS_SHOWN['fl-at'] = flightList(FLIGHT_LIST);
+  return section(
+    'flight',
+    'In flight',
+    heads,
+    html`<figure class="fig flight"><figcaption><span class="ft"><h3>How many, by status</h3>${infoButton('fl-count', 'How many, by status')}</span><span>A click opens the list of that moment</span></figcaption>${explanation('fl-count')}${zoomHead}
+<div class="fw"><div class="my" aria-hidden="true"><span>${FLIGHT.top}</span><span>${FLIGHT.top / 2}</span><span>0</span></div><div class="zc" id="fa" data-z="flight" tabindex="0" role="group" aria-label="How many tickets and errands were in flight, by status. ${keys}">${grid}<svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i></div></div><div class="zx" id="fax" aria-hidden="true"></div>
+<p class="lgh">On ${minuteText(minuteOf(last))}</p><ul class="lg">${FLIGHT.counts.map((counts, status) => (counts.some(Boolean) ? html`<li>${colorMark(status)}${MINUTE_KINDS[status][0]} <b>${counts[last]}</b></li>` : NOTHING))}</ul></figure>
+<figure class="fig flight"><figcaption><span class="ft"><h3>Each ticket and errand</h3>${infoButton('fl-tasks', 'Each ticket and errand')}</span><span>A click opens the details</span></figcaption>${explanation('fl-tasks')}
+<div class="fw fr"><ol id="fn">${rows.map(task => html`<li><button type="button" data-tk="${task.key}">${flightName(task)}</button></li>`)}</ol><div class="zc" id="fs" data-z="flight" tabindex="0" role="group" aria-label="The history of each of them, one row each. ${keys}"><svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i><i class="zmk" hidden></i></div></div><div class="zx" id="fsx" aria-hidden="true"></div>
+${FLIGHT.tasks.length > FLIGHT_ROWS ? html`<button type="button" class="txt" id="fall">${FLIGHT_ALL ? `Show only the newest ${FLIGHT_ROWS}` : `Show all ${withCommas(FLIGHT.tasks.length)}`}</button>` : NOTHING}</figure>`,
+    {small: `on ${minuteText(minuteOf(last))}`}
+  );
+}
+
+/* ---- time: what the hours of all tickets went into. They are the numbers of the sections below, side by side ---- */
+const HISTORY_KIND = {building: 3, reviewing: 4, e2e: 0, unit: 1, other: 2, 'waiting for a place': 5, 'waiting for a person': 6};
+const phaseName = phase => ({'': 'Kind not recorded', other: 'Commands without a kind'})[phase] ?? phase[0].toUpperCase() + phase.slice(1);
+/* one kind of hours. textOf: the line below whose explanation it shares */
+function hoursRow(id, name, entry, group, options = {}) {
+  DRAWN_INFO[id] = options.text || infoOf(options.textOf);
+  const share = !options.sum && !entry.nr && group.raw ? html`<span class="parts"><span class="cell" data-l="Share">${percentText((entry.raw / group.raw) * 100)}</span></span>` : NOTHING,
+    title = options.title || name;
+  return row(options.sum ? name : nameSince(name, entry.first === group.first ? null : entry.first), [share, cell(options.button || sumButton(id, entry, title, options.how)), entryChange(entry, options.judge)], {
+    cls: options.sum ? 'tot' : '',
+    info: id,
+    it: title,
+    ...(options.kids ? {id: 'k-' + id, kids: options.kids} : {})
+  });
+}
+function hoursSection() {
+  const hours = DATA.numbers.numbers.hours;
+  if (!hours) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const together = numberEntry(hours.together, 'hours'),
+    nothing = emptySection('hours', 'Time', 'Hours', together);
+  if (nothing) return nothing;
+  const work = entryOf('time', 'hours'),
+    running = entryOf('running', 'hours'),
+    waiting = numberEntry(hours.waiting, 'hours'),
+    howWork = 'Hours an agent worked, counted on the day of the work.',
+    howRunning = 'Time a test run took, without the waiting.',
+    howPlace = 'Time a test run waited in the queue before it began.';
+  const kinds = hours.kinds
+    .map(kind => {
+      const [name, color] = MINUTE_KINDS[HISTORY_KIND[kind.name]] || ['Waiting for another agent', '--c6'];
+      return {name, c: color, e: numberEntry(kind, 'hours')};
+    })
+    .filter(kind => !kind.e.nr);
+  splitToSum(
+    together,
+    kinds.map(kind => kind.e)
+  );
+  makeChart('c-hours', {title: 'Where the time goes', unit: 'hours', tot: together, parts: kinds});
+  const workParts = splitToSum(
+      work,
+      WORK_STEPS.map(([k]) => entryOf('time', 'hours', k))
+    ),
+    runningParts = splitToSum(
+      running,
+      TEST_KINDS.map(([k]) => entryOf('running', 'hours', k))
+    ),
+    person = questionEntry('blocked'),
+    agent = questionEntry('agents_wait'),
+    waitingParts = splitToSum(waiting, [...TEST_KINDS.map(([k]) => entryOf('waiting', 'hours', k)), person, agent]);
+  /* the last kind of tests is a mixture, so it opens into what the install calls each of them */
+  const testRows = (which, group, parts, named, options) =>
+    TEST_KINDS.map(([kind, name], i) => {
+      const id = `hours-${which}-${kind}`,
+        phases = kind === 'other' ? partsOf(which + '_others').map(phase => [phase, entryOf(which + '_others', 'hours', phase)]) : [];
+      phases.sort((a, b) => b[1].raw - a[1].raw);
+      splitToSum(
+        parts[i],
+        phases.map(([, entry]) => entry)
+      );
+      return hoursRow(id, named(name), parts[i], group, {
+        ...options,
+        textOf: 'ts-' + kind,
+        kids: phases.length
+          ? phases.map(([phase, entry]) =>
+              hoursRow(`${id}-${phase}`, phaseName(phase), entry, group, {
+                ...options,
+                title: `${named(name)}, ${lowerFirst(phaseName(phase))}`,
+                text: [
+                  phase === 'other'
+                    ? "Runs whose command fits none of the kinds in this install's settings, so nobody can tell what they checked."
+                    : phase
+                      ? `The runs that this install's settings call "${phase}".`
+                      : 'Runs that were saved without their kind.',
+                  FIXED_INFO['ts-other'][1],
+                  'All other kinds of tests.',
+                  FIXED_INFO['ts-other'][3]
+                ]
+              })
+            )
+          : null
+      });
+    });
+  const waitingButton = id =>
+      waiting.nr
+        ? NOT_RECORDED
+        : numberButton(id, entryText(waiting), {
+            type: 'kinds',
+            title: 'Waiting',
+            how: 'For a free place to test, for a person, and for another agent.',
+            items: [...TEST_KINDS.map(([, name], i) => [placeFor(name), waitingParts[i]]), ['Blocked on a person', person], ['Waiting for another agent', agent]],
+            cg: () => entryChange(waiting, 'less', 1)
+          }),
+    placeFor = name => 'For a free place: ' + name;
+  const missing = missingParts([
+    {name: 'waiting for a person', first: person.first},
+    {name: 'for another agent', first: agent.first}
+  ]);
+  return section(
+    'hours',
+    'Time',
+    [
+      {lab: 'working', num: sumButton('h-hours-work', work, 'Working', howWork), chg: entryChange(work, null, 1)},
+      {lab: 'tests running', num: sumButton('h-hours-run', running, 'Tests running', howRunning), chg: entryChange(running, null, 1)},
+      {lab: 'waiting', num: waitingButton('h-hours-wait'), chg: entryChange(waiting, 'less', 1)}
+    ],
+    [
+      html`<p class="note">Several agents and tests run at the same time, so these hours are longer than the clock.</p>`,
+      html`<div class="row head"><div class="name"></div><span class="parts"><span class="cell">Share of <br>its group</span></span><span class="cell" style="grid-column:4">Hours</span></div>`,
+      html`<div class="grp">${hoursRow('hours-work', 'Working', work, work, {sum: true, textOf: 's4', how: howWork})}${WORK_STEPS.map(([kind, name], i) => hoursRow('hours-work-' + kind, name, workParts[i], work, {textOf: 'at-' + kind, how: howWork, judge: kind === 'repairs' ? 'less' : null}))}</div>`,
+      html`<div class="grp">${hoursRow('hours-run', 'Tests running', running, running, {sum: true, textOf: 'ts-r', how: howRunning})}${testRows('running', running, runningParts, name => name, {how: howRunning})}</div>`,
+      html`<div class="grp">${hoursRow('hours-wait', html`Waiting${missing}`, waiting, waiting, {sum: true, text: FIXED_INFO['hours-wait'], title: 'Waiting', button: waitingButton('hours-wait'), judge: 'less'})}${testRows('waiting', waiting, waitingParts, placeFor, {how: howPlace, judge: 'less'})}${hoursRow('hours-person', 'Blocked on a person', person, waiting, {textOf: 'bl-all', how: 'From the question until the answer, day and night.', judge: 'less'})}${hoursRow('hours-agent', 'Waiting for another agent', agent, waiting, {textOf: 'agw', how: 'From the question until the answer.', judge: 'less'})}</div>`,
+      leftOutNotes(running)
+    ],
+    {first: together.first, last: together.last, cls: 'bl', ch: 'c-hours', figs: figures('c-hours')}
+  );
+}
+
 /* ---- lines of code ---- */
 const LINE_KINDS = [
   ['implementation', 'Implementation', 'impl'],
-  ['penetration testing', 'Penetration testing', 'pen'],
+  ['penetration testing', 'Security tests', 'pen'],
   ['e2e tests', 'e2e tests', 'e2e'],
   ['unit tests', 'Unit tests', 'unit']
 ];
@@ -2086,7 +2663,7 @@ function tokensSection() {
     html`<div class="row head"><div class="name"></div><span class="parts"><span class="cell">New${infoButton('tk-n', 'New')}</span><span class="cell"><span>Read again <br>from the cache</span>${infoButton('tk-c', 'Read again from the cache')}</span></span><span class="cell" style="grid-column:5">Both${infoButton('tk-b', 'Both')}</span></div>${explanation('tk-n')}${explanation('tk-c')}${explanation('tk-b')}`,
     groups.map((group, i) => threeNumbersRow('tk' + i, group.info, 'Tokens, ' + group.l, partSince(group.l, group.e, all), group.e, group.a, group.b)),
     threeNumbersRow('tk-all', 'tk-all', 'Tokens', 'Together', all, newOnes, readAgain, 'tot'),
-    by === 'step' ? html`<p class="note">Code includes the repairs after a "no". Tests include the penetration testing.</p>` : NOTHING,
+    by === 'step' ? html`<p class="note">Code includes the repairs after a "no". Tests include the security review.</p>` : NOTHING,
     leftOutNotes(all)
   ];
   /* for each finished task: only tasks recorded from their first step on */
@@ -2161,7 +2738,7 @@ const WORK_STEPS = [
   ['implementation', 'Implementation'],
   ['review', 'Review'],
   ['repairs', 'Repairs after a "no"'],
-  ['attack', 'Penetration testing'],
+  ['attack', 'Security review'],
   ['writing tests', 'Writing tests'],
   ['not recorded', 'Step not recorded']
 ];
@@ -2249,7 +2826,7 @@ const TEST_KINDS = [
   ['e2e', 'e2e'],
   ['unit', 'Unit'],
   ['phones', 'Phones'],
-  ['attacks', 'Attacks'],
+  ['attacks', 'Security tests'],
   ['other', 'Other checks']
 ];
 function testsSection() {
@@ -2309,7 +2886,7 @@ function testsSection() {
       {lab: 'running', num: sumButton('h-run', running, 'Tests, running', howRunning), chg: entryChange(running, null, 1)}
     ],
     rows,
-    {first: running.first, cls: 'ts', ch: 'c-wait', cap: 'Only the waiting in the queue', figs: figures('c-wait', 'c-run')}
+    {first: running.first, cls: 'ts', ch: 'c-wait', cap: 'Waiting in the queue, all tests added up', figs: figures('c-wait', 'c-run')}
   );
 }
 
@@ -2318,7 +2895,7 @@ const personName = person => person || 'Person not known';
 function blockedSection() {
   const howAllHours = 'From the question until the answer, day and night.',
     howWorkingHours = person => `Only the part of the waiting that falls into ${person ? person + "'s" : 'their'} working hours.`,
-    all = entryOf('blocked', 'hours'),
+    all = questionEntry('blocked'),
     nothing = emptySection('s6', 'Blocked time', 'Questions', all);
   if (nothing) return nothing;
   const working = entryOf('blocked_working', 'hours'),
@@ -2453,7 +3030,7 @@ function qualitySection() {
   const mistakes = entryOf('mistakes', 'count'),
     finders = [
       ['expert', 'By the expert'],
-      ['attack', 'By the attack'],
+      ['attack', 'By the security review'],
       ['tests', 'By tests']
     ],
     mistakeParts = splitToSum(
@@ -2920,12 +3497,13 @@ function ticketItem(row, right, options = {}) {
 const plainItem = (name, value, note) =>
   html`<li class="it"><div class="g"><span class="nm">${name}</span><span class="v">${value}</span>${note ? html`<span class="m"><span>${note}</span></span>` : NOTHING}</div></li>`;
 const QUESTION_NUMBERS = ['blocked', 'blocked_working', 'agents_wait'],
-  TEST_NUMBERS = ['waiting', 'running', 'repeats'],
+  TEST_NUMBERS = ['waiting', 'running', 'waiting_others', 'running_others', 'repeats'],
   askedWhom = question => (question.asked_agent ? agentName(question.asked_agent) : personName(question.person)) + ' was asked';
 /* behind: what NUMBERS_SHOWN holds; answer: the server's rows, for the numbers that ask for them. Gives [the sentence above the list, the list] */
 function panelBody(behind, answer) {
   const type = behind.type,
     entry = behind.e;
+  if (type === 'kinds') return ['', html`${behind.items.map(([name, part]) => plainItem(name, part.nr ? 'not recorded' : entryText(part)))}`];
   if (type === 'sum') {
     const rows = [...answer.with_ticket, ...answer.without_ticket],
       perUnit = entry.unit === 'hours' ? 60 : 1,
@@ -2970,6 +3548,7 @@ function panelBody(behind, answer) {
   }
   const ticketItems = (list, right, optionsOf = () => ({})) =>
     html`${list.map((i, k) => ticketItem({codes: [i.code], agent: TICKET_BY_CODE[i.code]?.agent, day: i.done || i.day}, right(i), optionsOf(i, k)))}`;
+  if (type === 'flight') return flightListBody(behind);
   if (type === 'codes')
     return [
       `${behind.codes.length} ${plural(behind.codes.length, 'ticket')}`,
@@ -3080,7 +3659,7 @@ async function fillPanel() {
   const comparison = behind.cg ? behind.cg() : behind.type === 'sum' ? entryChange(behind.e, behind.e.judge, 1) : null;
   put(find('#pg'), comparison || NOTHING);
   find('#pg').hidden = !comparison;
-  find('#pd').textContent = dateRange(VIEW.a, VIEW.b) + (chosenFilters() ? '. Only ' + chosenFilters() : '');
+  find('#pd').textContent = (behind.when || dateRange(VIEW.a, VIEW.b)) + (chosenFilters() ? '. Only ' + chosenFilters() : '');
   find('#ph').textContent = behind.how || '';
   find('#ph').hidden = !behind.how;
   find('#pa').hidden = true;
@@ -3162,7 +3741,7 @@ function historyZoom(history, keep) {
     longestDay = Math.max(1440, ...days.map(x => x.len)),
     from = days[0].a,
     to = days[days.length - 1].b,
-    isStrip = z => z.b - z.a <= 48 && !showsEverything(z);
+    isStrip = z => history.strip || (z.b - z.a <= 48 && !showsEverything(z));
   ZOOMS.hist = {
     lo: from,
     hi: to,
@@ -3174,8 +3753,8 @@ function historyZoom(history, keep) {
       if (!element) return;
       const zoom = this,
         width = element.clientWidth || 380;
-      zoom.wmax = Math.max(24, (width / 7) * 24);
-      if (zoom.b - zoom.a > zoom.wmax) zoom.a = zoom.b - zoom.wmax;
+      zoom.wmax = history.strip ? null : Math.max(24, (width / 7) * 24);
+      if (zoom.wmax && zoom.b - zoom.a > zoom.wmax) zoom.a = zoom.b - zoom.wmax;
       const pixelsPerHour = width / (zoom.b - zoom.a),
         marks = [];
       let axis = [];
@@ -3287,6 +3866,9 @@ function makeTicketInfo(ticket) {
       'What it shows',
       `When ${ticket.bug ? 'the bug was reported' : 'somebody asked for the ticket'}, when the work began, when it was merged into the branch of its release, and when it was live. In between stands how long it took.`
     ],
+    ...(ticket.start_recorded === false
+      ? [['First recorded', "The first work on it that we know of. Nobody recorded when it really began, so there can be work from before that isn't in the numbers."]]
+      : []),
     ["What isn't in it", 'Why it took that long. That is in the history below.'],
     ['Recorded since', ticketsSince + ' Some of them have no times.']
   ];
@@ -3301,7 +3883,7 @@ function makeTicketInfo(ticket) {
     ],
     [
       'What the colors are',
-      "Building: an engineer, a tester or another agent was working in this ticket's folder. Reviewing: its technical expert or an attacker was working in it. Other checks: runs of attacks, tests on real phones, and all checks that are neither e2e nor unit tests. Idle: nobody worked in its folder, no test of it ran, and no question about it was open." +
+      "Building: an engineer, a tester or another agent was working in this ticket's folder. Reviewing: its technical expert or a security reviewer was working in it. Other checks: security tests, tests on real phones, and all checks that are neither e2e nor unit tests. Idle: nobody worked in its folder, no test of it ran, and no question about it was open." +
         (ticket.finished ? '' : ' Still to come is the time since the numbers were last read.')
     ],
     [
@@ -3328,10 +3910,19 @@ function makeTicketInfo(ticket) {
     ['Recorded since', sinceText]
   ];
   DRAWN_INFO['tv-size'] = [
-    ['What it counts', 'All lines of the commits that name this ticket, and all tokens agents used on it.'],
+    [
+      'What it counts',
+      'All lines of the commits that name this ticket, and all tokens agents used on it.' +
+        (!hasBranchLine(ticket) ? '' : ' The lines on its branch are counted up to its last step. Several branches are added up, and where two went on with the same work, the lines they share count in both.')
+    ],
     ['For which days', 'All days, also those outside of the chosen ones.'],
-    ["What isn't in it", 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'],
-    ['Recorded since', `Lines: ${FIXED_INFO.s2[3].toLowerCase()} Tokens: ${sinceText}${wholeDays}`]
+    [
+      "What isn't in it",
+      hasBranchLine(ticket)
+        ? 'Commits that don\'t name the ticket. Lines that haven\'t reached "main" yet stand only in the line about its branch.'
+        : 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'
+    ],
+    ['Recorded since', `Lines: ${lowerFirst(FIXED_INFO.s2[3])} Tokens: ${sinceText}${wholeDays}`]
   ];
 }
 const agentKinds = counts =>
@@ -3339,10 +3930,64 @@ const agentKinds = counts =>
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${n} ${k ? k.replace(/-/g, ' ') : 'agent'}${n > 1 ? 's' : ''}`)
     .join(', ');
+/* What a number of one ticket says, in its row under "In progress" and in the pane: the number in words, "none", or why there is none.
+   Work from before the recording is missing where the first thing we know of a ticket isn't its start. */
+const missesTheBeginning = ticket => ticket.start_recorded === false || !!ticket.history?.since_before,
+  noNumber = ticket => (ticket.finished ? NOT_RECORDED : NOT_YET),
+  minutesOrNone = minutes => (minutes ? minutesText(minutes) : 'none'),
+  agentHours = ticket => (ticket.history ? minutesOrNone((ticket.hours_of_agents || 0) / 60) : noNumber(ticket)),
+  testTime = ticket => (ticket.history ? minutesOrNone(ticket.history.all.sums.reduce((x, m, i) => (MINUTE_KINDS[i][2] === 't' ? x + m : x), 0)) : noNumber(ticket)),
+  blockedTime = ticket =>
+    !ticket.history ? noNumber(ticket) : ticket.history.questions_recorded ? minutesOrNone(ticket.history.all.sums[BLOCKED_KIND]) : NOT_RECORDED,
+  tokensOf = ticket => (ticket.size.new != null ? inUnit(ticket.size.new + ticket.size.read, 'tokens') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
+  hasBranchLine = ticket => !!ticket.started_at && !ticket.merged_at && !ticket.finished && ticket.size.branch_lines !== undefined,
+  branchLines = ticket => (ticket.size.branch_lines != null ? withCommas(ticket.size.branch_lines || 'none') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
+  mistakesOf = ticket => {
+    const found = ticket.found,
+      mistakes = found && found.expert + found.attack + found.tests;
+    return !found ? noNumber(ticket) : mistakes ? withCommas(mistakes) : found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none';
+  };
+const sinceRecording = () => `since ${DATA.start.recorded_from ? dateAndTime(DATA.start.recorded_from) : ''}`;
+/* the history of a ticket or an errand, and its minutes added up */
+function historyAndTime(ticket, over, recordedInPart) {
+  const {history} = ticket,
+    sinceWords = sinceRecording();
+  const timeNames = ['Building, reviewing and running tests', ...ORDER.filter(p => p[2] === 'y').map(p => p[0]), 'Idle'];
+  let historyPart, timePart;
+  if (!history) {
+    historyPart = html`<p class="note5">${over ? 'Not recorded before ' + (DATA.start.recorded_from ? shortDate(dayOf(DATA.start.recorded_from)) : 'today') + '.' : 'No work on it is recorded.'}</p>`;
+    timePart = pairList(timeNames.map(n => [n, over ? NOT_RECORDED : NOT_YET]));
+  } else {
+    const minutes = history.all.sums,
+      workMinutes = ORDER.reduce((x, q, i) => (q[2] === 'y' ? x : x + minutes[i]), 0),
+      allMinutes = minutes.reduce((x, m, i) => (outsideOfWork(i) ? x : x + m), 0),
+      waitingFor = history.all.people.map((m, k) => (m ? `${personName(history.people[k])} ${minutesText(m)}` : '')).filter(Boolean),
+      blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
+      blocked = history.questions_recorded && blockedDetails ? withSmall(blockedTime(ticket), blockedDetails) : blockedTime(ticket);
+    historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.isErrand ? 'the errand' : ticket.code + ', one bar for each day'}. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
+<p class="lgh">Whole ${ticket.isErrand ? 'errand' : 'ticket'}</p><ul class="lg">${MINUTE_KINDS.map((q, i) => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
+    timePart = pairList([
+      [timeNames[0], minutesOrNone(workMinutes)],
+      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCKED_KIND ? blocked : minutesOrNone(minutes[i])]] : [])),
+      ['Idle', minutesOrNone(minutes[IDLE_KIND])],
+      minutes[NOT_RECORDED_KIND] ? ['Not recorded', withSmall(minutesText(minutes[NOT_RECORDED_KIND]), 'before ' + sinceWords.slice(6))] : null,
+      [
+        'Together',
+        withSmall(
+          minutesText(allMinutes),
+          `from ${ticket.start_recorded === false ? 'the first recorded work' : recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
+        ),
+        'sumr'
+      ],
+      ['Hours of all agents, one by one', ticket.hours_of_agents && recordedInPart ? withSmall(agentHours(ticket), sinceWords) : agentHours(ticket)]
+    ]);
+  }
+  return [historyPart, timePart];
+}
 function ticketMarkup(ticket) {
   const {bug, merged_at: merged, live_at: live, started_at: started, history: history} = ticket,
-    recordedInPart = !!history && history.since_before,
-    sinceWords = `since ${DATA.start.recorded_from ? dateAndTime(DATA.start.recorded_from) : ''}`,
+    recordedInPart = missesTheBeginning(ticket),
+    sinceWords = sinceRecording(),
     over = merged || ticket.finished,
     beganBefore = (!started && over) || recordedInPart;
   const status = live
@@ -3352,7 +3997,7 @@ function ticketMarkup(ticket) {
       : ticket.finished
         ? [ticket.status, 'm']
         : started
-          ? ['In work', 'w']
+          ? ['In work' + (ticket.step ? ': ' + stepWords(ticket.step) : ''), 'w']
           : [ticket.status || 'Not started yet', 'n'];
   /* asked for */
   const whoAndWhen = pairList([
@@ -3377,7 +4022,7 @@ function ticketMarkup(ticket) {
   /* when */
   const steps = [
       [bug ? 'Reported' : 'Asked', ticket.asked_at],
-      ['Started', started, !started && over],
+      [started && ticket.start_recorded === false ? 'First recorded' : 'Started', started, !started && over],
       ['Merged', merged, !merged && ticket.finished],
       ['Live', live, !live && ticket.released]
     ],
@@ -3389,49 +4034,12 @@ function ticketMarkup(ticket) {
     previous = time || null;
   });
   const durations = [
-    merged && ticket.asked_at && ['From request to merged', timeBetween(ticket.asked_at, merged)],
-    live && ticket.asked_at && ['From request to live', timeBetween(ticket.asked_at, live)]
-  ].filter(Boolean);
-  /* history and time */
-  const timeNames = ['Building, reviewing and running tests', ...ORDER.filter(p => p[2] === 'y').map(p => p[0]), 'Idle'];
-  let historyPart, timePart;
-  if (!history) {
-    historyPart = html`<p class="note5">${over ? 'Not recorded before ' + (DATA.start.recorded_from ? shortDate(dayOf(DATA.start.recorded_from)) : 'today') + '.' : 'No work on it is recorded.'}</p>`;
-    timePart = pairList(timeNames.map(n => [n, over ? NOT_RECORDED : NOT_YET]));
-  } else {
-    const minutes = history.all.sums,
-      workMinutes = ORDER.reduce((x, q, i) => (q[2] === 'y' ? x : x + minutes[i]), 0),
-      allMinutes = minutes.reduce((x, m, i) => (outsideOfWork(i) ? x : x + m), 0),
-      waitingFor = history.all.people.map((m, k) => (m ? `${personName(history.people[k])} ${minutesText(m)}` : '')).filter(Boolean),
-      minutesOrNone = m => (m ? minutesText(m) : 'none'),
-      agentSeconds = ticket.hours_of_agents,
-      blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
-      blocked = !history.questions_recorded
-        ? NOT_RECORDED
-        : blockedDetails
-          ? withSmall(minutesOrNone(minutes[BLOCKED_KIND]), blockedDetails)
-          : minutesOrNone(minutes[BLOCKED_KIND]);
-    historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.code}, one bar for each day. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
-<p class="lgh">Whole ticket</p><ul class="lg">${MINUTE_KINDS.map((q, i) => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
-    timePart = pairList([
-      [timeNames[0], minutesOrNone(workMinutes)],
-      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCKED_KIND ? blocked : minutesOrNone(minutes[i])]] : [])),
-      ['Idle', minutesOrNone(minutes[IDLE_KIND])],
-      minutes[NOT_RECORDED_KIND] ? ['Not recorded', withSmall(minutesText(minutes[NOT_RECORDED_KIND]), 'before ' + sinceWords.slice(6))] : null,
-      [
-        'Together',
-        withSmall(
-          minutesText(allMinutes),
-          `from ${recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
-        ),
-        'sumr'
-      ],
-      [
-        'Hours of all agents, one by one',
-        agentSeconds ? (recordedInPart ? withSmall(minutesText(agentSeconds / 60), sinceWords) : minutesText(agentSeconds / 60)) : 'none'
-      ]
-    ]);
-  }
+    ['From request to merged', merged],
+    ['From request to live', live]
+  ]
+    .filter(([, time]) => time && ticket.asked_at && !isEarlier(time, ticket.asked_at))
+    .map(([name, time]) => [name, timeBetween(ticket.asked_at, time)]);
+  const [historyPart, timePart] = historyAndTime(ticket, over, recordedInPart);
   /* reviews and size */
   const roundsOf = which => {
     const rounds = ticket.rounds[which];
@@ -3446,13 +4054,13 @@ function ticketMarkup(ticket) {
           : NOT_YET;
   };
   const found = ticket.found,
-    mistakes = found ? found.expert + found.attack + found.tests : 0,
+    mistakes = mistakesOf(ticket),
     withoutNumber = found ? found.without_a_number : 0,
     testsRecorded = !!history && history.results_recorded,
     foundBy = found
       ? [
           ['expert', 'by the expert'],
-          ['attack', 'by the attack'],
+          ['attack', 'by the security review'],
           ['tests', 'by tests']
         ]
           .filter(([k]) => found[k])
@@ -3469,29 +4077,22 @@ function ticketMarkup(ticket) {
     ['Reviews of the code', roundsOf('code')],
     [
       'Mistakes found before the merge',
-      !found
-        ? over
-          ? NOT_RECORDED
-          : NOT_YET
-        : !mistakes && (withoutNumber || !testsRecorded)
-          ? NOT_RECORDED
-          : foundBy.length || recordedInPart
-            ? withSmall(mistakes || 'none', [...foundBy, recordedInPart ? sinceWords : ''].filter(Boolean).join(', '))
-            : 'none'
+      !(mistakes instanceof Markup) && (foundBy.length || recordedInPart)
+        ? withSmall(mistakes, [...foundBy, recordedInPart ? sinceWords : ''].filter(Boolean).join(', '))
+        : mistakes
     ]
   ]);
   const sizePart = pairList([
       ['New lines of code', linesText(size.lines)],
       ['Lines in documents and plans', linesText(size.documents)],
       ['Deleted lines', linesText(size.deleted)],
+      hasBranchLine(ticket) ? ['New lines on its branch, at the last step', branchLines(ticket)] : null,
       [
         'Tokens',
         size.new == null
-          ? started || over
-            ? NOT_RECORDED
-            : NOT_YET
+          ? tokensOf(ticket)
           : withSmall(
-              inUnit(size.new + size.read, 'tokens'),
+              tokensOf(ticket),
               `${inUnit(size.new, 'tokens')} new, ${inUnit(size.read, 'tokens')} read again from the cache${size.lost_logs ? `, the logs of ${size.lost_logs} ${plural(size.lost_logs, 'step')} are gone` : ''}${recordedInPart ? ', ' + sinceWords : ''}`
             )
       ]
@@ -3503,16 +4104,21 @@ function ticketMarkup(ticket) {
 ${ticketSection('', bug ? 'Reported' : 'Asked for', request)}${ticketSection('', 'Who', people)}${ticketSection('when', 'When', html`<ol class="tl5">${timeline}</ol>${durations.length ? pairList(durations) : NOTHING}`)}${ticketSection('hist', 'History', historyPart)}${ticketSection('time', 'Time', timePart)}${ticketSection('rev', 'Reviews', reviewsPart)}${ticketSection('size', 'Size', sizePart)}
 <div class="end5">${ticket.page ? html`<a class="lk" href="${ticket.page}" target="_blank" rel="noopener noreferrer">Full text in Notion</a>` : html`<span></span>`}<button type="button" class="txt" id="ton">${onlyThisTicket ? 'Show all tickets on the page again' : 'Show only this ticket on the page'}</button></div></div>`;
 }
-/* between two times. Where one of them is only a day, whole days count */
+/* between two times, whichever of them came first. Where one of them is only a day, whole days count */
+const wholeTimes = (from, to) => from.length === 19 && to.length === 19,
+  isEarlier = (time, than) => (wholeTimes(time, than) ? realHourOf(time) < realHourOf(than) : dayOf(time) < dayOf(than));
 const timeBetween = (from, to) => {
-  if (from.length === 19 && to.length === 19) return durationText(Math.max(0, realHourOf(to) - realHourOf(from)));
-  const days = Math.max(0, dayOf(to) - dayOf(from));
+  if (wholeTimes(from, to)) return durationText(Math.abs(realHourOf(to) - realHourOf(from)));
+  const days = Math.abs(dayOf(to) - dayOf(from));
   return days ? days + ' d' : 'same day';
 };
+/* work can begin before somebody writes the ticket */
 const laterText = (from, to) => {
   const text = timeBetween(from, to),
     days = text.match(/^(\d+) d$/);
-  return text === 'same day' ? 'the same day' : (days && (from.length !== 19 || to.length !== 19) ? days[1] + ' ' + plural(+days[1], 'day') : text) + ' later';
+  return text === 'same day'
+    ? 'the same day'
+    : (days && !wholeTimes(from, to) ? days[1] + ' ' + plural(+days[1], 'day') : text) + (isEarlier(to, from) ? ' earlier' : ' later');
 };
 function showPane(on) {
   find('#panel').hidden = !on;
@@ -3555,6 +4161,7 @@ async function fillTicket(focus) {
   pane.hidden = false;
   find('#panel').setAttribute('aria-labelledby', 'tt');
   markRow(code);
+  if (isErrand(code)) TICKETS_FETCHED[code] = errandOf(code);
   if (!TICKETS_FETCHED[code]) {
     pane.dataset.c = '';
     hideZoomTip();
@@ -3568,7 +4175,8 @@ async function fillTicket(focus) {
     showHead('Loading');
     if (focus) find('#tt').focus({preventScroll: true});
     try {
-      TICKETS_FETCHED[code] = await ask('/ticket', [['code', code]]);
+      const answer = await ask('/ticket', [['code', code]]);
+      TICKETS_FETCHED[code] = answer; // not in one line: new numbers can put another object there while this one is on its way
     } catch {
       if (OPEN_TICKET?.code === code) showHead(html`Couldn't load the ticket. <button type="button" class="txt" data-again="ticket">Retry</button>`);
       return;
@@ -3581,9 +4189,10 @@ async function fillTicket(focus) {
     same = pane.dataset.c === code,
     zoomKept = same && ZOOMS.hist ? [ZOOMS.hist.a, ZOOMS.hist.b] : null;
   makeTicketInfo(ticket);
+  if (ticket.isErrand) DRAWN_INFO['tv-hist'][1] = ['What it shows', 'Real time, from the first to the last thing that is recorded. Nobody records when an errand is over.'];
   pane.dataset.c = code;
   document.body.classList.toggle('pw', !!history && history.days.length >= 20);
-  put(pane, ticketMarkup(ticket));
+  put(pane, ticket.isErrand ? errandMarkup(ticket) : ticketMarkup(ticket));
   hideZoomTip();
   delete ZOOMS.hist;
   if (history) {
@@ -3656,6 +4265,9 @@ function closePanel(back = true) {
 /* before the first numbers: the gray blocks with their headings, at the height they have later */
 const SECTION_NAMES = [
   ['Tasks', 2],
+  ['In progress', 2],
+  ['In flight', 2],
+  ['Time', 3],
   ['Lines of code', 1],
   ['Tokens', 1],
   ['Agentic time', 1],
@@ -3670,7 +4282,7 @@ function drawWaiting(bars) {
   find('#list').classList.add('wait');
   put(
     find('#list'),
-    html`${SECTION_NAMES.map(([n, k]) => html`<section class="sec"><div class="row ${k > 1 ? 'two' : ''}"><div class="name"><h2><span>${CHEVRON}${n}</span></h2></div>${bars ? html`<div class="spk">${bar}</div>` : NOTHING}${Array.from({length: k}, () => html`<div class="hl"><span class="hn"><span class="num">${bar}</span></span><div class="cw">${bar}</div></div>`)}</div></section>`)}`
+    html`${SECTION_NAMES.map(([n, k]) => html`<section class="sec"><div class="row ${linesInBar(k)}"><div class="name"><h2><span>${CHEVRON}${n}</span></h2></div>${bars ? html`<div class="spk">${bar}</div>` : NOTHING}${Array.from({length: k}, () => html`<div class="hl"><span class="hn"><span class="num">${bar}</span></span><div class="cw">${bar}</div></div>`)}</div></section>`)}`
   );
 }
 /* the one line under the header: nothing, or what is wrong, and whether trying again can help */
@@ -3802,11 +4414,11 @@ function draw() {
   SPAN = {n: numbers.days, pre: before, bins: points, week: points.some(b => b.b > b.a), cmpAll: before.a >= FIRST};
   fixedTexts();
   takeMachines(DATA.machines);
-  const sections = [tasksSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
+  const sections = [tasksSection, progressSection, flightSection, hoursSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
     f => f()
   );
   put(find('#list'), html`${sections}`);
-  if (ZOOMS.mach) paintZoom('mach');
+  for (const group of ['mach', 'flight']) if (ZOOMS[group]) paintZoom(group);
   watchWidths();
   /* a number opened in the side panel shows the (i) of its line there too */
   findAll('#list [data-n]').forEach(button => {
@@ -3819,6 +4431,7 @@ function draw() {
   put(find('#cmpi'), infoButton('cmp', compared));
   put(find('#cmpx'), explanation('cmp'));
   drawHead();
+  if (OPEN_TICKET && isErrand(OPEN_TICKET.code) && !errandOf(OPEN_TICKET.code)) closePanel(false); // not in the days or filters chosen now
   if (CONTROLS.panel && !NUMBERS_SHOWN[CONTROLS.panel]) {
     if (OPEN_TICKET) {
       CONTROLS.panel = null;
@@ -4176,6 +4789,14 @@ const CLICKS = [
   ],
   ['[data-by]', b => setTokensBy(b.dataset.by)],
   [
+    '#fall',
+    () => {
+      FLIGHT_ALL = !FLIGHT_ALL;
+      draw();
+      find('#fall')?.focus({preventScroll: true});
+    }
+  ],
+  [
     '#all',
     () => {
       CONTROLS.open = new Set(findAll('[data-k]').map(x => x.dataset.k));
@@ -4196,6 +4817,7 @@ document.addEventListener('click', event => {
   const clickedIn = s => event.target.closest(s);
   if ((CONTROLS.panel || OPEN_TICKET) && !clickedIn('#panel') && !clickedIn('[data-n],[data-tk],[data-t],.zc,[data-zg]')) closePanel(false);
   if (!clickedIn('.pick')) closeMenus();
+  chartClicked(event);
   for (const [selector, action] of CLICKS) {
     const button = clickedIn(selector);
     if (button) {

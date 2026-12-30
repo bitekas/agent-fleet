@@ -13,10 +13,12 @@ off the network and the database. technical/dashboard.md says how both are tried
 
 Run: python3 .claude/skills/process-statistics/dashboard.test.py [-k <name>]
 """
+import concurrent.futures
 import contextlib
 import hashlib
 import io
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -29,6 +31,7 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -421,7 +424,7 @@ class ThePage(Case):
 
     def test_tickets(self):
         b = self.open()
-        for code, there, away in (("7F3", ("could it be dark at night please", "8 d 1 h", "4 software engineers", "Dana 3 h", "3 by the expert, 2 by the attack, 1 by tests"), "Reported by"),
+        for code, there, away in (("7F3", ("could it be dark at night please", "8 d 1 h", "4 software engineers", "Dana 3 h", "3 by the expert, 2 by the security review, 1 by tests"), "Reported by"),
                                   ("7B12", ("1 test run has no recorded end", "bugs have no plan", "Merged\nMar 10", "the same day"), "Asked for by"),
                                   ("8F1", ("In work", "not yet", "Still to come"), "\nFinished"), ("7F9", ("Not recorded before Mar 8", "Merged, not live yet"), "not yet\nLive"),
                                   ("8B2", ("No work on it is recorded.", "To do"), "Idle\n0")):
@@ -433,9 +436,285 @@ class ThePage(Case):
                 self.assertNotRegex(text, WRONG)
         self.assertEqual(b.errors, [])
 
+    def test_what_is_in_progress(self):
+        """The one ticket of the example, and eleven more: the k-th of them was last worked on k * 12 hours before the copy."""
+        change = []
+        for k in range(1, 12):
+            at = (datetime.fromisoformat("2027-03-16 17:10:00") - timedelta(hours=12 * k)).strftime("%Y-%m-%d %H:%M:%S")
+            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, ?, 'In work', ?, '2027-03-01 15:00:00')",
+                        (f"more-{k}", f"9F{k}", f"Number {k}", {1: None, 3: "Someday"}.get(k, "1.3"))),
+                       ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"cy/more-{k}", f"9F{k}")),
+                       ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (?, ?, 'plan declined', ?, 'cy')", (100 + k, f"cy/more-{k}", at))]
+        b = self.open(change=change)
+        self.assertEqual([self.value("now-tasks"), b.text("#sec-now h2")], ["12", "In progress\nfor all dates, at Mar 16, 1:10 pm"])
+        b.click('[data-k="now"]')
+        rows = b.run("return [...document.querySelectorAll('#fl-now li')].map(x=>x.innerText.replace(/\\s+/g,' '))")
+        self.assertEqual(len(rows), 10)
+        for words in ("8F1 Offline lists Version 1.3 Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
+            self.assertIn(words, rows[0])
+        self.assertNotIn("nothing for", rows[1], "twelve hours are no day")
+        self.assertRegex(rows[2], "9F2 Number 2 Version 1.3 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
+        self.assertIn("9F1 Number 1 No version Cy ", rows[1])
+        self.assertIn("9F3 Number 3 Someday Cy ", rows[3])
+        self.assertIn("nothing for 4 days", rows[9])
+        self.assertIn("2 more", b.text("#sec-now"))
+        b.click('[data-k="now-more"]')
+        self.assertEqual(b.run("return [...document.querySelectorAll('#fl-now-more [data-tk]')].map(x=>x.dataset.tk)"), ["9F10", "9F11"])
+        # the ticket opens, says the same, and the focus comes back to this very row
+        b.click('#fl-now [data-tk="9F2"]')
+        b.until("document.querySelector('#tvs')")
+        text = b.text("#tv")
+        for words in ("In work: plan sent back", "First recorded\nMar 15, 1:10 pm", "New lines on its branch, at the last step\nnot recorded"):
+            self.assertIn(words, text)
+        b.key("Escape")
+        self.assertEqual(b.run("return [document.activeElement.dataset.tk,!!document.activeElement.closest('#fl-now')]"), ["9F2", True])
+        self.assertIn("Questions to people: Mar 8, 12:30 pm.", b.run("return document.querySelector('#i-now').textContent"))
+        # other days change nothing, a filter does
+        self.choose('[data-p="today"]')
+        self.assertEqual(self.value("now-tasks"), "12")
+        self.ticket("7F3")
+        self.choose("#ton")
+        self.assertIn("Nothing is in progress for these filters.", b.text("#sec-now"))
+        self.assertEqual(b.errors, [])
+
+    def point(self, selector, across, up, click=True):
+        """The mouse to a place of this element, and a click there. up: 0 is its lower end."""
+        self.b.run(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}});for(const _ of [1,2])await new Promise(requestAnimationFrame)")        # what scrolling hides is hidden by then
+        x, y, wide, high = self.b.run(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();return [r.left,r.top,r.width,r.height]")
+        for kind in ("mouseMoved", *(("mousePressed", "mouseReleased") if click else ())):
+            self.b.say("Input.dispatchMouseEvent", type=kind, x=x + wide * across, y=y + high * (1 - up), button="none" if kind == "mouseMoved" else "left", clickCount=1)
+
+    def finger(self, selector, across, up, to=None):
+        """A finger touches this place and lifts there, or `to` pixels to the right of it. Then half a second, for what comes after a touch."""
+        self.b.run(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}});for(const _ of [1,2])await new Promise(requestAnimationFrame)")
+        x, y, wide, high = self.b.run(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();return [r.left,r.top,r.width,r.height]")
+        x, y = x + wide * across, y + high * (1 - up)
+        y -= self.b.run(f"const y=scrollY;scrollBy(0,{y}-innerHeight/2);for(const _ of [1,2])await new Promise(requestAnimationFrame);return scrollY-y")       # the chart can be higher than the screen
+        self.b.say("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        for step in range(1, 6) if to else ():
+            self.b.say("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x + to * step / 5, "y": y}])
+        self.b.say("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        time.sleep(0.5)
+
+    def in_flight(self, **browser):
+        """The example, where 8F1 begins on March 12 and soon waits for a person, thirty errands of Cy on March 15, all of them there from 15:29 to
+        16:00, and one of Ada that goes on to the end."""
+        times = [(f"cy/more-{k:02}", f"2027-03-15 15:{k:02}:00", "2027-03-15 16:00:00") for k in range(30)] + [("ada/long", "2027-03-15 12:00:00", "2027-03-16 17:10:00")]
+        b = self.open(change=[*(("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', ?, ?)", t) for t in times),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (70, 'ben/offline-lists', 'plan started', '2027-03-12 15:00:00', 'ben')",)], **browser)
+        b.click('[data-k="flight"]')
+        return b
+
+    def test_what_was_in_flight(self):
+        b = self.in_flight()
+        self.assertEqual([self.value("fl-tickets"), self.value("fl-errands"), b.text("#sec-flight h2")], ["1", "1", "In flight\non Mar 16, 1:09 pm"])
+        self.assertEqual(self.value("fl-tickets"), self.value("now-tasks"), "at the end they are those in progress")
+        self.assertIn("With so many days it is counted every 5 min", b.run("return document.querySelector('#i-fl-count').textContent"))
+        self.choose('[data-p="today"]')
+        self.assertEqual(b.text("#sec-flight h2"), "In flight\non Mar 16, 1:09 pm", "the same last moment with every grid")
+        self.assertIn("Every minute is counted.", b.run("return document.querySelector('#i-fl-count').textContent"))
+        self.assertRegex(re.sub(r"\s+", " ", b.text("#sec-flight .lg")), r"Building 1 .*Blocked on a person 1")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 15)};await load()")
+        b.until(READY)
+        # the first 25 rows and then all of them; the ticket of the row the mouse is on
+        names = lambda: b.run("return [...document.querySelectorAll('#fn button')].map(x=>x.innerText.replace(/\\s+/g,' '))")      # noqa: E731
+        self.assertEqual((len(names()), names()[:2]), (25, ["Errand of Ada, Mar 15, 8:00 am", "8F1 Offline lists"]), "the newest work first, and of those what began last")
+        self.assertEqual(b.text("#fall"), "Show all 32")
+        b.click("#fall")
+        self.assertEqual((len(names()), b.run("return document.querySelector('#fs svg').getAttribute('viewBox').split(' ')[3]")), (32, "32"))
+        # half past eleven: thirty errands of Cy, Ada's, and the ticket that waits for a person
+        self.point("#fa", 11.95 / 24, 0.1)
+        b.until("document.querySelector('#pt').textContent==='In flight'")
+        self.assertEqual((b.text("#pv"), b.text("#pd"), b.text("#pa")), ("32", "Mar 15, 11:57 am", "1 ticket and 31 errands"))
+        rows = b.run("return [...document.querySelectorAll('#pl .it')].map(x=>x.innerText.replace(/\\s+/g,' '))")
+        self.assertEqual(len(rows), 32, "as many as the graph is high")
+        self.assertIn("Errand of Cy, Mar 15, 11:00 am since 11:00 am", rows)
+        said = re.sub(r"\s+", " ", b.text("#pl"))
+        self.assertRegex(said, "^Building 31 .*Blocked on a person 1 8F1 Offline lists since before 12:00 am Ben$", "it began before the chosen day, and nobody can see here when")
+        self.point("#fa", 11.95 / 24, 31.5 / b.run("return FLIGHT.top"))
+        b.until("/^Blocked/.test(document.querySelector('#pl .fg').innerText)")
+        self.assertRegex(re.sub(r"\s+", " ", b.text("#pl")), "^Blocked on a person 1 .*Building 31 ", "the color that was clicked stands first")
+        # a row opens its ticket, and the keyboard does what the mouse does
+        row = names().index("8F1 Offline lists")
+        self.point("#fs", 0.5, 1 - (row + 0.5) / 32, click=False)
+        b.until("!document.querySelector('#tip').hidden")
+        self.assertEqual(re.sub(r"\s+", " ", b.text("#tip")), "8F1 Offline lists Blocked on a person at least 24 h Mar 15")
+        self.point("#fs", 0.5, 1 - (row + 0.5) / 32)
+        b.until("document.querySelector('#tvs')&&document.querySelector('#tv').dataset.c==='8F1'")
+        b.key("Escape")
+        b.run("document.querySelector('#fa').focus()")
+        b.key("Enter")
+        b.until("document.querySelector('#pt').textContent==='In flight'&&!document.querySelector('#tvs')")
+        self.assertEqual(b.text("#pd"), "Mar 15, 11:59 pm", "the last moment, where nothing was pointed at")
+        self.assertEqual(b.text("#pv"), "2")
+        self.assertNotRegex(b.text("#sec-flight") + b.text("#panel"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_a_finger_opens_what_it_touched(self):
+        """The click of a touch comes after the finger has lifted. By then the pane covers the screen, and nothing in it may be pressed. Input.synthesizeTapGesture sends no such click."""
+        shown = "return document.querySelector('#panel').hidden?'nothing':OPEN_TICKET?'ticket '+OPEN_TICKET.code:document.querySelector('#pt').textContent"
+        for width, height in ((393, 852), (1280, 900)):
+            b = self.in_flight(width=width, height=height, phone=True)
+            for across in (0.1, 0.45, 0.8, 0.97):
+                for up in (0.1, 0.4, 0.75):
+                    with self.subTest(f"{width}: {across} {up}"):
+                        self.finger("#fa", across, up)
+                        self.assertEqual(b.run(shown), "In flight")
+                        b.key("Escape")
+                        b.until("document.querySelector('#panel').hidden")
+            rows = b.run("return flightRows().map(t=>t.key)")
+            for row in (0, 7, 19):
+                with self.subTest(f"{width}: row {row}"):
+                    self.finger("#fs", 0.6, 1 - (row + 0.5) / len(rows))
+                    self.assertEqual(b.run(shown), "ticket " + rows[row])
+                    b.key("Escape")
+                    b.until("document.querySelector('#panel').hidden")
+            self.assertEqual(b.errors, [])
+
+    def test_a_drag_opens_nothing(self):
+        for phone in (False, True):
+            b = self.in_flight(phone=phone)
+            b.click('[data-zg="flight"][data-do="in"]')
+            for chart in ("#fa", "#fs"):
+                with self.subTest(f"{chart} phone {phone}"):
+                    before = b.run("return ZOOMS.flight.a")
+                    if phone:
+                        self.finger(chart, 0.5, 0.5, to=90)
+                    else:
+                        self.point(chart, 0.5, 0.5, click=False)
+                        x, y = b.run(f"const r=document.querySelector('{chart}').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]")
+                        for kind, moved in (("mousePressed", 0), ("mouseMoved", 40), ("mouseMoved", 90), ("mouseReleased", 90)):
+                            b.say("Input.dispatchMouseEvent", type=kind, x=x + moved, y=y, button="left", buttons=1, clickCount=1)
+                        time.sleep(0.3)
+                    self.assertNotEqual(b.run("return ZOOMS.flight.a"), before, "it was moved")
+                    self.assertTrue(b.run("return document.querySelector('#panel').hidden"))
+            self.point("#fa", 0.5, 0.2)
+            self.assertEqual(b.text("#pt"), "In flight", "a click after a drag is one again")
+            self.assertEqual(b.errors, [])
+
+    def test_an_errand_opens(self):
+        b = self.in_flight()
+        b.click('[data-n="fl-errands"]')
+        b.click("#pl [data-tk]")
+        b.until("document.querySelector('#tvs')")
+        text = re.sub(r"\s+", " ", b.text("#tv"))
+        for words in ("Errand of Ada Work without a ticket. What it was about isn't recorded.", "Worked on it Ada Its helpers 1 worked", "First recorded Mar 15, 8:00 am Last recorded Mar 16, 1:10 pm",
+                      "Building, reviewing and running tests 29 h 10 min", "Together 29 h 10 min"):
+            self.assertIn(words, text)
+        self.assertNotRegex(text, WRONG)
+        self.assertEqual([p for p in self.front.seen if p.startswith("/ticket")], [], "all of it was in the answer already")
+        # its strip has the chosen days and says so
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        self.assertIn("The strip begins with the chosen days. The numbers are those of the whole errand.", b.text("#tv"))
+        self.assertIn("29 h 10 min", b.text("#tv"))
+        # where it isn't there any more it closes, instead of showing what nobody chose
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 9)};await load()")
+        b.until(READY)
+        self.assertTrue(b.run("return document.querySelector('#panel').hidden"))
+        self.assertEqual(b.errors, [])
+
+    def test_in_flight_with_filters(self):
+        b = self.in_flight()
+        self.ticket("7F3")
+        self.choose("#ton")
+        self.assertNotIn("Errand", b.text("#fn"))
+        self.assertIn("7F3 Dark mode", b.text("#fn"))
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        self.assertIn("Nothing was in flight for these filters.", b.text("#sec-flight"))
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 1)};await load()")
+        b.until(READY)
+        self.assertRegex(b.text("#sec-flight"), r"Not recorded for these days\. Work is recorded since Mar 8, ")
+        self.assertEqual(b.errors, [])
+
+    def test_new_numbers_come_while_a_ticket_is_on_its_way(self):
+        b, ticket = self.open(), dashboard.dashboard_numbers.Numbers.ticket
+        with mock.patch.object(self.program.dashboard_numbers.Numbers, "ticket", lambda *asked: time.sleep(1) or ticket(*asked)):
+            b.run("openTicket('7F3');await load()")
+            b.until("document.querySelector('#tvs')")
+        self.assertIn("Dark mode", b.text("#tv"))
+        self.assertEqual(b.errors, [])
+
+    def test_both_graphs_have_one_time(self):
+        """A moment stands at the same place in both, also after zooming, and on a narrow screen the name lies over its strip."""
+        for width in (1280, 393):
+            with self.subTest(width):
+                b = self.in_flight(width=width, phone=width < 500)
+                for click in ("", "in", "in"):
+                    if click:
+                        b.click(f'[data-zg="flight"][data-do="{click}"]')
+                    if width > 500:
+                        self.assertEqual(b.run("const [a,...others]=['#fa','#fs','#fax','#fsx'].map(x=>document.querySelector(x).getBoundingClientRect());return others.flatMap(x=>[x.left-a.left,x.right-a.right])"), [0] * 6)
+                        self.assertEqual(b.text("#fax"), b.text("#fsx"))
+                rows = b.run("const n=document.querySelector('#fn').getBoundingClientRect(),s=document.querySelector('#fs').getBoundingClientRect();return [n.top-s.top,n.height-s.height]")
+                self.assertTrue(all(abs(x) <= 2 for x in rows), f"a row and its strip are not beside each other: {rows}")
+                self.assertEqual(b.errors, [])
+
+    def test_where_the_time_goes(self):
+        b = self.open()
+        self.assertEqual([self.value(f"h-hours-{x}") for x in ("work", "run", "wait")], ["11 h", "5 h 52 min", "101 h"])
+        self.assertEqual(self.value("h-hours-work"), self.value("h-time"), "the same as the section of its own")
+        self.assertEqual(self.value("h-hours-run"), self.value("h-run"))
+        b.click('[data-k="hours"]')
+        text = re.sub(r"\s+", " ", b.text("#b-hours"))
+        for words in ("these hours are longer than the clock", "Waiting for another agent", "Blocked on a person", "Waiting Not recorded: waiting for a person and for another agent before Mar\u00a09",
+                      "Implementation i 22% 3 h", "Unit i 19% 1 h 9 min", "For a free place: e2e i 2% 2 h"):
+            self.assertIn(words.replace("\u00a0", " "), text)
+        # what the last kind of tests is made of, in the words of the install and of a run without any
+        self.assertNotIn("Planted mistakes", text)
+        b.click('[data-k="k-hours-running-other"]')
+        self.assertRegex(b.text("#k-k-hours-running-other"), r"^\s*Planted mistakes\s+i\s+1%\s+3 min")
+        b.click('[data-k="k-hours-waiting-other"]')
+        self.assertIn("Kind not recorded", b.text("#k-k-hours-waiting-other"))
+        b.click('[data-n="hours-running-other-planted mistakes"]')
+        b.until("document.querySelectorAll('#pl [data-tk]').length")
+        self.assertRegex(b.text("#panel"), r"Other checks, planted mistakes[^$]+7F3")
+        b.click('[data-n="h-hours-wait"]')
+        self.assertRegex(b.text("#pl"), r"For a free place: e2e\s+2 h[^$]+Blocked on a person\s+95 h")
+        self.assertEqual(b.errors, [])
+
+    def test_a_long_name_and_what_stands_below_it(self):
+        b = self.open(320, 800, phone=True)
+        b.click("#all")
+        found = b.run("""return [...document.querySelectorAll('.body .row:not(.head)')].filter(row=>row.offsetHeight&&row.querySelector(':scope>.parts')).map(row=>{
+            const lines=e=>{const r=document.createRange();r.selectNodeContents(e);return [...r.getClientRects()].filter(x=>x.width>1)},name=lines(row.querySelector('.name>span:not(.sp),.tog>span')),below=lines(row.querySelector('.parts'));
+            return [row.innerText.slice(0,40),new Set(name.map(x=>Math.round(x.top))).size,Math.max(...name.map(x=>x.bottom))-Math.min(...below.map(x=>x.top))]})""")
+        self.assertTrue([f for f in found if f[1] > 1], "a name of two lines is among them")
+        self.assertEqual([f for f in found if f[2] > 3], [], "nothing lies on the name")
+
+    def test_questions_before_their_first_whole_day(self):
+        """The first question came on the last day. So their hours count from the next one, and no line calls them "not recorded yet"."""
+        b = self.open(change=[("DELETE FROM questions WHERE asked_at < '2027-03-16'",)])
+        b.click("#all")
+        text = re.sub(r"\s+", " ", b.text("#b-hours"))
+        self.assertIn("Blocked on a person counts from Mar 17 i not recorded", text)
+        self.assertIn("Waiting for another agent counts from Mar 17 i not recorded", text)
+        self.assertIn("Questions count from Mar 17, 2027, the first whole day.", b.text("#sec-s6"))
+        self.assertEqual(self.value("h-hours-wait"), "3 h 21 min", "what is there: the tests that waited")
+        self.assertIn("Questions: whole days from March 17, 2027.", b.run("return document.querySelector('#i-hours').textContent"))
+        self.assertEqual(b.errors, [])
+
+    def test_an_older_server_than_the_page(self):
+        """A tab stays open while the program of the server is changed."""
+        answer = dashboard.dashboard_numbers.Numbers.answer
+        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("in_flight"), now.pop("hours")), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
+            def other(numbers, *asked, change=change):
+                found = answer(numbers, *asked)
+                change(found["numbers"])
+                return found
+            with self.subTest(str(words)), mock.patch.object(dashboard.dashboard_numbers.Numbers, "answer", other):
+                b = self.open()
+                b.click("#all")
+                self.assertEqual(b.errors, [])
+                names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
+                self.assertEqual((names[0], names[-1], *(x in names for x in ("In progress", "In flight", "Time"))), ("Tasks", "Machines", *[bool(words)] * 3))
+                if words:
+                    self.assertIn(words, b.text("#sec-now"))
+
     def test_what_somebody_wrote_is_only_text(self):
         """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
-        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of test runs and of lines (phase, kind) and who found a
+        among them, because no answer holds them: who took a step (steps.agent), an owner who is no agent, the kinds of lines (kind) and who found a
         bug, which only choose among the words of the page, and a person's address in the chat, which only finds his name. They are changed,
         too, and must not come up anywhere."""
         settings = {**example.SETTINGS, "agents": {a: EVIL + a for a in example.SETTINGS["agents"]}, "people": {p: EVIL + n for p, n in example.SETTINGS["people"].items()}, "zone_name": EVIL}
@@ -451,7 +730,7 @@ class ThePage(Case):
             ("UPDATE landed_lines SET agent = ? WHERE assignment IS NULL", (EVIL + "lines",)), ("UPDATE account_switches SET agent = ? WHERE agent = 'ada'", (EVIL + "switch",)),
             ("UPDATE questions SET agent = ? WHERE question_id = 3", (EVIL + "asks",)), ("UPDATE questions SET asked_agent = ? WHERE question_id = 2", (EVIL + "asked",)),
             ("UPDATE questions SET person_chat_id = ? WHERE question_id = 5", (EVIL + "nowhere",)), ("UPDATE steps SET agent = ?", (EVIL + "nowhere",)),
-            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "nowhere",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
+            ("UPDATE test_runs SET phase = ? WHERE test_run_id LIKE '%-13'", (EVIL + "phase",)), ("UPDATE landed_lines SET kind = ? WHERE kind = 'not counted'", (EVIL + "nowhere",)),
             ("UPDATE tickets SET found_by = ? WHERE code = '7B31'", (EVIL + "nowhere",))])
         with contextlib.closing(sqlite3.connect(self.folder / dashboard.NUMBERS)) as db:
             for table, field in (("test_runs", "phase"), ("landed_lines", "kind"), ("landed_lines", "agent"), ("questions", "asked_agent"), ("account_switches", "agent"), ("tickets", "found_by")):
@@ -464,12 +743,15 @@ class ThePage(Case):
             b.click(f'[data-n="{number}"]')
             b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
             seen.append(b.text("#panel"))
+        b.click('[data-n^="hours-running-other-"][data-n$="phase"]')
+        b.until("!/^Loading/.test(document.querySelector('#pl').innerText)")
+        self.assertIn(EVIL + "phase", b.text("#pt"))
         for menu in ("m-agent", "m-ver", "m-span"):
             b.click(f'[data-menu="{menu}"]')
         self.assertIn(EVIL, self.ticket("7F3"))
         seen += [self.ticket(code) for code in ("8F1", "7B31", "8B2" + EVIL)]
         seen.append(b.text("#list"))
-        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", "8B2" + EVIL):
+        for words in (EVIL + "To do", EVIL + "tests", "<i>times", EVIL + "lines", EVIL + "switch", EVIL + "asks", EVIL + "asked", EVIL + "phase", "8B2" + EVIL):
             self.assertIn(words, "\n".join(seen))
         self.assertNotIn("nowhere", "\n".join(seen))
         time.sleep(0.3)
@@ -528,7 +810,7 @@ class ThePage(Case):
         b = self.open(change=[("UPDATE tickets SET merged_at = NULL, live_at = NULL WHERE code = '7B31'",),
                               ("UPDATE questions SET last_seen_in_blockers_at = '2027-03-15 14:00:00' WHERE question_id = 3",)])
         b.click("#all")
-        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the attack before Mar\u00a09", b.text("#sec-s7"))
+        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the security review before Mar\u00a09", b.text("#sec-s7"))
         self.assertRegex(b.text("#k-k-mis"), r"By the expert\s+recorded since Mar 9[^$]+By tests\s+recorded since Feb 19")
         self.assertEqual(b.run("const c=CHARTS['c-mis'],at=d=>pointNumbers(c,SPAN.bins.findIndex(x=>x.b===dayNumber(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
         b.click('[data-n="oldest"]')
@@ -576,9 +858,25 @@ class ThePage(Case):
             b.run(f"await openTicket('{code}')")
             b.until(f"document.querySelector('#tv').dataset.c==='{code}'")
             seen[code] = b.text("#panel")
-        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the attack, tests not recorded")
+        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the security review, tests not recorded")
         self.assertRegex(seen["7F3"], r"read again from the cache, the logs of \d+ steps? are gone")
         self.assertRegex(seen["7B12"], r"Mistakes found before the merge\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_a_security_review_has_one_name_everywhere(self):
+        """Its old names stand only in explanations, which say what else counts there. One of its steps was saved under the old name."""
+        b = self.open(change=[("UPDATE steps SET step = 'attack started' WHERE step_id = 9",),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (50, 'ben/offline-lists', 'attack started', '2027-03-16 15:00:00', 'ben')",)])
+        b.click("#all")
+        whole = b.text("#list")
+        for words in ("Security review", "Security tests", "Tests include the security review", "By the security review"):
+            self.assertIn(words, whole)
+        b.click('[data-k="now"]')
+        self.assertIn("security review running", b.text("#fl-now"))
+        panes = [self.ticket(code) for code in ("7F3", "8F1")]
+        self.assertIn("In work: security review running", panes[1])
+        for text in (whole, *panes):
+            self.assertNotRegex(text, r"(?i)attack|penetration")
         self.assertEqual(b.errors, [])
 
     def test_some_mistakes_without_a_number(self):
@@ -588,12 +886,12 @@ class ThePage(Case):
         self.assertIn('1 "no" of the expert doesn\'t say how many mistakes it found, so it isn\'t in it.', b.text("#sec-s7"))
         b.run("await openTicket('7F3')")
         b.until("document.querySelector('#tvs')")
-        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
+        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the security review, 1 by tests, 2 reviews don't say how many")
         self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
         b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};await load()")
         b.until(READY)
         # the 11th to the 13th have the "no" without a number, so neither the sum nor the expert's line is compared with them
-        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the attack\s+i\s+0\s+none, the same")
+        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the security review\s+i\s+0\s+none, the same")
         self.assertEqual(b.errors, [])
 
     def test_a_number_that_had_none_before(self):
@@ -674,6 +972,27 @@ class ThePage(Case):
         b.until(READY)
         self.assertEqual(self.value("dm-mid"), "same day")
 
+    def test_work_that_began_before_its_ticket(self):
+        """The line between two moments says which came first, in minutes and in whole days, and no time from a request to an earlier merge is shown."""
+        b = self.open(change=[("UPDATE tickets SET asked_at = '2027-03-16 14:13:00' WHERE code = '8F1'",), ("UPDATE tickets SET asked_at = '2027-03-12' WHERE code = '7B12'",)])
+        self.assertIn("\n13 min earlier\nStarted\n", self.ticket("8F1"))
+        late = self.ticket("7B12")
+        self.assertIn("\n2 days earlier\nStarted\n", late)
+        self.assertNotIn("From request to merged", late)
+        self.assertIn("From request to merged\n8 d 1 h", self.ticket("7F3"))
+        self.assertEqual(b.errors, [])
+
+    def test_the_lines_that_are_not_on_main(self):
+        """The row about the branch and the words that send there stand together, or neither does."""
+        b = self.open()
+        for code, there in (("8F1", True), ("7F3", False), ("8B2", False)):
+            with self.subTest(code):
+                text = self.ticket(code)
+                words = b.run("return DRAWN_INFO['tv-size'].map(x=>x[1]).join(' ')")
+                self.assertEqual(["New lines on its branch" in text, "only in the line about its branch" in words, "The lines on its branch are counted" in words, "Lines that haven't reached \"main\" yet, and" in words],
+                                 [there, there, there, not there])
+                self.assertIn("Lines: the days before March 9, 2027 were filled in from git.", words, "a month keeps its capital letter inside a sentence")
+
     def test_the_parts_make_the_sum_beside_them(self):
         """As the page shows them, each in the step of its sum."""
         b = self.open()
@@ -681,7 +1000,9 @@ class ThePage(Case):
         size = {"min": 1, "h": 60, "M": 1_000_000, "": 1}
         shown = lambda text: 0 if text.startswith("under") else sum(round(float(n.replace(",", "")) * size[unit]) for n, unit in re.findall(r"([\d.,]+) ?(min|h|M|)", text))       # noqa: E731
         for total, parts, most in (("h-lines", "ln-impl ln-pen ln-e2e ln-unit", 315), ("h-time", "[data-n^=at-]", 11 * 60), ("ts-all-w", "[data-n^=ts-][data-n$=-w]", 201),
-                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
+                                   ("ts-all-r", "[data-n^=ts-][data-n$=-r]", 352), ("bl-all", "bl-0 bl-1", 95 * 60), ("hours-work", "[data-n^=hours-work-]", 11 * 60),
+                                   ("hours-run", "[data-n^=hours-running-]:not([data-n^=hours-running-other-])", 352),
+                                   ("hours-wait", "[data-n^=hours-waiting-]:not([data-n^=hours-waiting-other-]),[data-n=hours-person],[data-n=hours-agent]", 101 * 60), ("bl-all-w", "bl-0-w bl-1-w", None),
                                    ("tk-all", "tk0 tk1 tk2 tk3", 110_000), ("tk-all", "tk-all-n tk-all-c", None), ("mis", "[data-n^=mis-]", 4)):
             selector = parts if parts.startswith("[") else ",".join(f"[data-n={n}]" for n in parts.split())
             with self.subTest(f"{total}: {parts}"):
@@ -738,7 +1059,7 @@ class ThePage(Case):
         b = self.stack.enter_context(kit.Browser())
         b.say("Page.navigate", url=front.address)
         b.until("document.querySelector('#list .sec')")
-        self.assertRegex(b.text("#list"), r"^Tasks\s+Lines of code\s+Tokens")
+        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+In flight\s+Time\s+Lines of code\s+Tokens")
         self.assertNotRegex(b.text("#list"), r"\d")
         self.assertTrue(b.run("return document.querySelector('#state').hidden"), "the server is still reading, which is no mistake")
         self.numbers.look()
@@ -780,19 +1101,24 @@ class ThePage(Case):
         self.assertGreaterEqual(self.open(390, 844, phone=True).run(size), 16)
 
     def test_nothing_is_wider_than_the_screen(self):
-        for width, phone in ((320, True), (393, True), (768, True), (1024, False), (1600, False)):
+        """Against the width the screen has. A phone's innerWidth grows with a page that is too wide, so it can't tell."""
+        for width, phone in ((320, True), (393, True), (768, True), (850, False), (905, False), (1024, False), (1600, False)):
             with self.subTest(width), kit.Browser(width, 800, phone=phone) as b:
                 if not hasattr(self, "socket"):
                     self.serve()
                 with kit.Front(self.socket) as front:
                     b.open(front.address, READY)
                     b.click("#all")
-                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth-innerWidth"), 0)
+                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth"), width)
+                    edges = b.run("const of=s=>[...new Set([...document.querySelectorAll(s)].map(x=>Math.round(x.getBoundingClientRect().right)))];return ['.sec>.row .hn .n','.sec>.row .cw .ib span','#sec-s1 .body .row>.num .n','.body .row'].map(of)")
+                    if width > 760:
+                        self.assertEqual((edges[0], edges[1]), (edges[2], edges[3]), "the numbers of the heads stand over those of the rows, and their (i) ends where the rows end")
                     b.click('[data-n="h-run"]')
                     b.until("document.querySelectorAll('#pl [data-tk]').length")
                     b.click('#pl [data-tk="7F3"]')
                     b.until("document.querySelector('#tvs')")
-                    self.assertLessEqual(b.run("const p=document.querySelector('#tvs');return Math.max(p.scrollWidth-p.clientWidth,document.documentElement.scrollWidth-innerWidth)"), 0)
+                    self.assertLessEqual(b.run("const p=document.querySelector('#tvs');return p.scrollWidth-p.clientWidth"), 0)
+                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth"), width)
 
 
 def example_day(*day):
@@ -836,6 +1162,7 @@ PLANTED = [
 
 # The same for the page: the file, the line, what stands there instead, and the test in the browser that has to fail then.
 PLANTED_IN_THE_PAGE = [
+    ("dashboard/page.js", "    'security review started': 'security review running',\n", "", "test_a_security_review_has_one_name_everywhere"),
     ("dashboard/page.js", ".replace(/[&<>\"']/g, c => SIGNS[c])", "", "test_what_somebody_wrote_is_only_text"),
     ("dashboard.py", " require-trusted-types-for 'script';", "", "test_the_browser_keeps_to_the_rules"),
     ("dashboard.py", "connect-src 'self';", "connect-src *;", "test_the_browser_keeps_to_the_rules"),
@@ -849,9 +1176,33 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "last: answer.last == null ? null : dayNumber(answer.last),", "last: null,", "test_a_source_that_stopped_answering"),
     ("dashboard/page.js", "  find(backTo)?.focus({preventScroll: true});\n", "", "test_keys"),
     ("dashboard/page.js", "if (missing.includes(numberMissing[finder]))", "if (false)", "test_some_mistakes_without_a_number"),
-    ("dashboard/page.js", "!history.questions_recorded\n        ? NOT_RECORDED\n        :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "!mistakes && (withoutNumber || !testsRecorded)\n          ? NOT_RECORDED\n          :", "", "test_a_no_without_its_number_of_mistakes"),
-    ("dashboard/page.js", "(withoutNumber || !testsRecorded)", "withoutNumber", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "ticket.history.questions_recorded ? minutesOrNone(ticket.history.all.sums[BLOCKED_KIND]) : NOT_RECORDED", "minutesOrNone(ticket.history.all.sums[BLOCKED_KIND])", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none'", "'none'", "test_a_no_without_its_number_of_mistakes"),
+    ("dashboard/page.js", "found.without_a_number || !ticket.history?.results_recorded", "found.without_a_number", "test_what_tests_found_and_the_stores_before_anybody_recorded_it"),
+    ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
+    ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
+    ("dashboard/page.js", "if (!answer) return NOTHING; // the server", "// the server", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "=== (only === 'errands') : true) && pieceAt(task, moment));", "=== (only === 'errands') : true));", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(b[0] === status) - (a[0] === status) || a[0] - b[0]", "a[0] - b[0]", "test_what_was_in_flight"),
+    ("dashboard/page.js", "((box.bottom - POINTER_Y) / box.height) * FLIGHT.top", "((POINTER_Y - box.top) / box.height) * FLIGHT.top", "test_what_was_in_flight"),
+    ("dashboard/page.js", "  DRAGGED = drag.moved;\n", "  DRAGGED = true;\n  if (!drag.moved) ZOOMS[drag.g].open?.(drag.el, timeUnder(drag.el, event.clientX));\n", "test_a_finger_opens_what_it_touched"),
+    ("dashboard/page.js", "if (!zoom?.open || DRAGGED) return;", "if (!zoom?.open) return;", "test_a_drag_opens_nothing"),
+    ("dashboard/page.js", "(piece[1] && piece[2] < FLIGHT.moments ? '' : 'at least ')", "''", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(begun ? 'since ' : 'since before ')", "'since '", "test_what_was_in_flight"),
+    ("dashboard/page.js", "closePanel(false); // not in the days or filters", "undefined; // not in the days or filters", "test_an_errand_opens"),
+    ("dashboard/page.js", "${errand.cut ?", "${false ?", "test_an_errand_opens"),
+    ("dashboard/page.js", "const answer = await ask('/ticket', [['code', code]]);\n      TICKETS_FETCHED[code] = answer;", "TICKETS_FETCHED[code] = await ask('/ticket', [['code', code]]);", "test_new_numbers_come_while_a_ticket_is_on_its_way"),
+    ("dashboard/page.css", "#fax,#fsx{margin-left:282px}", "#fax,#fsx{margin-left:270px}", "test_both_graphs_have_one_time"),
+    ("dashboard/page.js", "if (!hours) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.css", ".tog>span{padding:11px 0 14px}", ".tog>span{padding:0}", "test_a_long_name_and_what_stands_below_it"),
+    ("dashboard/page.js", "(entry.raw / group.raw) * 100", "(group.raw / entry.raw) * 100", "test_where_the_time_goes"),
+    ("dashboard/page.js", "since ? dayOf(since) + 1 : null", "null", "test_questions_before_their_first_whole_day"),
+    ("dashboard/page.js", "'Waiting for another agent', agent]],", "'Waiting for another agent', agent]].slice(1),", "test_where_the_time_goes"),
+    ("dashboard/page.js", "quietDays >= 1 ?", "quietDays >= 3 ?", "test_what_is_in_progress"),
+    ("dashboard/page.js", "list.slice(SHOWN_AT_ONCE)", "list.slice(SHOWN_AT_ONCE + 1)", "test_what_is_in_progress"),
+    ("dashboard/page.js", "ticket.start_recorded === false ? 'First recorded' :", "", "test_what_is_in_progress"),
+    ("dashboard/page.js", "now.not_worked_out\n        ?", "false\n        ?", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "((betterWhen === 'more') === more ? 'better' : 'worse')", "((betterWhen === 'more') === more ? 'worse' : 'better')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "(Math.abs(percent)) + (more ? ' more' : fewer)", "(Math.abs(percent)) + (more ? fewer : ' more')", "test_what_a_comparison_says"),
     ("dashboard/page.js", "(more ? ' longer' : ' shorter')", "(more ? ' shorter' : ' longer')", "test_what_a_comparison_says"),
@@ -865,22 +1216,33 @@ PLANTED_IN_THE_PAGE = [
 ]
 
 
+def look_for(planted):
+    """What is wrong with one planted mistake of the page, or None when its test finds it. It runs in a process of its own, because a test changes what its whole process has."""
+    file, old, new, test = planted
+    source = (HERE / file).read_text(encoding="utf-8")
+    if source.count(old) != 1:
+        return "this line isn't there once any more, so this mistake proves nothing: write it anew"
+    with tempfile.TemporaryDirectory(prefix="planted-") as folder:
+        shutil.copytree(HERE / "dashboard", f"{folder}/dashboard")
+        shutil.copy(HERE / "dashboard.py", folder)
+        Path(folder, file).write_text(source.replace(old, new), encoding="utf-8")
+        program = types.ModuleType("dashboard")
+        program.__file__ = f"{folder}/dashboard.py"
+        exec(compile(Path(folder, "dashboard.py").read_text(encoding="utf-8"), "planted", "exec"), program.__dict__)
+        result = unittest.TestResult()
+        unittest.TestSuite([type("ThePage", (ThePage,), {"program": program})(test)]).run(result)
+    if result.testsRun != 1:
+        return "the test did not run, so it found nothing"
+    return None if result.failures and not result.errors else f"not found by {test}: {[e[1][-600:] for e in result.errors]}"
+
+
 class Planted(unittest.TestCase):
     def test_every_mistake_in_the_page_is_found(self):
-        for file, old, new, test in PLANTED_IN_THE_PAGE:
-            with self.subTest(f"{file} {old}"), tempfile.TemporaryDirectory(prefix="planted-") as folder:
-                source = (HERE / file).read_text(encoding="utf-8")
-                self.assertEqual(source.count(old), 1, "this line isn't there once any more, so this mistake proves nothing: write it anew")
-                shutil.copytree(HERE / "dashboard", f"{folder}/dashboard")
-                shutil.copy(HERE / "dashboard.py", folder)
-                Path(folder, file).write_text(source.replace(old, new), encoding="utf-8")
-                program = types.ModuleType("dashboard")
-                program.__file__ = f"{folder}/dashboard.py"
-                exec(compile(Path(folder, "dashboard.py").read_text(encoding="utf-8"), "planted", "exec"), program.__dict__)
-                result = unittest.TestResult()
-                unittest.TestSuite([type("ThePage", (ThePage,), {"program": program})(test)]).run(result)
-                self.assertEqual(result.testsRun, 1, "the test did not run, so it found nothing")
-                self.assertTrue(result.failures and not result.errors, f"not found by {test}: {[e[1][-600:] for e in result.errors]}")
+        """Three at a time: each starts a server and a browser, and one after the other they took longer than all other tests of this file."""
+        with concurrent.futures.ProcessPoolExecutor(3, multiprocessing.get_context("spawn")) as several:
+            for (file, old, *_), wrong in zip(PLANTED_IN_THE_PAGE, several.map(look_for, PLANTED_IN_THE_PAGE), strict=True):
+                with self.subTest(f"{file} {old}"):
+                    self.assertIsNone(wrong)
 
     def test_every_mistake_is_found(self):
         source = (HERE / "dashboard.py").read_text(encoding="utf-8")

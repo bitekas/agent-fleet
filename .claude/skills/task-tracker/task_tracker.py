@@ -110,7 +110,7 @@ STATISTICS = {
                                     "beside a step; 'not measured' is time that no step covers. Times are UTC."),
     "lines_of_code_changed": ("number", "Lines of source code added plus lines removed, without tests, documents and generated files. It is the "
                                         "difference from the first step to the last, not the sum of the steps. The notes have the parts."),
-    "tokens_used": ("number", "All tokens of the engineers, the experts, the attackers and their helpers from the first step to the last: new input, "
+    "tokens_used": ("number", "All tokens of the engineers, the experts, the security reviewers and their helpers from the first step to the last: new input, "
                               "written to the cache, read from the cache, and output. The notes have the parts."),
     "waiting_for_people_hours": ("number", CLOCK),
     "waiting_for_people_working_hours": ("number", CLOCK),

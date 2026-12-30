@@ -151,6 +151,10 @@ class Folder:
             return False
         self.numbers, self.seen, self.state, self.read_at = numbers, mark, "there", datetime.now(UTC).strftime(ps.STAMP)
         log("a new file is read")
+        for why in numbers.not_worked_out:
+            log(f"a ticket in progress could not be worked out: {why}")
+        for why in numbers.not_drawn:
+            log(f"a finished ticket or an errand could not be worked out: {why}")
         return True
 
     def keep_looking(self, stop):

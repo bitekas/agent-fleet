@@ -77,7 +77,7 @@ class Fake:
         assert name not in self.box and image == dc.IMAGE
         self.box[name] = {"name": name, "status": "Stopped", "config": dict(s.split("=", 1) for s in settings[1::2]), "devices": {},
                           "files": {}, "package": "", "users": {"root": "0"}, "read": None, "rights": set(), "accounts": {},
-                          "listens": ["127.0.0.54:53", "[::1]:53"], "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
+                          "listens": ["127.0.0.54:53", "[::1]:53"], "tailscale": None, "bytes": 11 * 1024 ** 2, "started": 0, "up": False,
                           "timer": None, "updated": None, "mirrors": True, "program": {}, "shown": "", "page": None, "page_at_start": False, "network": False, "page_state": "empty",
                           "dead": False, "page_dead": False, "read_later": False}      # a proxy: its socket file is there and nobody answers
 
@@ -130,7 +130,9 @@ class Fake:
             assert c["up"], "the server does not run"
             return "" if args == ("-e", "SELECT 1") else self.mysql(c, text)
         if program == "ss":
-            return "".join(f"LISTEN 0 4096 {where} 0.0.0.0:*\n" for where in c["listens"])
+            return "".join(f"LISTEN 0 4096 {where} 0.0.0.0:* {whose}\n" for where, _, whose in (x.partition(" ") for x in c["listens"]))
+        if (program, *args) == ("tailscale", "serve", "status", "--json"):
+            return json.dumps(c["tailscale"])
         if program == "getent" or (program, *args[:1]) == ("systemctl", "is-active"):
             return "up"
         if program == "systemctl" and args[0] == "show":
@@ -146,6 +148,8 @@ class Fake:
             c["accounts"] = {"root": ("root", "localhost", "auth_socket", "N"),
                              "mysql.sys": ("mysql.sys", "localhost", "caching_sha2_password", "Y")}
             return self.server_starts(c)
+        if script.startswith("systemctl show --property MainPID --value tailscaled "):
+            return "0\n" if c["tailscale"] is None else "77\n"
         if script.startswith("systemctl is-active mysql"):
             return "active\n" if c["up"] else "failed\n"
         if script.startswith("systemctl is-active security-updates.timer"):
@@ -383,6 +387,16 @@ class Setup(Case):
         self.do("setup")
 
 
+WAY_IN = {"TCP": {"443": {"HTTPS": True}}, "Web": {"page.example:443": {"Handlers": {"/": {"Proxy": "unix:/run/statistics-page/page.sock"}}}}}
+OF_TAILSCALE = 'users:(("tailscaled",pid=77,fd=9))'
+
+
+def own_tailscale(t, *listens, **more):
+    """A person gave the container a Tailscale of its own."""
+    t.box().update(tailscale=WAY_IN | more)
+    t.box()["listens"] += [f"192.0.2.9%tailscale0:443 {OF_TAILSCALE}", f"[2001:db8::9]%tailscale0:443 {OF_TAILSCALE}", *listens]
+
+
 def lead_elsewhere(t):
     """A person gave the device another path: the socket is there now."""
     (t.folder / "mysql.sock").rename(t.tmp / "mysql.sock")
@@ -400,6 +414,20 @@ WRONG = {
     "listens": (lambda t: t.box()["listens"].append("*:3306"), "listens on *:3306"),
     "listens on its address": (lambda t: t.box()["listens"].__setitem__(0, "192.0.2.7:33060"), "listens on 192.0.2.7:33060"),
     "listens on every IPv6 address": (lambda t: t.box()["listens"].append("[::]:3306"), "listens on [::]:3306"),
+    "listens in the network of a Tailscale that isn't there": (lambda t: t.box()["listens"].append(f"192.0.2.9%tailscale0:443 {OF_TAILSCALE}"), "listens on 192.0.2.9%tailscale0:443"),
+    "listens beside its Tailscale": (lambda t: own_tailscale(t, '192.0.2.7:3306 users:(("mysqld",pid=5,fd=9))'), "listens on 192.0.2.7:3306"),
+    "another program in the network of its Tailscale": (lambda t: own_tailscale(t, '192.0.2.9%tailscale0:3306 users:(("tailscaled",pid=5,fd=9))'), "listens on 192.0.2.9%tailscale0:3306"),
+    "its Tailscale in another network": (lambda t: own_tailscale(t, f"192.0.2.7%eth0:443 {OF_TAILSCALE}"), "listens on 192.0.2.7%eth0:443"),
+    "its Tailscale lets the internet in": (lambda t: own_tailscale(t, AllowFunnel={"page.example:443": True}), "lets the internet in"),
+    **{f"its Tailscale brings out {name}": (lambda t, more=more: own_tailscale(t, **more), f"something else than the page, {[*more][-1]} ") for name, more in {
+        "a folder": {"Web": {"page.example:443": {"Handlers": {"/": {"Path": "/srv"}}}}},
+        "a folder beside the page": {"Web": {"page.example:443": {"Handlers": {**WAY_IN["Web"]["page.example:443"]["Handlers"], "/more": {"Path": "/srv"}}}}},
+        "nobody knows what": {"Web": {"page.example:443": {}}},
+        "a port": {"TCP": {"3306": {"TCPForward": "127.0.0.1:3306"}}},
+        "a port without TLS": {"TCP": {"80": {"HTTP": True}}},
+        "something as long as a command runs": {"Foreground": {"a1": WAY_IN | {"AllowFunnel": {"page.example:443": True}}}},
+        "a service": {"Services": {"svc:db": {"TCP": {"3306": {"TCPForward": "127.0.0.1:3306"}}}}},
+        "what only a later one can": {"Later": {"a": 1}}}.items()},
     "server file": (lambda t: t.box()["files"].update({MYSQL_FILE: "[mysqld]\n"}), f"{MYSQL_FILE} in it"),
     "journal file": (lambda t: t.box()["files"].pop(JOURNAL_FILE), f"{JOURNAL_FILE} in it"),
     "apt file": (lambda t: t.box()["files"].pop(APT_FILE), f"{APT_FILE} in it"),
@@ -438,7 +466,7 @@ WRONG = {
     **{f"the setting {k}": (lambda t, k=k: t.box()["config"].pop(k), f"{k} is None") for k in (*dc.SETTINGS, dc.HOUR)},
 }
 # setup does not undo these
-PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens on every IPv6 address", "full")
+PERSONS = ("not ours", "a device", "listens", "listens on its address", "listens on every IPv6 address", "full", *(name for name in WRONG if "Tailscale" in name))
 
 
 class Updates(Case):
@@ -522,6 +550,16 @@ class Check(Case):
                 self.assertEqual((self.fake.box, [c for c in self.fake.calls if c[0] in CHANGES]), (before, []))
                 self.box()["config"][dc.MARK] = str(self.folder)
                 self.do("remove")
+
+    def test_a_tailscale_of_its_own_for_the_page_alone_is_right(self):
+        self.do("setup")
+        self.assertIn("nothing in it listens on a network", self.do("check"))
+        nothing = {"Web": None, "TCP": None}
+        for given in ({}, {"AllowFunnel": {"page.example:443": False}, "Foreground": {}}, nothing):      # the way in, and before anybody made it
+            own_tailscale(self, **given)
+            self.assertIn("nothing in it but its Tailscale, for the page alone, listens on a network", self.do("check"))
+        self.do("setup")
+        self.assertEqual(self.box()["tailscale"]["Web"], None, "setup leaves it alone")
 
     def test_an_account_that_anybody_gets_in_as(self):
         """Both at once cannot be planted in Fake, where one user connects: the server's root beside our account."""

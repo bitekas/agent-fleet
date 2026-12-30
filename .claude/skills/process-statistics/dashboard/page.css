@@ -124,9 +124,9 @@ main{padding-top:6px;padding-bottom:72px}
 .sum .n{color:var(--ink);font-size:15px}
 .sum .n:hover,.sum .n.cur{color:var(--accent)}
 
-/* a heading is a gray bar, folded and open. What opens under it hangs on a line that begins under its arrow */
+/* a heading is a gray bar, folded and open. Its numbers and comparisons stand over those of the rows below. What opens under it hangs on a line that begins under its arrow */
 .sec{margin-top:6px}
-.sec>.row{grid-template-columns:minmax(0,1fr) 224px 204px 214px;min-height:76px;margin:0 -12px;padding:8px 6px 8px 12px;border-bottom:0;row-gap:0;background:var(--head);border-radius:8px}
+.sec>.row{grid-template-columns:minmax(0,1fr) 224px 204px 208px;min-height:76px;margin:0 -12px;padding:8px 12px;border-bottom:0;row-gap:0;background:var(--head);border-radius:8px}
 .sec>.row:has(>.name .tog):hover{background:var(--headh)}
 .sec>.row .off{color:var(--soft)}
 .body,.kids{margin-left:7px;border-left:2px solid var(--tree);padding-left:15px}
@@ -138,11 +138,12 @@ main{padding-top:6px;padding-bottom:72px}
 .sec h2 small{display:block;font-size:12.5px;line-height:15px;font-weight:400;color:var(--soft)}
 .hl{display:contents}
 .hn{grid-column:3;justify-self:end;margin-left:-12px;display:flex;align-items:baseline;gap:10px}
-.cw{grid-column:4;display:flex;align-items:center;justify-content:space-between;gap:4px}.cw .chg{padding:0}
+.cw{grid-column:4;display:flex;align-items:center;justify-content:space-between}.cw .chg{padding:0;white-space:normal;min-width:0}
 .hl .lab{color:var(--soft);font-size:14px;text-align:right}
 .hl .n,.hl .off{font-size:18px;font-weight:600}
 .hl .off{font-weight:400;font-size:15px}
 .sec>.row.two{grid-template-rows:1fr 1fr}.sec>.row.two .spk{grid-row:1/3}.two>.hl>*{align-self:center;min-height:32px}.sec>.row.two{row-gap:4px}
+.sec>.row.three{grid-template-rows:repeat(3,1fr)}.sec>.row.three .name,.sec>.row.three .spk{grid-row:1/4}
 
 /* the (i) and its explanation */
 .ib{position:relative;z-index:1;flex:none;width:20px;height:20px;display:grid;place-items:center;border-radius:50%}
@@ -204,6 +205,15 @@ figcaption h3{color:var(--ink)}.ft{display:flex;align-items:center;gap:8px}
 .fl small{margin-left:10px;font-size:12.5px;color:var(--accent);white-space:nowrap}
 .fl .v{grid-column:3;grid-row:1;justify-self:end;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
 .fl .dd{grid-column:4;grid-row:1;color:var(--soft);font-size:13px;white-space:nowrap}
+/* the tickets in progress: a row with six numbers */
+.run button,.names{grid-template-columns:minmax(0,1fr) 82px repeat(5,66px) 16px;column-gap:10px}
+.names{display:grid;align-items:end;color:var(--soft);font-size:13px;line-height:16px;text-align:right;padding-bottom:6px}
+.run .nm{grid-column:1;grid-row:1}
+.run .mt{grid-column:1;grid-row:2;display:flex;flex-wrap:wrap;gap:0 14px;color:var(--soft);font-size:13px;line-height:18px}
+.run .nu{grid-row:1/3;text-align:right;font-weight:500;font-variant-numeric:tabular-nums;font-size:13px}
+.run .nu .off{white-space:normal;font-weight:400}
+.run .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.run svg{grid-row:1/3;align-self:start;margin-top:2px;color:var(--accent)}
 .rlt{grid-column:4}
 .rl1 .wh{color:var(--soft);font-size:14px}
 .rl1{grid-template-columns:minmax(0,1fr) 200px 104px 208px}
@@ -218,8 +228,8 @@ figcaption h3{color:var(--ink)}.ft{display:flex;align-items:center;gap:8px}
 .body .head{font-size:13px}
 .head .name{min-height:34px}
 .head .cell{white-space:normal;line-height:16px;text-align:right;justify-self:end;display:flex;align-items:center;gap:7px}
-.tot .name,.tot .n{font-weight:600}
-.apart{margin-top:14px}
+.tot .name,.tot .n{font-weight:600}.tot .oldq{font-weight:400}
+.apart,.grp+.grp{margin-top:14px}
 
 .tk .row{grid-template-columns:minmax(0,1fr) auto 88px 126px 104px 208px}
 .tk .num,.tk .val{grid-column:5}.tk .chg{grid-column:6}
@@ -331,6 +341,15 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
 .sm .ln{fill:none;stroke:var(--m2);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .sm>svg{display:block;width:100%;height:100%}
 .note.n9{padding-left:0}
+/* in flight: beside both graphs stands a column of the same width, so a moment is at the same place in both */
+.flight{margin-top:8px;padding-bottom:10px}.flight .zc{cursor:pointer}.flight svg{position:absolute;inset:0;width:100%;height:100%}.flight .lg{margin:4px 0 6px}.flight .lgh{margin:12px 0 0}
+.fw{display:grid;grid-template-columns:minmax(0,270px) minmax(0,1fr);column-gap:12px}.fw .my{position:relative}.fw .my span{left:auto;right:0}
+#fa{height:230px;border-bottom:1px solid var(--rule)}#fax,#fsx{margin-left:282px}
+#fn{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}#fn li{height:26px;border-bottom:1px solid var(--line)}
+#fn button{display:block;width:100%;height:25px;min-height:0;font-size:13px;line-height:25px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#fn button:hover,#fn .cur{background:var(--wash)}
+#fn button span{color:var(--soft);font-variant-numeric:tabular-nums;margin-right:2px}
+#fs{border-top:1px solid var(--line)}
+.fg{display:flex;align-items:center;gap:8px;padding:16px 0 6px;font-size:13px;color:var(--soft);border-bottom:1px solid var(--line)}.fg b{color:var(--ink);font-weight:500}.fg i{width:10px;height:10px;border-radius:2.5px;flex:none;box-shadow:0 0 0 1px var(--line)}
 .hw{position:relative;padding-left:38px}#hx{margin-left:38px}#hy span{position:absolute;left:0;width:32px;text-align:right;font-size:12px;line-height:14px;color:var(--soft);transform:translateY(-50%)}
 .hb{height:190px;border-bottom:1px solid var(--rule)}.gl{position:absolute;left:0;right:0;height:1px;margin-bottom:-1px;background:var(--line)}
 .hin{position:absolute;inset:0}.by{position:absolute;top:0;bottom:0}.by i{position:absolute;left:0;right:0}.by .gp{border-top:1px solid var(--raise)}
@@ -371,7 +390,7 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .seg button{min-height:44px}
   .txt{min-height:44px}.chip{min-height:36px;border-radius:18px;padding:0 12px}
   .ib{width:44px;height:44px;margin:0 -12px}.n{min-height:44px;min-width:24px;text-align:right}[data-tk]{min-height:44px}
-  .sec>.row{grid-template-columns:minmax(0,1fr) 130px 200px 214px;column-gap:12px}.cw{gap:0}
+  .sec>.row{grid-template-columns:minmax(0,1fr) 130px 200px 212px;column-gap:12px}
   .figs{gap:4px 24px}
 }
 @container page (max-width:480px){
@@ -391,6 +410,8 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .chg .c1{justify-content:flex-end}.chg.x0{display:none}
   .sum{grid-column:1/3;grid-row:2;justify-self:start;margin:-16px 0 0 24px;white-space:normal}
   .parts{display:flex;gap:4px 16px;grid-column:1/3;grid-row:2;margin:-14px 0 0 24px;font-size:14px;color:var(--soft);flex-wrap:wrap}
+  /* what stands below a name is moved up by 14px, so the name keeps that much free, also when it takes two lines */
+  .row:has(>.parts)>.name>span:not(.sp),.row:has(>.parts)>.name>.tog>span{padding:11px 0 14px}
   .parts .cell::before,.pair .cell::before{content:attr(data-l) " ";color:var(--soft)}
   .parts .n{color:var(--ink)}
   .row.head{display:flex;flex-wrap:wrap;gap:0 22px;padding:0 0 0 24px;min-height:44px;border-bottom:1px solid var(--line)}
@@ -417,7 +438,7 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .ts .row.t{grid-template-columns:1fr 1fr}
   .ts .t .name{grid-column:1/3}
   .ts .t .pair{display:block;margin:-6px 0 6px 24px}
-  .ts .t .pair .chg{margin:-10px 0 0;text-align:left}.ts .t .pair .c1{justify-content:flex-start}
+  .ts .t .pair .chg{margin:-10px 0 0;text-align:left;white-space:normal}.ts .t .pair .c1{justify-content:flex-start}
   .note{padding-left:24px}
   .ex,.sec>.ex{padding:4px 0 14px}
   .ex dl{padding:12px 14px}.ex dl>div{grid-template-columns:1fr}.ex dt{font-size:13px}
@@ -432,6 +453,16 @@ blockquote{margin:8px 0 2px;padding:2px 0 2px 12px;border-left:3px solid var(--r
   .fl button{grid-template-columns:22px minmax(0,1fr) auto;column-gap:10px;padding:9px 24px 9px 0}
   .fl .v{grid-column:3}.fl .dd{grid-column:2;grid-row:2}.fl .dd svg{top:11px}
   .fl small{display:block;margin:0}
+  .names{display:none}
+  /* a task's name stands over its strip, and the whole row is its button */
+  .fw{grid-template-columns:30px minmax(0,1fr)}#fax{margin-left:42px}#fa{height:210px}
+  .fr{display:block;position:relative}#fsx{margin-left:0}#fn{position:relative;z-index:1}#fn li{height:46px}#fn button{height:45px;line-height:30px;padding-bottom:15px}#fn button:hover,#fn .cur{background:none}
+  #fs{position:absolute;inset:0}
+  .run button{display:flex;flex-wrap:wrap;gap:2px 16px;padding:10px 24px 10px 0}
+  .run .nm,.run .mt{flex:1 1 100%}
+  .run .nu{color:var(--ink);text-align:left}.run .nu .off{white-space:nowrap}
+  .run .lb{position:static;width:auto;height:auto;clip-path:none;color:var(--soft);font-weight:400}
+  .run svg{position:absolute;right:0;top:11px;margin:0}
   .rl1 .wh{grid-column:1;grid-row:2;margin:-12px 0 8px 24px}.rlt{grid-column:2;grid-row:2;justify-self:end;margin:-14px 0 0}
 }
 .gr .name>span,.gr .n{color:var(--faint)}

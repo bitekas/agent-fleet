@@ -10,7 +10,9 @@ Each takes --name (the container) and --folder (what the host keeps of it). Only
 this. technical/database-container.md says when to run what. This header holds what the code must keep true.
 
   * NOTHING LISTENS. The server opens no TCP port, so the container's network interface leads to nobody. Incus carries the
-    server's Unix socket into the folder, and who may open that file may use the numbers, as with a SQLite file.
+    server's Unix socket into the folder, and who may open that file may use the numbers, as with a SQLite file. The one exception is
+    Tailscale, where a person gave the container one of its own (technical/dashboard.md, section 2): it may listen in its own network, and
+    there bring out the page and nothing else. This script never sets it up and only looks at it.
   * THE SOCKET MAKES NOBODY THE SERVER'S ROOT. Left alone, Incus connects as the container's root, and Ubuntu's root account
     asks that user for no password. So the device connects as an operating system user of our own (security.uid), which only
     our account trusts. check tries every other account each time.
@@ -77,6 +79,7 @@ FULL = 0.8
 UPDATES = "security-updates"        # the unit and its timer
 UPDATED = "/var/lib/security-updates.done"
 LATE_DAYS = 14
+TUNNEL = "tailscale0"               # the network interface of Tailscale
 # Error-Mode=any: without it an update that reached no server counts as done. The last two: never a question about a settings file.
 APT = ("/usr/bin/apt-get -q -y -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any "
        "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold")
@@ -336,6 +339,11 @@ class Box:
         """When every security update was in, or None."""
         said = self.do("sh", "-c", f"stat -c %Y {UPDATED} 2>/dev/null || :").strip()
         return int(said) if said else None
+
+    def tailscale(self):
+        """The process of a Tailscale of its own, or None: most containers have none."""
+        said = self.do("sh", "-c", "systemctl show --property MainPID --value tailscaled 2>/dev/null || :").strip()
+        return said if said not in ("", "0") else None
 
     def rights(self):
         return {r[0] for r in self.sql(f"SHOW GRANTS FOR {ACCOUNT};")}
@@ -678,7 +686,7 @@ def check(box):
         return 1
     memory = box.look()["state"]["memory"]["usage"]
     print(f"OK: {box.name} runs MySQL {box.sql('SELECT VERSION();')[0][0]} with {memory // 1024 ** 2} MB of memory, file cache included; its tables take "
-          f"{box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB; nothing in it listens on a network, and through {box.socket} only "
+          f"{box.tables() // 1024 ** 2} of {LARGEST // 1024 ** 2} MB; nothing in it{' but its Tailscale, for the page alone,' if box.tailscale() else ''} listens on a network, and through {box.socket} only "
           f"{USER} gets in. Every security update was in on {day(box.updated())}"
           + (f". The page answers at {box.page_socket} and reads {box.page_folder}" if box.page_folder else ""))
     return 0
@@ -701,10 +709,13 @@ def findings_of(box):
             if name not in (DEVICE, *(box.page_devices() if box.page_folder else ())) and d["type"] != "nic" and d.get("path") != "/"]
     if found["devices"].get(DEVICE) != box.device():
         out.append(f"its device {DEVICE} is not as it should be: run `setup`")
-    for line in box.do("ss", "-H", "-ltn").splitlines():
+    tailscale = box.tailscale()
+    for line in box.do("ss", "-H", "-ltnp").splitlines():
         where = line.split()[3]
-        if not re.match(r"127\.|\[::1\]", where):
+        if not re.match(r"127\.|\[::1\]", where) and not (tailscale and f"%{TUNNEL}:" in where and f",pid={tailscale}," in line):
             out.append(f"something in it listens on {where}")
+    if tailscale:
+        out += findings_of_tailscale(box)
     out += [f"{path} in it is not as it should be: run `setup`" for path, text in box.files.items() if box.read(path) != text]
     if not box.timed():
         out.append("its security updates do not come by themselves, because their timer is off: run `setup`")
@@ -725,6 +736,19 @@ def findings_of(box):
     elif box.rights() != RIGHTS:
         out.append(f"the account {USER} has other rights than all on its own databases: run `setup`")
     return out + from_the_host(box, sorted({a[0] for a in accounts} - {USER})) + findings_of_page(box)
+
+
+def findings_of_tailscale(box):
+    """What it brings out has to be the page alone, and to its own network alone. So the page's way in is taken away from what it says, and
+    whatever is left is a finding, also a field that only a later Tailscale has. The commands stand in technical/dashboard.md."""
+    said = json.loads(box.do("tailscale", "serve", "status", "--json") or "{}")
+    page = {"Handlers": {"/": {"Proxy": f"unix:{PAGE_SOCKET}"}}}
+    rest = {**said, "Web": {k: v for k, v in (said.get("Web") or {}).items() if v != page},
+            "TCP": {k: v for k, v in (said.get("TCP") or {}).items() if v != {"HTTPS": True}},
+            "AllowFunnel": any((said.get("AllowFunnel") or {}).values())}
+    undo = f": `incus exec {box.name} -- tailscale serve reset </dev/null` closes all of it, then make the page's way in once more"
+    out = ["Tailscale in it lets the internet in" + undo] if rest.pop("AllowFunnel") else []
+    return out + [f"Tailscale in it brings out something else than the page, {name} {json.dumps(what)}{undo}" for name, what in rest.items() if what]
 
 
 def from_the_host(box, others):

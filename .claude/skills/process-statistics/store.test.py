@@ -363,7 +363,7 @@ class Contract:
         """The keys are the contract with the page: one that is left out reads there as `nobody recorded it`."""
         db, all_days = self.asked(), ("2020", "2030")
         for ask, args, keys in (
-                ("tickets", (), None), ("releases", (), None), ("landed_lines_of", ("7F3",), "landed_lines"), ("questions", (), None), ("account_switches", (), None), ("standstills", (), None),
+                ("tickets", (), None), ("releases", (), None), ("questions", (), None), ("account_switches", (), None), ("standstills", (), None),
                 ("working_times_of", ("ada/dark-mode",), "working_times"), ("measurements", all_days, "machine_measurements"), ("copies", (), None)):
             with self.subTest(ask=ask):
                 rows = getattr(db, ask)(*args)
@@ -400,10 +400,10 @@ class Contract:
         some.close()
         self.assertEqual(db.count_rows("test_runs"), len(example.ROWS["test_runs"]))
 
-    def test_the_lines_of_a_ticket_are_those_that_name_it_and_those_of_its_work(self):
+    def test_a_ticket_by_its_page(self):
         db = self.asked()
-        self.assertEqual({code: sorted({r["git_commit"][0] for r in db.landed_lines_of(code)}) for code in ("7F3", "7B12", "7B31", "7F31", "9X9", "7F20", "7F9")},
-                         {"7F3": ["1"], "7B12": ["2", "3"], "7B31": ["2", "3"], "7F31": ["5"], "9X9": [], "7F20": ["6"], "7F9": []}, "5 names another ticket, and 7F31 is not 7F3")
+        self.assertEqual([db.ticket_on_page(r["notion_page_id"]) for r in db.tickets()], db.tickets())
+        self.assertEqual((db.ticket_on_page("nobody's"), db.ticket_on_page(None)), (None, None))
 
     def test_what_was_first_recorded(self):
         db = self.asked()
