@@ -100,6 +100,18 @@ def setUpModule():
     unittest.addModuleCleanup(shutil.rmtree, SERVER.folder, True)
     SERVER.start()
     unittest.addModuleCleanup(SERVER.stop)
+    unittest.enterModuleContext(unittest.mock.patch.object(store_mysql, "open_server", patient(store_mysql.open_server, store.BUSY_SECS)))
+
+
+def patient(open_server, usual):
+    """A case is not about how busy the machine's disk is, and that can hold up the server's writes for more than a minute. With the
+    program's 10 seconds for an answer the case is over then, but not its statement in the server: that one keeps its lock, and the
+    next cases wait for it in vain. So an answer has two minutes here. A case about the program's own limits sets another BUSY_SECS,
+    and nothing is changed for it. What stays is the program's 5 seconds for a turn: where one writer waits for another, a standstill
+    can still end the case, and only that one."""
+    def opened(where, wait=usual, answer_secs=None):
+        return open_server(where, wait, answer_secs or (120 if wait == usual else None))
+    return opened
 
 
 class OnMySql:
@@ -112,7 +124,7 @@ class OnMySql:
         return {**SERVER.where(), "database": name, "file": str(file)}
 
     def ask(self, statement, *values):
-        server = store_mysql.Database(store_mysql.open_server(SERVER.where()), None, 5)
+        server = store_mysql.Database(store_mysql.open_server(SERVER.where(), 60), None, 60)
         try:
             return [*server.execute(statement, values)]
         finally:
