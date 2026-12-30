@@ -96,7 +96,7 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
 | `machines?from=&to=&points=` | the looks at each machine |
 | `health` | for the host alone; refused as soon as a request comes through Tailscale |
 
-**Two parts of `numbers` go beyond a single number:**
+**Three parts of `numbers` go beyond a single number:**
 
 - `in_progress`: every ticket with recorded work that isn't merged, finished or dropped, at the moment of the copy and whatever days are chosen. Each row
   has the fields of the same name in `ticket`: the last step (`step`), when anything of it was last recorded (`last_at`), whether the first
@@ -104,6 +104,10 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
   (`size.branch_lines`). `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are missing because of a broken row.
 - `hours`: what the hours of all tickets went into. It only adds up other numbers of the same answer. `waiting_others` and `running_others` are the
   test runs of the kind `other` by the install's own names for them.
+- `in_flight`: what each ticket and each errand was doing at up to 2,880 moments of the chosen days, `every` so many minutes. A task has `begins`, the first moment
+  at which it is there, and `pieces`, pairs of a status and a count of moments, which go on from there. The statuses are those of a ticket's `history`. The last
+  moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket. The answer
+  holds its agent, its times and a key made of the minute it began in: folders, commands and questions are words somebody wrote, so none of them is there.
 
 `dashboard_numbers.py` says at each number what counts. From 60 days on, a bar stands for a week. A day counts for a number only when
 it was recorded whole, and what nobody recorded is `null` and never 0.
