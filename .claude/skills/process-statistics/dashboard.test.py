@@ -662,6 +662,48 @@ class ThePage(Case):
                 b.key("Escape")
         self.assertEqual(b.errors, [])
 
+    def test_the_strip_of_an_errand_has_its_exact_times(self):
+        """With so many days a moment is counted every 5 minutes. Beside the strip stand the times to the minute, so it has the same."""
+        b = self.in_flight(more=[self.with_line(1, "ada", "Clean up the old lists", assignment="ada/long"), self.with_line(2, "ben", "Send the numbers of the week", "2027-03-16 15:01:00", "2027-03-16 15:47:00"),
+                                 self.with_line(3, "cy", "Look at the night job", "2027-03-10 02:00:00", "2027-03-10 15:02:00"), self.with_line(4, "cy", "Ask for the missing picture", "2027-03-16 16:32:00"),
+                                 self.with_line(5, "ben", "Answer a short question", "2027-03-16 14:54:00", "2027-03-16 14:54:20"),
+                                 self.with_line(6, "ben", "Answer another one", "2027-03-16 14:44:30", "2027-03-16 14:44:50")])
+        last = {"Clean up the old lists": ("Mar 15, 8:00 am to Mar 16, 1:10 pm", False), "Send the numbers of the week": ("Mar 16, 11:01 am to 11:47 am", False), "Look at the night job": ("Mar 10, 12:00 am to 10:02 am", True),
+                "Ask for the missing picture": ("Mar 16, 12:32 pm to 1:10 pm", False), "Answer a short question": ("Mar 16, 10:54 am to 10:55 am", False), "Answer another one": ("Mar 16, 10:44 am to 10:45 am", False)}
+        before = {"Clean up the old lists": ("Mar 15, 8:00 am to midnight", False), "Look at the night job": ("Mar 10, 12:00 am to 10:02 am", True)}
+        for until, said in ((16, last), (15, before)):
+            b.run(f"CONTROLS.a={example_day(2027, 3, 10)};CONTROLS.b={example_day(2027, 3, until)};await load()")
+            b.until(READY)
+            self.assertEqual(b.run("return FLIGHT.every"), 5)
+            for name, (whole, cut) in said.items():
+                with self.subTest(f"{name} until {until}"):
+                    b.run(f"FLIGHT_ALL||document.querySelector('#fall')?.click();[...document.querySelectorAll('#fn button')].find(x=>x.innerText.endsWith({json.dumps(name)})).click()")
+                    b.until("document.querySelector('#tvs')")
+                    self.assertEqual(b.text('[data-zt="hist"]'), whole)
+                    self.assertEqual("The strip begins with the chosen days." in b.text("#tv"), cut)
+                    b.run("document.querySelector('#hc').focus()")
+                    b.key("End")
+                    b.until("!document.querySelector('#tip').hidden")
+                    self.assertIn(whole, b.text("#tip"), "the piece that is drawn has the same")
+                    b.key("Escape")
+        self.assertEqual(b.errors, [])
+
+    def test_a_comma_stays_with_what_is_before_it(self):
+        """A button is a box for the browser, and behind a box it may begin a new line, so a line began with a comma. Each stands right behind its last letter."""
+        out = """const all=[];for(const comma of document.querySelectorAll('#sec-now .why .cm')){const walk=document.createTreeWalker(comma.closest('.why'),4),letter=document.createRange();
+            let before=null;for(let n;(n=walk.nextNode())&&!comma.contains(n);)if(n.data.trim())before=n;
+            letter.setStart(before,before.data.length-1);letter.setEnd(before,before.data.length);
+            const a=letter.getBoundingClientRect(),c=comma.getBoundingClientRect();all.push([Math.round(c.left-a.right),Math.round(c.top-a.top)])}return all"""
+        for width in (*range(300, 400, 9), 1280):
+            with self.subTest(width):
+                b = self.lying_still(phone=width < 500, width=width, height=800, more=[self.WAITS_FOR_NO_TICKET, *(self.with_line(n, "ben", line, "2027-03-16 16:30:00") for n, line in enumerate((
+                    "Look why the night job that sends the numbers of the old week is so slow", "Ask for the missing picture", "Clean up the lists of the old week", "Send the numbers"), 1))])
+                b.click('[data-k="now"]')
+                b.click('[data-k="now-more"]')
+                b.run("document.querySelectorAll('#sec-now [data-more]').forEach(x=>x.click())")
+                self.assertEqual(b.run(out), [[0, 0]] * 8)
+                self.assertTrue(b.run("return !!document.querySelector('#sec-now .why [data-tk=\"8F1\"] .cm')"), "that one fits into every line, so only its place shows it")
+
     def test_a_long_word_in_a_line_stays_in_its_place(self):
         """Agents write names from the code. Such a word has no place to break, and it's broken all the same: in a list, behind an owner, as a title, and above its strip in a narrow window."""
         word = "copy_working_times_of_all_agents_and_their_helpers_of_the_whole_week"
@@ -801,9 +843,11 @@ class ThePage(Case):
         b.until("document.querySelector('#tt')?.textContent==='Offline lists'")
         self.assertEqual(b.errors, [])
 
+    WAITS_FOR_NO_TICKET = ("INSERT INTO ticket_waits (waiting_ticket_code, awaited_ticket_code, began_at) VALUES ('9G8', '9Z9', '2027-03-16 13:00:00')",)
+
     def test_a_wait_for_what_is_no_ticket_any_more(self):
         """Its code is still the reason, but nothing opens there."""
-        b = self.lying_still(more=[("INSERT INTO ticket_waits (waiting_ticket_code, awaited_ticket_code, began_at) VALUES ('9G8', '9Z9', '2027-03-16 13:00:00')",)])
+        b = self.lying_still(more=[self.WAITS_FOR_NO_TICKET])
         self.ticket("9G8")
         self.assertEqual(b.run("return [document.querySelector('.tkh .why').innerText,[...document.querySelectorAll('.tkh .why [data-tk]')].map(x=>x.dataset.tk).join()]"), ["Waiting for 8F1, 8B2 and 9Z9", "8F1,8B2"])
         self.assertEqual(b.errors, [])
@@ -1509,6 +1553,18 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "(task.no_end_recorded ? ', ' + NO_END : '')", "''", "test_errands_with_a_line"),
     ("dashboard/page.js", "${task.no_end_recorded ? html`<span>No end</span> ` : NOTHING}", "", "test_errands_with_a_line"),
     ("dashboard/page.js", "(task.code || task.line) && task.agents.length", "task.code && task.agents.length", "test_errands_with_a_line"),
+    ("dashboard/page.js", "pieces[0][2] = Math.max(chosenFrom, Math.min(began, pieces[0][2]));", "", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "Math.max(chosenFrom, Math.min(began, pieces[0][2]))", "Math.min(began, pieces[0][2])", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "Math.min(began, pieces[0][2])", "began", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "pieces.at(-1)[3] = end;", "", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "end = Math.min(chosenTo, ", "end = Math.min(1 / 0, ", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "Math.max(last, pieces.at(-1)[3] - FLIGHT.every + 1)", "last", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "cut: began < chosenFrom", "cut: false", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "cut: began < chosenFrom", "cut: true", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "${errand.line || 'an errand'}${behind}</button>`", "${errand.line || 'an errand'}</button>${behind}`", "test_a_comma_stays_with_what_is_before_it"),
+    ("dashboard/page.js", "${other}${behind}</button>`", "${other}</button>${behind}`", "test_a_comma_stays_with_what_is_before_it"),
+    ("dashboard/page.js", "${key}${behind}</button>`", "${key}</button>${behind}`", "test_a_comma_stays_with_what_is_before_it"),
+    ("dashboard/page.css", ".why:has([data-more]) .cm.last{display:none}", "", "test_why_it_lies_still"),
     ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".why,.tkh h2,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),
     ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".nm,.tkh h2,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),
     ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".nm,.why,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),

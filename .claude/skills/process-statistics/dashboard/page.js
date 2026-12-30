@@ -2123,23 +2123,25 @@ const STEP_WORDS = {
   stepWords = step => STEP_WORDS[step] || step;
 /* While a ticket waits for an agent: whose it is, and what he is on. working: {agent: [tickets and errands]} at that moment, of all tasks, whatever is chosen above */
 const SHOWN_TASKS = 3,
-  joinedParts = parts => parts.map((part, i) => html`${i ? (i === parts.length - 1 ? ' and ' : ', ') : ''}${part}`);
+  /* each part is a function of what stands behind it. A comma goes into its button, because a button is a box and a line may begin behind it */
+  COMMA = html`<span class="cm">,</span>`,
+  joinedParts = parts => parts.map((part, i) => (i < parts.length - 2 ? html`${part(COMMA)} ` : i < parts.length - 1 ? html`${part(NOTHING)} and ` : part(NOTHING)));
 function whoseTurn(code, working, isNow = true) {
   const agent = TICKET_BY_CODE[code]?.agent;
   if (!agent) return html`<p class="why">No agent as owner in the tracker</p>`;
   // data-of says in which row it stands: the same task can have a row of its own and be named in others
-  const tasks = (working[agent] || []).map(key => {
-      if (!isErrand(key)) return html`<button type="button" data-tk="${key}" title="${TICKET_BY_CODE[key]?.name || ''}">${key}</button>`;
+  const tasks = (working[agent] || []).map(key => behind => {
+      if (!isErrand(key)) return html`<button type="button" data-tk="${key}" title="${TICKET_BY_CODE[key]?.name || ''}">${key}${behind}</button>`;
       const errand = DATA.numbers.numbers.in_flight?.tasks.find(task => task.errand === key);
-      return errand ? html`<button type="button" data-tk="${key}">${errand.line || 'an errand'}</button>` : 'an errand'; // of other days, or hidden by a filter: its details aren't here
+      return errand ? html`<button type="button" data-tk="${key}">${errand.line || 'an errand'}${behind}</button>` : html`an errand${behind}`; // of other days, or hidden by a filter: its details aren't here
     }),
     more = tasks.length - SHOWN_TASKS,
-    shown = more > 0 ? html`${tasks.slice(0, SHOWN_TASKS).map((task, i) => html`${i ? ', ' : ''}${task}`)}<span> and <button type="button" data-more>${more} more</button></span><span hidden>, ${joinedParts(tasks.slice(SHOWN_TASKS))}</span>` : joinedParts(tasks);
+    shown = more > 0 ? html`${tasks.slice(0, SHOWN_TASKS - 1).map(task => html`${task(COMMA)} `)}${tasks[SHOWN_TASKS - 1](html`<span class="cm last">,</span>`)}<span> and <button type="button" data-more>${more} more</button></span><span hidden> ${joinedParts(tasks.slice(SHOWN_TASKS))}</span>` : joinedParts(tasks);
   return html`<p class="why" data-of="${code}">${agentName(agent)}, ${tasks.length ? html`${isNow ? 'now on ' : 'on '}${shown}` : `nothing recorded ${isNow ? 'right now' : 'then'}`}</p>`;
 }
 /* the other tickets that it waits for, below the reason */
 const waitsFor = (code, others) =>
-    html`<p class="why" data-of="${code}">Waiting for ${joinedParts(others.map(other => (TICKET_BY_CODE[other] ? html`<button type="button" data-tk="${other}" title="${TICKET_BY_CODE[other].name || ''}">${other}</button>` : other)))}</p>`,
+    html`<p class="why" data-of="${code}">Waiting for ${joinedParts(others.map(other => behind => (TICKET_BY_CODE[other] ? html`<button type="button" data-tk="${other}" title="${TICKET_BY_CODE[other].name || ''}">${other}${behind}</button>` : html`${other}${behind}`)))}</p>`,
   /* who or what could make it go on, for the two reasons that have an answer to that */
   whatNext = (code, kind, others, working, isNow) => (kind === FOR_AN_AGENT ? whoseTurn(code, working, isNow) : kind === FOR_ANOTHER_TICKET && others?.length ? waitsFor(code, others) : NOTHING);
 const SHOWN_AT_ONCE = 10;
@@ -2399,13 +2401,19 @@ function flightListBody({there, moment, status}) {
     )}`
   ];
 }
-/* an errand has no answer of its own: what is recorded of it stands in its row. Its strip has the chosen days, its numbers have all of them */
+/* an errand has no answer of its own: what is recorded of it stands in its row. Its strip has the chosen days, its numbers have all of them.
+   With many days its pieces are right to some minutes only. Its times stand beside the strip, so they say where in these minutes it begins and ends */
 function errandOf(key) {
   const task = FLIGHT?.tasks.find(t => t.key === key);
   if (!task) return null;
   const pieces = task.pieces.map(([status, a, b]) => [status, status === BLOCKED_KIND ? 1 : 0, minuteOf(a), minuteOf(b)]),
-    end = pieces.at(-1)[3],
+    chosenFrom = realHour(VIEW.a * 24) * 60,
+    chosenTo = minuteOf(FLIGHT.moments - 1) + 1, // the last moment is their last minute
+    [began, last] = [task.began_at, task.last_at].map(time => Math.round(realHourOf(time) * 60)),
+    end = Math.min(chosenTo, Math.max(last, pieces.at(-1)[3] - FLIGHT.every + 1)), // one of some seconds has its minute too
     days = [];
+  pieces[0][2] = Math.max(chosenFrom, Math.min(began, pieces[0][2]));
+  pieces.at(-1)[3] = end;
   for (let from = pieces[0][2]; from < end; ) {
     const day = dayOfHour(wallHour(from / 60) + 1e-6),
       to = Math.min(end, Math.round(realHour((day + 1) * 24) * 60));
@@ -2419,7 +2427,7 @@ function errandOf(key) {
     isErrand: true,
     finished: true,
     start_recorded: false,
-    cut: minuteOf(task.begins) - realHourOf(task.began_at) * 60 > FLIGHT.every,
+    cut: began < chosenFrom,
     history: {
       strip: true,
       days,

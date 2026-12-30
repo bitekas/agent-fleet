@@ -285,6 +285,8 @@ figcaption h3{color:var(--ink)}.ft{display:flex;align-items:center;gap:8px}
 .tip td i{margin-right:8px;vertical-align:-.5px}
 .tip .on td{color:var(--ink);font-weight:600}.tip .tt td{color:var(--ink);border-top:1px solid var(--line);padding-top:4px}.tip tr:has(+.tt) td{padding-bottom:4px}
 
+/* a comma in the button before it. The last one comes when the rest of the list is opened */
+.cm{color:var(--soft)}.why:has([data-more]) .cm.last{display:none}
 /* a name can hold a word from the code that is longer than a phone is wide */
 .nm,.why,.tkh h2,.tip p{overflow-wrap:anywhere}
 
