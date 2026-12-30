@@ -55,6 +55,21 @@ tailscale serve --https=8444 off                                                
 
 Take a port that `tailscale serve status` doesn't show, and never `tailscale funnel`, which would open it to the internet.
 
+**Or a Tailscale of the container's own.** Then the page has a name of its own in the network, the port every browser takes
+by itself, and nothing to do with what the host brings out. Install Tailscale in the container from its own package source
+(its page for this Ubuntu release says how), then:
+
+```bash
+incus exec <the container> -- tailscale up --accept-dns=false </dev/null            # prints a link: whoever owns the network opens it
+incus exec <the container> -- tailscale serve --bg unix:/run/statistics-page/page.sock </dev/null      # prints the address of the page
+incus exec <the container> -- tailscale serve --https=443 off </dev/null                # closes it at once
+```
+
+- `check` knows such a Tailscale: it may listen in its own network. It is a finding when it lets the internet in or
+  brings out anything but the page. Give it no `--ssh` and no routes, because `check` can't see those.
+- Its updates come with the nightly ones.
+- `setup` doesn't make it. A container that was made anew has none, so do these steps again, and take the old one out of the network by hand.
+
 **Who may open it** stands in `page.may_open` of `config.json`: each person by the name Tailscale knows him by, with the
 address of each of his devices. `page-settings --give` brings a change to the page, and it counts from the next click
 on. Somebody on the list whose device isn't sees the address to pass on.
