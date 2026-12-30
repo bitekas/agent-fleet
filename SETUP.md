@@ -1023,7 +1023,8 @@ skill, and for a key the example marks `_optional`, when it is left out.
       `page.dropped_name_pattern`,
       `page.kinds_of_tests.e2e`, `page.kinds_of_tests.unit`, `page.kinds_of_tests.phones`,
       `page.kinds_of_tests.attacks`, `page.planted_mistakes`,
-      `page.reviewing_agent_kinds`, `page.attacking_agent_kinds`, `page.ticket_link`,
+      `page.reviewing_agent_kinds`, `page.attacking_agent_kinds`,
+      `page.waiting_for_a_tester.statuses`, `page.ticket_link`,
       `page.message_link`, `page.may_open[].name`, `page.may_open[].devices`
 - [ ] `tooling-index` - `packages.ecosystem`, `packages.add_command`,
       `packages.fix_command`, `packages.doctor_command`, `tooling.scratch_dir`

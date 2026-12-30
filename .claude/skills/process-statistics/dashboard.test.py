@@ -663,6 +663,7 @@ class ThePage(Case):
                 found = b.run(row % ("'#fl-now li, #fl-now-more li'", json.dumps(code), "li.querySelector('.mt').textContent"))
                 self.assertIn(why, found[0])
                 self.assertEqual((found[0].lower().count("no step recorded"), found[1]), (int(code == "9G4"), whose), "one says it once")
+        self.assertEqual(b.run("return document.querySelectorAll('#sec-now .why [data-tk^=\"~\"]').length"), 1, "Ada's errand can be opened here too, although the graphs are drawn later")
         b.click('[data-n="fl-tickets"]')
         b.until("document.querySelectorAll('#pl .it').length")
         for code, (why, whose) in self.REASONS.items():

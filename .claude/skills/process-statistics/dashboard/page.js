@@ -2129,7 +2129,7 @@ function whoseTurn(code, working, isNow = true) {
   // data-of says in which row it stands: the same task can have a row of its own and be named in others
   const tasks = (working[agent] || []).map(key =>
       isErrand(key)
-        ? FLIGHT?.tasks.some(task => task.key === key)
+        ? DATA.numbers.numbers.in_flight?.tasks.some(task => task.errand === key)
           ? html`<button type="button" data-tk="${key}">an errand</button>`
           : 'an errand' // of other days, or hidden by a filter: its details aren't here
         : html`<button type="button" data-tk="${key}" title="${TICKET_BY_CODE[key]?.name || ''}">${key}</button>`
