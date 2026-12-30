@@ -475,6 +475,126 @@ class ThePage(Case):
         self.assertIn("Nothing is in progress for these filters.", b.text("#sec-now"))
         self.assertEqual(b.errors, [])
 
+    def point(self, selector, across, up, click=True):
+        """The mouse to a place of this element, and a click there. up: 0 is its lower end."""
+        self.b.run(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}});for(const _ of [1,2])await new Promise(requestAnimationFrame)")        # what scrolling hides is hidden by then
+        x, y, wide, high = self.b.run(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();return [r.left,r.top,r.width,r.height]")
+        for kind in ("mouseMoved", *(("mousePressed", "mouseReleased") if click else ())):
+            self.b.say("Input.dispatchMouseEvent", type=kind, x=x + wide * across, y=y + high * (1 - up), button="none" if kind == "mouseMoved" else "left", clickCount=1)
+
+    def in_flight(self, **browser):
+        """The example, where 8F1 begins on March 12 and soon waits for a person, thirty errands of Cy on March 15, all of them there from 15:29 to
+        16:00, and one of Ada that goes on to the end."""
+        times = [(f"cy/more-{k:02}", f"2027-03-15 15:{k:02}:00", "2027-03-15 16:00:00") for k in range(30)] + [("ada/long", "2027-03-15 12:00:00", "2027-03-16 17:10:00")]
+        b = self.open(change=[*(("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', ?, ?)", t) for t in times),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (70, 'ben/offline-lists', 'plan started', '2027-03-12 15:00:00', 'ben')",)], **browser)
+        b.click('[data-k="flight"]')
+        return b
+
+    def test_what_was_in_flight(self):
+        b = self.in_flight()
+        self.assertEqual([self.value("fl-tickets"), self.value("fl-errands"), b.text("#sec-flight h2")], ["1", "1", "In flight\non Mar 16, 1:09 pm"])
+        self.assertEqual(self.value("fl-tickets"), self.value("now-tasks"), "at the end they are those in progress")
+        self.assertIn("With so many days it is counted every 5 min", b.run("return document.querySelector('#i-fl-count').textContent"))
+        self.choose('[data-p="today"]')
+        self.assertEqual(b.text("#sec-flight h2"), "In flight\non Mar 16, 1:09 pm", "the same last moment with every grid")
+        self.assertIn("Every minute is counted.", b.run("return document.querySelector('#i-fl-count').textContent"))
+        self.assertRegex(re.sub(r"\s+", " ", b.text("#sec-flight .lg")), r"Building 1 .*Blocked on a person 1")
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 15)};await load()")
+        b.until(READY)
+        # the first 25 rows and then all of them; the ticket of the row the mouse is on
+        names = lambda: b.run("return [...document.querySelectorAll('#fn button')].map(x=>x.innerText.replace(/\\s+/g,' '))")      # noqa: E731
+        self.assertEqual((len(names()), names()[:2]), (25, ["Errand of Ada, Mar 15, 8:00 am", "8F1 Offline lists"]), "the newest work first, and of those what began last")
+        self.assertEqual(b.text("#fall"), "Show all 32")
+        b.click("#fall")
+        self.assertEqual((len(names()), b.run("return document.querySelector('#fs svg').getAttribute('viewBox').split(' ')[3]")), (32, "32"))
+        # half past eleven: thirty errands of Cy, Ada's, and the ticket that waits for a person
+        self.point("#fa", 11.95 / 24, 0.1)
+        b.until("document.querySelector('#pt').textContent==='In flight'")
+        self.assertEqual((b.text("#pv"), b.text("#pd"), b.text("#pa")), ("32", "Mar 15, 11:57 am", "1 ticket and 31 errands"))
+        rows = b.run("return [...document.querySelectorAll('#pl .it')].map(x=>x.innerText.replace(/\\s+/g,' '))")
+        self.assertEqual(len(rows), 32, "as many as the graph is high")
+        self.assertIn("Errand of Cy, Mar 15, 11:00 am since 11:00 am", rows)
+        said = re.sub(r"\s+", " ", b.text("#pl"))
+        self.assertRegex(said, "^Building 31 .*Blocked on a person 1 8F1 Offline lists since before 12:00 am Ben$", "it began before the chosen day, and nobody can see here when")
+        self.point("#fa", 11.95 / 24, 31.5 / b.run("return FLIGHT.top"))
+        b.until("/^Blocked/.test(document.querySelector('#pl .fg').innerText)")
+        self.assertRegex(re.sub(r"\s+", " ", b.text("#pl")), "^Blocked on a person 1 .*Building 31 ", "the color that was clicked stands first")
+        # a row opens its ticket, and the keyboard does what the mouse does
+        row = names().index("8F1 Offline lists")
+        self.point("#fs", 0.5, 1 - (row + 0.5) / 32, click=False)
+        b.until("!document.querySelector('#tip').hidden")
+        self.assertEqual(re.sub(r"\s+", " ", b.text("#tip")), "8F1 Offline lists Blocked on a person at least 24 h Mar 15")
+        self.point("#fs", 0.5, 1 - (row + 0.5) / 32)
+        b.until("document.querySelector('#tvs')&&document.querySelector('#tv').dataset.c==='8F1'")
+        b.key("Escape")
+        b.run("document.querySelector('#fa').focus()")
+        b.key("Enter")
+        b.until("document.querySelector('#pt').textContent==='In flight'&&!document.querySelector('#tvs')")
+        self.assertEqual(b.text("#pd"), "Mar 15, 11:59 pm", "the last moment, where nothing was pointed at")
+        self.assertEqual(b.text("#pv"), "2")
+        self.assertNotRegex(b.text("#sec-flight") + b.text("#panel"), WRONG)
+        self.assertEqual(b.errors, [])
+
+    def test_an_errand_opens(self):
+        b = self.in_flight()
+        b.click('[data-n="fl-errands"]')
+        b.click("#pl [data-tk]")
+        b.until("document.querySelector('#tvs')")
+        text = re.sub(r"\s+", " ", b.text("#tv"))
+        for words in ("Errand of Ada Work without a ticket. What it was about isn't recorded.", "Worked on it Ada Its helpers 1 worked", "First recorded Mar 15, 8:00 am Last recorded Mar 16, 1:10 pm",
+                      "Building, reviewing and running tests 29 h 10 min", "Together 29 h 10 min"):
+            self.assertIn(words, text)
+        self.assertNotRegex(text, WRONG)
+        self.assertEqual([p for p in self.front.seen if p.startswith("/ticket")], [], "all of it was in the answer already")
+        # its strip has the chosen days and says so
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        self.assertIn("The strip begins with the chosen days. The numbers are those of the whole errand.", b.text("#tv"))
+        self.assertIn("29 h 10 min", b.text("#tv"))
+        # where it isn't there any more it closes, instead of showing what nobody chose
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 9)};await load()")
+        b.until(READY)
+        self.assertFalse(b.run("return document.querySelector('#panel').open||document.body.classList.contains('open')"))
+        self.assertEqual(b.errors, [])
+
+    def test_in_flight_with_filters(self):
+        b = self.in_flight()
+        self.ticket("7F3")
+        self.choose("#ton")
+        self.assertNotIn("Errand", b.text("#fn"))
+        self.assertIn("7F3 Dark mode", b.text("#fn"))
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 16)};await load()")
+        b.until(READY)
+        self.assertIn("Nothing was in flight for these filters.", b.text("#sec-flight"))
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 1)};await load()")
+        b.until(READY)
+        self.assertRegex(b.text("#sec-flight"), r"Not recorded for these days\. Work is recorded since Mar 8, ")
+        self.assertEqual(b.errors, [])
+
+    def test_new_numbers_come_while_a_ticket_is_on_its_way(self):
+        b, ticket = self.open(), dashboard.dashboard_numbers.Numbers.ticket
+        with mock.patch.object(self.program.dashboard_numbers.Numbers, "ticket", lambda *asked: time.sleep(1) or ticket(*asked)):
+            b.run("openTicket('7F3');await load()")
+            b.until("document.querySelector('#tvs')")
+        self.assertIn("Dark mode", b.text("#tv"))
+        self.assertEqual(b.errors, [])
+
+    def test_both_graphs_have_one_time(self):
+        """A moment stands at the same place in both, also after zooming, and on a narrow screen the name lies over its strip."""
+        for width in (1280, 393):
+            with self.subTest(width):
+                b = self.in_flight(width=width, phone=width < 500)
+                for click in ("", "in", "in"):
+                    if click:
+                        b.click(f'[data-zg="flight"][data-do="{click}"]')
+                    if width > 500:
+                        self.assertEqual(b.run("const [a,...others]=['#fa','#fs','#fax','#fsx'].map(x=>document.querySelector(x).getBoundingClientRect());return others.flatMap(x=>[x.left-a.left,x.right-a.right])"), [0] * 6)
+                        self.assertEqual(b.text("#fax"), b.text("#fsx"))
+                rows = b.run("const n=document.querySelector('#fn').getBoundingClientRect(),s=document.querySelector('#fs').getBoundingClientRect();return [n.top-s.top,n.height-s.height]")
+                self.assertTrue(all(abs(x) <= 2 for x in rows), f"a row and its strip are not beside each other: {rows}")
+                self.assertEqual(b.errors, [])
+
     def test_where_the_time_goes(self):
         b = self.open()
         self.assertEqual([self.value(f"h-hours-{x}") for x in ("work", "run", "wait")], ["11 h", "5 h 52 min", "101 h"])
@@ -522,7 +642,7 @@ class ThePage(Case):
     def test_an_older_server_than_the_page(self):
         """A tab stays open while the program of the server is changed."""
         answer = dashboard.dashboard_numbers.Numbers.answer
-        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("hours")), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
+        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("in_flight"), now.pop("hours")), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
             def other(numbers, *asked, change=change):
                 found = answer(numbers, *asked)
                 change(found["numbers"])
@@ -532,7 +652,7 @@ class ThePage(Case):
                 b.click("#all")
                 self.assertEqual(b.errors, [])
                 names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
-                self.assertEqual((names[0], names[-1], "In progress" in names, "Time" in names), ("Tasks", "Machines", bool(words), bool(words)))
+                self.assertEqual((names[0], names[-1], *(x in names for x in ("In progress", "In flight", "Time"))), ("Tasks", "Machines", *[bool(words)] * 3))
                 if words:
                     self.assertIn(words, b.text("#sec-now"))
 
@@ -846,7 +966,7 @@ class ThePage(Case):
         b = self.stack.enter_context(kit.Browser())
         b.say("Page.navigate", url=front.address)
         b.until("document.querySelector('#list .sec')")
-        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+Time\s+Lines of code\s+Tokens")
+        self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+In flight\s+Time\s+Lines of code\s+Tokens")
         self.assertNotRegex(b.text("#list"), r"\d")
         self.assertTrue(b.run("return document.querySelector('#state').hidden"), "the server is still reading, which is no mistake")
         self.numbers.look()
@@ -963,6 +1083,16 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "if (!now) return NOTHING;", "", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
+    ("dashboard/page.js", "if (!answer) return NOTHING; // the server", "// the server", "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "=== (only === 'errands') : true) && pieceAt(task, moment));", "=== (only === 'errands') : true));", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(b[0] === status) - (a[0] === status) || a[0] - b[0]", "a[0] - b[0]", "test_what_was_in_flight"),
+    ("dashboard/page.js", "((box.bottom - POINTER_Y) / box.height) * FLIGHT.top", "((POINTER_Y - box.top) / box.height) * FLIGHT.top", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(piece[1] && piece[2] < FLIGHT.moments ? '' : 'at least ')", "''", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(begun ? 'since ' : 'since before ')", "'since '", "test_what_was_in_flight"),
+    ("dashboard/page.js", "closePanel(false); // not in the days or filters", "undefined; // not in the days or filters", "test_an_errand_opens"),
+    ("dashboard/page.js", "${errand.cut ?", "${false ?", "test_an_errand_opens"),
+    ("dashboard/page.js", "const answer = await ask('/ticket', [['code', code]]);\n      TICKETS_FETCHED[code] = answer;", "TICKETS_FETCHED[code] = await ask('/ticket', [['code', code]]);", "test_new_numbers_come_while_a_ticket_is_on_its_way"),
+    ("dashboard/page.css", "#fax,#fsx{margin-left:282px}", "#fax,#fsx{margin-left:270px}", "test_both_graphs_have_one_time"),
     ("dashboard/page.js", "if (!hours) return NOTHING;", "", "test_an_older_server_than_the_page"),
     ("dashboard/page.css", ".tog>span{padding:11px 0 14px}", ".tog>span{padding:0}", "test_a_long_name_and_what_stands_below_it"),
     ("dashboard/page.js", "(entry.raw / group.raw) * 100", "(group.raw / entry.raw) * 100", "test_where_the_time_goes"),

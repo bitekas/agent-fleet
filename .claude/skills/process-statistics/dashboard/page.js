@@ -1312,9 +1312,10 @@ function showZoomTip(element, time, how = {}) {
     leftEdge = Math.max(6, room.left + 6),
     rightEdge = Math.min(innerWidth - 6, room.right - 6);
   /* above the chart, otherwise below it, otherwise beside the pointer */
-  let top = box.top - height - 8,
+  const [rowTop, rowBottom] = numbers.row ? numbers.row.map(y => box.top + y) : [box.top, box.bottom + 18]; // of a chart with rows, the one row
+  let top = rowTop - height - 8,
     left = Math.max(leftEdge, Math.min(rightEdge - width, box.left + middle - width / 2));
-  if (top < 6) top = box.bottom + 26;
+  if (top < 6) top = rowBottom + 8;
   if (top + height > innerHeight - 6) {
     top = Math.max(6, Math.min(innerHeight - height - 6, box.top));
     const besidePointer = box.left + middle + 16;
@@ -1424,7 +1425,11 @@ const onRelease = event => {
   const drag = DRAG;
   DRAG = null;
   drag.el.classList.remove('dg');
-  if (event.type === 'pointerup' && !drag.moved) showZoomTip(drag.el, timeUnder(drag.el, event.clientX), {say: 1});
+  if (event.type !== 'pointerup' || drag.moved) return;
+  const time = timeUnder(drag.el, event.clientX),
+    zoom = ZOOMS[drag.g];
+  if (zoom?.open) zoom.open(drag.el, time);
+  else showZoomTip(drag.el, time, {say: 1});
 };
 document.addEventListener('pointerup', onRelease);
 document.addEventListener('pointercancel', onRelease);
@@ -1440,6 +1445,10 @@ function zoomKey(event) {
   if (event.key === 'Escape') {
     if (!ZOOM_TIP) return false;
     hideZoomTip();
+    return true;
+  }
+  if (event.key === 'Enter' && zoom.open && time != null) {
+    zoom.open(element, time);
     return true;
   }
   const factor = {'+': 0.5, '=': 0.5, '-': 2, _: 2}[event.key];
@@ -2105,6 +2114,312 @@ function progressSection() {
         : NOTHING
     ],
     {small: `for all dates, at ${numbersTime()}`}
+  );
+}
+
+/* ---- in flight: how many tickets and errands at every moment, by their status, and each of them. Both graphs have one time axis and one zoom ----
+   A moment is a number: 0 is the first one the server counted, and between two of them lie `every` minutes. */
+const FLIGHT_ROWS = 25,
+  FLIGHT_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 1440];
+let FLIGHT = null, /* {first, every, moments, tasks: [{key, pieces: [status, its first moment, the first one after it]}], counts: [how many, by status and moment], totals, top} */
+  FLIGHT_LIST = null, /* {moment, status}: what was clicked, as long as its list may be open */
+  FLIGHT_ALL = false, /* every task has its row */
+  POINTER_Y = 0;
+for (const type of ['pointermove', 'pointerdown', 'pointerup']) document.addEventListener(type, event => (POINTER_Y = event.clientY), {capture: true, passive: true});
+const isErrand = key => key[0] === '~',
+  minuteOf = moment => FLIGHT.first + moment * FLIGHT.every,
+  momentAt = time => Math.max(0, Math.min(FLIGHT.moments - 1, Math.floor((time * 60 - FLIGHT.first) / FLIGHT.every + 1e-6))),
+  minuteText = minute => `${shortDate(dayOfHour(wallHour(minute / 60) + 1e-6))}, ${clockTime(wallHour(minute / 60))}`,
+  pieceAt = (task, moment) => task.pieces.find(([, a, b]) => moment >= a && moment < b),
+  errandName = task => `Errand${task.agents.length ? ' of ' + agentName(task.agents[0]) : ', agent not known'}`,
+  flightName = task =>
+    task.code ? html`<span>${task.code}</span> ${TICKET_BY_CODE[task.code]?.name}` : html`${errandName(task)}, ${dateAndTime(task.began_at)}`,
+  flightNameText = task => (task.code ? `${task.code} ${TICKET_BY_CODE[task.code]?.name || ''}` : `${errandName(task)}, ${dateAndTime(task.began_at)}`);
+function takeFlight(answer) {
+  const tasks = answer.tasks.map(task => {
+      const pieces = [];
+      for (let i = 0, at = task.begins; i < task.pieces.length; i += 2) pieces.push([task.pieces[i], at, (at += task.pieces[i + 1])]);
+      return {...task, key: task.code || task.errand, pieces};
+    }),
+    counts = Array.from({length: IDLE_KIND + 1}, () => new Array(answer.moments).fill(0)),
+    totals = new Array(answer.moments).fill(0);
+  for (const task of tasks)
+    for (const [status, a, b] of task.pieces)
+      for (let i = a; i < b; i++) {
+        counts[status][i]++;
+        totals[i]++;
+      }
+  FLIGHT = {...answer, tasks, counts, totals, top: evenStep(Math.max(1, ...totals), 'count') * 2};
+}
+/* the first graph: at each moment the statuses lie on top of each other, tests at the bottom and idle at the top */
+function flightAreas(zoom, width) {
+  const {first, every, moments, counts, top} = FLIGHT,
+    pixels = width / ((zoom.b - zoom.a) * 60),
+    each = Math.max(1, Math.round((FLIGHT_STEPS.find(s => s >= every && s * pixels >= 2) || 1440) / every)), // between two drawn moments
+    drawn = [];
+  zoom.each = each * every;
+  /* counted back from the last moment, which is always drawn */
+  for (let i = (moments - 1) % each; i < moments; i += each)
+    if (minuteOf(i + each) >= zoom.a * 60 && minuteOf(i) <= zoom.b * 60) drawn.push(i);
+  const xAt = moment => ((first + moment * every - zoom.a * 60) * pixels).toFixed(1),
+    yAt = value => (100 - (value / top) * 100).toFixed(2),
+    heights = drawn.map(() => 0);
+  return counts.map((ofStatus, status) => {
+    const below = [...heights];
+    drawn.forEach((i, n) => (heights[n] += ofStatus[i]));
+    if (heights.every((v, n) => v === below[n])) return NOTHING;
+    const edge = (values, n) => `${xAt(drawn[n])} ${yAt(values[n])}L${xAt(Math.min(moments, drawn[n] + each))} ${yAt(values[n])}`,
+      back = (values, n) => `${xAt(Math.min(moments, drawn[n] + each))} ${yAt(values[n])}L${xAt(drawn[n])} ${yAt(values[n])}`,
+      places = drawn.map((_, n) => n);
+    return html`<path style="fill:var(${MINUTE_KINDS[status][1]})" d="M${places.map(n => edge(heights, n)).join('L')}L${places.reverse().map(n => back(below, n)).join('L')}Z"/>`;
+  });
+}
+/* the second one: a row for each task, all pieces of one status in one path */
+const flightRows = () => (FLIGHT_ALL ? FLIGHT.tasks : FLIGHT.tasks.slice(0, FLIGHT_ROWS));
+function flightStrips(zoom, width, underItsName) {
+  const pixels = width / ((zoom.b - zoom.a) * 60),
+    paths = MINUTE_KINDS.map(() => []),
+    [top, height] = underItsName ? [0.64, 0.24] : [0.2, 0.6];
+  flightRows().forEach((task, row) => {
+    for (const [status, a, b] of task.pieces) {
+      const left = Math.max(0, (minuteOf(a) - zoom.a * 60) * pixels),
+        right = Math.min(width, (minuteOf(b) - zoom.a * 60) * pixels);
+      if (right > 0 && left < width) paths[status].push(`M${left.toFixed(1)} ${row + top}h${Math.max(0.7, right - left).toFixed(1)}v${height}H${left.toFixed(1)}z`);
+    }
+  });
+  return paths.map((path, status) => (path.length ? html`<path style="fill:var(${MINUTE_KINDS[status][1]})" d="${path.join('')}"/>` : NOTHING));
+}
+const flightTask = element => {
+  const box = element.getBoundingClientRect(),
+    rows = flightRows();
+  return rows[Math.max(0, Math.min(rows.length - 1, Math.floor(((POINTER_Y - box.top) / box.height) * rows.length)))];
+};
+/* the status under the pointer, or null above all of them */
+function flightStatus(element, moment) {
+  const box = element.getBoundingClientRect();
+  let value = ((box.bottom - POINTER_Y) / box.height) * FLIGHT.top;
+  const status = FLIGHT.counts.findIndex(counts => (value -= counts[moment]) < 0);
+  return status < 0 ? null : status;
+}
+function flightZoom() {
+  const lo = FLIGHT.first / 60,
+    hi = minuteOf(FLIGHT.moments) / 60,
+    old = ZOOMS.flight;
+  ZOOMS.flight = {
+    lo,
+    hi,
+    a: old && !showsEverything(old) ? Math.max(lo, Math.min(old.a, hi - 1e-3)) : lo,
+    b: old && !showsEverything(old) ? Math.min(hi, Math.max(old.b, lo + 1e-3)) : hi,
+    each: FLIGHT.every,
+    first: () => ZOOMS.flight.b - 1e-3,
+    paint() {
+      const area = find('#fa'),
+        strips = find('#fs');
+      if (!area) return;
+      const width = area.clientWidth || 600,
+        wide = strips.clientWidth || 600,
+        rows = flightRows().length;
+      find('svg', area).setAttribute('viewBox', `0 0 ${width} 100`);
+      put(find('svg', area), html`${flightAreas(this, width)}`);
+      find('svg', strips).setAttribute('viewBox', `0 0 ${wide} ${rows}`);
+      put(find('svg', strips), html`${flightStrips(this, wide, getComputedStyle(strips).position === 'absolute')}`);
+      put(find('#fax'), timeAxis(this.a, this.b, width));
+      put(find('#fsx'), timeAxis(this.a, this.b, wide));
+    },
+    tip(element, time) {
+      const moment = momentAt(time),
+        when = minuteText(minuteOf(moment));
+      if (element.id === 'fa') {
+        const rows = FLIGHT.counts.flatMap((counts, status) => (counts[moment] ? [[status, counts[moment]]] : [])).reverse();
+        return {
+          at: minuteOf(moment) / 60,
+          html: html`<p>${when}</p><table>${rows.map(([status, n]) => html`<tr><td>${colorMark(status)}${MINUTE_KINDS[status][0]}</td><td>${n}</td></tr>`)}<tr class="tt"><td>In flight</td><td>${FLIGHT.totals[moment]}</td></tr></table>`,
+          say: `${when}: ${rows.map(([status, n]) => `${MINUTE_KINDS[status][0]} ${n}`).join(', ')}, in flight together ${FLIGHT.totals[moment]}`
+        };
+      }
+      const task = flightTask(element),
+        piece = pieceAt(task, moment),
+        rows = flightRows(),
+        height = element.clientHeight / rows.length,
+        top = rows.indexOf(task) * height,
+        mark = find('.zmk', element);
+      mark.style.top = top + 'px';
+      mark.style.height = height + 'px';
+      const name = flightNameText(task),
+        span = piece && timeRange(wallHour(minuteOf(piece[1]) / 60), wallHour(minuteOf(piece[2]) / 60)),
+        length = piece && (piece[1] && piece[2] < FLIGHT.moments ? '' : 'at least ') + minutesText((piece[2] - piece[1]) * FLIGHT.every); // cut by the chosen days
+      return {
+        ...(piece ? {range: [minuteOf(piece[1]) / 60, minuteOf(piece[2]) / 60]} : {at: minuteOf(moment) / 60}),
+        row: [top, top + height],
+        html: piece
+          ? html`<p>${name}</p><table><tr><td>${colorMark(piece[0])}${MINUTE_KINDS[piece[0]][0]}</td><td>${length}</td></tr></table><div class="t0">${span}</div>`
+          : html`<p>${name}</p><div class="t0">Not in flight on ${when}</div>`,
+        say: piece ? `${name}: ${MINUTE_KINDS[piece[0]][0]}, ${span}, ${length}` : `${name}: not in flight on ${when}`
+      };
+    },
+    step: (direction, time) => time + (direction * ZOOMS.flight.each) / 60,
+    open(element, time) {
+      hideZoomTip();
+      if (element.id === 'fs') {
+        const {key} = flightTask(element);
+        openTicket(key, find(`#fn [data-tk="${quoted(key)}"]`));
+        return;
+      }
+      const moment = momentAt(time);
+      FLIGHT_LIST = {moment, status: flightStatus(element, moment)};
+      NUMBERS_SHOWN['fl-at'] = flightList(FLIGHT_LIST);
+      openPanel('fl-at');
+    }
+  };
+}
+/* what the pane shows of one moment. only: the tickets or the errands */
+const flightList = ({moment, status, only}) => {
+  const there = FLIGHT.tasks.filter(task => (only ? isErrand(task.key) === (only === 'errands') : true) && pieceAt(task, moment));
+  return {
+    type: 'flight',
+    title: only ? `${only === 'errands' ? 'Errands' : 'Tickets'} in flight` : 'In flight',
+    text: String(there.length),
+    ik: 'fl-count',
+    when: minuteText(minuteOf(moment)),
+    there,
+    moment,
+    status
+  };
+};
+function flightListBody({there, moment, status}) {
+  const errands = there.filter(task => isErrand(task.key)).length,
+    tickets = there.length - errands,
+    day = dayOfHour(wallHour(minuteOf(moment) / 60)),
+    since = begun => {
+      const minute = minuteOf(begun);
+      return (begun ? 'since ' : 'since before ') + (dayOfHour(wallHour(minute / 60) + 1e-6) === day ? clockTime(wallHour(minute / 60)) : minuteText(minute));
+    },
+    groups = FLIGHT.counts.map((_, kind) => [kind, there.filter(task => pieceAt(task, moment)[0] === kind)]).filter(([, tasks]) => tasks.length);
+  groups.sort((a, b) => (b[0] === status) - (a[0] === status) || a[0] - b[0]);
+  return [
+    [tickets && `${tickets} ${plural(tickets, 'ticket')}`, errands && `${errands} ${plural(errands, 'errand')}`].filter(Boolean).join(' and '),
+    html`${groups.map(
+      ([kind, tasks]) =>
+        html`<li class="fg">${colorMark(kind)}${MINUTE_KINDS[kind][0]} <b>${tasks.length}</b></li>${tasks.map(
+          task =>
+            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${task.code && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button></li>`
+        )}`
+    )}`
+  ];
+}
+/* an errand has no answer of its own: what is recorded of it stands in its row. Its strip has the chosen days, its numbers have all of them */
+function errandOf(key) {
+  const task = FLIGHT?.tasks.find(t => t.key === key);
+  if (!task) return null;
+  const pieces = task.pieces.map(([status, a, b]) => [status, status === BLOCKED_KIND ? 1 : 0, minuteOf(a), minuteOf(b)]),
+    end = pieces.at(-1)[3],
+    days = [];
+  for (let from = pieces[0][2]; from < end; ) {
+    const day = dayOfHour(wallHour(from / 60) + 1e-6),
+      to = Math.min(end, Math.round(realHour((day + 1) * 24) * 60));
+    days.push({day: isoDate(day), from, to, sums: [], people: [], beside: []});
+    from = to;
+  }
+  return {
+    ...task,
+    code: key,
+    name: errandName(task),
+    isErrand: true,
+    finished: true,
+    start_recorded: false,
+    cut: minuteOf(task.begins) - realHourOf(task.began_at) * 60 > FLIGHT.every,
+    history: {
+      strip: true,
+      days,
+      pieces,
+      all: {sums: task.sums.map((minutes, kind) => (outsideOfWork(kind) ? 0 : minutes)), people: [task.sums[BLOCKED_KIND]], beside: []},
+      people: ['a person'],
+      finished: true,
+      questions_recorded: task.questions_recorded
+    }
+  };
+}
+function errandMarkup(errand) {
+  const helpers = [errand.worked && `${errand.worked} worked`, errand.reviewed && `${errand.reviewed} reviewed`].filter(Boolean).join(', '),
+    [historyPart, timePart] = historyAndTime(errand, true, true);
+  return html`<div class="ph tkh"><div class="l1">${OPEN_TICKET.list ? html`<button type="button" class="close bk" id="bk">${BACK_ICON}Back to the list</button>` : html`<span></span>`}<button type="button" class="close" data-close>${CLOSE_ICON}Close</button></div>
+<h2 id="tt" tabindex="-1">${errand.name}</h2><p class="cd">Work without a ticket. What it was about isn't recorded.</p></div>
+<div class="pl" id="tvs">${ticketSection('', 'Who', pairList([['Worked on it', errand.agents.length ? agentName(errand.agents[0]) : NOT_RECORDED], ['Its helpers', helpers || 'none']]))}${ticketSection(
+    '',
+    'When',
+    pairList([
+      ['First recorded', dateAndTime(errand.began_at)],
+      ['Last recorded', dateAndTime(errand.last_at)]
+    ])
+  )}${ticketSection('hist', 'History', html`${errand.cut ? html`<p class="note5">The strip begins with the chosen days. The numbers are those of the whole errand.</p>` : NOTHING}${historyPart}`)}${ticketSection('time', 'Time', timePart)}</div>`;
+}
+function flightSection() {
+  const answer = DATA.numbers.numbers.in_flight;
+  FLIGHT = null;
+  if (!answer) return NOTHING; // the server is an older one than this file, in a tab that stayed open
+  const since = answer.recorded_from ? dateAndTime(answer.recorded_from) : null;
+  DRAWN_INFO.flight = [
+    ['What it shows', 'Every ticket that somebody works on and every errand, from its first recorded work to its end. A ticket ends when it is finished, and until then it is in flight also while nobody works on it: that is the gray part.'],
+    [
+      'What an errand is',
+      'Work without a ticket: everything in one folder that has no ticket, or everything one helper did outside of any folder. So several errands in one folder are one here, and in the main folder of a project that is always so. It can also be work whose ticket nobody wrote down. It goes from the first to the last thing that is recorded, because nobody records when it is over. What it was about isn\'t recorded either.'
+    ],
+    [
+      "What isn't in it",
+      'What an agent does itself, without a helper, a test run or a folder. That holds for many quick errands from Slack. Test runs in no folder. And tickets that were dropped.'
+    ],
+    ['Work on several tickets', 'It counts for each of them.'],
+    ['For which days', 'The chosen days. An agent, a version or a ticket chosen above holds here too. An errand has an agent at most, so with a version or a ticket chosen there are none.'],
+    ['Recorded since', since ? `${since}. What was already going on then begins there.` : 'Not recorded yet.']
+  ];
+  if (!answer.moments) {
+    delete ZOOMS.flight;
+    return section('flight', 'In flight', [HEAD_NOT_RECORDED], html`<p class="note nrl">Not recorded for these days.${since ? ` Work is recorded since ${since}.` : ''}</p>`);
+  }
+  takeFlight(answer);
+  if (!FLIGHT.tasks.length) {
+    delete ZOOMS.flight;
+    return section('flight', 'In flight', [{num: html`<span class="off">none</span>`, chg: NO_CHANGE}], html`<p class="note nrl">Nothing was in flight${chosenFilters() ? ' for these filters' : ''}.</p>`);
+  }
+  flightZoom();
+  const last = FLIGHT.moments - 1,
+    everyText = FLIGHT.every === 1 ? 'Every minute is counted.' : `With so many days it is counted every ${minutesText(FLIGHT.every)}, and what was shorter can be missing.`;
+  DRAWN_INFO['fl-count'] = [
+    ['What the height shows', 'How many tickets and errands were in flight at that moment.'],
+    [
+      'What the colors are',
+      `What each of them was doing, the same as in the history of a ticket. It has one status at a time, the first of these that is true: ${ORDER.map(p => lowerFirst(p[0])).join(', ')}, idle. Building holds the writing of a plan and of tests too.`
+    ],
+    ['A click', 'It opens the list of that moment, with the color you clicked first. The list has as many rows as the graph is high there.'],
+    ['How often', everyText]
+  ];
+  DRAWN_INFO['fl-tasks'] = [
+    ['What one row is', 'A ticket or an errand, from its first recorded work to its end. Those with the newest work stand on top, and of those the ones that began last.'],
+    ['What the colors are', 'The same as in the graph above, at the same time.'],
+    ['A click', 'It opens the details.'],
+    ['How often', everyText]
+  ];
+  const headOf = (id, only, lab) => {
+      const list = flightList({moment: last, status: null, only});
+      return {lab, num: list.there.length ? numberButton(id, list.text, list) : html`<span class="off">none</span>`, chg: NO_CHANGE};
+    },
+    heads = [headOf('fl-tickets', 'tickets', 'tickets'), headOf('fl-errands', 'errands', 'errands')],
+    rows = flightRows(),
+    zoomHead = html`<div class="zh"><span class="zt" data-zt="flight"></span>${zoomButtons('flight')}</div>`,
+    grid = html`<i class="gl" style="bottom:100%"></i><i class="gl" style="bottom:50%"></i>`,
+    keys = 'Plus and minus keys zoom, left and right arrow keys move, Enter opens.';
+  if (FLIGHT_LIST && CONTROLS.panel === 'fl-at' && FLIGHT_LIST.moment <= last) NUMBERS_SHOWN['fl-at'] = flightList(FLIGHT_LIST);
+  return section(
+    'flight',
+    'In flight',
+    heads,
+    html`<figure class="fig flight"><figcaption><span class="ft"><h3>How many, by status</h3>${infoButton('fl-count', 'How many, by status')}</span><span>A click opens the list of that moment</span></figcaption>${explanation('fl-count')}${zoomHead}
+<div class="fw"><div class="my" aria-hidden="true"><span>${FLIGHT.top}</span><span>${FLIGHT.top / 2}</span><span>0</span></div><div class="zc" id="fa" data-z="flight" tabindex="0" role="group" aria-label="How many tickets and errands were in flight, by status. ${keys}">${grid}<svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i></div></div><div class="zx" id="fax" aria-hidden="true"></div>
+<p class="lgh">On ${minuteText(minuteOf(last))}</p><ul class="lg">${FLIGHT.counts.map((counts, status) => (counts.some(Boolean) ? html`<li>${colorMark(status)}${MINUTE_KINDS[status][0]} <b>${counts[last]}</b></li>` : NOTHING))}</ul></figure>
+<figure class="fig flight"><figcaption><span class="ft"><h3>Each ticket and errand</h3>${infoButton('fl-tasks', 'Each ticket and errand')}</span><span>A click opens the details</span></figcaption>${explanation('fl-tasks')}
+<div class="fw fr"><ol id="fn">${rows.map(task => html`<li><button type="button" data-tk="${task.key}">${flightName(task)}</button></li>`)}</ol><div class="zc" id="fs" data-z="flight" tabindex="0" role="group" aria-label="The history of each of them, one row each. ${keys}"><svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i><i class="zmk" hidden></i></div></div><div class="zx" id="fsx" aria-hidden="true"></div>
+${FLIGHT.tasks.length > FLIGHT_ROWS ? html`<button type="button" class="txt" id="fall">${FLIGHT_ALL ? `Show only the newest ${FLIGHT_ROWS}` : `Show all ${withCommas(FLIGHT.tasks.length)}`}</button>` : NOTHING}</figure>`,
+    {small: `on ${minuteText(minuteOf(last))}`}
   );
 }
 
@@ -3221,6 +3536,7 @@ function panelBody(behind, answer) {
   }
   const ticketItems = (list, right, optionsOf = () => ({})) =>
     html`${list.map((i, k) => ticketItem({codes: [i.code], agent: TICKET_BY_CODE[i.code]?.agent, day: i.done || i.day}, right(i), optionsOf(i, k)))}`;
+  if (type === 'flight') return flightListBody(behind);
   if (type === 'codes')
     return [
       `${behind.codes.length} ${plural(behind.codes.length, 'ticket')}`,
@@ -3331,7 +3647,7 @@ async function fillPanel() {
   const comparison = behind.cg ? behind.cg() : behind.type === 'sum' ? entryChange(behind.e, behind.e.judge, 1) : null;
   put(find('#pg'), comparison || NOTHING);
   find('#pg').hidden = !comparison;
-  find('#pd').textContent = dateRange(VIEW.a, VIEW.b) + (chosenFilters() ? '. Only ' + chosenFilters() : '');
+  find('#pd').textContent = (behind.when || dateRange(VIEW.a, VIEW.b)) + (chosenFilters() ? '. Only ' + chosenFilters() : '');
   find('#ph').textContent = behind.how || '';
   find('#ph').hidden = !behind.how;
   find('#pa').hidden = true;
@@ -3413,7 +3729,7 @@ function historyZoom(history, keep) {
     longestDay = Math.max(1440, ...days.map(x => x.len)),
     from = days[0].a,
     to = days[days.length - 1].b,
-    isStrip = z => z.b - z.a <= 48 && !showsEverything(z);
+    isStrip = z => history.strip || (z.b - z.a <= 48 && !showsEverything(z));
   ZOOMS.hist = {
     lo: from,
     hi: to,
@@ -3425,8 +3741,8 @@ function historyZoom(history, keep) {
       if (!element) return;
       const zoom = this,
         width = element.clientWidth || 380;
-      zoom.wmax = Math.max(24, (width / 7) * 24);
-      if (zoom.b - zoom.a > zoom.wmax) zoom.a = zoom.b - zoom.wmax;
+      zoom.wmax = history.strip ? null : Math.max(24, (width / 7) * 24);
+      if (zoom.wmax && zoom.b - zoom.a > zoom.wmax) zoom.a = zoom.b - zoom.wmax;
       const pixelsPerHour = width / (zoom.b - zoom.a),
         marks = [];
       let axis = [];
@@ -3613,10 +3929,47 @@ const missesTheBeginning = ticket => ticket.start_recorded === false || !!ticket
       mistakes = found && found.expert + found.attack + found.tests;
     return !found ? noNumber(ticket) : mistakes ? withCommas(mistakes) : found.without_a_number || !ticket.history?.results_recorded ? NOT_RECORDED : 'none';
   };
+const sinceRecording = () => `since ${DATA.start.recorded_from ? dateAndTime(DATA.start.recorded_from) : ''}`;
+/* the history of a ticket or an errand, and its minutes added up */
+function historyAndTime(ticket, over, recordedInPart) {
+  const {history} = ticket,
+    sinceWords = sinceRecording();
+  const timeNames = ['Building, reviewing and running tests', ...ORDER.filter(p => p[2] === 'y').map(p => p[0]), 'Idle'];
+  let historyPart, timePart;
+  if (!history) {
+    historyPart = html`<p class="note5">${over ? 'Not recorded before ' + (DATA.start.recorded_from ? shortDate(dayOf(DATA.start.recorded_from)) : 'today') + '.' : 'No work on it is recorded.'}</p>`;
+    timePart = pairList(timeNames.map(n => [n, over ? NOT_RECORDED : NOT_YET]));
+  } else {
+    const minutes = history.all.sums,
+      workMinutes = ORDER.reduce((x, q, i) => (q[2] === 'y' ? x : x + minutes[i]), 0),
+      allMinutes = minutes.reduce((x, m, i) => (outsideOfWork(i) ? x : x + m), 0),
+      waitingFor = history.all.people.map((m, k) => (m ? `${personName(history.people[k])} ${minutesText(m)}` : '')).filter(Boolean),
+      blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
+      blocked = history.questions_recorded && blockedDetails ? withSmall(blockedTime(ticket), blockedDetails) : blockedTime(ticket);
+    historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.isErrand ? 'the errand' : ticket.code + ', one bar for each day'}. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
+<p class="lgh">Whole ${ticket.isErrand ? 'errand' : 'ticket'}</p><ul class="lg">${MINUTE_KINDS.map((q, i) => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
+    timePart = pairList([
+      [timeNames[0], minutesOrNone(workMinutes)],
+      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCKED_KIND ? blocked : minutesOrNone(minutes[i])]] : [])),
+      ['Idle', minutesOrNone(minutes[IDLE_KIND])],
+      minutes[NOT_RECORDED_KIND] ? ['Not recorded', withSmall(minutesText(minutes[NOT_RECORDED_KIND]), 'before ' + sinceWords.slice(6))] : null,
+      [
+        'Together',
+        withSmall(
+          minutesText(allMinutes),
+          `from ${ticket.start_recorded === false ? 'the first recorded work' : recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
+        ),
+        'sumr'
+      ],
+      ['Hours of all agents, one by one', ticket.hours_of_agents && recordedInPart ? withSmall(agentHours(ticket), sinceWords) : agentHours(ticket)]
+    ]);
+  }
+  return [historyPart, timePart];
+}
 function ticketMarkup(ticket) {
   const {bug, merged_at: merged, live_at: live, started_at: started, history: history} = ticket,
     recordedInPart = missesTheBeginning(ticket),
-    sinceWords = `since ${DATA.start.recorded_from ? dateAndTime(DATA.start.recorded_from) : ''}`,
+    sinceWords = sinceRecording(),
     over = merged || ticket.finished,
     beganBefore = (!started && over) || recordedInPart;
   const status = live
@@ -3666,37 +4019,7 @@ function ticketMarkup(ticket) {
     merged && ticket.asked_at && ['From request to merged', timeBetween(ticket.asked_at, merged)],
     live && ticket.asked_at && ['From request to live', timeBetween(ticket.asked_at, live)]
   ].filter(Boolean);
-  /* history and time */
-  const timeNames = ['Building, reviewing and running tests', ...ORDER.filter(p => p[2] === 'y').map(p => p[0]), 'Idle'];
-  let historyPart, timePart;
-  if (!history) {
-    historyPart = html`<p class="note5">${over ? 'Not recorded before ' + (DATA.start.recorded_from ? shortDate(dayOf(DATA.start.recorded_from)) : 'today') + '.' : 'No work on it is recorded.'}</p>`;
-    timePart = pairList(timeNames.map(n => [n, over ? NOT_RECORDED : NOT_YET]));
-  } else {
-    const minutes = history.all.sums,
-      workMinutes = ORDER.reduce((x, q, i) => (q[2] === 'y' ? x : x + minutes[i]), 0),
-      allMinutes = minutes.reduce((x, m, i) => (outsideOfWork(i) ? x : x + m), 0),
-      waitingFor = history.all.people.map((m, k) => (m ? `${personName(history.people[k])} ${minutesText(m)}` : '')).filter(Boolean),
-      blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
-      blocked = history.questions_recorded && blockedDetails ? withSmall(blockedTime(ticket), blockedDetails) : blockedTime(ticket);
-    historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.code}, one bar for each day. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
-<p class="lgh">Whole ticket</p><ul class="lg">${MINUTE_KINDS.map((q, i) => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
-    timePart = pairList([
-      [timeNames[0], minutesOrNone(workMinutes)],
-      ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCKED_KIND ? blocked : minutesOrNone(minutes[i])]] : [])),
-      ['Idle', minutesOrNone(minutes[IDLE_KIND])],
-      minutes[NOT_RECORDED_KIND] ? ['Not recorded', withSmall(minutesText(minutes[NOT_RECORDED_KIND]), 'before ' + sinceWords.slice(6))] : null,
-      [
-        'Together',
-        withSmall(
-          minutesText(allMinutes),
-          `from ${ticket.start_recorded === false ? 'the first recorded work' : recordedInPart ? 'the day the work began' : 'the start'} until ${history.finished ? 'its end' : 'the numbers were last read'}`
-        ),
-        'sumr'
-      ],
-      ['Hours of all agents, one by one', ticket.hours_of_agents && recordedInPart ? withSmall(agentHours(ticket), sinceWords) : agentHours(ticket)]
-    ]);
-  }
+  const [historyPart, timePart] = historyAndTime(ticket, over, recordedInPart);
   /* reviews and size */
   const roundsOf = which => {
     const rounds = ticket.rounds[which];
@@ -3813,6 +4136,7 @@ async function fillTicket(focus) {
   pane.hidden = false;
   find('#panel').setAttribute('aria-labelledby', 'tt');
   markRow(code);
+  if (isErrand(code)) TICKETS_FETCHED[code] = errandOf(code);
   if (!TICKETS_FETCHED[code]) {
     pane.dataset.c = '';
     hideZoomTip();
@@ -3826,7 +4150,8 @@ async function fillTicket(focus) {
     showHead('Loading');
     if (focus) find('#tt').focus({preventScroll: true});
     try {
-      TICKETS_FETCHED[code] = await ask('/ticket', [['code', code]]);
+      const answer = await ask('/ticket', [['code', code]]);
+      TICKETS_FETCHED[code] = answer; // not in one line: new numbers can put another object there while this one is on its way
     } catch {
       if (OPEN_TICKET?.code === code) showHead(html`Couldn't load the ticket. <button type="button" class="txt" data-again="ticket">Retry</button>`);
       return;
@@ -3839,9 +4164,10 @@ async function fillTicket(focus) {
     same = pane.dataset.c === code,
     zoomKept = same && ZOOMS.hist ? [ZOOMS.hist.a, ZOOMS.hist.b] : null;
   makeTicketInfo(ticket);
+  if (ticket.isErrand) DRAWN_INFO['tv-hist'][1] = ['What it shows', 'Real time, from the first to the last thing that is recorded. Nobody records when an errand is over.'];
   pane.dataset.c = code;
   document.body.classList.toggle('pw', !!history && history.days.length >= 20);
-  put(pane, ticketMarkup(ticket));
+  put(pane, ticket.isErrand ? errandMarkup(ticket) : ticketMarkup(ticket));
   hideZoomTip();
   delete ZOOMS.hist;
   if (history) {
@@ -3915,6 +4241,7 @@ function closePanel(back = true) {
 const SECTION_NAMES = [
   ['Tasks', 2],
   ['In progress', 2],
+  ['In flight', 2],
   ['Time', 3],
   ['Lines of code', 1],
   ['Tokens', 1],
@@ -4062,11 +4389,11 @@ function draw() {
   SPAN = {n: numbers.days, pre: before, bins: points, week: points.some(b => b.b > b.a), cmpAll: before.a >= FIRST};
   fixedTexts();
   takeMachines(DATA.machines);
-  const sections = [tasksSection, progressSection, hoursSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
+  const sections = [tasksSection, progressSection, flightSection, hoursSection, linesSection, tokensSection, timeSection, testsSection, blockedSection, qualitySection, accountsSection, machinesSection].map(
     f => f()
   );
   put(find('#list'), html`${sections}`);
-  if (ZOOMS.mach) paintZoom('mach');
+  for (const group of ['mach', 'flight']) if (ZOOMS[group]) paintZoom(group);
   watchWidths();
   /* a number opened in the side panel shows the (i) of its line there too */
   findAll('#list [data-n]').forEach(button => {
@@ -4079,6 +4406,7 @@ function draw() {
   put(find('#cmpi'), infoButton('cmp', compared));
   put(find('#cmpx'), explanation('cmp'));
   drawHead();
+  if (OPEN_TICKET && isErrand(OPEN_TICKET.code) && !errandOf(OPEN_TICKET.code)) closePanel(false); // not in the days or filters chosen now
   if (CONTROLS.panel && !NUMBERS_SHOWN[CONTROLS.panel]) {
     if (OPEN_TICKET) {
       CONTROLS.panel = null;
@@ -4435,6 +4763,14 @@ const CLICKS = [
     }
   ],
   ['[data-by]', b => setTokensBy(b.dataset.by)],
+  [
+    '#fall',
+    () => {
+      FLIGHT_ALL = !FLIGHT_ALL;
+      draw();
+      find('#fall')?.focus({preventScroll: true});
+    }
+  ],
   [
     '#all',
     () => {

@@ -680,7 +680,9 @@ class InProgress(Case):
                 self.fail("one ticket takes all numbers away")
         found, good = self.numbers(of=of), self.numbers(of=whole)
         self.assertEqual((found["in_progress"]["not_worked_out"], [r["code"] for r in found["in_progress"]["list"]]), (1, ["8F1", "9F3", "9F1"]))
-        self.assertEqual({k: v for k, v in found.items() if k != "in_progress"}, {k: v for k, v in good.items() if k != "in_progress"}, "all others are there")
+        others = lambda numbers: {k: v for k, v in numbers.items() if k not in ("in_progress", "in_flight")}      # noqa: E731
+        self.assertEqual(others(found), others(good), "all others are there")
+        self.assertEqual((found["in_flight"]["not_worked_out"], [t for t in good["in_flight"]["tasks"] if t["code"] != "9B6"]), (1, found["in_flight"]["tasks"]))
         self.assertEqual(of.not_worked_out, ["ValueError"], "the kind of mistake, and no ticket")
 
     def test_a_run_of_which_only_the_end_is_known(self):
@@ -688,6 +690,152 @@ class InProgress(Case):
         row = self.rows(self.more(test_runs=[run])).get("9F1")
         self.assertEqual(row and row["last_at"], "2027-03-14 16:30:00")
         self.assertIn("9F1", self.rows(self.more(test_runs=[run | {"ended_at": None}])), "and one of which nothing is")
+
+
+class InFlight(Case):
+    TICKETS, WORK, STEPS, more = InProgress.TICKETS, InProgress.WORK, InProgress.STEPS, InProgress.more
+    MARK = "somebody wrote this"
+
+    def flight(self, span=MONTH, of=None, **chosen):
+        """The answer, and {ticket or errand: its status at each moment, None where it isn't in flight}."""
+        found = self.numbers(span, of, **chosen)["in_flight"]
+        strips = {}
+        for t in found["tasks"]:
+            strip = [None] * t["begins"] + [what for what, moments in zip(t["pieces"][::2], t["pieces"][1::2]) for _ in range(moments)]
+            strips[t["code"] or t["errand"]] = strip + [None] * (found["moments"] - len(strip))
+            self.assertEqual((len(strips[t["code"] or t["errand"]]), t["code"] is None), (found["moments"], t["errand"] is not None))
+        self.assertEqual(len(strips), len(found["tasks"]), "each has a name of its own")
+        return found, strips
+
+    def errands(self, of=None, span=MONTH, **chosen):
+        return sorted((t for t in self.flight(span, of, **chosen)[0]["tasks"] if t["errand"]), key=lambda t: t["began_at"])
+
+    def test_every_moment_against_the_ticket_itself(self):
+        """What a ticket says about the minute of a moment is what it has here, for every ticket and every moment, with a grid of one minute and with a wider one."""
+        of, tried, seen = self.more(), 0, set()
+        for span, every in ((day(9), 1), (day(16), 1), (MONTH, 5)):
+            found, strips = self.flight(span, of)
+            self.assertEqual(found["every"], every)
+            self.assertEqual(found["first"] + (found["moments"] - 1) * every + 1, min(self.program.minute_of_time("2027-03-16 17:10:00"), self.program.minute_of_time(of.end_of(of.index(str(span[1]))))), "the last moment is the last minute")
+            for code in of.counted:
+                pieces = ((self.ticket(code, of) or {}).get("history") or {}).get("pieces") or []
+                for n in range(found["moments"]):
+                    minute = found["first"] + n * every
+                    says = next((what for what, _, a, b in pieces if a <= minute < b), None)
+                    says = None if says is not None and says > 7 else says
+                    if strips.get(code, [None] * found["moments"])[n] != says:
+                        self.fail(f"{code} at {n} of {found['moments']}: {strips.get(code, [None] * (n + 1))[n]} and not {says}")
+                    tried += says is not None
+                    seen.add(says)
+        self.assertGreater(tried, 5000)
+        self.assertGreaterEqual(seen, {None, 0, 1, 2, 3, 4, 6, 7}, "so many statuses were among them")
+
+    def test_the_last_moment_is_what_is_in_progress(self):
+        """Whatever is chosen, also where somebody works on a ticket that was finished long ago, and one that began in this very minute."""
+        late = [example.ticket(30, "9F7", "Finished, and somebody goes on", "Merged", "1.3", "Ada", "2027-03-01 15:00:00", merged_at="2027-03-12"),
+                example.ticket(31, "9F8", "Begun just now", "In work", "1.3", "Ada", "2027-03-01 15:00:00")]
+        of = self.more(tickets=late, assignment_tickets=[{"assignment": "ada/on", "ticket_code": "9F7"}, {"assignment": "ada/now", "ticket_code": "9F8"}],
+                       working_times=[example.work("ada/on", "d8", None, "2027-03-16 12:00:00", "2027-03-16 17:10:00")], steps=[example.step(58, "ada/now", "code started", "2027-03-16 17:09:50", "ada")])
+        some = 0
+        for span in (MONTH, WEEK, day(16), (date(2027, 3, 16), date(2027, 3, 20))):
+            for chosen in ({}, *({"agents": [a]} for a in ("ada", "ben", "cy")), *({"versions": [v]} for v in ("1.2", "1.3", "1.4")), *({"tickets": [t]} for t in ("9F1", "9F7", "9F8", "7F3")),
+                           {"agents": ["ada"], "versions": ["1.3"]}, {"agents": ["ada", "cy"], "versions": ["1.4"]}):
+                with self.subTest(f"{span} {chosen}"):
+                    now = {r["code"] for r in self.numbers(span, of, **chosen)["in_progress"]["list"]}
+                    self.assertEqual({t for t, strip in self.flight(span, of, **chosen)[1].items() if strip[-1] is not None and "~" not in t}, now)
+                    some += len(now)
+        self.assertGreater(some, 30)
+        self.assertIn("9F7", self.flight(of=of)[1], "it is there before that")
+        self.assertEqual(self.flight((date(2027, 3, 13), date(2027, 3, 15)), of)[1]["9B6"][-1], 7, "the last moment of other days is one of those days")
+
+    def test_the_errands(self):
+        """Work in ben/notes and in ben/tools, and that of a helper who worked in no folder."""
+        self.assertEqual(len(self.errands()), 3)
+        notes, tools, none = self.errands()
+        self.assertEqual([(t["agents"], t["began_at"], t["last_at"], t["worked"], t["reviewed"], t["hours_of_agents"], t["gone"]) for t in (notes, tools, none)], [
+            (["ben"], "2027-02-28 15:00:00", "2027-03-10 15:40:00", 1, 0, 50 * 60, 0),      # from its first test run to the end of the work
+            (["ben"], "2027-03-10 17:00:00", "2027-03-10 17:20:00", 1, 0, 20 * 60, 0), ([], "2027-03-10 18:00:00", "2027-03-10 18:30:00", 1, 0, 30 * 60, 0)])
+        found, strips = self.flight(day(10))
+        since = lambda text: self.program.minute_of_time(f"2027-03-10 {text}:00") - found["first"]      # noqa: E731
+        strip = strips[notes["errand"]]
+        self.assertEqual([strip[since(at)] for at in ("14:49", "14:50", "15:00", "15:29", "15:30", "15:39", "15:40")], [7, 3, 0, 0, 3, 3, None], "idle, building, an e2e test, building")
+        self.assertEqual([n for n, what in enumerate(strips[none["errand"]]) if what is not None], [*range(since("18:00"), since("18:30"))])
+        self.assertEqual({t["errand"] for t in self.flight(day(9))[0]["tasks"] if t["errand"]}, {notes["errand"]}, "between two pieces of work it lies still and is in flight")
+
+    def test_an_errand_of_tests_alone(self):
+        """Nobody worked there and no step was saved: it goes from the queue of the first run to the end of the last one, or on where one still runs."""
+        runs = [example.run(70, "cy/check", "end-to-end", "2027-03-11 15:00:00", "2027-03-11 15:20:00", "2027-03-11 15:30:00", "cy", 0), example.run(71, "cy/on", "unit tests", "2027-03-16 16:00:00", "2027-03-16 16:00:00", None, "cy"),
+                example.run(72, "cy/gone", "unit tests", "2027-03-12 15:00:00", "2027-03-12 15:10:00", None, "cy", found_gone_at="2027-03-12 19:00:00")]
+        of = self.with_rows(test_runs=runs)
+        found = [t for t in self.errands(of) if t["agents"] == ["cy"]]
+        self.assertEqual(len(found), 3)
+        check, gone, on = found
+        self.assertEqual([(t["began_at"], t["last_at"], t["hours_of_agents"], t["gone"]) for t in (check, gone, on)], [
+            ("2027-03-11 15:00:00", "2027-03-11 15:30:00", None, 0), ("2027-03-12 15:00:00", "2027-03-12 15:10:00", None, 1), ("2027-03-16 16:00:00", "2027-03-16 17:10:00", None, 0)], "no agent's hours are not recorded, never none")
+        strips = self.flight((date(2027, 3, 11), date(2027, 3, 11)), of)[1]
+        self.assertEqual([[what for what in strip if what is not None] for name, strip in strips.items() if name == check["errand"]], [[5] * 20 + [0] * 10], "it waits, and it runs")
+        self.assertEqual(self.flight(day(16), of)[1][on["errand"]][-1], 1)
+
+    def test_the_filters_of_the_errands(self):
+        helpers = lambda **chosen: [t["agents"] for t in self.errands(**chosen)]      # noqa: E731
+        self.assertEqual(helpers(agents=["ben"]), [["ben"], ["ben"]])
+        self.assertEqual((helpers(agents=["ada"]), helpers(versions=["1.3"]), helpers(tickets=["8F1"])), ([], [], []), "no errand has a version or a ticket")
+
+    def test_two_errands_in_one_minute(self):
+        of = self.with_rows(working_times=[example.work(w, who, None, f"2027-03-11 15:00:{n:02}", f"2027-03-11 15:{n + 10}:00") for n, (w, who) in enumerate((("ada/x", "e1"), ("cy/y", "e2"), (None, "e3"), (None, "e4")))])
+        found = [t for t in self.errands(of) if t["began_at"].startswith("2027-03-11")]
+        self.assertEqual((len(found), len({t["errand"] for t in found})), (4, 4))
+        self.assertEqual([t["last_at"] for t in found], [f"2027-03-11 15:{n}:00" for n in (10, 11, 12, 13)], "each with its own work")
+
+    def test_nothing_that_somebody_wrote(self):
+        """The mark stands in every field of an errand that holds a text of somebody. Nothing of it is in the answer, and no folder's name is in any number."""
+        mark = self.MARK
+        sql = [f"UPDATE {table} SET assignment = '{'ben/' + mark}' WHERE assignment = 'ben/notes'" for table in ("test_runs", "working_times")]
+        sql += [f"UPDATE working_times SET agent_kind = '{mark}', subagent_id = '{mark}' WHERE assignment = 'ben/{mark}'", f"UPDATE working_times SET agent_kind = '{mark} too', subagent_id = '{mark} too' WHERE assignment IS NULL",
+                f"UPDATE test_runs SET phase = '{mark}', agent = '{mark}', command_fingerprint = '{mark}', test_run_id = '{mark}' || test_run_id WHERE assignment = 'ben/{mark}'"]
+        of = self.with_rows(sql=sql, steps=[example.step(60, f"ben/{mark}", "code started", "2027-03-10 15:00:00", mark, recorded_by_subagent_id=mark, git_commit=mark)],
+                            working_times=[example.work(f"{mark}/x", mark, mark, "2027-03-11 15:00:00", "2027-03-11 15:30:00")], engagements=[{"assignment": f"ben/{mark}", "agent": mark, "subagent_id": mark, "model": mark, "reasoning_effort": mark}],
+                            questions=[example.question(60, f"ben/{mark}", "2027-03-10 15:10:00", "2027-03-10 15:20:00", mark, person_chat_id=mark, answer_address=mark)])
+        found = self.numbers(ALL, of)
+        self.assertEqual(len([t for t in found["in_flight"]["tasks"] if t["errand"]]), 4, "they are there, also the one of an agent that nobody knows")
+        self.assertNotIn(mark, repr(found["in_flight"]))
+        self.assertNotIn("ben/", repr(found))
+        self.assertEqual({k for t in found["in_flight"]["tasks"] for k in t}, {"code", "errand", "agents", "begins", "pieces", "began_at", "last_at", "worked", "reviewed", "hours_of_agents", "gone", "sums", "questions_recorded"},
+                         "a new field needs a look at what it may say")
+
+    def test_one_that_cannot_be_worked_out(self):
+        class Fails(self.program.Numbers):
+            def ticket(self, db, code):
+                if code == "7F3":
+                    raise ValueError(code)
+                return super().ticket(db, code)
+
+            def _recorded_of(self, db, works):
+                if works == ["ben/notes"]:
+                    raise KeyError(works)
+                return super()._recorded_of(db, works)
+        with contextlib.closing(store.open_to_read(self.where)) as db:
+            try:
+                of = Fails(db, example.SETTINGS)
+            except (ValueError, KeyError):
+                self.fail("one of them takes all numbers away")
+        found, good = self.numbers(of=of), self.numbers()
+        self.assertEqual((found["in_flight"]["not_worked_out"], len(good["in_flight"]["tasks"]) - len(found["in_flight"]["tasks"])), (2, 2))
+        self.assertEqual({k: v for k, v in found.items() if k != "in_flight"}, {k: v for k, v in good.items() if k != "in_flight"}, "all others are there, and nothing in progress is missing")
+        self.assertEqual((of.not_drawn, of.not_worked_out), (["ValueError", "KeyError"], []), "the kinds of mistakes, and no name")
+
+    def test_days_of_which_nothing_is_recorded(self):
+        found, strips = self.flight(day(1))
+        self.assertEqual((found["first"], found["moments"], strips), (None, 0, {}))
+        first = self.flight(day(8))[0]
+        self.assertEqual((first["first"], first["moments"], first["recorded_from"]), (self.program.minute_of_time("2027-03-08 14:00:00"), 15 * 60, "2027-03-08 14:00:00"), "from the first working time on, to midnight in Toronto")
+
+    def test_where_the_hours_have_stopped_coming(self):
+        """Then nobody knows what was going on after that, so the graph ends there."""
+        of = self.with_rows(sql=["UPDATE copies SET complete_until = '2027-03-16 15:00:00' WHERE copied_table = 'working_times'"])
+        found, strips = self.flight(day(16), of)
+        self.assertEqual(found["first"] + found["moments"], self.program.minute_of_time("2027-03-16 15:00:00"))
+        self.assertEqual({c for c, strip in strips.items() if strip[-1] is not None}, {"8F1"})
 
 
 class Together(Case):
@@ -769,7 +917,7 @@ PLANTED = [
     ('{n: own[n] or "" for n, kind in kinds.items() if kind == "other"}', '{n: own[n] or "" for n, kind in kinds.items()}', "ByHand.test_the_month"),
     ('"waiting_others": "runs_others", "running_others": "runs_others"}', '}', "ByHand.test_behind_one_of_the_other_checks"),
     ('[self.key(agent, (code,)) for agent in at_work[code]]', '[self.tickets[code]["key"]]', "InProgress.test_the_filters_and_the_days"),
-    ('            except Exception as e:\n', '            except KeyError as e:\n', "InProgress.test_a_ticket_that_cannot_be_worked_out"),
+    ('            except Exception as e:\n                (self', '            except KeyError as e:\n                (self', "InProgress.test_a_ticket_that_cannot_be_worked_out"),
     ('or x["joined_queue_at"] or x["ended_at"] or "~")', 'or x["joined_queue_at"] or "~")', "InProgress.test_a_run_of_which_only_the_end_is_known"),
     ('(self.until if x["started_at"] and not x["found_gone_at"] else', '(self.until if not x["found_gone_at"] else', "InProgress.test_when_something_last_happened"),
     ('"step": saved[-1][2]', '"step": saved[0][2]', "InProgress.test_what_a_row_says"),
@@ -794,7 +942,7 @@ PLANTED = [
     ('if end == night:\n                        self.together', 'if True:\n                        self.together', "AtTheSameTime.test_over_midnight_and_a_step_and_the_night_the_clocks_change"),
     ('here.count(n)', '1', "AtTheSameTime.test_beside_each_other"),
     ('last.append(merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged)))', 'pass', "TheEnd.test_the_wait_for_the_merge"),
-    ('over = max(last, default=None)', 'over = merged if merged and len(merged) == 19 else max(last, default=None)', "TheEnd.test_a_repair_after_the_merge"),
+    ('over = over or max(last, default=None)', 'over = over or merged if merged and len(merged) == 19 else max(last, default=None)', "TheEnd.test_a_repair_after_the_merge"),
     ('if step in ps.FINDINGS and findings != 0:', 'if step in ps.FINDINGS and findings:', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", lambda a, b: []), ("found_after", unnamed)):', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", unnumbered), ("found_after", lambda a, b: [])):', "WhatNobodyKnows.test_bugs_without_a_finder_in_the_days_before"),
@@ -817,6 +965,22 @@ PLANTED = [
     ('and m["seen"][2] > old[2]:', 'and m["seen"][2] != old[2]:', "Machines.test_what_a_look_says"),
     ('if r["not_measured_because"]:', 'if False:', "Machines.test_what_a_look_says"),
     ('if v is not None and (here[i] is None or v > here[i]):', 'if v is not None:', "Machines.test_fewer_points_keep_the_highest"),
+    ('every + 1)\n        first = end - 1 - (count - 1) * every', 'every + 1)\n        first = begin', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('if what <= IDLE for n in', 'if what <= IDLE + 4 for n in', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('min(count, -((first - m) // every))', 'min(count, (m - first) // every)', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('if over and found and begins', 'if False and found and begins', "InFlight.test_the_last_moment_is_what_is_in_progress"),
+    ('elif not over and not found:', 'elif False:', "InFlight.test_the_last_moment_is_what_is_in_progress"),
+    ('            try:\n                t = self.ticket(db, code)', '            if over:\n                continue\n            try:\n                t = self.ticket(db, code)', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('*self.first_work, *self.tested}', '*self.first_work}', "InFlight.test_an_errand_of_tests_alone"),
+    ('steps, runs, times, asked, [], over)', 'steps, runs, times, asked, [])', "InFlight.test_an_errand_of_tests_alone"),
+    ('*((None, t) for _, t in sorted(self.without_a_folder.items()))', '', "InFlight.test_the_errands"),
+    ('self._in_flight([self.key(work and work.split("/", 1)[0], ())]', 'self._in_flight([self.key(None, ())]', "InFlight.test_the_filters_of_the_errands"),
+    ('f"~{begun}.{in_minute[begun]}"', 'f"~{begun}"', "InFlight.test_two_errands_in_one_minute"),
+    ('[agent] if agent in s["agents"] else []', '[work] if agent in s["agents"] else []', "InFlight.test_nothing_that_somebody_wrote"),
+    ('"errand": f"~{begun}.{in_minute[begun]}"', '"errand": f"~{begun}.{in_minute[begun]}{times and times[0][\'subagent_id\']}"', "InFlight.test_nothing_that_somebody_wrote"),
+    ('(self.not_drawn if over else self.not_worked_out).append', 'self.not_worked_out.append', "InFlight.test_one_that_cannot_be_worked_out"),
+    ('minute_of_time(recorded or self.until)), min(', '0), min(', "InFlight.test_days_of_which_nothing_is_recorded"),
+    ('min(minute_of_time(self.end_of(hi)), now)', 'min(minute_of_time(self.end_of(hi)), minute_of_time(self.until))', "InFlight.test_where_the_hours_have_stopped_coming"),
 ]
 
 
