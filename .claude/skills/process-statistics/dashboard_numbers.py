@@ -19,9 +19,11 @@ WHAT HOLDS FOR EVERY NUMBER
     None when nobody has said it.
   * A day goes from midnight to midnight in the zone of the settings, so two days a year have 23 or 25 hours.
 
-IT HAS TO STAY SMALL. A year of our pace is 4 million rows, and the server may take 400 MB, twice this while a new file is read. So
-each text is kept once, the rows are added up by day while they are read, and what stays are flat lists of numbers.
+IT HAS TO STAY SMALL. A year of our pace is 4 million rows, and the server may take 400 MB, also while it reads a new file beside the old
+numbers. So each text is kept once, the rows are added up by day while they are read, what only the reading asks for is dropped on the
+way, and what stays are flat lists of numbers.
 """
+import marshal
 import re
 from array import array
 from bisect import bisect_left, bisect_right
@@ -209,13 +211,22 @@ class Numbers:
     def _tickets(self, db):
         s, bug, dropped = self.settings, re.compile(self.settings["bug_code_pattern"]), re.compile(self.settings["dropped_name_pattern"])
         agents = {a.lower(): a for a in s["agents"]} | {name.lower(): a for a, name in s["agents"].items()}
-        self.tickets, self.keys_of_work = {}, {}
+        self.tickets, self.keys_of_work, self.page_of = {}, {}, {}
         for r in db.tickets():
             if r["code"]:
+                self.page_of.setdefault(r["code"].upper(), r["notion_page_id"])
                 self.tickets[r["code"]] = {"name": r["name"], "version": r["version"], "agent": agents.get((r["owner"] or "").strip().lower()),
                     "bug": bool(bug.search(r["code"])), "status": r["status"], "found_by": r["found_by"] if r["found_by"] in FINDERS else None, "asked_at": r["asked_at"], "merged_at": r["merged_at"],
                     "live_at": r["live_at"]}
-        self.tickets_of = {work: tuple(codes) for work, codes in db.tickets_of_all_assignments().items()}
+        alike = {}      # one tuple for all folders of the same tickets
+        self.tickets_of = {work: alike.setdefault(tuple(codes), tuple(dict.fromkeys(codes))) for work, codes in db.tickets_of_all_assignments().items()}
+        # The same the other way round. ticket() is asked for every ticket of the past in every reading, so nothing in it may go over what
+        # belongs to other tickets: that would take a hundred times as long when ten times as much is recorded. What it needs is sorted by
+        # ticket while the rows are read, here and wherever a name ends with "_of_ticket".
+        self.work_of_ticket = {}
+        for work, codes in self.tickets_of.items():
+            for code in codes:
+                self.work_of_ticket.setdefault(code, []).append(work)
         self.small = {name: [] for name in ("tasks", "fixed", "reported", "accepted", "by_review", "blocked", "blocked_working", "agents_wait", "switches",
                                             "standstill", "found_after", "without_a_day", "no_number", "lost_logs", "no_working_hours")}
         for code, t in self.tickets.items():
@@ -320,7 +331,7 @@ class Numbers:
         self.kind_of_phase = {names(p): kind for kind, phases in s["kinds_of_tests"].items() for p in phases}
         planted, runs, mids, until, tickets_of = {names(p) for p in s["planted_mistakes"]}, {}, self.midnights, self.until, self.tickets_of
         waiting, places, minute, day, tidied, said_of = {}, {}, "", 0, "", {}
-        self.runs, self.tested = runs, set()
+        self.runs, self.tested, self.saved_of_ticket = runs, set(), {}      # {ticket: how many of its mistakes tests found}
         for work, phase, agent, joined, started, ended, code, mark, gone in db.every(
                 "test_runs", "assignment", "phase", "agent", "joined_queue_at", "started_at", "ended_at", "exit_code", "command_fingerprint", "found_gone_at"):
             began = started or joined
@@ -374,6 +385,8 @@ class Numbers:
                 if green and not last[4]:       # the red one before counts once, on its own day
                     last[4] = True
                     runs[last[2]][last[3] + SAVED] += 1
+                    for one in tickets_of.get(work) or ():
+                        self.saved_of_ticket[one] = self.saved_of_ticket.get(one, 0) + 1
             waiting[work, mark] = [*others, [ended, green, day, i, False]]
             if joined[:10] != tidied:           # once a day: green ones that ended long ago
                 tidied = joined[:10]
@@ -417,6 +430,7 @@ class Numbers:
                 else:
                     step, then = turns[1][then], then + 1
         self.times, self.first_work = {}, first
+        del self.work_steps, self.borrowed, self.keys_of_work       # a year has a hundred thousand folders, and nothing after this asks for them
         for k, n in sums.items():
             if KINDS_OF_WORK[k & 0xFF] == "writing tests":
                 self._begun("writing tests", k >> 40)
@@ -431,21 +445,29 @@ class Numbers:
         was recorded, or a folder would hand on steps that it only got from another one, to tickets that have nothing to do with them."""
         if work in self.work_steps:
             return self.work_steps[work]
-        if work not in self.borrowed:
-            codes, found = set(self.tickets_of.get(work) or ()), []
-            if codes:
-                found = [turn for other, turns in self.work_steps.items() if codes.intersection(self.tickets_of.get(other) or ()) for turn in zip(*turns)]
-            self.borrowed[work] = [*zip(*sorted(found))] if found else None
-        return self.borrowed[work]
+        codes = self.tickets_of.get(work) or ()
+        if codes not in self.borrowed:
+            others = {other for code in codes for other in self.work_of_ticket[code]}
+            found = [turn for other in others if other in self.work_steps for turn in zip(*self.work_steps[other])]
+            self.borrowed[codes] = [*zip(*sorted(found))] if found else None
+        return self.borrowed[codes]
 
     def _small(self, db):
         s = self.settings
-        self.lines, self.first_commit = {}, {}
+        self.lines, self.first_commit, self.lines_of_ticket, self.last_of_ticket = {}, {}, {}, {}
         for at, agent, work, codes, kind, added, removed in db.every(
                 "landed_lines", "committed_at", "agent", "assignment", "ticket_codes", "kind", "lines_added", "lines_removed"):
-            codes = tuple(codes.split(", ")) if codes else self.tickets_of.get(work)
-            for c in codes or ():
+            codes = tuple(dict.fromkeys(codes.split(", "))) if codes else self.tickets_of.get(work)
+            for c in codes or ():       # those that it names, and where it names none those of its work
                 self.first_commit[c] = min(at, self.first_commit.get(c, "~"))
+                own = self.lines_of_ticket.setdefault(c, {"lines": 0, "documents": 0, "deleted": 0})
+                if kind in LINES_OF_CODE:
+                    own["lines"] += added or 0
+                    own["deleted"] += removed or 0
+                elif kind == DOCUMENTS:
+                    own["documents"] += added or 0
+                rank = kind == LINES_OF_CODE[0], at         # the last one with implementation, and where there is none the last of all
+                self.last_of_ticket[c] = max(rank, self.last_of_ticket.get(c, rank))
             if at < self.until:
                 self.lines.setdefault(self.index(at), array("i")).extend((self.key(work.split("/", 1)[0] if work else agent, codes), self.names(kind), added or 0, removed or 0))
         self.questions = []
@@ -487,12 +509,14 @@ class Numbers:
         without that no number of any section would come any more.
 
         And what was in flight: these and the finished ones that somebody worked on, and the errands, each with the pieces of its history."""
-        at_work = {}
-        for work in {**self.first_step, **self.first_work}:
-            for code in self.tickets_of.get(work) or ():
-                at_work.setdefault(code, set()).add(work.split("/", 1)[0])
+        at_work, self.first_step_of_ticket, self.first_work_of_ticket = {}, {}, {}
+        for times, first_of in ((self.first_step, self.first_step_of_ticket), (self.first_work, self.first_work_of_ticket)):
+            for work, at in times.items():
+                for code in self.tickets_of.get(work) or ():
+                    first_of[code] = min(at, first_of.get(code, "~"))
+                    at_work.setdefault(code, set()).add(work.split("/", 1)[0])
         self.in_progress, self.not_worked_out = [], []      # (its keys, its row); what kind of mistake
-        self.in_flight, self.not_drawn = [], []     # (its keys, its row, status and first and last minute of each piece, whether it is a finished ticket)
+        self.in_flight, self.not_drawn = [], []     # (its keys, its code, its row, status and first and last minute of each piece, whether it is a finished ticket)
         for code in sorted(at_work.keys() & self.counted.keys()):
             over, keys = self.is_finished(self.tickets[code]["status"], self.tickets[code]["merged_at"]), [self.key(agent, (code,)) for agent in at_work[code]]
             try:
@@ -515,11 +539,13 @@ class Numbers:
                 self._in_flight([self.key(work and work.split("/", 1)[0], ())], row | {"errand": f"~{begun}.{in_minute[begun]}"}, history, False)
             except Exception as e:
                 self.not_drawn.append(type(e).__name__)
+        del self.first_step, self.first_work, self.tested, self.without_a_folder        # like those of _working_times()
 
     def _in_flight(self, keys, row, history, over):
+        """Its row is kept as bytes, a quarter of what it takes as a dict: a year has 30,000 of them, and most answers need only some."""
         pieces = array("i", [n for what, _, a, b in history["pieces"] if what <= IDLE for n in (what, a, b)]) if history else ()
         if pieces or not over and row["code"]:
-            self.in_flight.append((keys, row, pieces, over))
+            self.in_flight.append((tuple(keys), row["code"], marshal.dumps(row), pieces, over))
 
     def _errand(self, db, work, times):
         """(row, history) of what was worked on without a ticket: all of it in one folder, or by one helper who worked in none. Nobody records
@@ -530,7 +556,7 @@ class Numbers:
         begun = min([*saved, *(x["began_at"] for x in times), *(x["joined_queue_at"] or x["started_at"] or x["ended_at"] for x in runs), *(x["asked_at"] for x in asked)])
         over = max([*saved, *(x["ended_at"] for x in times), *(x["ended_at"] or (x["started_at"] or x["joined_queue_at"] if x["found_gone_at"] else self.until) for x in runs),
                     *(self.waited_until(x) for x in asked)])
-        history, s = self.history(begun, None, True, steps, runs, times, asked, [], over), self.settings
+        history, s = self.history(begun, None, True, steps, runs, times, asked, None, over), self.settings
         helpers = {x["subagent_id"]: x["agent_kind"] in s["reviewing_agent_kinds"] or x["agent_kind"] in s["attacking_agent_kinds"] for x in times}
         agent = work and work.split("/", 1)[0]
         return {"code": None, "agents": [agent] if agent in s["agents"] else [], "began_at": begun, "last_at": min(over, self.until), "worked": [*helpers.values()].count(False),
@@ -807,8 +833,8 @@ class Numbers:
         count = max(0, (end - 1 - begin) // every + 1)
         first = end - 1 - (count - 1) * every
         place, fits, rows = lambda m: max(0, min(count, -((first - m) // every))), self.fits(chosen), []      # noqa: E731
-        for keys, row, pieces, over in self.in_flight if count else ():
-            if not any(fits[k] for k in keys):
+        for keys, code, row, pieces, over in self.in_flight if count else ():
+            if pieces and (pieces[-1] <= first or pieces[1] >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
                 continue
             begins, found, busy = None, [], -1
             for what, a, b in zip(pieces[::3], pieces[1::3], pieces[2::3]):
@@ -821,14 +847,15 @@ class Numbers:
                     found[-1] += b - a
                 else:
                     found += [what, b - a]
-            if end == now and row["code"]:      # at the last moment they are the tickets in progress: one that was finished in this minute isn't, one that began in it is
+            if end == now and code:     # at the last moment they are the tickets in progress: one that was finished in this minute isn't, one that began in it is
                 if over and found and begins + sum(found[1::2]) == count:
                     found[-1] -= 1
                     found = found if found[-1] else found[:-2]
                 elif not over and not found:
                     begins, found, busy = count - 1, [IDLE, 1], count
             if found:
-                rows.append((-busy, -begins, row["code"] or row["errand"], row | {"begins": begins, "pieces": found}))
+                row = marshal.loads(row)
+                rows.append((-busy, -begins, code or row["errand"], row | {"begins": begins, "pieces": found}))
         return {"first": first if count else None, "every": every, "moments": count, "recorded_from": recorded, "not_worked_out": len(self.not_worked_out) + len(self.not_drawn),
                 "tasks": [r[-1] for r in sorted(rows, key=lambda r: r[:3])]}
 
@@ -916,11 +943,6 @@ class Numbers:
 
     def versions(self):
         """Each version with the days from the first work on it to its last release, or to today while a ticket of it is not finished."""
-        first_of = {}
-        for times in (self.first_step, self.first_work):
-            for work, at in times.items():
-                for code in self.tickets_of.get(work) or ():
-                    first_of[code] = min(at, first_of.get(code, "~"))
         found = {}
         for code, t in self.tickets.items():
             if not t["version"]:
@@ -930,7 +952,7 @@ class Numbers:
                 continue
             v["tickets"] += 1
             v["done"] &= t["status"] in self.settings["finished_statuses"]
-            at = min(first_of.get(code, "~"), self.first_commit.get(code, "~"))
+            at = min(first.get(code, "~") for first in (self.first_step_of_ticket, self.first_work_of_ticket, self.first_commit))
             if at != "~":
                 v["first"] = min(filter(None, (v["first"], self.day_of(at))))
         for r in self.releases:
@@ -988,10 +1010,7 @@ class Numbers:
         first, dated, n, fits = self.first["tokens"], self.first["finished_tasks"], hi - lo + 1, self.fits(chosen)
         if first is None or dated is None or max(first, dated) > hi:
             return None
-        begun, used = {}, self.used
-        for work, at in self.first_step.items():
-            for code in self.tickets_of.get(work) or ():
-                begun[code] = min(at, begun.get(code, "~"))
+        begun, used = self.first_step_of_ticket, self.used
 
         def those(a, b):
             done = [self.keys.all[k][1][0] for day, k, _, _, _ in self.small["tasks"] if a <= day <= b and fits[k]]
@@ -1106,27 +1125,27 @@ class Numbers:
 
     def ticket(self, db, code):
         """Everything about one ticket, of all its days. The only answer that holds what somebody wrote."""
-        rows = db.tickets_with_code(code.upper())
-        if not rows:
+        r = db.ticket_on_page(self.page_of.get(code.upper()))
+        if r is None:
             return None
-        r, t, s = rows[0], self.tickets.get(code) or {}, self.settings
-        works = [w for w, codes in self.tickets_of.items() if code in codes]
+        t, s, works = self.tickets.get(code) or {}, self.settings, self.work_of_ticket.get(code, [])
         steps, runs, times, asked = self._recorded_of(db, works)
-        lines = db.landed_lines_of(code)
+        _, last_commit = self.last_of_ticket.get(code, (None, None))
         saved = sorted((x["happened_at"], x["step_id"], x["step"]) for own in steps.values() for x in own)
         begun = min([x["began_at"] for x in times] + [at for at, _, _ in saved[:1]], default=None)
-        worked_in = [w for w in works if steps[w] or any(x["assignment"] == w for x in times)]
+        with_hours = {x["assignment"] for x in times}
+        worked_in = [w for w in works if steps[w] or w in with_hours]
         merged, live = self.if_it_came(r["merged_at"]), self.if_it_came(r["live_at"])
         finished = self.is_finished(r["status"], r["merged_at"])
-        size = {k: sum(x[f] or 0 for x in lines if x["kind"] in kinds) if lines else None
-                for k, f, kinds in (("lines", "lines_added", LINES_OF_CODE), ("documents", "lines_added", (DOCUMENTS,)), ("deleted", "lines_removed", LINES_OF_CODE))}
-        tokens = [[x[f] for f in store.TOKENS] for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is not None]
+        size = dict(self.lines_of_ticket.get(code) or dict.fromkeys(("lines", "documents", "deleted")))
+        used = [x for w in works for x in db.tokens_of(w)]
+        tokens = [[x[f] for f in store.TOKENS] for x in used if x[store.TOKENS[0]] is not None]
         size |= {"new": sum((a or 0) + (b or 0) + (d or 0) for a, b, _, d in tokens), "read": sum(c or 0 for _, _, c, _ in tokens)} if tokens else {"new": None, "read": None}
         # A step knows what its branch changed since the first step of its folder. Two folders that went on with the same branch know the same
         # lines, and nothing here can tell which ones, so the page says that they count in both.
         on_branches = [[x for x in own if x["branch_lines_added"] is not None][-1:] for own in steps.values()]
         size["branch_lines"] = sum(x["branch_lines_added"] + (x["branch_test_lines_added"] or 0) for own in on_branches for x in own) if any(on_branches) else None
-        size["lost_logs"] = sum(1 for w in works for x in db.tokens_of(w) if x[store.TOKENS[0]] is None)
+        size["lost_logs"] = len(used) - len(tokens)
         yes = {subject: max((ps.replay(own)[subject].rounds for own in steps.values() if any(x["step"] == f"{subject} accepted" for x in own)), default=None)
                for subject in ("plan", "code")}
         by = {"expert": 0, "attack": 0, "without_a_number": 0}
@@ -1134,10 +1153,9 @@ class Numbers:
             for x in own:
                 if x["step"] in ps.FINDINGS:
                     by["without_a_number" if x["findings"] is None else found_by(x["step"])] += 1 if x["findings"] is None else x["findings"]
-        by_tests = sum(row[i + SAVED] for row in self.runs.values() for i in range(0, len(row), RUN) if row[i + SAVED] and code in (self.keys.all[row[i]][1] or ()))
         people = {}
         for x in times:
-            people.setdefault((x["agent_kind"], x["subagent_id"]), []).append((ps.moment(x["began_at"]), ps.moment(min(x["ended_at"], self.until))))
+            people.setdefault((x["agent_kind"], x["subagent_id"]), []).append((datetime.fromisoformat(x["began_at"]), datetime.fromisoformat(min(x["ended_at"], self.until))))
         roles = {}
         for (kind, _), stretches in people.items():
             if ps.covered(stretches).total_seconds() >= WORKED_SECONDS:
@@ -1150,9 +1168,9 @@ class Numbers:
                 "leads": sorted({s["agents"].get(w.split("/", 1)[0], w.split("/", 1)[0]) for w in worked_in}),
                 "worked": {k: n for k, n in roles.items() if k not in s["reviewing_agent_kinds"] and k not in s["attacking_agent_kinds"]},
                 "reviewed": {k: n for k, n in roles.items() if k in s["reviewing_agent_kinds"] or k in s["attacking_agent_kinds"]},
-                "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": by_tests} if steps and any(steps.values()) or runs else None,
+                "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": self.saved_of_ticket.get(code, 0)} if steps and any(steps.values()) or runs else None,
                 "size": size, "hours_of_agents": sum(seconds(x["began_at"], min(x["ended_at"], self.until)) for x in times) if times else None,
-                "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": self.history(begun, merged, finished, steps, runs, times, asked, lines)}
+                "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": self.history(begun, merged, finished, steps, runs, times, asked, last_commit)}
 
     def _recorded_of(self, db, works):
         """Everything that is recorded of some folders until the end of these numbers: ({folder: its steps}, test runs, working times, questions)."""
@@ -1173,7 +1191,7 @@ class Numbers:
         ends = [x["ended_at"] or (self.until if x["started_at"] and not x["found_gone_at"] else x["started_at"] or x["joined_queue_at"]) for x in runs]
         return min(self.until, max([*ends, *(x["ended_at"] for x in times), *(at for at, _, _ in saved[-1:])])) if ends or times or saved else None
 
-    def history(self, begun, merged, finished, steps, runs, times, asked, lines, over=None):
+    def history(self, begun, merged, finished, steps, runs, times, asked, last_commit, over=None):
         """Every minute of a ticket once, for the first of MINUTES that is true, in pieces and by days. Minutes are counted from 1970 in UTC.
         Of the tables they are made of, only the working times are copied. Where that copy ends, nobody knows whether somebody worked, so
         a minute after it is not counted yet and never idle, also when everything else goes on.
@@ -1185,8 +1203,7 @@ class Numbers:
         # The end is the latest of three: the last commit with implementation (a note or a test can come weeks later), the last step, and
         # the merge, or the first minute of its day where nobody knows the time. A commit has the time at which it was saved, which is
         # before its review and its merge. And the merge is the ticket's first one: a repair after it is still work on this ticket.
-        saved = [x["committed_at"] for x in lines if x["kind"] == LINES_OF_CODE[0]] or [x["committed_at"] for x in lines]
-        last = saved + [x["happened_at"] for own in steps.values() for x in own] or [x["ended_at"] for x in times]
+        last = [*filter(None, [last_commit]), *(x["happened_at"] for own in steps.values() for x in own)] or [x["ended_at"] for x in times]
         if merged:
             last.append(merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged)))
         over = over or max(last, default=None)

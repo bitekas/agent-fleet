@@ -25,9 +25,10 @@ hourly backup  ->  <the id>.page/statistics.sqlite3  ->  dashboard.py in the con
   so when none have come for two hours. Whoever took the page over could change nothing and could not even ask MySQL.
 - **Nothing is added up beforehand.** The server reads all rows once into its memory, day by day, and answers every span and
   every filter from there. A new file is read beside the old numbers, which go on answering until it is done.
-- **One year of a busy install** (3,000 test runs a day, a file of 630 MB) is read in 10 to 40 seconds, by how busy the machine is, and
-  takes 140 MB of the page's 400, 205 MB while a new file is read beside it. Thirty days are answered in a quarter of a second, the year in
-  three quarters.
+- **One year of a busy install** (5,000 test runs a day, 110,000 folders, a file of 750 MB) is read in about two minutes, and a month
+  in ten seconds. A year takes 220 MB of the page's 400, and 360 MB while a new file is read beside it. An install that records much
+  more needs a higher `MemoryMax`, which stands in `database_container.py`. Up to thirty days are answered in a quarter of a second, the
+  year in a second and a half.
 
 ## 2. Setting it up
 

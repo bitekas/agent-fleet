@@ -297,6 +297,63 @@ class OneTicket(Case):
         self.assertEqual([d["sums"][7] for d in h["days"][:3]], [0, 0, 0])      # idle on March 5, 6 and 7
         self.assertEqual(h["days"][1]["sums"][8], 24 * 60)
 
+    def test_its_lines_are_those_that_name_it_and_those_of_its_work(self):
+        """The commits of the example that count: 7F3: 1. 7B12 and 7B31: 2, which names no ticket and was made in their work, and 3, which names both. 7F20: 6.
+        5 names 7F31, which only begins like 7F3 and is no ticket of the tracker."""
+        of = self.with_rows(landed_lines=example.lines("7", "2027-03-11 15:00:00", "ada", "ada/two-bugs", "7B12", documents_and_plans=(9, 1), implementation=(3, 2)))
+        lines = {code: [self.ticket(code, of)["size"][k] for k in ("lines", "documents", "deleted")] for code in ("7F3", "7B12", "7B31", "7F20", "7F9")}
+        self.assertEqual(lines, {"7F3": [180, 0, 25], "7B12": [38, 9, 32], "7B31": [35, 0, 30], "7F20": [30, 0, 4], "7F9": [None] * 3}, "and nothing was landed for 7F9")
+
+    def test_every_mistake_that_a_test_found_counts_for_each_ticket_of_its_work(self):
+        def run(n, hour, code, mark):
+            return example.run(n, "ada/two-bugs", "unit tests", f"2027-03-11 {hour}:00", f"2027-03-11 {hour}:00", f"2027-03-11 {hour}:30", "ada", code, mark * 16)
+        before = {code: self.ticket(code)["found"]["tests"] for code in ("7B12", "7B31", "7F3")}
+        of = self.with_rows(test_runs=[run(60, "03:01", 1, "8"), run(61, "03:02", 0, "8"), run(62, "03:03", 1, "9"), run(63, "03:04", 1, "9"), run(64, "03:05", 0, "9")])
+        found = {code: self.ticket(code, of)["found"]["tests"] - before[code] for code in before}
+        self.assertEqual(found, {"7B12": 2, "7B31": 2, "7F3": 0}, "each red run that was followed by a green one")
+
+    def test_one_ticket_never_goes_over_what_belongs_to_the_others(self):
+        """Every reading asks for every ticket of the past. If one of them went over everything that is recorded, ten times as much would
+        take a hundred times as long. So each question to the database finds its rows by an index, and what was read once is only looked up."""
+        class OnlyLookedUp(dict):
+            def refused(self, *_):
+                raise AssertionError("one ticket went over what belongs to all of them")
+            __iter__ = keys = values = items = refused
+
+        class Watched(self.program.Numbers):
+            asked, calls = [], []
+
+            def only_looked_up(self, ask, *args):
+                """Everything that is as long as what is recorded can't be gone over while this one is worked out."""
+                own = {k: v for k, v in vars(self).items() if isinstance(v, dict) and k not in ("settings", "first", "first_time", "copied")}
+                vars(self).update({k: OnlyLookedUp(v) for k, v in own.items()})
+                self.calls.append(ask.__name__)
+                try:
+                    return ask(*args)
+                finally:
+                    vars(self).update(own)
+
+            def _turns(self, work):
+                return self.only_looked_up(super()._turns, work)
+
+            def ticket(self, db, code):
+                db.database.db.set_trace_callback(self.asked.append)
+                try:
+                    return self.only_looked_up(super().ticket, db, code)
+                finally:
+                    db.database.db.set_trace_callback(None)
+        of = read(types.SimpleNamespace(Numbers=Watched), self.where)
+        of.where = self.where
+        self.assertEqual((of.not_worked_out, of.not_drawn, {*Watched.calls}), ([], [], {"_turns", "ticket"}))
+        self.assertEqual(of.answer(*MONTH, self.program.Chosen()), self.of.answer(*MONTH, self.program.Chosen()))
+        for code in self.of.tickets:        # and those that no reading asks for, because nobody has begun
+            self.assertEqual(self.ticket(code, of), self.ticket(code))
+        self.assertGreater(len(Watched.asked), 5 * len(self.of.tickets))
+        with contextlib.closing(sqlite3.connect(self.where["file"])) as plans:
+            for question in Watched.asked:
+                for *_, how in plans.execute(f"EXPLAIN QUERY PLAN {question}"):
+                    self.assertNotIn("SCAN", how, question)
+
     def test_a_code_that_is_words(self):
         """The tracker lets people write anything there, also small letters."""
         t = self.with_rows(tickets=[example.ticket(99, "Copy of 7F3: Dark mode", "Dark mode", "Idea", "1.2", "Ada", "2027-03-01 15:00:00")])
@@ -920,7 +977,7 @@ PLANTED = [
     ('seconds(q["asked_at"], min(end, q["known_until"]))', 'seconds(q["asked_at"], end)', "WhatNobodyKnows.test_an_open_question_whose_list_nobody_could_read_any_more"),
     ('minute(self.waited_until(x))', 'minute(x["wait_ended_at"] or self.until)', "WhatNobodyKnows.test_an_open_question_whose_list_nobody_could_read_any_more"),
     ('min(self.until, self.copied.get("working_times", self.until))', 'self.until', "WhatNobodyKnows.test_a_minute_after_the_hours_have_stopped_coming"),
-    ('self.borrowed[work] = [', 'self.work_steps[work] = self.borrowed[work] = [', "WhatNobodyKnows.test_steps_that_another_folder_only_borrowed"),
+    ('self.borrowed[codes] = [', 'self.work_steps[work] = self.borrowed[codes] = [', "WhatNobodyKnows.test_steps_that_another_folder_only_borrowed"),
     ('if began[:16] != minute:', 'if began[:13] != minute[:13]:', "WhatNobodyKnows.test_a_zone_whose_midnight_is_at_half_past"),
     ('if green and not last[4]:', 'if green:', "WhatNobodyKnows.test_the_repeats_against_the_plain_definition"),
     ('last = max(before, key=lambda o: o[0])', 'last = before[-1]', "WhatNobodyKnows.test_the_repeats_against_the_plain_definition"),
@@ -931,7 +988,7 @@ PLANTED = [
     ('return bool(self.if_it_came(merged_at)) or', 'return bool(merged_at) or', "InProgress.test_which_tickets"),
     ('return bool(self.if_it_came(merged_at)) or status in self.settings["finished_statuses"]', 'return bool(self.if_it_came(merged_at))', "InProgress.test_which_tickets"),
     ('at_work.keys() & self.counted.keys()', 'at_work.keys() & self.tickets.keys()', "InProgress.test_which_tickets"),
-    ('in {**self.first_step, **self.first_work}:', 'in self.first_step:', "InProgress.test_which_tickets"),
+    ('(self.first_work, self.first_work_of_ticket)):', '({}, self.first_work_of_ticket)):', "InProgress.test_which_tickets"),
     ('self.in_progress.sort(key=lambda x: x[1]["last_at"], reverse=True)', '', "InProgress.test_which_tickets"),
     ('if k not in ("review", "attack")]', ']', "ByHand.test_what_all_hours_went_into"),
     ('"other": ("running", [k for k in KINDS_OF_TESTS if k not in ("e2e", "unit")])', '"other": ("running", ["other"])', "ByHand.test_what_all_hours_went_into"),
@@ -958,7 +1015,7 @@ PLANTED = [
     ('self.first["tokens"], self.first["finished_tasks"]', 'self.first["tokens"], self.first["tickets"]', "WhatNobodyKnows.test_finished_tasks_none_of_which_has_a_day"),
     ('elif part == "writing tests" or part == "tests" and name.endswith("_by_step"):', 'elif False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
     ('if found["total"] is not None and name not in ("mistakes", "standstill"):', 'if False:', "WhatNobodyKnows.test_a_kind_of_step_that_nobody_has_recorded_yet"),
-    ('for x in lines if x["kind"] == LINES_OF_CODE[0]] or', 'for x in lines] or', "TheEnd.test_a_document_or_a_test_that_came_later"),
+    ('rank = kind == LINES_OF_CODE[0], at', 'rank = True, at', "TheEnd.test_a_document_or_a_test_that_came_later"),
     ('+ 30) // 60', ') // 3600', "AtTheSameTime.test_one_after_the_other_in_the_same_hour"),
     ('change[x >> 24 & 0x7FF] -= 1', 'change[min(x >> 24 & 0x7FF, len(change) - 2) + 1] -= 1', "AtTheSameTime.test_the_sum_is_the_agentic_time"),
     ('if end == night:\n                        self.together', 'if True:\n                        self.together', "AtTheSameTime.test_over_midnight_and_a_step_and_the_night_the_clocks_change"),
@@ -982,19 +1039,32 @@ PLANTED = [
     ('name = "by_tests" if part == "tests" else "by_review"', 'name = "by_tests"', "WhatNobodyKnows.test_mistakes_whose_parts_began_on_different_days"),
     ('return max(filter', 'return min(filter', "OneTicket.test_before_it_was_recorded"),
     ('8 if a < recorded else', '', "OneTicket.test_before_it_was_recorded"),
-    ('tickets_with_code(code.upper())', 'tickets_with_code(code)', "OneTicket.test_a_code_that_is_words"),
+    ('self.page_of.get(code.upper())', 'self.page_of.get(code)', "OneTicket.test_a_code_that_is_words"),
+    ('self.page_of.setdefault(r["code"].upper(), ', 'self.page_of.setdefault(r["code"], ', "OneTicket.test_a_code_that_is_words"),
+    ('if codes else self.tickets_of.get(work)\n            for c in', 'if codes else ()\n            for c in', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
+    ('own["deleted"] += removed or 0', 'own["deleted"] = removed or 0', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
+    ('elif kind == DOCUMENTS:', 'else:', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
+    ('works = self.tickets.get(code) or {}, self.settings, self.work_of_ticket.get(code, [])', 'works = self.tickets.get(code) or {}, self.settings, [w for w, codes in self.tickets_of.items() if code in codes]',
+     "OneTicket.test_one_ticket_never_goes_over_what_belongs_to_the_others"),
+    ('others = {other for code in codes for other in self.work_of_ticket[code]}', 'others = {o for o, its in self.tickets_of.items() if {*codes} & {*its}}',
+     "OneTicket.test_one_ticket_never_goes_over_what_belongs_to_the_others"),
+    ('self.saved_of_ticket.get(one, 0) + 1', '1', "OneTicket.test_every_mistake_that_a_test_found_counts_for_each_ticket_of_its_work"),
+    ('used = [x for w in works for x in db.tokens_of(w)]', 'used = [x for w in works for x in db.tokens_of(w)] + [x for x in db.all_rows("landed_lines") if None]',
+     "OneTicket.test_one_ticket_never_goes_over_what_belongs_to_the_others"),
     ('min(kinds, default=7)', 'max(kinds, default=7)', "OneTicket.test_whose_minutes"),
     ('and m["seen"][2] > old[2]:', 'and m["seen"][2] != old[2]:', "Machines.test_what_a_look_says"),
     ('if r["not_measured_because"]:', 'if False:', "Machines.test_what_a_look_says"),
     ('if v is not None and (here[i] is None or v > here[i]):', 'if v is not None:', "Machines.test_fewer_points_keep_the_highest"),
     ('every + 1)\n        first = end - 1 - (count - 1) * every', 'every + 1)\n        first = begin', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('pieces[-1] <= first or', 'pieces[1] <= first or', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('or pieces[1] >= end)', 'or pieces[-1] >= end)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('if what <= IDLE for n in', 'if what <= IDLE + 4 for n in', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('min(count, -((first - m) // every))', 'min(count, (m - first) // every)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('if over and found and begins', 'if False and found and begins', "InFlight.test_the_last_moment_is_what_is_in_progress"),
     ('elif not over and not found:', 'elif False:', "InFlight.test_the_last_moment_is_what_is_in_progress"),
     ('            try:\n                t = self.ticket(db, code)', '            if over:\n                continue\n            try:\n                t = self.ticket(db, code)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('*self.first_work, *self.tested}', '*self.first_work}', "InFlight.test_an_errand_of_tests_alone"),
-    ('steps, runs, times, asked, [], over)', 'steps, runs, times, asked, [])', "InFlight.test_an_errand_of_tests_alone"),
+    ('steps, runs, times, asked, None, over)', 'steps, runs, times, asked, None)', "InFlight.test_an_errand_of_tests_alone"),
     ('*((None, t) for _, t in sorted(self.without_a_folder.items()))', '', "InFlight.test_the_errands"),
     ('self._in_flight([self.key(work and work.split("/", 1)[0], ())]', 'self._in_flight([self.key(None, ())]', "InFlight.test_the_filters_of_the_errands"),
     ('f"~{begun}.{in_minute[begun]}"', 'f"~{begun}"', "InFlight.test_two_errands_in_one_minute"),

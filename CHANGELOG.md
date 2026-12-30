@@ -12,7 +12,7 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - Going back to v6.4.0 loses nothing, but it doesn't know the new name: its page shows neither the security reviews recorded since nor their tokens, and one that waits in a file is put aside and named.
 - `process-statistics`: what is recorded in a folder with `tickets: none` is saved, and counts for no ticket. It was thrown away, so the tests of such work and its waiting for a place were in no number of the page. No field of the tracker changes, and the nightly list asks nobody about such a folder, only for a person's answer to an open question.
   - A folder that was used for a ticket takes no errand, and an errand in which a test ran before its first step can't become a ticket. Both need a new folder, and the command says so.
-- `process-statistics`: `database_container.py check` knows a container with a Tailscale of its own, which gives the page a name of its own in the network (`technical/dashboard.md`, section 2). Everything that Tailscale brings out beside the page is a finding.
+- `process-statistics`: `database_container.py check` knows a container with a Tailscale of its own, which gives the page a name of its own in the network (`technical/dashboard.md`, section 2). What `tailscale serve` or `tailscale funnel` brings out there beside the page is a finding.
 - `process-statistics`: the page is never wider than the screen, and work that began before its ticket was written says "13 min earlier" where it said "0 min later".
 
 ## v6.4.0
