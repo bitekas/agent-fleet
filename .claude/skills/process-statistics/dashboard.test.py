@@ -61,10 +61,14 @@ class Case(unittest.TestCase):
         self.addCleanup(stack.close)
         stack.enter_context(contextlib.redirect_stdout(self.said))
         self.stack = stack
+        self.page = stack.enter_context(contextlib.ExitStack())
 
     def serve(self, start=True, **filled):
+        """The one before is over then, with its browser. A test that opens the page once for each width would have them all at the same time, and 13 of
+        them need more threads than a job in the CI may have (`PIDS` in .github/runners/supervisor.sh)."""
+        self.page.close()
         kit.filled(self.folder, **filled)
-        self.socket, self.numbers = self.stack.enter_context(kit.served(self.folder, start, self.program))
+        self.socket, self.numbers = self.page.enter_context(kit.served(self.folder, start, self.program))
 
     def ask(self, path, headers=GOOD, method="GET", body=None):
         return kit.ask(self.socket, path, headers, method, body)
@@ -358,8 +362,8 @@ class ThePage(Case):
     def open(self, width=1280, height=900, ready=READY, **more):
         browser = {k: more.pop(k) for k in ("dark", "phone") if k in more}
         self.serve(**more)
-        self.front = self.stack.enter_context(kit.Front(self.socket))
-        self.b = self.stack.enter_context(kit.Browser(width, height, **browser))
+        self.front = self.page.enter_context(kit.Front(self.socket))
+        self.b = self.page.enter_context(kit.Browser(width, height, **browser))
         self.b.open(self.front.address, ready)
         return self.b
 
@@ -1384,8 +1388,8 @@ class ThePage(Case):
 
     def test_when_nothing_comes_at_first(self):
         self.serve(start=False)
-        front = self.stack.enter_context(kit.Front(self.socket))
-        b = self.stack.enter_context(kit.Browser())
+        front = self.page.enter_context(kit.Front(self.socket))
+        b = self.page.enter_context(kit.Browser())
         b.say("Page.navigate", url=front.address)
         b.until("document.querySelector('#list .sec')")
         self.assertRegex(b.text("#list"), r"^Tasks\s+In progress\s+In flight\s+Time\s+Lines of code\s+Tokens")
