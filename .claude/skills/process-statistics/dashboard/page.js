@@ -960,7 +960,7 @@ const chartWords = id =>
     ],
     'c-hours': [
       'All hours of agents working, tests running and waiting, added up. Every agent and every run counts by itself.',
-      "Every color is what the time went into, in the colors of a ticket's history.",
+      "Every color is what the time went into, in the colors of a ticket's history. Building is all work but reviews and penetration testing, and Reviewing is those two. Other checks running holds the tests on phones and the attacks too, so it can be more than the line \"Other checks\" below. Waiting for a free place to test holds all kinds of tests.",
       'Hours in which nothing went on.'
     ],
     'c-time': [

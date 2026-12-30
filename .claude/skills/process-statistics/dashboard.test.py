@@ -498,6 +498,15 @@ class ThePage(Case):
         self.assertRegex(b.text("#pl"), r"For a free place: e2e\s+2 h[^$]+Blocked on a person\s+95 h")
         self.assertEqual(b.errors, [])
 
+    def test_a_long_name_and_what_stands_below_it(self):
+        b = self.open(320, 800, phone=True)
+        b.click("#all")
+        found = b.run("""return [...document.querySelectorAll('.body .row:not(.head)')].filter(row=>row.offsetHeight&&row.querySelector(':scope>.parts')).map(row=>{
+            const lines=e=>{const r=document.createRange();r.selectNodeContents(e);return [...r.getClientRects()].filter(x=>x.width>1)},name=lines(row.querySelector('.name>span:not(.sp),.tog>span')),below=lines(row.querySelector('.parts'));
+            return [row.innerText.slice(0,40),new Set(name.map(x=>Math.round(x.top))).size,Math.max(...name.map(x=>x.bottom))-Math.min(...below.map(x=>x.top))]})""")
+        self.assertTrue([f for f in found if f[1] > 1], "a name of two lines is among them")
+        self.assertEqual([f for f in found if f[2] > 3], [], "nothing lies on the name")
+
     def test_questions_before_their_first_whole_day(self):
         """The first question came on the last day. So their hours count from the next one, and no line calls them "not recorded yet"."""
         b = self.open(change=[("DELETE FROM questions WHERE asked_at < '2027-03-16'",)])
@@ -955,6 +964,7 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "${questionsSince ?", "${false ?", "test_what_is_in_progress"),
     ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
     ("dashboard/page.js", "if (!hours) return NOTHING;", "", "test_an_older_server_than_the_page"),
+    ("dashboard/page.css", ".tog>span{padding:11px 0 14px}", ".tog>span{padding:0}", "test_a_long_name_and_what_stands_below_it"),
     ("dashboard/page.js", "(entry.raw / group.raw) * 100", "(group.raw / entry.raw) * 100", "test_where_the_time_goes"),
     ("dashboard/page.js", "since ? dayOf(since) + 1 : null", "null", "test_questions_before_their_first_whole_day"),
     ("dashboard/page.js", "'Waiting for another agent', agent]],", "'Waiting for another agent', agent]].slice(1),", "test_where_the_time_goes"),
