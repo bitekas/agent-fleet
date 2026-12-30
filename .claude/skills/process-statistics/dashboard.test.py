@@ -679,6 +679,16 @@ class ThePage(Case):
             b.until("document.querySelector('#tvs')")
             b.key("Escape")
             self.assertEqual(b.run(where), expected)
+        # where the waiting ones were clicked they stand first in the list, so 9H0 is named above its own row
+        b.click('[data-k="flight"]')
+        self.point("#fa", 0.999, b.run("return (FLIGHT.totals.at(-1)-.5)/FLIGHT.top"))
+        b.until("/^Waiting for an agent/.test(document.querySelector('#pl .fg')?.innerText)")
+        self.assertTrue(b.run("return !!document.querySelector('#pl [data-tk=\"9H0\"]').closest('.why')"))
+        b.click('#pl .it > [data-tk="9H0"]')
+        b.until("document.querySelector('#tvs')")
+        b.click("#bk")
+        self.assertEqual(b.run(where), ["9H0", None])
+        b.key("Escape")
         # and from one ticket to the next the list stays the way back
         b.click('[data-n="fl-tickets"]')
         b.click('#pl .it > [data-tk="9G7"]')
@@ -816,7 +826,12 @@ class ThePage(Case):
                 self.assertEqual(b.errors, [])
                 names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
                 self.assertEqual((names[0], names[-1], *(x in names for x in ("In progress", "In flight", "Time"))), ("Tasks", "Machines", *[bool(words) or change is without_reasons] * 3))
-                if words:
+                if change is without_reasons:
+                    b.run("openTicket(FLIGHT.tasks.filter(task=>isErrand(task.key)).sort((a,b)=>b.sums[7]-a.sums[7])[0].key)")
+                    b.until("document.querySelector('#tvs')")
+                    self.assertRegex(b.text("#tv"), r"\nIdle\n\d", "the minutes it had, and not none")
+                    self.assertNotRegex(b.text("#tv"), WRONG)
+                elif words:
                     self.assertIn(words, b.text("#sec-now"))
 
     def test_what_somebody_wrote_is_only_text(self):
