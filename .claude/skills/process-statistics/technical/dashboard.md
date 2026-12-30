@@ -102,13 +102,21 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
 - `in_progress`: every ticket with recorded work that isn't merged, finished or dropped, at the moment of the copy and whatever days are chosen. Each row
   has the fields of the same name in `ticket`: the last step (`step`), when anything of it was last recorded (`last_at`), whether the first
   thing recorded is its start (`start_recorded`), the other tickets that share a folder with it (`together_with`) and the lines on its branch at the last step
-  (`size.branch_lines`). `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are missing because of a broken row.
+  (`size.branch_lines`), and `now`, its status at this moment. `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are
+  missing because of a broken row.
 - `hours`: what the hours of all tickets went into. It only adds up other numbers of the same answer. `waiting_others` and `running_others` are the
   test runs of the kind `other` by the install's own names for them.
 - `in_flight`: what each ticket and each errand was doing at up to 2,880 moments of the chosen days, `every` so many minutes. A task has `begins`, the first moment
   at which it is there, and `pieces`, pairs of a status and a count of moments, which go on from there. The statuses are those of a ticket's `history`. The last
   moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket. The answer
   holds its agent, its times and a key made of the minute it began in: folders, commands and questions are words somebody wrote, so none of them is there.
+
+**A ticket on which nothing happens says why**, by the first of these that is true: its status in the tracker is "Testing" (`TESTER`; nobody records since when, so it
+is only known for this moment, has no minutes and stands in `now` alone); its code is accepted, it isn't merged, and nothing else of it is open in any of its folders
+(`UPDATE`); no step of it is recorded yet (`NO_STEP`); everything else waits for an agent (`AGENT`). The five sums of these minutes and of `IDLE`, which is left for
+errands, are what "idle" was. `working` in `in_progress` and in `in_flight` says on which tickets and errands each agent of the settings was: whose folder a helper worked in
+or a test ran in, at that minute. It is made before anything is filtered, so that no choice of days, versions or tickets makes an agent look free. It says nothing about what an
+agent does itself, without a helper: nobody records that.
 
 `dashboard_numbers.py` says at each number what counts. From 60 days on, a bar stands for a week. A day counts for a number only when
 it was recorded whole, and what nobody recorded is `null` and never 0.

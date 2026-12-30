@@ -448,12 +448,12 @@ class ThePage(Case):
         b.click('[data-k="now"]')
         rows = b.run("return [...document.querySelectorAll('#fl-now li')].map(x=>x.innerText.replace(/\\s+/g,' '))")
         self.assertEqual(len(rows), 10)
-        for words in ("8F1 Offline lists Version 1.3 Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
+        for words in ("8F1 Offline lists Blocked on a person Version 1.3 Ben planning last active 1:05 pm", "Agentic time 3 h 5 min", "Tests none", "Blocked", "Tokens", "New lines not recorded"):
             self.assertIn(words, rows[0])
         self.assertNotIn("nothing for", rows[1], "twelve hours are no day")
-        self.assertRegex(rows[2], "9F2 Number 2 Version 1.3 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
-        self.assertIn("9F1 Number 1 No version Cy ", rows[1])
-        self.assertIn("9F3 Number 3 Someday Cy ", rows[3])
+        self.assertRegex(rows[2], "9F2 Number 2 Waiting for an agent Version 1.3 Cy plan sent back last active Mar 15, 1:10 pm nothing for 1 day ")
+        self.assertIn("9F1 Number 1 Waiting for an agent No version Cy ", rows[1])
+        self.assertIn("9F3 Number 3 Waiting for an agent Someday Cy ", rows[3])
         self.assertIn("nothing for 4 days", rows[9])
         self.assertIn("2 more", b.text("#sec-now"))
         b.click('[data-k="now-more"]')
@@ -626,6 +626,103 @@ class ThePage(Case):
         self.assertRegex(b.text("#sec-flight"), r"Not recorded for these days\. Work is recorded since Mar 8, ")
         self.assertEqual(b.errors, [])
 
+    def lying_still(self, more=(), **browser):
+        """One ticket for each reason. Ada's errand goes on until the end, and then Ben is on five tickets. Cy and Dee are on nothing."""
+        why = {"9G1": ("Ada", "In work", "code started"), "9G2": (None, "In work", "code started"), "9G3": ("Cy", "In work", "code accepted"), "9G4": ("Cy", "In work", None), "9G5": ("Cy", "Testing", "code accepted"),
+               "9G6": ("Cy", "In work", "code started"), "9G7": ("Ben", "In work", "code started")}
+        change = []
+        for n, (code, (agent, status, step)) in enumerate(why.items()):
+            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, owner, asked_at) VALUES (?, ?, ?, ?, '1.3', ?, '2027-03-01 15:00:00')", (code, code, f"Lies {code}", status, agent)),
+                       ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"dee/{code}", code)),
+                       ("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', '2027-03-15 15:00:00', '2027-03-15 16:00:00')", (f"dee/{code}",))]
+            change += [("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (?, ?, ?, '2027-03-15 16:00:00', 'dee')", (100 + n, f"dee/{code}", step))] if step else []
+        for n in range(5):
+            change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, 'Busy', 'In work', '1.4', '2027-03-01 15:00:00')", (f"9H{n}", f"9H{n}")),
+                       ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"ben/{n}", f"9H{n}")),
+                       ("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', '2027-03-16 15:00:00', '2027-03-16 17:10:00')", (f"ben/{n}",))]
+        change += [("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES ('ada/long', 'x', 'software-engineer', '2027-03-16 12:00:00', '2027-03-16 17:10:00')",), *more]
+        return self.open(change=change, **browser)
+
+    REASONS = {"9G1": ("Waiting for an agent", "Ada, now on an errand"), "9G2": ("Waiting for an agent", "No agent as owner in the tracker"), "9G3": ("Waiting for its update", None), "9G4": ("No step recorded", None),
+               "9G5": ("Waiting for a tester", None), "9G6": ("Waiting for an agent", "Cy, nothing recorded right now"), "9G7": ("Waiting for an agent", "Ben, now on 9H0, 9H1, 9H2 and 2 more")}
+
+    def test_why_it_lies_still(self):
+        """The row of a ticket, the list of the last moment and the ticket itself say the same."""
+        b = self.lying_still()
+        b.click('[data-k="now"]')
+        b.click('[data-k="now-more"]')
+        row = """const li=[...document.querySelectorAll(%s)].find(li=>li.querySelector('button').dataset.tk===%s);
+                 return [%s,li.querySelector('.why')?.innerText??null]"""
+        for code, (why, whose) in self.REASONS.items():
+            with self.subTest(code):
+                found = b.run(row % ("'#fl-now li, #fl-now-more li'", json.dumps(code), "li.querySelector('.mt').textContent"))
+                self.assertIn(why, found[0])
+                self.assertEqual((found[0].lower().count("no step recorded"), found[1]), (int(code == "9G4"), whose), "one says it once")
+        b.click('[data-n="fl-tickets"]')
+        b.until("document.querySelectorAll('#pl .it').length")
+        for code, (why, whose) in self.REASONS.items():
+            with self.subTest(code):
+                self.assertEqual(b.run(row % ("'#pl .it'", json.dumps(code), "(()=>{let e=li;while(!e.matches('.fg'))e=e.previousElementSibling;return e.childNodes[1].data.trim()})()")), [why, whose])
+        # each task is a button of its own, and the rest comes when it is asked for
+        said = "return [...document.querySelectorAll('#pl .why')].find(p=>/^Ben/.test(p.innerText)).innerText"
+        b.run("[...document.querySelectorAll('#pl .why')].find(p=>/^Ben/.test(p.innerText)).querySelector('[data-more]').click()")
+        self.assertEqual((b.run(said), b.run("return document.activeElement.dataset.tk")), ("Ben, now on 9H0, 9H1, 9H2, 9H3 and 9H4", "9H3"))
+        b.click('#pl .why [data-tk="9H4"]')
+        b.until("document.querySelector('#tvs')")
+        self.assertEqual(b.text("#tt"), "Busy")
+        # the way back leads to where it was clicked: to the line under 9G7, and for 9H0 to its own row, though that line names it as well
+        where = "return [document.activeElement.dataset.tk,document.activeElement.closest('.why')?.dataset.of??null]"
+        b.click("#bk")
+        self.assertEqual(b.run(where), ["9H4", "9G7"])
+        for selector, expected in (('#fl-now-more > li > [data-tk="9G7"]', ["9G7", None]), ('#fl-now > li > [data-tk="9H0"], #fl-now-more > li > [data-tk="9H0"]', ["9H0", None])):
+            b.click(selector)
+            b.until("document.querySelector('#tvs')")
+            b.key("Escape")
+            self.assertEqual(b.run(where), expected)
+        # and from one ticket to the next the list stays the way back
+        b.click('[data-n="fl-tickets"]')
+        b.click('#pl .it > [data-tk="9G7"]')
+        b.until("document.querySelector('.tkh .why')")
+        b.click('.tkh [data-tk="9H0"]')
+        b.until("document.querySelector('#tt')?.textContent==='Busy'")
+        b.click("#bk")
+        self.assertEqual((b.run(where), b.text("#pt")), (["9G7", None], "Tickets in flight"))
+        b.key("Escape")
+        for code, (why, whose) in self.REASONS.items():
+            with self.subTest(code):
+                self.ticket(code)
+                self.assertEqual(b.run("return [document.querySelector('.tkh .now5').innerText.trim(),document.querySelector('.tkh .why')?.innerText??null]"), [f"Now: {why}", whose])
+                b.key("Escape")
+        self.assertEqual(b.errors, [])
+
+    def test_whose_turn_it_was(self):
+        """In the list of an earlier moment, and with a filter that hides what the owner was on."""
+        b = self.lying_still(phone=True, width=393, height=852)
+        whose = "return Object.fromEntries([...document.querySelectorAll('#pl .it')].filter(li=>li.querySelector('.why')).map(li=>[li.querySelector('button').dataset.tk,li.querySelector('.why').innerText]))"
+        b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 15)};await load()")
+        b.until(READY)
+        b.click('[data-n="fl-tickets"]')
+        b.until("document.querySelectorAll('#pl .it').length")
+        self.assertEqual(b.run(whose), {"9G1": "Ada, nothing recorded then", "9G2": "No agent as owner in the tracker", "9G6": "Cy, nothing recorded then", "9G7": "Ben, nothing recorded then"})
+        b.key("Escape")
+        self.choose('[data-p="today"]')
+        b.run("CONTROLS.versions=new Set(['1.3']);await load()")
+        b.until(READY)
+        b.click('[data-n="fl-tickets"]')
+        b.until("document.querySelectorAll('#pl .it').length")
+        found = b.run(whose)
+        self.assertEqual((found["9G1"], found["9G7"]), ("Ada, now on an errand", "Ben, now on 9H0, 9H1, 9H2 and 2 more"), "no filter makes an agent look free")
+        self.assertEqual(b.run("return document.querySelectorAll('#pl .why [data-tk^=\"~\"]').length"), 0, "an errand that isn't in the answer can't be opened")
+        self.assertEqual(b.errors, [])
+
+    def test_idle_is_the_sum_of_its_reasons(self):
+        b = self.lying_still(more=[("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (120, 'dee/9G1', 'code accepted', '2027-03-16 04:00:00', 'dee')",)])
+        text = re.sub(r"\s+", " ", self.ticket("9G1"))
+        self.assertIn("Idle 25 h 10 min waiting for its update 13 h 10 min, waiting for an agent 12 h ", text)
+        self.assertRegex(text, r"Whole ticket Building 1 h Waiting for its update 13 h 10 min Waiting for an agent 12 h Not started yet Still to come", "in the order in which they lie on each other")
+        self.assertEqual(b.run("return [...document.querySelectorAll('#hc .by')].at(-2).innerHTML.match(/data-pt=.\\d+/g).map(x=>+x.slice(9))"), [3, 15, 9], "a day's bar, too")
+        self.assertEqual(b.errors, [])
+
     def test_new_numbers_come_while_a_ticket_is_on_its_way(self):
         b, ticket = self.open(), dashboard.dashboard_numbers.Numbers.ticket
         with mock.patch.object(self.program.dashboard_numbers.Numbers, "ticket", lambda *asked: time.sleep(1) or ticket(*asked)):
@@ -696,7 +793,19 @@ class ThePage(Case):
     def test_an_older_server_than_the_page(self):
         """A tab stays open while the program of the server is changed."""
         answer = dashboard.dashboard_numbers.Numbers.answer
-        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("in_flight"), now.pop("hours")), None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
+
+        def without_reasons(now):
+            for part, rows in (("in_progress", "list"), ("in_flight", "tasks")):
+                now[part].pop("working")
+                for row in now[part][rows]:
+                    row.pop("now", None)
+                    for history in filter(None, (row, (row.get("history") or {}).get("all"))):
+                        if "sums" in history:
+                            history["sums"] = [*history["sums"][:7], sum(history["sums"][7:8] + history["sums"][12:]), *history["sums"][8:12]]
+                    if "pieces" in row:
+                        row["pieces"][::2] = [7 if what > 11 else what for what in row["pieces"][::2]]
+
+        for change, words in ((lambda now: (now.pop("in_progress"), now.pop("in_flight"), now.pop("hours")), None), (without_reasons, None), (lambda now: now["in_progress"].update(not_worked_out=2), "2 tickets couldn't be worked out")):
             def other(numbers, *asked, change=change):
                 found = answer(numbers, *asked)
                 change(found["numbers"])
@@ -706,7 +815,7 @@ class ThePage(Case):
                 b.click("#all")
                 self.assertEqual(b.errors, [])
                 names = b.run("return [...document.querySelectorAll('#list h2 button span')].map(x=>x.firstChild.data)")
-                self.assertEqual((names[0], names[-1], *(x in names for x in ("In progress", "In flight", "Time"))), ("Tasks", "Machines", *[bool(words)] * 3))
+                self.assertEqual((names[0], names[-1], *(x in names for x in ("In progress", "In flight", "Time"))), ("Tasks", "Machines", *[bool(words) or change is without_reasons] * 3))
                 if words:
                     self.assertIn(words, b.text("#sec-now"))
 
@@ -1182,7 +1291,7 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "versionLabel(TICKET_BY_CODE[ticket.code]?.version || ''),", "", "test_what_is_in_progress"),
     ("dashboard/page.js", "if (!answer) return NOTHING; // the server", "// the server", "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "=== (only === 'errands') : true) && pieceAt(task, moment));", "=== (only === 'errands') : true));", "test_what_was_in_flight"),
-    ("dashboard/page.js", "(b[0] === status) - (a[0] === status) || a[0] - b[0]", "a[0] - b[0]", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(b[0] === status) - (a[0] === status)", "0", "test_what_was_in_flight"),
     ("dashboard/page.js", "((box.bottom - POINTER_Y) / box.height) * FLIGHT.top", "((POINTER_Y - box.top) / box.height) * FLIGHT.top", "test_what_was_in_flight"),
     ("dashboard/page.js", "  DRAGGED = drag.moved;\n", "  DRAGGED = true;\n  if (!drag.moved) ZOOMS[drag.g].open?.(drag.el, timeUnder(drag.el, event.clientX));\n", "test_a_finger_opens_what_it_touched"),
     ("dashboard/page.js", "if (!zoom?.open || DRAGGED) return;", "if (!zoom?.open) return;", "test_a_drag_opens_nothing"),
@@ -1210,6 +1319,16 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "!whole && percent > 0", "false", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
     ("dashboard/page.js", "numberButton(id, percentText(percent)", "numberButton(id, Math.round(percent) + '%'", "test_a_share_that_is_nearly_all_or_nearly_nothing"),
     ("dashboard/page.js", "(ticket.whole_days ?", "(false ?", "test_a_ticket_of_one_day"),
+    ("dashboard/page.js", ':not(.why *)`,', '`,', "test_why_it_lies_still"),
+    ("dashboard/page.js", 'inTicket ? {...inTicket, code, right: undefined} : ', '', "test_why_it_lies_still"),
+    ("dashboard/page.js", '  if (!agent) return', '  if (false) return', "test_why_it_lies_still"),
+    ("dashboard/page.js", "`nothing recorded ${isNow ? 'right now' : 'then'}`", "`nothing recorded ${isNow ? 'then' : 'right now'}`", "test_why_it_lies_still"),
+    ("dashboard/page.js", 'isNow = moment === FLIGHT.moments - 1 && FLIGHT.ends_now', 'isNow = moment === FLIGHT.moments - 1', "test_whose_turn_it_was"),
+    ("dashboard/page.js", 'FLIGHT?.tasks.some(task => task.key === key)', 'true', "test_whose_turn_it_was"),
+    ("dashboard/page.js", 'tasks.slice(SHOWN_TASKS)', 'tasks.slice(SHOWN_TASKS + 1)', "test_why_it_lies_still"),
+    ("dashboard/page.js", '[...FLIGHT_KINDS, ...MINUTE_KINDS.keys()]', '[...MINUTE_KINDS.keys()]', "test_idle_is_the_sum_of_its_reasons"),
+    ("dashboard/page.js", 'IDLE_REASONS.reduce((x, kind) => x + (sums[kind] || 0), sums[IDLE_KIND])', 'sums[IDLE_KIND]', "test_idle_is_the_sum_of_its_reasons"),
+    ("dashboard/page.js", '(sums[kind] || 0), sums[IDLE_KIND]', 'sums[kind], sums[IDLE_KIND]', "test_an_older_server_than_the_page"),
     ("dashboard/page.js", "    k.n = steps[i];\n", "", "test_the_parts_make_the_sum_beside_them"),
 ]
 

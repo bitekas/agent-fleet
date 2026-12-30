@@ -49,9 +49,13 @@ FINDERS = ("tester", "agent", "user")       # any other word in that field of th
 KINDS_OF_TESTS = ("e2e", "unit", "phones", "attacks", "other")
 # What a minute of a ticket counts for: the first of these that is true. The three groups: a test runs, somebody works, why nothing happens.
 MINUTES = ("e2e", "unit", "other", "building", "reviewing", "waiting for a place", "waiting for a person", "idle", "not recorded",
-           "not started", "not counted yet", "finished")
+           "not started", "not counted yet", "finished", "waiting for a tester", "waiting for its update", "no step recorded", "waiting for an agent")
 RUNS_TESTS, WORKS = (0, 1, 2), (3, 4)
-IDLE = 7                # and up to here something of a ticket is going on, or it lies still between its beginning and its end
+# An idle minute of a ticket has a reason. An errand has none: no step says where it stands, and no agent owns it.
+IDLE, TESTER, UPDATE, NO_STEP, AGENT = 7, 12, 13, 14, 15
+LIES_STILL = {IDLE, TESTER, UPDATE, NO_STEP, AGENT}
+UNDER_WAY = {*range(IDLE)} | LIES_STILL
+TESTING = ("Testing",)  # for the preview alone: the release reads these statuses of the tracker from the settings
 # The hours of all tickets, by the same words: where each stands among the numbers. Here every agent and every run counts by itself.
 HOURS = {"building": ("time", [k for k in KINDS_OF_WORK if k not in ("review", "attack")]), "reviewing": ("time", ["review", "attack"]),
          "e2e": ("running", ["e2e"]), "unit": ("running", ["unit"]), "other": ("running", [k for k in KINDS_OF_TESTS if k not in ("e2e", "unit")]),
@@ -66,7 +70,7 @@ KEY, PHASE, RUNS, WAITED, RAN, FIRST, GREEN, REPEATS, SAVED, GONE, STOPPED, UNKN
 
 
 # What a row of a ticket in progress holds of ticket()'s answer. No name and no words of a person: those are asked for one by one.
-OF_A_TICKET = ("code", "step", "last_at", "finished", "started_at", "start_recorded", "together_with", "leads", "hours_of_agents", "found", "size")
+OF_A_TICKET = ("code", "now", "step", "last_at", "finished", "started_at", "start_recorded", "together_with", "leads", "hours_of_agents", "found", "size")
 
 
 class NoNumbers(Exception):
@@ -108,6 +112,11 @@ def found_by(step):
 def minute_of_time(text):
     """A stored time as minutes since 1970 in UTC, the nearest full one."""
     return round(datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp() / 60)
+
+
+def moment_of(minute, first, every, count):
+    """The first of these moments that isn't before this minute."""
+    return max(0, min(count, -((first - minute) // every)))
 
 
 def only_https(link):
@@ -516,13 +525,13 @@ class Numbers:
                     first_of[code] = min(at, first_of.get(code, "~"))
                     at_work.setdefault(code, set()).add(work.split("/", 1)[0])
         self.in_progress, self.not_worked_out = [], []      # (its keys, its row); what kind of mistake
-        self.in_flight, self.not_drawn = [], []     # (its keys, its code, its row, status and first and last minute of each piece, whether it is a finished ticket)
+        self.in_flight, self.not_drawn = [], []     # (its keys, its code, its row, status and first and last minute of each piece, whether it is a finished ticket, who worked)
         for code in sorted(at_work.keys() & self.counted.keys()):
             over, keys = self.is_finished(self.tickets[code]["status"], self.tickets[code]["merged_at"]), [self.key(agent, (code,)) for agent in at_work[code]]
             try:
-                t = self.ticket(db, code)
+                t = self._ticket(db, code)
                 if t["started_at"]:
-                    self._in_flight(keys, {"code": code, "errand": None, "agents": sorted(at_work[code] & self.settings["agents"].keys())}, t["history"], over)
+                    self._in_flight(keys, {"code": code, "errand": None, "now": t["now"], "agents": sorted(at_work[code] & self.settings["agents"].keys())}, t["history"], over, t["worked_by"])
                 if t["started_at"] and not t["finished"]:
                     row, h = {k: t[k] for k in OF_A_TICKET}, t["history"]
                     row["history"] = h and {k: h[k] for k in ("all", "since_before", "questions_recorded", "questions_since", "results_recorded", "results_since")}
@@ -533,22 +542,22 @@ class Numbers:
         in_minute = {}
         for work, times in [*((w, None) for w in sorted({*self.first_step, *self.first_work, *self.tested}) if not self.tickets_of.get(w)), *((None, t) for _, t in sorted(self.without_a_folder.items()))]:
             try:
-                row, history = self._errand(db, work, times)
+                row, history, worked = self._errand(db, work, times)
                 begun = minute_of_time(row["began_at"])
                 in_minute[begun] = in_minute.get(begun, 0) + 1
-                self._in_flight([self.key(work and work.split("/", 1)[0], ())], row | {"errand": f"~{begun}.{in_minute[begun]}"}, history, False)
+                self._in_flight([self.key(work and work.split("/", 1)[0], ())], row | {"errand": f"~{begun}.{in_minute[begun]}"}, history, False, worked)
             except Exception as e:
                 self.not_drawn.append(type(e).__name__)
         del self.first_step, self.first_work, self.tested, self.without_a_folder        # like those of _working_times()
 
-    def _in_flight(self, keys, row, history, over):
+    def _in_flight(self, keys, row, history, over, worked):
         """Its row is kept as bytes, a quarter of what it takes as a dict: a year has 30,000 of them, and most answers need only some."""
-        pieces = array("i", [n for what, _, a, b in history["pieces"] if what <= IDLE for n in (what, a, b)]) if history else ()
+        pieces = array("i", [n for what, _, a, b in history["pieces"] if what in UNDER_WAY for n in (what, a, b)]) if history else ()
         if pieces or not over and row["code"]:
-            self.in_flight.append((tuple(keys), row["code"], marshal.dumps(row), pieces, over))
+            self.in_flight.append((tuple(keys), row["code"], marshal.dumps(row), pieces, over, tuple((agent, array("i", minutes)) for agent, minutes in worked.items())))
 
     def _errand(self, db, work, times):
-        """(row, history) of what was worked on without a ticket: all of it in one folder, or by one helper who worked in none. Nobody records
+        """(row, history, who worked) of what was worked on without a ticket: all of it in one folder, or by one helper who worked in none. Nobody records
         when it is over, so it goes from the first to the last thing that is recorded. NOTHING THAT SOMEBODY WROTE IS IN IT, also not the name
         of the folder or the kind of a helper: such a name can hold a person or something that nobody may see."""
         steps, runs, times, asked = self._recorded_of(db, [work]) if work else ({}, [], times, [])
@@ -556,13 +565,13 @@ class Numbers:
         begun = min([*saved, *(x["began_at"] for x in times), *(x["joined_queue_at"] or x["started_at"] or x["ended_at"] for x in runs), *(x["asked_at"] for x in asked)])
         over = max([*saved, *(x["ended_at"] for x in times), *(x["ended_at"] or (x["started_at"] or x["joined_queue_at"] if x["found_gone_at"] else self.until) for x in runs),
                     *(self.waited_until(x) for x in asked)])
-        history, s = self.history(begun, None, True, steps, runs, times, asked, None, over), self.settings
+        (history, worked), s = self.history(begun, None, True, steps, runs, times, asked, None, over), self.settings
         helpers = {x["subagent_id"]: x["agent_kind"] in s["reviewing_agent_kinds"] or x["agent_kind"] in s["attacking_agent_kinds"] for x in times}
         agent = work and work.split("/", 1)[0]
         return {"code": None, "agents": [agent] if agent in s["agents"] else [], "began_at": begun, "last_at": min(over, self.until), "worked": [*helpers.values()].count(False),
                 "reviewed": [*helpers.values()].count(True), "hours_of_agents": sum(seconds(x["began_at"], min(x["ended_at"], self.until)) for x in times) if times else None,
                 "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "sums": history["all"]["sums"] if history else None,
-                "questions_recorded": bool(history and history["questions_recorded"])}, history
+                "questions_recorded": bool(history and history["questions_recorded"])}, history, worked
 
     def worked_until(self):
         """Up to when it is known whether somebody worked: where the copy of the working times ends."""
@@ -821,7 +830,24 @@ class Numbers:
         fits = self.fits(chosen)
         rows = [row for keys, row in self.in_progress if any(fits[k] for k in keys)]
         bugs = sum(self.tickets[row["code"]]["bug"] for row in rows)
-        return {"tasks": len(rows) - bugs, "bugs": bugs, "not_worked_out": len(self.not_worked_out), "questions_since": self.first_time["questions"], "list": rows}
+        last = minute_of_time(self.worked_until()) - 1
+        return {"tasks": len(rows) - bugs, "bugs": bugs, "not_worked_out": len(self.not_worked_out), "questions_since": self.first_time["questions"], "list": rows,
+                "working": {agent: [key for key, *_ in tasks] for agent, tasks in self.who_was_on_what(last, 1, 1).items()}}
+
+    def who_was_on_what(self, first, every, count):
+        """{agent: [[ticket or errand, from which of these moments on, up to before which one, from, up to ...]]}: where a helper or a test run
+        from a folder of this agent was at work. Of all tasks, whatever is chosen on the page: an agent with ten tickets of another version has
+        something to do. What he does himself, without a helper, is recorded nowhere."""
+        found = {}
+        for _, code, row, _, _, worked in self.in_flight:
+            for agent, minutes in worked:
+                if minutes[-1] <= first or minutes[0] > first + (count - 1) * every:
+                    continue
+                at = [moment_of(m, first, every, count) for m in minutes]
+                at = [m for a, b in zip(at[::2], at[1::2]) if a < b for m in (a, b)]
+                if at:
+                    found.setdefault(agent, []).append([code or marshal.loads(row)["errand"], *at])
+        return found
 
     def was_in_flight(self, lo, hi, chosen):
         """Every ticket and errand with the status it had at each of some moments, the last of which is the last minute of these days that is
@@ -832,32 +858,34 @@ class Numbers:
         every = next(e for e in EVERY if (end - begin) / e <= MOST_MOMENTS or e == EVERY[-1])
         count = max(0, (end - 1 - begin) // every + 1)
         first = end - 1 - (count - 1) * every
-        place, fits, rows = lambda m: max(0, min(count, -((first - m) // every))), self.fits(chosen), []      # noqa: E731
-        for keys, code, row, pieces, over in self.in_flight if count else ():
+        fits, rows = self.fits(chosen), []
+        for keys, code, row, pieces, over, _ in self.in_flight if count else ():
             if pieces and (pieces[-1] <= first or pieces[1] >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
                 continue
             begins, found, busy = None, [], -1
             for what, a, b in zip(pieces[::3], pieces[1::3], pieces[2::3]):
-                a, b = place(a), place(b)
+                a, b = moment_of(a, first, every, count), moment_of(b, first, every, count)
                 if a == b:
                     continue
                 begins = a if begins is None else begins
-                busy = b if what != IDLE else busy
+                busy = b if what not in LIES_STILL else busy
                 if found and found[-2] == what:
                     found[-1] += b - a
                 else:
                     found += [what, b - a]
+            row = marshal.loads(row)
             if end == now and code:     # at the last moment they are the tickets in progress: one that was finished in this minute isn't, one that began in it is
-                if over and found and begins + sum(found[1::2]) == count:
+                there = found and begins + sum(found[1::2]) == count
+                if there:
                     found[-1] -= 1
                     found = found if found[-1] else found[:-2]
-                elif not over and not found:
-                    begins, found, busy = count - 1, [IDLE, 1], count
+                if not over:        # and each has the status that stands in its row, also the one that is known for this moment alone
+                    begins, busy = (begins, busy) if there else (count - 1, count)
+                    found = [*found[:-1], found[-1] + 1] if found and found[-2] == row["now"] else [*found, row["now"], 1]
             if found:
-                row = marshal.loads(row)
                 rows.append((-busy, -begins, code or row["errand"], row | {"begins": begins, "pieces": found}))
-        return {"first": first if count else None, "every": every, "moments": count, "recorded_from": recorded, "not_worked_out": len(self.not_worked_out) + len(self.not_drawn),
-                "tasks": [r[-1] for r in sorted(rows, key=lambda r: r[:3])]}
+        return {"first": first if count else None, "every": every, "moments": count, "ends_now": end == now, "recorded_from": recorded, "not_worked_out": len(self.not_worked_out) + len(self.not_drawn),
+                "working": self.who_was_on_what(first, every, count) if count else {}, "tasks": [r[-1] for r in sorted(rows, key=lambda r: r[:3])]}
 
     def _counted(self, name, lo, hi, chosen, part=...):
         fits = self.fits(chosen)
@@ -1125,6 +1153,11 @@ class Numbers:
 
     def ticket(self, db, code):
         """Everything about one ticket, of all its days. The only answer that holds what somebody wrote."""
+        found = self._ticket(db, code)
+        return found and {k: v for k, v in found.items() if k != "worked_by"}
+
+    def _ticket(self, db, code):
+        """The same, with who worked on it in which minutes, for who_was_on_what()."""
         r = db.ticket_on_page(self.page_of.get(code.upper()))
         if r is None:
             return None
@@ -1137,6 +1170,10 @@ class Numbers:
         worked_in = [w for w in works if steps[w] or w in with_hours]
         merged, live = self.if_it_came(r["merged_at"]), self.if_it_came(r["live_at"])
         finished = self.is_finished(r["status"], r["merged_at"])
+        history, worked = self.history(begun, merged, finished, steps, runs, times, asked, last_commit)
+        now = history and history.pop("now")
+        # the tracker knows only today's status, so what it says of a tester holds for this moment and is in no sum of minutes
+        now = None if finished or not history else TESTER if now in LIES_STILL and r["status"] in TESTING else now
         size = dict(self.lines_of_ticket.get(code) or dict.fromkeys(("lines", "documents", "deleted")))
         used = [x for w in works for x in db.tokens_of(w)]
         tokens = [[x[f] for f in store.TOKENS] for x in used if x[store.TOKENS[0]] is not None]
@@ -1170,7 +1207,7 @@ class Numbers:
                 "reviewed": {k: n for k, n in roles.items() if k in s["reviewing_agent_kinds"] or k in s["attacking_agent_kinds"]},
                 "tested_by": r["acceptance_tester"], "rounds": yes, "found": by | {"tests": self.saved_of_ticket.get(code, 0)} if steps and any(steps.values()) or runs else None,
                 "size": size, "hours_of_agents": sum(seconds(x["began_at"], min(x["ended_at"], self.until)) for x in times) if times else None,
-                "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": self.history(begun, merged, finished, steps, runs, times, asked, last_commit)}
+                "gone": sum(1 for x in runs if not x["ended_at"] and x["found_gone_at"]), "history": history, "now": now, "worked_by": worked}
 
     def _recorded_of(self, db, works):
         """Everything that is recorded of some folders until the end of these numbers: ({folder: its steps}, test runs, working times, questions)."""
@@ -1195,21 +1232,25 @@ class Numbers:
         """Every minute of a ticket once, for the first of MINUTES that is true, in pieces and by days. Minutes are counted from 1970 in UTC.
         Of the tables they are made of, only the working times are copied. Where that copy ends, nobody knows whether somebody worked, so
         a minute after it is not counted yet and never idle, also when everything else goes on.
-        `over` is the end of work that has no ticket, where it is worked out from everything that is recorded."""
+        `over` is the end of work that has no ticket, where it is worked out from everything that is recorded.
+        The second answer is who worked: {agent: [from, to, from, to ...]}, the minutes in which a helper or a test run from a folder of this
+        agent was at it. By the folder, because two agents can work on one ticket at different times."""
         minute = minute_of_time
         if begun is None:
-            return None
+            return None, {}
         now, read, recorded = minute(self.until), minute(self.worked_until()), minute(self.recorded_from() or self.until)
         # The end is the latest of three: the last commit with implementation (a note or a test can come weeks later), the last step, and
         # the merge, or the first minute of its day where nobody knows the time. A commit has the time at which it was saved, which is
         # before its review and its merge. And the merge is the ticket's first one: a repair after it is still work on this ticket.
         last = [*filter(None, [last_commit]), *(x["happened_at"] for own in steps.values() for x in own)] or [x["ended_at"] for x in times]
         if merged:
-            last.append(merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged)))
+            merged = merged if len(merged) == 19 else self.midnight(date.fromisoformat(merged))
+            last.append(merged)
+        whys = [(0, IDLE)] if over else self._why_idle(steps, merged)
         over = over or max(last, default=None)
         start, end = minute(begun), min(now, max(minute(over), minute(begun) + 1)) if finished and over else now
         if end <= recorded:
-            return None
+            return None, {}
         # Questions and the results of tests can have been recorded later than the rest. Then "none" is known only from there on
         known = {}
         for what, first in (("questions", self.first_time["questions"]), ("results", self.first_time["test_results"])):
@@ -1219,27 +1260,34 @@ class Numbers:
         phases = {p: kind for kind, of in s["kinds_of_tests"].items() for p in of}
         for x in times:
             reviewing = x["agent_kind"] in s["reviewing_agent_kinds"] or x["agent_kind"] in s["attacking_agent_kinds"]
-            found.append((4 if reviewing else 3, minute(x["began_at"]), minute(x["ended_at"]), 0))
+            found.append((4 if reviewing else 3, minute(x["began_at"]), minute(x["ended_at"]), 0, x.get("assignment")))
         for x in runs:
             kind = {"e2e": 0, "unit": 1}.get(phases.get(x["phase"]), 2)
             stop = x["ended_at"] or (None if x["found_gone_at"] else self.until)
             if x["started_at"] and stop:
-                found.append((kind, minute(x["started_at"]), minute(stop), 0))
+                found.append((kind, minute(x["started_at"]), minute(stop), 0, x["assignment"]))
             if x["joined_queue_at"] and (x["started_at"] or stop):
-                found.append((5, minute(x["joined_queue_at"]), minute(x["started_at"] or stop), 0))
+                found.append((5, minute(x["joined_queue_at"]), minute(x["started_at"] or stop), 0, None))
         names = []
         for x in sorted(asked, key=lambda x: x["asked_at"]):
             if not x["asked_agent"]:
                 name = s["people"].get(x["person_chat_id"], "")
                 if name not in names:
                     names.append(name)
-                found.append((6, minute(x["asked_at"]), minute(self.waited_until(x)), names.index(name) + 1))
-        found = [(k, max(a, recorded, start), min(b, end, read), who) for k, a, b, who in found]
+                found.append((6, minute(x["asked_at"]), minute(self.waited_until(x)), names.index(name) + 1, None))
+        found = [(k, max(a, recorded, start), min(b, end, read), who, work) for k, a, b, who, work in found]
         found = [f for f in found if f[1] < f[2]]
+        worked = {}
+        for a, b, agent in sorted((a, b, work.split("/", 1)[0]) for _, a, b, _, work in found if work):
+            own = worked.setdefault(agent, []) if agent in s["agents"] else []
+            if own and a <= own[-1]:
+                own[-1] = max(b, own[-1])
+            else:
+                own += a, b
         first, final = (self.day_of(datetime.fromtimestamp(m * 60, UTC).strftime(ps.STAMP)) for m in (start, end - 1))
         days = [first + timedelta(days=n) for n in range((final - first).days + 1)]
         edges = [minute(self.midnight(d)) for d in (*days, final + timedelta(days=1))]
-        cuts = sorted({*edges, *(m for m in (start, end, min(end, read), recorded) if edges[0] < m < edges[-1]), *(m for f in found for m in f[1:3])})
+        cuts = sorted({*edges, *(m for m in (start, end, min(end, read), recorded, *(m for m, _ in whys)) if edges[0] < m < edges[-1]), *(m for f in found for m in f[1:3])})
         starts, ends, open_now = {}, {}, []
         for f in found:
             starts.setdefault(f[1], []).append(f)
@@ -1249,7 +1297,8 @@ class Numbers:
             open_now = [f for f in open_now if f[2] > a] + starts.get(a, [])
             kinds = {f[0] for f in open_now}
             who = min((f for f in open_now if f[0] == 6), key=lambda f: f[1], default=(0, 0, 0, 0))[3]
-            what = 9 if a < start and start >= recorded else 8 if a < recorded else 11 if a >= end else 10 if a >= read else min(kinds, default=7)
+            why = whys[bisect_right(whys, a, key=lambda x: x[0]) - 1][1]
+            what = 9 if a < start and start >= recorded else 8 if a < recorded else 11 if a >= end else 10 if a >= read else min(kinds, default=why)
             pieces.append((what, who if what == 6 else 0, a, b, kinds))
 
         def added(low, high):
@@ -1275,7 +1324,26 @@ class Numbers:
             else:
                 joined.append([what, who, a, b])
         return {"days": [{"day": d.isoformat(), "from": a, "to": b, **added(a, b)} for d, a, b in zip(days, edges, edges[1:])], "pieces": joined, "all": added(edges[0], edges[-1]),
-                "people": names, "finished": finished, "since_before": start < recorded, **known}
+                "people": names, "finished": finished, "since_before": start < recorded, "now": next((p[0] for p in reversed(joined) if p[0] in UNDER_WAY), whys[-1][1]), **known}, worked
+
+    def _why_idle(self, steps, merged):
+        """[(from which minute on, why a ticket lies still if it does)], from the steps of all its folders. It waits for its update once its code is
+        accepted and nothing else of it is open in any of them: no plan, no code, no tests as work of their own, no security review. Everything
+        that somebody has to go on with waits for an agent."""
+        found, going_on, accepted, landed = [(0, NO_STEP)], set(), False, False
+        said = sorted((x["happened_at"], x["step_id"], folder, *ps.parts(x["step"])) for folder, own in steps.items() for x in own)
+        for at, _, folder, subject, what in sorted([*said, *([(merged, 0, "", "", "merged")] if merged and said else [])]):
+            landed |= what == "merged"
+            if what == "accepted" or what == "ready" and subject in ps.PIECES:
+                going_on.discard((folder, subject))
+            elif subject:
+                going_on.add((folder, subject))
+            if (subject, what) == ("code", "accepted"):
+                accepted = True
+            elif (subject, what) == ("plan", "accepted") and accepted:
+                going_on.add((folder, "code"))      # one more round, or one more part of it: this plan's code comes next
+            found.append((minute_of_time(at), UPDATE if accepted and not going_on and not landed else AGENT))
+        return found
 
     # ---------------------------------------------------------------- the machines
 
