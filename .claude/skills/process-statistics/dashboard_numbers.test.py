@@ -972,12 +972,12 @@ class WhyItLiesStill(Case):
     """The reasons of a ticket's idle minutes, and what its agent was on meanwhile. 9G1 is Ada's, and work on it began on March 14."""
     W, A = "ada/first", "ben/second"
 
-    def waiting(self, *said, status="In work", work=(), folders=(W, A), sql=(), **more):
+    def waiting(self, *said, status="In work", work=(), folders=(W, A), sql=(), runs=(), **more):
         """9G1 with these steps: (folder, step, day in March, hour in UTC)."""
         steps = [example.step(70 + n, folder, step, f"2027-03-{day} {hour}:00:00", folder.split("/")[0]) for n, (folder, step, day, hour) in enumerate(said)]
         return self.with_rows(sql=sql, tickets=[example.ticket(40, "9G1", "Why it waits", status, "1.4", "Ada", "2027-03-01 15:00:00", **more)], steps=steps,
                               assignment_tickets=[{"assignment": w, "ticket_code": "9G1"} for w in folders],
-                              working_times=[example.work(self.W, "e1", None, "2027-03-14 10:00:00", "2027-03-14 11:00:00"), *work])
+                              working_times=[example.work(self.W, "e1", None, "2027-03-14 10:00:00", "2027-03-14 11:00:00"), *work], test_runs=runs)
 
     def at(self, of, *times):
         """What the ticket says about these minutes, (day in March, hour in UTC)."""
@@ -1002,6 +1002,13 @@ class WhyItLiesStill(Case):
                            ([(w, "plan started", 14, 13), (w, "plan accepted", 15, 12)], n.AGENT)):       # the code of this plan comes next, in either folder
             with self.subTest(more):
                 self.assertEqual(self.at(self.waiting(yes, *more), (14, "12:30"), (14, "13:30"), (15, "12:30")), [n.UPDATE, n.AGENT, late])
+
+    def test_a_step_that_is_over_in_one_folder_goes_on_in_the_other(self):
+        """Tests are written in both folders, and the ones of the second are ready first. Then a second review of the code begins in both, and the yes for the first comes first."""
+        n, w, a = self.program, self.W, self.A
+        of = self.waiting((w, "code accepted", 14, 12), (a, "code accepted", 14, 12), (w, "tests started", 14, 13), (a, "tests started", 14, 13), (a, "tests ready", 14, 15), (w, "tests ready", 14, 17),
+                          (w, "code ready", 15, 12), (a, "code ready", 15, 12), (w, "code accepted", 15, 14), (a, "code accepted", 15, 16))
+        self.assertEqual(self.at(of, (14, "12:30"), (14, "14:00"), (14, "16:00"), (14, "18:00"), (15, "13:00"), (15, "15:00"), (15, "17:00")), [n.UPDATE, n.AGENT, n.AGENT, n.UPDATE, n.AGENT, n.AGENT, n.UPDATE])
 
     def test_after_the_merge_nothing_waits_for_an_update(self):
         n, w = self.program, self.W
@@ -1037,16 +1044,14 @@ class WhyItLiesStill(Case):
         self.assertEqual(row["now"], n.TESTER)
         busy = self.waiting(*said, status="Testing", work=[example.work(self.A, "e2", None, "2027-03-16 16:00:00", "2027-03-16 17:10:00")])
         self.assertEqual((self.ticket("9G1", busy)["now"], self.flight(MONTH, busy)[1]["9G1"][-1]), (3, 3), "somebody builds")
+        queued = self.waiting(*said, status="Testing", runs=[example.run(80, self.A, "unit tests", "2027-03-16 17:00:00", None, None, "ada")])
+        self.assertEqual((self.ticket("9G1", queued)["now"], self.flight(MONTH, queued)[1]["9G1"][-1]), (5, 5), "a test waits for a place, and no tester for anything")
 
     def test_who_was_on_what(self):
         """By whose folder it was: Ada's helper on March 15 from 10 to 11, a test of Ben's folder from 11 to 12, and at the end only Ben's helper."""
         work = [example.work(self.W, "e2", None, "2027-03-15 10:00:00", "2027-03-15 11:00:00"), example.work(self.A, "e3", "technical-expert", "2027-03-16 17:00:00", "2027-03-16 17:10:00"),
                 example.work("ben/no-ticket", "e4", None, "2027-03-16 17:09:00", "2027-03-16 17:10:00"), example.work("nobody/x", "e5", None, "2027-03-16 17:05:00", "2027-03-16 17:10:00")]
-        of = self.waiting((self.W, "code started", 14, 12), work=work, folders=(self.W, self.A, "nobody/x"))
-        with contextlib.closing(store.open_store(of.where)) as db, store.writing(db):
-            db.insert_rows("test_runs", [example.run(80, self.A, "unit tests", "2027-03-15 10:30:00", "2027-03-15 11:00:00", "2027-03-15 12:00:00", "ada", 0)])
-        of, where = read(self.program, of.where), of.where
-        of.where = where
+        of = self.waiting((self.W, "code started", 14, 12), work=work, folders=(self.W, self.A, "nobody/x"), runs=[example.run(80, self.A, "unit tests", "2027-03-15 10:30:00", "2027-03-15 11:00:00", "2027-03-15 12:00:00", "ada", 0)])
         for chosen in ({}, {"versions": ["1.2"]}, {"agents": ["cy"]}):
             found = self.numbers(day(15), of, **chosen)["in_flight"]
             minute = lambda hour: self.program.minute_of_time(f"2027-03-15 {hour}:00") - found["first"]      # noqa: E731
@@ -1058,6 +1063,21 @@ class WhyItLiesStill(Case):
         last = everything["in_flight"]["moments"] - 1
         self.assertEqual({agent: [key for key, *spans in tasks if any(a <= last < b for a, b in zip(spans[::2], spans[1::2]))] for agent, tasks in everything["in_flight"]["working"].items()
                           if any(spans[-1] > last for _, *spans in tasks)}, everything["in_progress"]["working"], "the last moment of the graph and the rows of today say the same")
+
+    def test_two_helpers_at_once(self):
+        """The one who began later is done first, and Ada is on it until the other one is done, too."""
+        of = self.waiting(work=[example.work(self.W, who, None, f"2027-03-15 {a}:00", f"2027-03-15 {b}:00") for who, a, b in (("e2", "10:00", "12:00"), ("e3", "10:30", "11:00"), ("e4", "12:00", "12:30"))])
+        found = self.numbers(day(15), of)["in_flight"]
+        first = self.program.minute_of_time("2027-03-15 10:00:00") - found["first"]
+        self.assertEqual(found["working"]["ada"], [["9G1", first, first + 150]], "and without a gap where one follows on another")
+        self.assertNotIn("worked_by", self.ticket("9G1", of), "it has a calculation and an answer of its own")
+
+    def test_a_ticket_that_waits_is_not_worked_on(self):
+        """9G1 began last and waits for an agent until the end. 8B2 began a day before it and was built until five minutes before the end. The newest work comes first in the
+        second graph, and waiting is none."""
+        of = self.waiting((self.W, "code started", 14, 12), work=[example.work("ben/names", who, None, f"2027-03-{a}:00", f"2027-03-{b}:00") for who, a, b in (("b7", "13 12:00", "13 13:00"), ("b8", "16 16:00", "16 17:05"))],
+                          sql=["INSERT INTO assignment_tickets (assignment, ticket_code) VALUES ('ben/names', '8B2')"])
+        self.assertEqual([t["code"] for t in self.numbers(MONTH, of)["in_flight"]["tasks"] if t["code"] in ("9G1", "8B2")], ["8B2", "9G1"])
 
 
 class Together(Case):
@@ -1222,6 +1242,12 @@ PLANTED = [
     ('if what == "accepted" or what == "ready" and subject in ps.PIECES:', 'if what in ("accepted", "ready"):', "WhyItLiesStill.test_the_clocks_of_the_steps_say_the_same"),
     ('elif (subject, what) == ("plan", "accepted") and accepted:', 'elif False:', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
     ('UPDATE if accepted and not going_on and', 'UPDATE if accepted and', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
+    ('TESTER if now in LIES_STILL and r', 'TESTER if now > 4 and r', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
+    ('going_on.discard((folder, subject))', 'going_on -= {x for x in going_on if x[1] == subject}', "WhyItLiesStill.test_a_step_that_is_over_in_one_folder_goes_on_in_the_other"),
+    ('own[-1] = max(b, own[-1])', 'own[-1] = b', "WhyItLiesStill.test_two_helpers_at_once"),
+    ('busy = b if what not in LIES_STILL else busy', 'busy = b if what != IDLE else busy', "WhyItLiesStill.test_a_ticket_that_waits_is_not_worked_on"),
+    ('(begins, busy) if there else (count - 1, count)', '(begins if there else count - 1, count)', "WhyItLiesStill.test_a_ticket_that_waits_is_not_worked_on"),
+    ('if k != "worked_by"}', '}', "WhyItLiesStill.test_two_helpers_at_once"),
     ('and not landed else AGENT', 'else AGENT', "WhyItLiesStill.test_after_the_merge_nothing_waits_for_an_update"),
     ('TESTER if now in LIES_STILL and r', 'TESTER if r', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
     ('if found and found[-2] == row["now"] else [*found, row["now"], 1]', 'if found else [row["now"], 1]', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
