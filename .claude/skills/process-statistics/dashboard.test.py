@@ -609,7 +609,7 @@ class ThePage(Case):
         # where it isn't there any more it closes, instead of showing what nobody chose
         b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 9)};await load()")
         b.until(READY)
-        self.assertFalse(b.run("return document.querySelector('#panel').open||document.body.classList.contains('open')"))
+        self.assertTrue(b.run("return document.querySelector('#panel').hidden"))
         self.assertEqual(b.errors, [])
 
     def test_in_flight_with_filters(self):
