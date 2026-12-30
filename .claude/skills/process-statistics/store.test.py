@@ -302,8 +302,8 @@ class Contract:
                 self.db.change_errand(n, withdrawn_reason="a mistake")
         self.assertEqual([e["line"] for e in self.db.errands()], ["own", "folder", "helper"])
         self.assertEqual(self.db.own_errands(), numbers[:1])
-        said = [self.db.errand_of(*asked) for asked in (("errand_id", numbers[0]), ("assignment", "ada/a"), ("subagent_id", "a1"), ("assignment", "ada/b"), ("subagent_id", "a2"), ("assignment", "a1"))]
-        self.assertEqual([e and e["line"] for e in said], ["own", "folder", "helper", None, None, None])
+        said = [self.db.errand_of(*asked) for asked in (("errand_id", numbers[0]), ("assignment", "ada/a"), ("subagent_id", "a1"), ("assignment", "ada/b"), ("subagent_id", "a2"), ("assignment", "a1"), ("line", "own"), ("line", "own and wrong"))]
+        self.assertEqual([e and e["line"] for e in said], ["own", "folder", "helper", None, None, None, "own", None])
         self.assertRaises(KeyError, self.db.errand_of, "line = '' OR errand_id", 1)
         self.assertEqual((self.db.errand(numbers[3])["withdrawn_reason"], self.db.errand(10_000)), ("a mistake", None))
 

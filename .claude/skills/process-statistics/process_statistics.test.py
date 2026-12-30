@@ -3964,6 +3964,38 @@ class Copies(WithTracker):
         with mock.patch.object(ps, "agent_of", return_value=None):
             self.assertIn("nobody knows whose errand this is", self.errand(self.LINE, code=2))
 
+    def test_the_same_errand_said_again_is_the_same_one(self):
+        """Whoever hears that nothing was saved runs the command again, and it may have been saved all the same."""
+        self.errand(self.LINE)
+        again = self.errand(f" {self.LINE}", when="12:59")
+        self.assertIn("Errand 1 is there already. When it is done: `record errand-done 1`.", again)
+        self.assertEqual(self.kept(), [(1, "ada", self.LINE, None, None, "2027-01-11 10:00:00", None)], "it keeps the time at which it was taken")
+        self.assertIn("Errand 2 is recorded. ", self.errand(self.LINE, when="13:00"), "after three hours it is a forgotten one, and this is the next")
+        self.errand(2, what="errand-done", when="13:10")
+        self.assertIn("Errand 3 is recorded. ", self.errand(self.LINE, when="13:20"), "that one was done")
+        self.do("record", "withdraw", "--errand", 3, "--reason", "typed wrong")
+        self.assertIn("Errand 4 is recorded. ", self.errand(self.LINE, when="13:30"), "that one was withdrawn")
+        self.be("ben")
+        self.assertIn("Errand 5 is recorded. ", self.errand(self.LINE, when="13:31"), "that one is another agent's")
+        self.assertIn("Errand 5 is there already. ", self.errand(self.LINE, when="13:32"))
+        self.assertEqual(self.kept("agent", "began_at"), [(1, "ada", "2027-01-11 10:00:00"), (2, "ada", "2027-01-11 13:00:00"), (4, "ada", "2027-01-11 13:30:00"), (5, "ben", "2027-01-11 13:31:00")])
+
+    def test_only_an_errand_of_the_agent_itself_is_the_same_one(self):
+        self.worked("h1", "", "10:00", "10:03"), self.worked("h2", "", "10:00", "10:03")
+        self.steps(folder := self.folder("a", "none"), "10:00 code started")
+        (Path(folder) / "workspace.md").write_text(f"tickets: none\nerrand: {self.LINE}\n")
+        self.time = at("10:30")
+        self.copied("--apply")
+        self.assertIn("Errand 2 is recorded. When it is done", self.errand(self.LINE, when="10:31"), "the first is a folder's")
+        self.assertIn("Errand 3 is recorded. It is over when its helper is. ", self.errand(self.LINE, "--helper", "h1", when="10:32"), "a helper is told from others by its id")
+        self.errand("Check the old links", "--helper", "h2", when="10:33")
+        self.assertIn("Errand 5 is recorded. When it is done", self.errand("Check the old links", when="10:34"), "the fourth is a helper's")
+        self.errand("A line to be changed", when="10:35")
+        self.assertIn("Errand 6 is recorded. ", self.errand("Check the old links", "--number", 6, when="10:36"))
+        self.assertEqual(self.kept("line", "assignment", "subagent_id"), [
+            (1, self.LINE, "ada/a", None), (2, self.LINE, None, None), (3, self.LINE, None, "h1"),
+            (4, "Check the old links", None, "h2"), (5, "Check the old links", None, None), (6, "Check the old links", None, None)], "none took the place of another")
+
     def test_what_a_line_may_not_hold(self):
         people = {"Grace Example", "Zoe\u0308 Lee", "Al"}
         for line in ("Send the list of open bugs", "  Answer about v6.5.0 and 12,000 rows  ", "x" * 80, "12345678"[:5] + " things", "A graceful exit, e.g. of a job", "Ask who is next: iOS or Android?", "Café menu, 80 % done"):

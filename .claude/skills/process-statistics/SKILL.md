@@ -138,7 +138,8 @@ tickets: 7F3, 7B12
     and it is gone within the hour.
   - **A helper's errand and a folder's need no end**: their logs say it. One that you did yourself and never ended is on the page for 3
     hours with "no end recorded" and counts no hours, and the nightly list asks you once.
-  - **One errand is one row.** When it moves into a folder, withdraw it and write the line there.
+  - **One errand is one row.** When it moves into a folder, withdraw it and write the line there. The same line said again
+    while it is open is the same errand, so run the command again when its answer says that nothing was saved.
   - **It is in no field of a ticket and in no sum of hours.** Only the page (section 8) shows it, and what you are on meanwhile.
 - **Several engineers on one ticket each have a folder of their own**, and their
   hours add up on the ticket. Two engineers in ONE folder have one clock: a second

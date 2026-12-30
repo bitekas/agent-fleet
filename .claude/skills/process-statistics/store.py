@@ -572,7 +572,7 @@ class Store:
         return next(iter(self._read("errands", "WHERE errand_id = ?", number)), None)
 
     def errand_of(self, field, name):
-        """The one that counts for this folder (`assignment`) or helper (`subagent_id`), or None. The page asks one by one, because a year has a hundred
+        """The newest that counts for this folder (`assignment`), helper (`subagent_id`) or `line`, or None. The page asks one by one, because a year has a hundred
         thousand of them and it needs each only once."""
         known("errands", [field])
         return next(iter(self._read("errands", f"WHERE {field} = ? AND withdrawn_reason IS NULL ORDER BY errand_id DESC LIMIT 1", name)), None)

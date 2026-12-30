@@ -1253,7 +1253,8 @@ def own_errand(db, number, agent):
 
 
 def record_errand(args):
-    """What an agent does without a ticket and without a folder: it does it itself, or a helper of it. Nobody else can say that."""
+    """What an agent does without a ticket and without a folder: it does it itself, or a helper of it. Nobody else can say that. Said again
+    while it is open, it is the same errand: whoever hears that nothing was saved runs the command again, and a slow server may have saved it."""
     agent, line = agent_of(os.getcwd()), None if args.line is None else checked_line(args.line, names_of_people())
     if not agent:
         raise Refused("nobody knows whose errand this is: record it from the agent's own home")
@@ -1266,7 +1267,7 @@ def record_errand(args):
         if args.helper is not None and (folders := db.folders_of_helper(args.helper)):
             raise Refused(f"{args.helper} worked in {' and '.join(folders)}, so that folder is the errand: write `errand: ...` into the workspace.md there")
         same = None if args.helper is None else db.errand_of("subagent_id", args.helper)
-        number, helper, done = args.number, args.helper, False
+        number, helper, done, again = args.number, args.helper, False, False
         if number is not None:
             e = own_errand(db, number, agent)
             if args.helper is not None and e["ended_at"]:
@@ -1278,9 +1279,12 @@ def record_errand(args):
         elif same:
             number = same["errand_id"]
             db.change_errand(number, line=line)
+        elif helper is None and (e := db.errand_of("line", line)) and (e["agent"], e["assignment"], e["subagent_id"], e["ended_at"]) == (agent, None, None, None) \
+                and now() - moment(e["began_at"]) < timedelta(hours=ERRAND_HOURS):
+            number, again = e["errand_id"], True
         else:
             number = db.add_errand(agent=agent, line=line, subagent_id=helper, began_at=stamp(now()))
-    print(f"Errand {number} is recorded. " + ("It is over when its helper is. " if helper else "" if done else f"When it is done: `record errand-done {number}`. If it gets a folder: `record withdraw --errand {number} "
+    print(f"Errand {number} is {'there already' if again else 'recorded'}. " + ("It is over when its helper is. " if helper else "" if done else f"When it is done: `record errand-done {number}`. If it gets a folder: `record withdraw --errand {number} "
                                               "--reason \"it has a folder\"`, and a line `errand: ...` in the workspace.md there. ") + ON_THE_PAGE)
 
 
