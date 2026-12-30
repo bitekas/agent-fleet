@@ -504,7 +504,7 @@ class WhatNobodyKnows(Case):
 
     def test_a_kind_of_step_that_nobody_has_recorded_yet(self):
         """Then the tokens of tests and the hours of writing them stand under another kind, so theirs is not known. The sum is."""
-        of = self.with_rows(sql=["DELETE FROM step_tokens WHERE step_id IN (9, 10, 13, 14)", "DELETE FROM steps WHERE step LIKE 'attack %' OR step LIKE 'tests %'"])
+        of = self.with_rows(sql=["DELETE FROM step_tokens WHERE step_id IN (9, 10, 13, 14)", "DELETE FROM steps WHERE step LIKE 'security review %' OR step LIKE 'tests %'"])
         x, week = self.numbers(of=of), self.numbers((date(2027, 3, 13), MARCH_16), of)
         parts = lambda x, n: {p["name"]: p["total"] for p in x[n]["parts"]}      # noqa: E731
         self.assertEqual((parts(x, "tokens_by_step")["tests"], parts(x, "time")["writing tests"], parts(x, "time")["attack"]), (None, None, 135 * 60), "who attacks is known by his kind")
@@ -515,9 +515,29 @@ class WhatNobodyKnows(Case):
         firsts = {n: {p["name"]: p["first"] for p in self.numbers()[n]["parts"]} for n in ("time", "tokens_by_step")}
         self.assertEqual((firsts["time"]["writing tests"], firsts["time"]["attack"], firsts["tokens_by_step"]["tests"]), ("2027-03-10", "2027-03-09", "2027-03-09"), "that day is in it")
 
+    def test_what_was_saved_under_the_old_names_gives_the_same_answers(self):
+        more = {"steps": [example.step(50, "ben/offline-lists", "security review started", "2027-03-16 15:00:00", "ben"), example.step(51, "ada/dark-mode", "security review ready", "2027-03-10 16:00:00", "cy")],
+                "step_tokens": [example.tokens(50, "a4", "security reviewer", None, 1000, 200, 30, 4), example.tokens(51, "a3", "security reviewer's helper", None, 5000, 0, 0, 0)]}
+
+        def answers(of):
+            return [of.answer(*span, self.program.Chosen()) for span in (MONTH, WEEK)] + [self.ticket(code, of) for code in ("7F3", "8F1")]
+        new = answers(self.with_rows(**more))
+        [row] = [r for r in new[0]["numbers"]["in_progress"]["list"] if r["code"] == "8F1"]
+        self.assertEqual((row["step"], {p["name"]: p["total"] for p in new[0]["numbers"]["new_by_step"]["parts"]}["tests"]), ("security review started", 1204 + 5000))
+        for which in ("step_id > 0", "step_id < 51"):      # all of the past, and what began before an update and ended after it
+            with self.subTest(which):
+                where = self.with_rows(**more).where
+                with contextlib.closing(sqlite3.connect(where["file"])) as c:
+                    for change in ("steps SET step = replace(step, 'security review', 'attack')", "step_tokens SET role = replace(role, 'security reviewer', 'attacker')"):
+                        self.assertGreater(c.execute(f"UPDATE {change} WHERE {which}").rowcount, 1)
+                    c.commit()
+                of = read(self.program, where)
+                of.where = where
+                self.assertEqual(answers(of), new)
+
     def test_a_no_that_does_not_say_how_many(self):
         """It means at least one mistake, so the sum is too low and has to say so, on both sides of a comparison."""
-        more = [example.step(50, "ada/dark-mode", "code declined", "2027-03-10 15:00:00", "ben"), example.step(51, "ada/dark-mode", "attack ready", "2027-03-10 16:00:00", "cy")]
+        more = [example.step(50, "ada/dark-mode", "code declined", "2027-03-10 15:00:00", "ben"), example.step(51, "ada/dark-mode", "security review ready", "2027-03-10 16:00:00", "cy")]
         of = self.with_rows(steps=more)
         x, after = self.numbers(of=of)["mistakes"], self.numbers((date(2027, 3, 13), MARCH_16), of)["mistakes"]
         both = [{"why": "reviews without a number", "count": 1}, {"why": "attacks without a number", "count": 1}]
@@ -890,7 +910,9 @@ PLANTED = [
     ('if said == "no result" or', 'if', "ByHand.test_the_month"),
     ('if turns and then < len(turns[0]) and turns[0][then] < night:', 'if False:', "ByHand.test_a_step_that_begins_while_somebody_works"),
     ('elif r["step"] == "tests ready" and', 'elif False and', "ByHand.test_the_month"),
-    ('subject != "attack" or r["step"] == "plan accepted"', 'subject != "attack"', "ByHand.test_a_step_that_begins_while_somebody_works"),
+    ('subject != ps.SECURITY or r["step"] == "plan accepted"', 'subject != ps.SECURITY', "ByHand.test_a_step_that_begins_while_somebody_works"),
+    ('if (step := ps.CALLED.get(step)) and', 'if step in ps.KNOWN and', "WhatNobodyKnows.test_what_was_saved_under_the_old_names_gives_the_same_answers"),
+    ('.get(ps.side_of(role), kind)', '.get(role, kind)', "WhatNobodyKnows.test_what_was_saved_under_the_old_names_gives_the_same_answers"),
     ('            k = day << 40 | key << 8 | step', '            k = day << 40 | key << 8 | 1', "ByHand.test_the_month"),
     ('phase in s["planted_mistakes"] or names(phase) in planted', 'False', "ByHand.test_shares_middles_and_averages"),
     ('timedelta(hours=1)).strftime(ps.STAMP)) if seen else self.until', 'timedelta(hours=1)).strftime(ps.STAMP)) if seen else q["asked_at"]', "ByHand.test_the_month"),
@@ -946,7 +968,7 @@ PLANTED = [
     ('if step in ps.FINDINGS and findings != 0:', 'if step in ps.FINDINGS and findings:', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", lambda a, b: []), ("found_after", unnamed)):', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('for name, those in (("mistakes", unnumbered), ("found_after", unnamed)):', 'for name, those in (("mistakes", unnumbered), ("found_after", lambda a, b: [])):', "WhatNobodyKnows.test_bugs_without_a_finder_in_the_days_before"),
-    ('by["without_a_number" if x["findings"] is None else "attack"', 'by["expert" if x["findings"] is None else "attack"', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
+    ('by["without_a_number" if x["findings"] is None else', 'by["expert" if x["findings"] is None else', "WhatNobodyKnows.test_a_no_that_does_not_say_how_many"),
     ('first is not None and minute(first) < end', 'True', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
     ('and max(start, recorded) < minute(first) else', 'and False else', "WhatNobodyKnows.test_nobody_was_asked_only_since_questions_were_recorded"),
     ('("results", self.first_time["test_results"])', '("results", self.first_time["test_runs"])', "WhatNobodyKnows.test_mistakes_that_tests_found_only_since_results_were_recorded"),

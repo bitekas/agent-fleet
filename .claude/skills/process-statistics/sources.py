@@ -27,6 +27,7 @@ REPEATED = 16 * 2**20   # bytes: after a summary a log holds a piece of older li
 PAUSE = timedelta(minutes=5)        # an agent whose log says nothing for longer was not at work
 VISIT = timedelta(minutes=1)        # and one who names another folder for less went on with its own
 
+# "penetration testing" is the tests of the security review. The word stands in the installs' settings, and one that isn't here stops their copy.
 KINDS = ("implementation", "penetration testing", "e2e tests", "unit tests", "documents and plans", "not counted")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,39}")
 KIND_OF_AGENT = re.compile(r"[A-Za-z0-9][\w:. -]{0,59}")

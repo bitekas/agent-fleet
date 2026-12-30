@@ -422,7 +422,7 @@ class ThePage(Case):
 
     def test_tickets(self):
         b = self.open()
-        for code, there, away in (("7F3", ("could it be dark at night please", "8 d 1 h", "4 software engineers", "Dana 3 h", "3 by the expert, 2 by the attack, 1 by tests"), "Reported by"),
+        for code, there, away in (("7F3", ("could it be dark at night please", "8 d 1 h", "4 software engineers", "Dana 3 h", "3 by the expert, 2 by the security review, 1 by tests"), "Reported by"),
                                   ("7B12", ("1 test run has no recorded end", "bugs have no plan", "Merged\nMar 10", "the same day"), "Asked for by"),
                                   ("8F1", ("In work", "not yet", "Still to come"), "\nFinished"), ("7F9", ("Not recorded before Mar 8", "Merged, not live yet"), "not yet\nLive"),
                                   ("8B2", ("No work on it is recorded.", "To do"), "Idle\n0")):
@@ -808,7 +808,7 @@ class ThePage(Case):
         b = self.open(change=[("UPDATE tickets SET merged_at = NULL, live_at = NULL WHERE code = '7B31'",),
                               ("UPDATE questions SET last_seen_in_blockers_at = '2027-03-15 14:00:00' WHERE question_id = 3",)])
         b.click("#all")
-        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the attack before Mar\u00a09", b.text("#sec-s7"))
+        self.assertIn("Not recorded: by tests before Feb\u00a019, by the expert and by the security review before Mar\u00a09", b.text("#sec-s7"))
         self.assertRegex(b.text("#k-k-mis"), r"By the expert\s+recorded since Mar 9[^$]+By tests\s+recorded since Feb 19")
         self.assertEqual(b.run("const c=CHARTS['c-mis'],at=d=>pointNumbers(c,SPAN.bins.findIndex(x=>x.b===dayNumber(d))).ps;return [at('2027-03-02'),at('2027-03-08'),at('2027-03-09')]"), [["not recorded", "not recorded", "0"], ["not recorded", "not recorded", "1"], ["0", "2", "0"]])
         b.click('[data-n="oldest"]')
@@ -856,9 +856,25 @@ class ThePage(Case):
             b.run(f"await openTicket('{code}')")
             b.until(f"document.querySelector('#tv').dataset.c==='{code}'")
             seen[code] = b.text("#panel")
-        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the attack, tests not recorded")
+        self.assertRegex(seen["7F3"], r"Mistakes found before the merge\s+5\s+3 by the expert, 2 by the security review, tests not recorded")
         self.assertRegex(seen["7F3"], r"read again from the cache, the logs of \d+ steps? are gone")
         self.assertRegex(seen["7B12"], r"Mistakes found before the merge\s+not recorded")
+        self.assertEqual(b.errors, [])
+
+    def test_a_security_review_has_one_name_everywhere(self):
+        """Its old names stand only in explanations, which say what else counts there. One of its steps was saved under the old name."""
+        b = self.open(change=[("UPDATE steps SET step = 'attack started' WHERE step_id = 9",),
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (50, 'ben/offline-lists', 'attack started', '2027-03-16 15:00:00', 'ben')",)])
+        b.click("#all")
+        whole = b.text("#list")
+        for words in ("Security review", "Security tests", "Tests include the security review", "By the security review"):
+            self.assertIn(words, whole)
+        b.click('[data-k="now"]')
+        self.assertIn("security review running", b.text("#fl-now"))
+        panes = [self.ticket(code) for code in ("7F3", "8F1")]
+        self.assertIn("In work: security review running", panes[1])
+        for text in (whole, *panes):
+            self.assertNotRegex(text, r"(?i)attack|penetration")
         self.assertEqual(b.errors, [])
 
     def test_some_mistakes_without_a_number(self):
@@ -868,12 +884,12 @@ class ThePage(Case):
         self.assertIn('1 "no" of the expert doesn\'t say how many mistakes it found, so it isn\'t in it.', b.text("#sec-s7"))
         b.run("await openTicket('7F3')")
         b.until("document.querySelector('#tvs')")
-        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the attack, 1 by tests, 2 reviews don't say how many")
+        self.assertRegex(b.text("#panel"), r"Mistakes found before the merge\s+3\s+2 by the security review, 1 by tests, 2 reviews don't say how many")
         self.assertRegex(b.text("#panel"), r"Blocked on a person\s+5 h\s+Dana 3 h, Eli 2 h, recorded since Mar 8, 12:30 pm")
         b.run(f"CONTROLS.a={example_day(2027, 3, 14)};CONTROLS.b={example_day(2027, 3, 16)};await load()")
         b.until(READY)
         # the 11th to the 13th have the "no" without a number, so neither the sum nor the expert's line is compared with them
-        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the attack\s+i\s+0\s+none, the same")
+        self.assertRegex(b.text("#sec-s7"), r"Mistakes found before the merge\s+i\s+0\s+By the expert\s+i\s+0\s+By the security review\s+i\s+0\s+none, the same")
         self.assertEqual(b.errors, [])
 
     def test_a_number_that_had_none_before(self):
@@ -1118,6 +1134,7 @@ PLANTED = [
 
 # The same for the page: the file, the line, what stands there instead, and the test in the browser that has to fail then.
 PLANTED_IN_THE_PAGE = [
+    ("dashboard/page.js", "    'security review started': 'security review running',\n", "", "test_a_security_review_has_one_name_everywhere"),
     ("dashboard/page.js", ".replace(/[&<>\"']/g, c => SIGNS[c])", "", "test_what_somebody_wrote_is_only_text"),
     ("dashboard.py", " require-trusted-types-for 'script';", "", "test_the_browser_keeps_to_the_rules"),
     ("dashboard.py", "connect-src 'self';", "connect-src *;", "test_the_browser_keeps_to_the_rules"),

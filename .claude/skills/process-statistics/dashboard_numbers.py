@@ -40,6 +40,7 @@ WORKED_SECONDS = 5 * 60     # who was in a ticket's folder for less only passed 
 STEP_MINUTES = 5            # between two looks at the machines
 LINES_OF_CODE = ("implementation", "penetration testing", "e2e tests", "unit tests")
 DOCUMENTS = "documents and plans"
+# In the answers and the settings, "attack" and "attacks" are the security review and its tests. An install has the second in its settings.
 KINDS_OF_WORK = ("planning", "implementation", "review", "repairs", "attack", "writing tests", "not recorded")
 TOKENS_OF = {"planning": "plan", "implementation": "code", "repairs": "code", "review": "review", "attack": "tests", "writing tests": "tests"}
 FINDERS = ("tester", "agent", "user")       # any other word in that field of the tracker counts as nobody's name
@@ -96,6 +97,10 @@ def seconds(a, b):
     """Between two stored times, never less than 0."""
     d = datetime.fromisoformat(b) - datetime.fromisoformat(a)
     return max(0, d.days * 86400 + d.seconds)
+
+
+def found_by(step):
+    return "attack" if ps.parts(step)[0] == ps.SECURITY else "expert"
 
 
 def minute_of_time(text):
@@ -243,19 +248,19 @@ class Numbers:
 
     def _steps(self, db):
         """Whose turn it was, from the steps, and what an expert said."""
-        rows, self.work_steps, self.borrowed, kind_of, known = {}, {}, {}, {}, {s: s for s in ps.KNOWN}
+        rows, self.work_steps, self.borrowed, kind_of = {}, {}, {}, {}
         for number, work, step, at, _, findings in db.every("steps", "step_id", "assignment", "step", "happened_at", "agent", "findings"):
-            if step in known and at < self.until:
-                rows.setdefault(work, []).append((number, known[step], at))
+            if (step := ps.CALLED.get(step)) and at < self.until:
+                rows.setdefault(work, []).append((number, step, at))
                 if step in ps.FINDINGS and findings != 0:
-                    self._fact("by_review" if findings else "no_number", at, self.of_work(work), "attack" if step.startswith("attack") else "expert", findings or 1)
+                    self._fact("by_review" if findings else "no_number", at, self.of_work(work), found_by(step), findings or 1)
         self.first_step = {work: own[0][2] for work, own in rows.items()}
         while rows:
             work, own = rows.popitem()
             own = [{"step_id": n, "step": step, "happened_at": at} for n, step, at in own]
             sent_back, turns = {"plan": False, "code": False}, []
             for r in own:
-                subject, what = r["step"].split()
+                subject, what = ps.parts(r["step"])
                 if what == "declined":
                     sent_back[subject], kind = True, "repairs"
                 elif what == "accepted":
@@ -263,11 +268,11 @@ class Numbers:
                     done = [ps.replay(own[:i])[subject].rounds for i in (own.index(r) + 1, self._last_yes(own, r))]
                     self._fact("accepted", r["happened_at"], self.of_work(work), subject, done[0] - done[1])
                 elif what == "started":
-                    kind = "repairs" if sent_back.get(subject) else {"plan": "planning", "code": "implementation", "tests": "writing tests", "attack": "attack"}[subject]
+                    kind = "repairs" if sent_back.get(subject) else {"plan": "planning", "code": "implementation", "tests": "writing tests", ps.SECURITY: "attack"}[subject]
                 else:
                     kind = "planning" if subject == "plan" else "implementation"
                 kind_of[r["step_id"]] = self.index(r["happened_at"]) << 40 | self.of_work(work) << 8 | KINDS_OF_WORK.index(kind)
-                if what in ("started", "declined") and subject != "attack" or r["step"] == "plan accepted":
+                if what in ("started", "declined") and subject != ps.SECURITY or r["step"] == "plan accepted":
                     turns.append((r["happened_at"], KINDS_OF_WORK.index(kind)))
                 elif r["step"] == "tests ready" and len(turns) > 1 and turns[-1][1] == KINDS_OF_WORK.index("writing tests"):
                     turns.append((r["happened_at"], turns[-2][1]))      # tests written beside the code: from here on it is the code again
@@ -286,7 +291,7 @@ class Numbers:
             if four[0] is None:
                 self.small["lost_logs"].append((day, key, None, 1, None))
                 continue
-            kind = "review" if (role or "").startswith("expert") else "attack" if (role or "").startswith("attacker") else kind
+            kind = {"expert": "review", ps.REVIEWER: "attack"}.get(ps.side_of(role), kind)
             if TOKENS_OF[kind] == "tests":
                 self._begun("tests", day)
             new, written, read, out = (n or 0 for n in four)
@@ -1128,7 +1133,7 @@ class Numbers:
         for own in steps.values():
             for x in own:
                 if x["step"] in ps.FINDINGS:
-                    by["without_a_number" if x["findings"] is None else "attack" if x["step"].startswith("attack") else "expert"] += 1 if x["findings"] is None else x["findings"]
+                    by["without_a_number" if x["findings"] is None else found_by(x["step"])] += 1 if x["findings"] is None else x["findings"]
         by_tests = sum(row[i + SAVED] for row in self.runs.values() for i in range(0, len(row), RUN) if row[i + SAVED] and code in (self.keys.all[row[i]][1] or ()))
         people = {}
         for x in times:

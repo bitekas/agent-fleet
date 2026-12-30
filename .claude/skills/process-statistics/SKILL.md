@@ -3,7 +3,7 @@ name: process-statistics
 version: 1
 description: >
   How long each step of a ticket took, measured as it happens and shown on the
-  ticket: writing the plan, its review, building, the code's review, an attack on
+  ticket: writing the plan, its review, building, the code's review, a security review of
   it, writing its tests, tests waiting for a place and running, waiting for people
   and for other agents, all of them in the order they happened, with the lines of
   code each step changed and the tokens it used, and the engineer's model and
@@ -13,7 +13,7 @@ description: >
   seventeen fields there, and how the processor, memory and storage of the
   install's machines are measured every 5 minutes, and what an hourly copy adds
   for a page that shows all of it. Load before starting or handing over a plan or code on
-  a ticket, before giving a verdict on one, before attacking one or writing its
+  a ticket, before giving a verdict on one, before a security review of one or writing its
   tests, before asking a person or another agent something about a ticket's work,
   and before changing a script in which tests queue.
 requires_install: true
@@ -40,7 +40,7 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 | the engineer | each time it hands over, **before** it sends the message | `record plan-ready`, `record code-ready` |
 | the expert | a hand-over arrives, **before** it reads it | the same with `--received` |
 | the expert | each verdict, **before** it sends it, naming the engineer, and at a no the number of findings | `record plan-accepted`, `plan-declined`, `code-accepted`, `code-declined`, each with `--engineer <id>`, the two declined ones with `--findings <n>` too |
-| the attacker | it begins an attack, and it is through, **before** it sends the result | `record attack-started`, `record attack-ready --findings <n>`, and 0 when nothing got through |
+| the security reviewer | it begins the review, and it is through, **before** it sends the result | `record security-review-started`, `record security-review-ready --findings <n>`, and 0 when nothing was found |
 | whoever writes tests as work of its own | it begins, and they are written | `record tests-started`, `record tests-ready` |
 | whoever asks a person, whoever reads the answer | in the same turn | `record question`, `record answer` (section 4) |
 | whoever's work stands still until another agent answers | in the same two turns | `record question --agent <name>`, `record answer` (section 4) |
@@ -51,8 +51,8 @@ python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mod
 python3 "$STATISTICS" record plan-ready    --in ~/agents/ada/workspaces/dark-mode --received
 python3 "$STATISTICS" record plan-accepted --in ~/agents/ada/workspaces/dark-mode --engineer a0000000000000001
 python3 "$STATISTICS" record code-declined --in ~/agents/ada/workspaces/dark-mode --engineer a0000000000000001 --findings 5
-python3 "$STATISTICS" record attack-started --in ~/agents/ada/workspaces/dark-mode
-python3 "$STATISTICS" record attack-ready  --in ~/agents/ada/workspaces/dark-mode --findings 3
+python3 "$STATISTICS" record security-review-started --in ~/agents/ada/workspaces/dark-mode
+python3 "$STATISTICS" record security-review-ready   --in ~/agents/ada/workspaces/dark-mode --findings 3
 python3 "$STATISTICS" record tests-started --in ~/agents/ada/workspaces/dark-mode
 python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mode
 ```
@@ -60,12 +60,12 @@ python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mod
 - **The message that hands over names the folder**, because the other side needs
   it for `--in`. `--engineer` is the engineer's subagent id; its model and its
   effort are read from its log at that moment, because old logs get packed away.
-- **A finding is one thing that has to change before the yes**, and in an attack one
-  thing that got through. A remark that changes nothing is none. A verdict without the
+- **A finding is one thing that has to change before the yes**, and in a security review
+  one thing that somebody could misuse. A remark that changes nothing is none. A verdict without the
   number is saved, and the answer says how to add it.
 - **Writing tests is recorded when it is a stretch of its own**, before or after the
   code or by another agent. Tests written together with the code are implementation.
-- **The attacker names the folder it attacks**, not its own. Whoever writes tests names the
+- **The security reviewer names the folder it reviews**, not its own. Whoever writes tests names the
   folder they are written in.
 - **Read the answer.** It says where the clock stands and names a missing step at
   once: `ada/dark-mode (7F3): code ready, round 2 ... The verdict of round 1 is
@@ -112,7 +112,7 @@ tickets: 7F3, 7B12
   line names all their tickets.
 - **Only work recorded from its start counts.** A ticket gets numbers when its first
   saved step is "plan started", "code started" or "tests started"; half of a ticket's hours
-  would look like a quick ticket. An attack is no start, because it comes after the work. For work that had begun before anybody recorded it, the
+  would look like a quick ticket. A security review is no start, because it comes after the work. For work that had begun before anybody recorded it, the
   line is `tickets: none`. A line added later to a folder whose first record is
   something else gives it no ticket, and the command says so.
 - **A wrong line** is corrected in `workspace.md`, taken out, or made `tickets: none`.
@@ -151,7 +151,7 @@ Git does not know it takes only source code up to 1 MB, never a key or a note.
 | Waiting for people hours | from the question to the answer |
 | Waiting for people working hours | the part of that inside the asked person's own hours and outside their absences (`/availability`) |
 | Lines of code changed | added and removed together, without tests |
-| Tokens used | of all four kinds together, by the engineer, the expert, the attacker and the helpers they started |
+| Tokens used | of all four kinds together, by the engineer, the expert, the security reviewer and the helpers they started |
 | Engineer models, engineer reasoning effort | every one that built for it |
 | Steps in order | what happened, one after the other, each with its length (below) |
 | Measurement notes | over how many assignments, and what is missing |
@@ -190,7 +190,7 @@ steps shows them there, and the notes hold what the two numbers are made of.
 - **Each answer counts once**, in the step that ran when it began. What the engineer uses during a
   review stands beside the expert's, and what it uses while it writes tests goes to that. Tests
   belong to whoever recorded that they began, so a tester beside an engineer takes none of its
-  tokens. An attacker's go to the attack, and nobody else's do. The notes give the sum of each.
+  tokens. A security reviewer's go to that review, and nobody else's do. The notes give the sum of each.
 - **Nothing counts twice.** What falls into several assignments of one subagent is divided evenly
   among them, and an assignment's lines and tokens evenly among its tickets; the notes name the
   others. In the line of steps an assignment has its whole amounts.
@@ -208,9 +208,9 @@ planning 15m - review 5m - implementation 2h - review 5m - feedback 1m - impleme
   412 lines added, 95 removed`. A step that is still open has none yet.
 - **What ran beside a step stands in its brackets**, each kind once with the time it
   covered there: `implementation 5h (in it: waiting for the e2e resource 30m, e2e 2h,
-  lint 3m)`. So sixty checks in a day make one short part. An attack, tests that are being
-  written and a wait for another agent stand there in the same way: `review 2h (in it: attack 40m)`.
-- **An attack and the writing of tests are in no hour field and have no rounds**, so the hours of
+  lint 3m)`. So sixty checks in a day make one short part. A security review, tests that are being
+  written and a wait for another agent stand there in the same way: `review 2h (in it: security review 40m)`.
+- **A security review and the writing of tests are in no hour field and have no rounds**, so the hours of
   the plan and the code are the same with and without them.
 - **Tests outside every step are parts of their own**, as in the example. Those that
   overlap are one part, from the first start to the last end, and a wait is named only
@@ -353,7 +353,7 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    right, because a step was withdrawn or a `tickets:` line corrected, `fill --apply
    --accept-smaller 7F3 7B12` lets those tickets through.
 6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps,
-   attacks, the writing of tests and questions open longer than `report_after_days`, new
+   security reviews, the writing of tests and questions open longer than `report_after_days`, new
    work without a ticket, tickets recorded from their start that were merged with no
    accepted code, each agent's hours of these days in folders whose ticket nobody has said, and tickets
    that are live though their status does not say so. Work from before is not on it. The agent sends each line to the agent it names.

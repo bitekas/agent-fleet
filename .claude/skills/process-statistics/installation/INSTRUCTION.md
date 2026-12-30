@@ -204,7 +204,7 @@ copy is a timer of systemd. The page needs the hourly backup of section 5 too, b
   `gh run view <run> --json jobs` prints it. It asks through `gh`, which has to be logged in for this
   user. `files` are the paths that go live with the server.
 - `finder_of_a_bug`: the tracker's field for who found a bug, where it has one.
-- `page`: the kinds of tests, the agents that review and attack, the addresses of a ticket and of a
+- `page`: the kinds of tests, the agents that review and those that do the security review, the addresses of a ticket and of a
   message, and who may open the page. `may_open` names each person as the page's own way in names him,
   with every address of his devices.
   `dropped_name_pattern` has to fit every beginning that a ticket's name gets here when it is dropped, replaced or

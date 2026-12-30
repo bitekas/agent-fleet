@@ -445,9 +445,9 @@ function fixedTexts() {
     s2: ['New lines that reached the main branch, "main".', onCommitDay, 'Documents, plans and deleted lines. They stand below, counted apart.', filledFromGit],
     'ln-impl': ['Lines of the app and the server themselves: what runs on phones and on our server.', onCommitDay, 'Lines of tests.', filledFromGit],
     'ln-pen': [
-      'Lines of small programs that attack the new part on purpose, to see if it holds. That is penetration testing.',
+      "Lines of tests that check if somebody could misuse the new part. Before there were security reviews, an agent attacked it on purpose with small programs of its own, and their lines count here too.",
       onCommitDay,
-      'The repairs after such an attack. They are lines of the implementation.',
+      'The repairs after a security review. They are lines of the implementation.',
       filledFromGit
     ],
     'ln-e2e': [
@@ -496,7 +496,7 @@ function fixedTexts() {
       recordedFrom('tokens')
     ],
     'tk-tests': [
-      'Tokens for writing tests and for the penetration testing, where an agent attacks the new part on purpose.',
+      'Tokens for writing tests and for the security review. Before there were security reviews, an agent attacked the new part on purpose, and that counts here too.',
       onStepDay,
       'The other steps, and tokens used outside of tickets.',
       recordedFrom('tokens')
@@ -565,9 +565,9 @@ function fixedTexts() {
       sinceWorkingTimes
     ],
     'at-attack': [
-      'An agent attacks the new part on purpose, before anybody else can, to see if it holds.',
+      'An agent checks if somebody could misuse the new part, before it goes out. Before there were security reviews, an agent attacked it on purpose, and that counts here too.',
       onWorkDay,
-      'Repairs of what the attack found.',
+      'Repairs of what the security review found.',
       sinceWorkingTimes
     ],
     'at-writing tests': ['Writing the tests that check the new part from now on.', onWorkDay, 'Running the tests. That is under Tests.', sinceWorkingTimes],
@@ -612,9 +612,9 @@ function fixedTexts() {
     'ts-unit': ['Unit tests check one small piece of the code by itself. They are quick, so there are many of them.', onTestDay, 'e2e tests.', sinceTestRuns],
     'ts-phones': ['The e2e tests on an iPhone and an Android phone.', onTestDay, 'What testers try by hand.', sinceTestRuns],
     'ts-attacks': [
-      'Runs of the small programs that attack the new part on purpose, to see if it holds.',
+      'Runs of the tests that check if somebody could misuse the new part. Before there were security reviews, an agent attacked it on purpose with small programs of its own, and their runs count here too.',
       onTestDay,
-      'Thinking of the attacks and writing them. That is under Agentic time.',
+      'Writing these tests. That is under Agentic time.',
       sinceTestRuns
     ],
     'ts-other': [
@@ -705,11 +705,11 @@ function fixedTexts() {
     'mis-expert': [
       "Mistakes the expert found while reading the plan or the code. The expert is a second agent that didn't write it.",
       onFindingDay,
-      'What the attack and the tests found.',
+      'What the security review and the tests found.',
       sinceFindings
     ],
     'mis-attack': [
-      'Mistakes found by the attack: an agent tries on purpose to break the new part.',
+      'Mistakes found by the security review. Before there were security reviews, an agent tried on purpose to break the new part, and what it found counts here too.',
       onFindingDay,
       'What the expert and the tests found.',
       sinceFindings
@@ -960,7 +960,7 @@ const chartWords = id =>
     ],
     'c-hours': [
       'All hours of agents working, tests running and waiting, added up. Every agent and every run counts by itself.',
-      "Every color is what the time went into, in the colors of a ticket's history. Building is all work but reviews and penetration testing, and Reviewing is those two. Other checks running holds the tests on phones and the attacks too, so it can be more than the line \"Other checks\" below. Waiting for a free place to test holds all kinds of tests.",
+      "Every color is what the time went into, in the colors of a ticket's history. Building is all work but the two kinds of review, the expert's and the security review, and Reviewing is those two. Other checks running holds the tests on phones and the security tests too, so it can be more than the line \"Other checks\" below. Waiting for a free place to test holds all kinds of tests.",
       'Hours in which nothing went on.'
     ],
     'c-time': [
@@ -1758,7 +1758,7 @@ const LEFT_OUT_WORDS = {
   'reviews without a number': n =>
     `${n} "no" of the expert ${plural(n, "doesn't", "don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
   'attacks without a number': n =>
-    `${n} ${plural(n, "attack doesn't", "attacks don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
+    `${n} security ${plural(n, "review doesn't", "reviews don't")} say how many mistakes ${plural(n, 'it', 'they')} found, so ${plural(n, "it isn't", "they aren't")} in it.`,
   'logs that are gone': n => `The logs of ${n} ${plural(n, 'step')} are gone, so ${plural(n, 'its', 'their')} tokens aren't in it.`
 };
 const leftOutNotes = (entry, word) =>
@@ -2066,8 +2066,8 @@ const STEP_WORDS = {
     'code accepted': 'code accepted',
     'tests started': 'writing tests',
     'tests ready': 'tests written',
-    'attack started': 'attack running',
-    'attack ready': 'attack finished'
+    'security review started': 'security review running',
+    'security review ready': 'security review finished'
   },
   stepWords = step => STEP_WORDS[step] || step;
 const SHOWN_AT_ONCE = 10;
@@ -2554,7 +2554,7 @@ function hoursSection() {
 /* ---- lines of code ---- */
 const LINE_KINDS = [
   ['implementation', 'Implementation', 'impl'],
-  ['penetration testing', 'Penetration testing', 'pen'],
+  ['penetration testing', 'Security tests', 'pen'],
   ['e2e tests', 'e2e tests', 'e2e'],
   ['unit tests', 'Unit tests', 'unit']
 ];
@@ -2662,7 +2662,7 @@ function tokensSection() {
     html`<div class="row head"><div class="name"></div><span class="parts"><span class="cell">New${infoButton('tk-n', 'New')}</span><span class="cell"><span>Read again <br>from the cache</span>${infoButton('tk-c', 'Read again from the cache')}</span></span><span class="cell" style="grid-column:5">Both${infoButton('tk-b', 'Both')}</span></div>${explanation('tk-n')}${explanation('tk-c')}${explanation('tk-b')}`,
     groups.map((group, i) => threeNumbersRow('tk' + i, group.info, 'Tokens, ' + group.l, partSince(group.l, group.e, all), group.e, group.a, group.b)),
     threeNumbersRow('tk-all', 'tk-all', 'Tokens', 'Together', all, newOnes, readAgain, 'tot'),
-    by === 'step' ? html`<p class="note">Code includes the repairs after a "no". Tests include the penetration testing.</p>` : NOTHING,
+    by === 'step' ? html`<p class="note">Code includes the repairs after a "no". Tests include the security review.</p>` : NOTHING,
     leftOutNotes(all)
   ];
   /* for each finished task: only tasks recorded from their first step on */
@@ -2737,7 +2737,7 @@ const WORK_STEPS = [
   ['implementation', 'Implementation'],
   ['review', 'Review'],
   ['repairs', 'Repairs after a "no"'],
-  ['attack', 'Penetration testing'],
+  ['attack', 'Security review'],
   ['writing tests', 'Writing tests'],
   ['not recorded', 'Step not recorded']
 ];
@@ -2825,7 +2825,7 @@ const TEST_KINDS = [
   ['e2e', 'e2e'],
   ['unit', 'Unit'],
   ['phones', 'Phones'],
-  ['attacks', 'Attacks'],
+  ['attacks', 'Security tests'],
   ['other', 'Other checks']
 ];
 function testsSection() {
@@ -3029,7 +3029,7 @@ function qualitySection() {
   const mistakes = entryOf('mistakes', 'count'),
     finders = [
       ['expert', 'By the expert'],
-      ['attack', 'By the attack'],
+      ['attack', 'By the security review'],
       ['tests', 'By tests']
     ],
     mistakeParts = splitToSum(
@@ -3882,7 +3882,7 @@ function makeTicketInfo(ticket) {
     ],
     [
       'What the colors are',
-      "Building: an engineer, a tester or another agent was working in this ticket's folder. Reviewing: its technical expert or an attacker was working in it. Other checks: runs of attacks, tests on real phones, and all checks that are neither e2e nor unit tests. Idle: nobody worked in its folder, no test of it ran, and no question about it was open." +
+      "Building: an engineer, a tester or another agent was working in this ticket's folder. Reviewing: its technical expert or a security reviewer was working in it. Other checks: security tests, tests on real phones, and all checks that are neither e2e nor unit tests. Idle: nobody worked in its folder, no test of it ran, and no question about it was open." +
         (ticket.finished ? '' : ' Still to come is the time since the numbers were last read.')
     ],
     [
@@ -4051,7 +4051,7 @@ function ticketMarkup(ticket) {
     foundBy = found
       ? [
           ['expert', 'by the expert'],
-          ['attack', 'by the attack'],
+          ['attack', 'by the security review'],
           ['tests', 'by tests']
         ]
           .filter(([k]) => found[k])

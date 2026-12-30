@@ -118,8 +118,8 @@ ROWS = {
         step(6, "ada/dark-mode", "code started", "2027-03-08 23:00:00", "ada"),                          # over midnight in Toronto
         step(7, "ada/dark-mode", "code ready", "2027-03-09 08:00:00", "ada", git_commit="1" * 40, git_base_commit="0" * 40, lines_added=100, lines_removed=20),
         step(8, "ada/dark-mode", "code started", "2027-03-09 08:10:00", "ada", withdrawn_reason="typed by mistake"),       # does not count
-        step(9, "ada/dark-mode", "attack started", "2027-03-09 08:00:00", "cy"),
-        step(10, "ada/dark-mode", "attack ready", "2027-03-09 10:00:00", "cy", findings=2),
+        step(9, "ada/dark-mode", "security review started", "2027-03-09 08:00:00", "cy"),
+        step(10, "ada/dark-mode", "security review ready", "2027-03-09 10:00:00", "cy", findings=2),
         step(11, "ada/dark-mode", "code accepted", "2027-03-09 11:00:00", "ben"),
         step(12, "ada/two-bugs", "code started", "2027-03-10 14:00:00", "ada"),
         step(13, "ada/two-bugs", "tests started", "2027-03-10 14:10:00", "ada"),                         # beside the code
@@ -134,7 +134,7 @@ ROWS = {
         tokens(6, "a1", "engineer", "example-model-5", 50_000, 80_000, 4_000_000, 30_000),
         tokens(6, "a1", "engineer", "example-small-2", 1_000, 2_000, 10_000, 500),                       # two models in one step
         tokens(6, "a3", "engineer's helper", None, 700, 0, 0, 90),                                       # counted before the model was kept
-        tokens(9, "a4", "attacker", None),                                                               # its log is gone
+        tokens(9, "a4", "security reviewer", None),                                                      # its log is gone
         tokens(12, "a5", "engineer", "example-model-5", 7_001, 3_000, 90_000, 4_000),
         tokens(17, "b1", "engineer", "example-model-5", 900, 800, 7_000, 600),
     ],
