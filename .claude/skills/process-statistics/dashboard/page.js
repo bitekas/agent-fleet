@@ -300,6 +300,7 @@ function fixedTexts() {
     onWorkDay = 'The day the work was done.',
     onStepDay = 'The day the step began.',
     onTestDay = 'The day the test run began.',
+    everyTestCounts = 'Many tests wait at the same time, and every one counts. When 100 tests wait for an hour, that\'s 100 h.',
     onCommitDay = 'The day of their commit, the moment somebody saved them. A past day can still grow when a piece of work reaches "main" later.',
     onWaitingDays = 'The days of the waiting. If a question was open for several days, each day gets its own hours.',
     onYesDay = 'The day of the yes.',
@@ -591,13 +592,13 @@ function fixedTexts() {
     ],
     'ag-max': ['The most agents that worked in the same minute.', 'Every minute of the chosen days.', 'Agents that only waited then.', sinceWorkingTimes],
     s5: [
-      'Test runs of the agents, also those of work without a ticket: how long they waited in the queue, and how long they ran.',
+      'Test runs of the agents, also those of work without a ticket: how long they waited in the queue, and how long they ran. ' + everyTestCounts,
       onTestDay,
       'Writing the tests. That is under Agentic time. And some earlier runs of work that belongs to no ticket on purpose, because they were not saved.',
       sinceTestRuns
     ],
     'ts-w': [
-      'The time from the moment a run was asked for until it began. Few runs fit on the machine at once, so the others stand in a queue.',
+      'The time from the moment a run was asked for until it began. Few runs fit on the machine at once, so the others stand in a queue. ' + everyTestCounts,
       onTestDay,
       'The run itself.',
       sinceTestRuns
@@ -2885,7 +2886,7 @@ function testsSection() {
       {lab: 'running', num: sumButton('h-run', running, 'Tests, running', howRunning), chg: entryChange(running, null, 1)}
     ],
     rows,
-    {first: running.first, cls: 'ts', ch: 'c-wait', cap: 'Only the waiting in the queue', figs: figures('c-wait', 'c-run')}
+    {first: running.first, cls: 'ts', ch: 'c-wait', cap: 'Waiting in the queue, all tests added up', figs: figures('c-wait', 'c-run')}
   );
 }
 
@@ -3912,10 +3913,15 @@ function makeTicketInfo(ticket) {
     [
       'What it counts',
       'All lines of the commits that name this ticket, and all tokens agents used on it.' +
-        (ticket.finished ? '' : ' The lines on its branch are counted up to its last step. Several branches are added up, and where two went on with the same work, the lines they share count in both.')
+        (!hasBranchLine(ticket) ? '' : ' The lines on its branch are counted up to its last step. Several branches are added up, and where two went on with the same work, the lines they share count in both.')
     ],
     ['For which days', 'All days, also those outside of the chosen ones.'],
-    ["What isn't in it", 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'],
+    [
+      "What isn't in it",
+      hasBranchLine(ticket)
+        ? 'Commits that don\'t name the ticket. Lines that haven\'t reached "main" yet stand only in the line about its branch.'
+        : 'Lines that haven\'t reached "main" yet, and commits that don\'t name the ticket.'
+    ],
     ['Recorded since', `Lines: ${FIXED_INFO.s2[3].toLowerCase()} Tokens: ${sinceText}${wholeDays}`]
   ];
 }
@@ -3934,6 +3940,7 @@ const missesTheBeginning = ticket => ticket.start_recorded === false || !!ticket
   blockedTime = ticket =>
     !ticket.history ? noNumber(ticket) : ticket.history.questions_recorded ? minutesOrNone(ticket.history.all.sums[BLOCKED_KIND]) : NOT_RECORDED,
   tokensOf = ticket => (ticket.size.new != null ? inUnit(ticket.size.new + ticket.size.read, 'tokens') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
+  hasBranchLine = ticket => !!ticket.started_at && !ticket.merged_at && !ticket.finished && ticket.size.branch_lines !== undefined,
   branchLines = ticket => (ticket.size.branch_lines != null ? withCommas(ticket.size.branch_lines || 'none') : ticket.started_at ? NOT_RECORDED : noNumber(ticket)),
   mistakesOf = ticket => {
     const found = ticket.found,
@@ -4027,9 +4034,11 @@ function ticketMarkup(ticket) {
     previous = time || null;
   });
   const durations = [
-    merged && ticket.asked_at && ['From request to merged', timeBetween(ticket.asked_at, merged)],
-    live && ticket.asked_at && ['From request to live', timeBetween(ticket.asked_at, live)]
-  ].filter(Boolean);
+    ['From request to merged', merged],
+    ['From request to live', live]
+  ]
+    .filter(([, time]) => time && ticket.asked_at && !isEarlier(time, ticket.asked_at))
+    .map(([name, time]) => [name, timeBetween(ticket.asked_at, time)]);
   const [historyPart, timePart] = historyAndTime(ticket, over, recordedInPart);
   /* reviews and size */
   const roundsOf = which => {
@@ -4077,7 +4086,7 @@ function ticketMarkup(ticket) {
       ['New lines of code', linesText(size.lines)],
       ['Lines in documents and plans', linesText(size.documents)],
       ['Deleted lines', linesText(size.deleted)],
-      started && !over && size.branch_lines !== undefined ? ['New lines on its branch, at the last step', branchLines(ticket)] : null,
+      hasBranchLine(ticket) ? ['New lines on its branch, at the last step', branchLines(ticket)] : null,
       [
         'Tokens',
         size.new == null
@@ -4095,16 +4104,21 @@ function ticketMarkup(ticket) {
 ${ticketSection('', bug ? 'Reported' : 'Asked for', request)}${ticketSection('', 'Who', people)}${ticketSection('when', 'When', html`<ol class="tl5">${timeline}</ol>${durations.length ? pairList(durations) : NOTHING}`)}${ticketSection('hist', 'History', historyPart)}${ticketSection('time', 'Time', timePart)}${ticketSection('rev', 'Reviews', reviewsPart)}${ticketSection('size', 'Size', sizePart)}
 <div class="end5">${ticket.page ? html`<a class="lk" href="${ticket.page}" target="_blank" rel="noopener noreferrer">Full text in Notion</a>` : html`<span></span>`}<button type="button" class="txt" id="ton">${onlyThisTicket ? 'Show all tickets on the page again' : 'Show only this ticket on the page'}</button></div></div>`;
 }
-/* between two times. Where one of them is only a day, whole days count */
+/* between two times, whichever of them came first. Where one of them is only a day, whole days count */
+const wholeTimes = (from, to) => from.length === 19 && to.length === 19,
+  isEarlier = (time, than) => (wholeTimes(time, than) ? realHourOf(time) < realHourOf(than) : dayOf(time) < dayOf(than));
 const timeBetween = (from, to) => {
-  if (from.length === 19 && to.length === 19) return durationText(Math.max(0, realHourOf(to) - realHourOf(from)));
-  const days = Math.max(0, dayOf(to) - dayOf(from));
+  if (wholeTimes(from, to)) return durationText(Math.abs(realHourOf(to) - realHourOf(from)));
+  const days = Math.abs(dayOf(to) - dayOf(from));
   return days ? days + ' d' : 'same day';
 };
+/* work can begin before somebody writes the ticket */
 const laterText = (from, to) => {
   const text = timeBetween(from, to),
     days = text.match(/^(\d+) d$/);
-  return text === 'same day' ? 'the same day' : (days && (from.length !== 19 || to.length !== 19) ? days[1] + ' ' + plural(+days[1], 'day') : text) + ' later';
+  return text === 'same day'
+    ? 'the same day'
+    : (days && !wholeTimes(from, to) ? days[1] + ' ' + plural(+days[1], 'day') : text) + (isEarlier(to, from) ? ' earlier' : ' later');
 };
 function showPane(on) {
   find('#panel').hidden = !on;

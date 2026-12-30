@@ -970,6 +970,26 @@ class ThePage(Case):
         b.until(READY)
         self.assertEqual(self.value("dm-mid"), "same day")
 
+    def test_work_that_began_before_its_ticket(self):
+        """The line between two moments says which came first, in minutes and in whole days, and no time from a request to an earlier merge is shown."""
+        b = self.open(change=[("UPDATE tickets SET asked_at = '2027-03-16 14:13:00' WHERE code = '8F1'",), ("UPDATE tickets SET asked_at = '2027-03-12' WHERE code = '7B12'",)])
+        self.assertIn("\n13 min earlier\nStarted\n", self.ticket("8F1"))
+        late = self.ticket("7B12")
+        self.assertIn("\n2 days earlier\nStarted\n", late)
+        self.assertNotIn("From request to merged", late)
+        self.assertIn("From request to merged\n8 d 1 h", self.ticket("7F3"))
+        self.assertEqual(b.errors, [])
+
+    def test_the_lines_that_are_not_on_main(self):
+        """The row about the branch and the words that send there stand together, or neither does."""
+        b = self.open()
+        for code, there in (("8F1", True), ("7F3", False), ("8B2", False)):
+            with self.subTest(code):
+                text = self.ticket(code)
+                words = b.run("return DRAWN_INFO['tv-size'].map(x=>x[1]).join(' ')")
+                self.assertEqual(["New lines on its branch" in text, "only in the line about its branch" in words, "The lines on its branch are counted" in words, "Lines that haven't reached \"main\" yet, and" in words],
+                                 [there, there, there, not there])
+
     def test_the_parts_make_the_sum_beside_them(self):
         """As the page shows them, each in the step of its sum."""
         b = self.open()
@@ -1078,19 +1098,21 @@ class ThePage(Case):
         self.assertGreaterEqual(self.open(390, 844, phone=True).run(size), 16)
 
     def test_nothing_is_wider_than_the_screen(self):
-        for width, phone in ((320, True), (393, True), (768, True), (1024, False), (1600, False)):
+        """Against the width the screen has. A phone's innerWidth grows with a page that is too wide, so it can't tell."""
+        for width, phone in ((320, True), (393, True), (768, True), (850, False), (905, False), (1024, False), (1600, False)):
             with self.subTest(width), kit.Browser(width, 800, phone=phone) as b:
                 if not hasattr(self, "socket"):
                     self.serve()
                 with kit.Front(self.socket) as front:
                     b.open(front.address, READY)
                     b.click("#all")
-                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth-innerWidth"), 0)
+                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth"), width)
                     b.click('[data-n="h-run"]')
                     b.until("document.querySelectorAll('#pl [data-tk]').length")
                     b.click('#pl [data-tk="7F3"]')
                     b.until("document.querySelector('#tvs')")
-                    self.assertLessEqual(b.run("const p=document.querySelector('#tvs');return Math.max(p.scrollWidth-p.clientWidth,document.documentElement.scrollWidth-innerWidth)"), 0)
+                    self.assertLessEqual(b.run("const p=document.querySelector('#tvs');return p.scrollWidth-p.clientWidth"), 0)
+                    self.assertLessEqual(b.run("return document.documentElement.scrollWidth"), width)
 
 
 def example_day(*day):
