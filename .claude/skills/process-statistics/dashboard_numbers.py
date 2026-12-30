@@ -122,10 +122,11 @@ def moment_of(minute, first, every, count):
 def packed(pieces):
     """[(status, from which minute, up to before which one), ...] in a third of the room, because a year has millions of them. Each begins where the one
     before it ends, so the minute at which it begins and its status are enough, in one number, and at last the end."""
-    return array("I", [*(a << STATUS_BITS | what for what, a, _ in pieces), *(b << STATUS_BITS for _, _, b in pieces[-1:])])
+    return array("I", [*(a << STATUS_BITS | what for what, a, _ in pieces), *(b << STATUS_BITS for _, _, b in pieces[-1:])]).tobytes()
 
 
 def unpacked(found):
+    found = memoryview(found).cast("I")
     return ((x & (1 << STATUS_BITS) - 1, x >> STATUS_BITS, y >> STATUS_BITS) for x, y in zip(found, found[1:]))
 
 
@@ -560,7 +561,7 @@ class Numbers:
                     at_work.setdefault(code, set()).add(work.split("/", 1)[0])
         self.in_progress, self.not_worked_out = [], []      # (its keys, its row); what kind of mistake
         self.in_flight, self.not_drawn = [], []     # (its keys, its code, the names and the values of its row, its pieces as packed() keeps them, whether it is a finished ticket)
-        self.names_in_a_row = {}    # each once: a ticket's and an errand's
+        self.once = {}      # what many of them have: their keys, and the names in a row
         self.at_work_on = {}        # {agent: (the place in self.in_flight, from which minute, to which) ...}, all in one flat list
         for code in sorted(at_work.keys() & self.counted.keys()):
             over, keys = self.is_finished(self.tickets[code]["status"], self.tickets[code]["merged_at"]), [self.key(agent, (code,)) for agent in at_work[code]]
@@ -587,12 +588,15 @@ class Numbers:
         del self.first_step, self.first_work, self.tested, self.without_a_folder        # like those of _working_times()
 
     def _in_flight(self, keys, row, history, over, worked):
-        """The values of its row are kept as bytes, an eighth of what it takes as a dict: a year has tens of thousands of them, and most answers need only some."""
-        pieces = packed([(what, a, b) for what, _, a, b in history["pieces"] if what in UNDER_WAY]) if history else ()
+        """The values of its row are kept as bytes, and of its sums those that aren't 0: a tenth of what it takes as a dict. A year has tens of thousands of
+        them, and most answers need only some."""
+        pieces = packed([(what, a, b) for what, _, a, b in history["pieces"] if what in UNDER_WAY]) if history else b""
         if pieces or worked or not over and row["code"]:
             for agent, minutes in worked.items():
                 self.at_work_on.setdefault(agent, array("i")).extend(n for a, b in zip(minutes[::2], minutes[1::2]) for n in (len(self.in_flight), a, b))
-            self.in_flight.append((tuple(keys), row["code"], self.names_in_a_row.setdefault(tuple(row), tuple(row)), marshal.dumps([*row.values()]), pieces, over))
+            keys, names = (self.once.setdefault(x, x) for x in (tuple(keys), tuple(row)))
+            values = [{i: n for i, n in enumerate(x) if n} if x and name == "sums" else x for name, x in row.items()]
+            self.in_flight.append((keys, row["code"], names, marshal.dumps(values), pieces, over))
 
     def _errand(self, db, work, times):
         """(row, history, who worked) of what was worked on without a ticket: all of it in one folder, or by one helper who worked in none. Nobody records
@@ -890,7 +894,8 @@ class Numbers:
 
     @staticmethod
     def _row(kept):
-        return dict(zip(kept[2], marshal.loads(kept[3])))
+        row = dict(zip(kept[2], marshal.loads(kept[3])))
+        return row | {"sums": [row["sums"].get(i, 0) for i in range(len(MINUTES))]} if row.get("sums") else row
 
     def was_in_flight(self, lo, hi, chosen):
         """Every ticket and errand with the status it had at each of some moments, the last of which is the last minute of these days that is
@@ -904,7 +909,8 @@ class Numbers:
         fits, rows = self.fits(chosen), []
         for kept in self.in_flight if count else ():
             keys, code, _, _, pieces, over = kept
-            if pieces and (pieces[-1] >> STATUS_BITS <= first or pieces[0] >> STATUS_BITS >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
+            edges = memoryview(pieces).cast("I")
+            if edges and (edges[-1] >> STATUS_BITS <= first or edges[0] >> STATUS_BITS >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
                 continue
             begins, found, busy = None, [], -1
             for what, a, b in unpacked(pieces):
