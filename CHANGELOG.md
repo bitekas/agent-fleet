@@ -8,11 +8,11 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - An agent records a wait for another ticket with `record waits-for <ticket>`, and it ends by itself when one of the two is finished; `record wait-over <ticket>` ends it before that. The new table `ticket_waits` holds it, and the hourly copy keeps every change of a ticket's status in the new table `ticket_statuses`. Both are added to the database that is there, and no other row changes.
   - To act, only where there is a page: do what the end of section 5 of the skill's `technical/dashboard.md` says after every upgrade. "Waiting for a tester" comes only with `page.waiting_for_a_tester` in the skill's `config.json`, the tracker's statuses for it. Add it once every agent runs this release: an older one refuses its nightly run over a key it doesn't know.
   - To act: tell the agents the new command. No template says it, because the skill does (section 1).
-  - Going back to v6.5.0: with the numbers in MySQL, follow section 6 of `technical/database-container.md` first, or no backup is made any more and the page stands still. Take `page.waiting_for_a_tester` out in any case.
+  - Going back to v6.5.0: take `page.waiting_for_a_tester` out first. With the numbers in MySQL, follow section 6 of `technical/database-container.md`, some of which comes after the older release is installed, or no backup is made any more and the page stands still.
 - `process-statistics`: an errand, which is work without a ticket, says on the page what it is about, and those that an agent does itself are there too. Its agent writes one short line for it, made for the page: `errand: ...` in the `workspace.md` of its folder, or `record errand "..."` when it takes it and `record errand-done <number>` when it is done. The program refuses a line with a person's name from the table of `/availability`, an address, a path, a file's name, an `@` or a long number. One without an end is there for 3 hours. An errand of a helper outside of any folder names its agent now, also from before this release.
   - The new table `errands` holds them, and `working_times` has a new field `agent`. Both are added to the database that is there.
   - To act: tell the agents. The `agent` skill has the rule in its section on work without a ticket, and section 2 of this skill has the commands.
-- `process-statistics`: a tab of the page that was open during an upgrade loads itself again with the same days and filters.
+- `process-statistics`: from this release on, a tab of the page that is open during an upgrade loads itself again with the same days and filters. One from before this release can't: load it again once by hand.
 
 ## v6.5.0
 

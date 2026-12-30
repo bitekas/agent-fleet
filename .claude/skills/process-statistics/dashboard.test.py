@@ -765,6 +765,13 @@ class ThePage(Case):
         b.until("document.querySelector('#tt')?.textContent==='Offline lists'")
         self.assertEqual(b.errors, [])
 
+    def test_a_wait_for_what_is_no_ticket_any_more(self):
+        """Its code is still the reason, but nothing opens there."""
+        b = self.lying_still(more=[("INSERT INTO ticket_waits (waiting_ticket_code, awaited_ticket_code, began_at) VALUES ('9G8', '9Z9', '2027-03-16 13:00:00')",)])
+        self.ticket("9G8")
+        self.assertEqual(b.run("return [document.querySelector('.tkh .why').innerText,[...document.querySelectorAll('.tkh .why [data-tk]')].map(x=>x.dataset.tk).join()]"), ["Waiting for 8F1, 8B2 and 9Z9", "8F1,8B2"])
+        self.assertEqual(b.errors, [])
+
     def test_whose_turn_it_was(self):
         """In the list of an earlier moment, and with a filter that hides what the owner was on."""
         b = self.lying_still(phone=True, width=393, height=852)
@@ -927,6 +934,18 @@ class ThePage(Case):
             b.run("window.before=1;setTimeout(()=>location.reload())")
             loaded_again(READY)
             self.assertEqual(b.run(shown), [example_day(2027, 2, 15), example_day(2027, 3, 16), "", "", "", True], "somebody who reloads it begins anew")
+        # without a memory it would load itself for ever, so it stays, and says so beside the numbers it has
+        never = b.say("Page.addScriptToEvaluateOnNewDocument", source="Object.defineProperty(window,'sessionStorage',{get(){throw new Error('none here')}})")["identifier"]
+        b.run("window.before=1;setTimeout(()=>location.reload())")
+        loaded_again(READY)
+        with mock.patch.object(self.program, "MARK", "another one"):
+            self.front.seen.clear()
+            b.run("window.before=1;await load(true)")
+            time.sleep(1)
+            self.assertEqual((b.run("return window.before"), b.text("#state"), self.front.seen.count("/")), (1, "This page has a newer version. Reload it.", 0))
+        b.say("Page.removeScriptToEvaluateOnNewDocument", identifier=never)
+        b.run("window.before=1;setTimeout(()=>location.reload())")
+        loaded_again(READY)
         # the last day stays the last one, although it is another one now
         b.run("window.before=1;sessionStorage.setItem(RELOADED,JSON.stringify({mark:'x',shown:{a:LAST-9,b:LAST-2,last:LAST-2,agents:[],versions:[],tickets:[]}}));setTimeout(()=>location.reload())")
         loaded_again(READY)
@@ -1472,6 +1491,9 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "keysAt(task.waits_for, moment)", "task.waits_for?.map(([key]) => key)", "test_whose_turn_it_was"),
     ("dashboard/page.js", "  if (remembered().mark === mark) return;\n", "", "test_a_tab_from_before_an_upgrade"),
     ("dashboard/page.js", "MARK && found.page_mark && found", "MARK && found", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "    return; // without a memory it would go on for ever\n", "", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "error.newer ? NEWER_PAGE : `Couldn't load new", "false ? NEWER_PAGE : `Couldn't load new", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "(TICKET_BY_CODE[other] ? html`<button", "(true ? html`<button", "test_a_wait_for_what_is_no_ticket_any_more"),
     ("dashboard/page.js", "  sessionStorage.setItem(RELOADED, JSON.stringify({mark}));\n", "", "test_a_tab_from_before_an_upgrade"),
     ("dashboard/page.js", "shown.b === shown.last ? LAST : shown.b", "shown.b", "test_a_tab_from_before_an_upgrade"),
     ("dashboard/page.js", "  location.reload();\n", "", "test_a_tab_from_before_an_upgrade"),

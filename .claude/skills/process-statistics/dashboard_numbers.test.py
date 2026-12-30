@@ -24,6 +24,7 @@ import types
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = Path(os.path.realpath(__file__)).parent
@@ -826,14 +827,28 @@ class InFlight(Case):
         return sorted((t for t in self.flight(span, of, **chosen)[0]["tasks"] if t["errand"]), key=lambda t: t["began_at"])
 
     def test_every_moment_against_the_ticket_itself(self):
-        """What a ticket says about the minute of a moment is what it has here, for every ticket and every moment, with a grid of one minute and with a wider one."""
-        of, tried, seen = self.more(), 0, set()
+        """What a ticket says about the minute of a moment is what it has here, for every ticket and every moment, with a grid of one minute and with a wider one.
+        An errand can't be asked, so it is what its history said before it was packed away. Every status there is has to come up."""
+        histories, pack = {}, self.program.Numbers._in_flight
+
+        def noted(numbers, keys, row, history, *more):
+            histories[row["code"] or row["errand"]] = history
+            pack(numbers, keys, row, history, *more)
+        with mock.patch.object(self.program.Numbers, "_in_flight", noted):
+            of = self.more(tickets=[example.ticket(40, "9G1", "At a tester", "Testing", "1.4", "Ada", "2027-03-01 15:00:00"), example.ticket(41, "9G2", "Waits for it", "In work", "1.4", "Ada", "2027-03-01 15:00:00")],
+                           assignment_tickets=[{"assignment": "ada/tested", "ticket_code": "9G1"}, {"assignment": "ada/waits", "ticket_code": "9G2"}],
+                           steps=[example.step(60, "ada/tested", "code accepted", "2027-03-15 12:00:00", "ben"), example.step(61, "ada/waits", "code started", "2027-03-15 12:00:00", "ada")],
+                           test_runs=[example.run(90, "ada/waits", "unit tests", "2027-03-16 13:00:00", "2027-03-16 13:30:00", "2027-03-16 13:40:00", "ada", 0)],
+                           ticket_statuses=[{"notion_page_id": "page-40", "status": "Testing", "first_seen_at": "2027-03-16 11:00:00"}],
+                           ticket_waits=[{"wait_id": 1, "waiting_ticket_code": "9G2", "awaited_ticket_code": "9G1", "began_at": "2027-03-16 12:00:00", "agent": "ada"}],
+                           errands=[example.errand(1, "ada", "Send the list of open bugs", "2027-03-16 12:00:00", "2027-03-16 12:20:00")])
+        tried, seen = 0, set()
         for span, every in ((day(9), 1), (day(16), 1), (MONTH, 5)):
             found, strips = self.flight(span, of)
             self.assertEqual(found["every"], every)
             self.assertEqual(found["first"] + (found["moments"] - 1) * every + 1, min(self.program.minute_of_time("2027-03-16 17:10:00"), self.program.minute_of_time(of.end_of(of.index(str(span[1]))))), "the last moment is the last minute")
-            for code in of.counted:
-                pieces = ((self.ticket(code, of) or {}).get("history") or {}).get("pieces") or []
+            for code in [*of.counted, *(x for x in histories if x[0] == "~")]:
+                pieces = ((histories[code] if code[0] == "~" else (self.ticket(code, of) or {}).get("history")) or {}).get("pieces") or []
                 for n in range(found["moments"]):
                     minute = found["first"] + n * every
                     says = next((what for what, _, a, b in pieces if a <= minute < b), None)
@@ -843,7 +858,7 @@ class InFlight(Case):
                     tried += says is not None
                     seen.add(says)
         self.assertGreater(tried, 5000)
-        self.assertGreaterEqual(seen, {None, 0, 1, 2, 3, 4, 6, 13, 14, 15}, "so many statuses were among them")
+        self.assertEqual(seen, {None, *self.program.UNDER_WAY}, "every status was among them")
 
     def test_the_last_moment_is_what_is_in_progress(self):
         """Whatever is chosen, also where somebody works on a ticket that was finished long ago, and one that began in this very minute."""
@@ -1359,6 +1374,7 @@ PLANTED = [
     ('if v is not None and (here[i] is None or v > here[i]):', 'if v is not None:', "Machines.test_fewer_points_keep_the_highest"),
     ('every + 1)\n        first = end - 1 - (count - 1) * every', 'every + 1)\n        first = begin', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('edges[-1] >> STATUS_BITS <= first or', 'edges[1] >> STATUS_BITS <= first or', "InFlight.test_every_moment_against_the_ticket_itself"),
+    ('STATUS_BITS = 5', 'STATUS_BITS = 4', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('[row["sums"].get(i, 0) for i in', '[row["sums"].get(i) for i in', "InFlight.test_the_errands"),
     ('or edges[0] >> STATUS_BITS >= end)', 'or edges[-1] >> STATUS_BITS >= end)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('if what in UNDER_WAY]) if history', 'if what in {*UNDER_WAY, 11}]) if history', "InFlight.test_every_moment_against_the_ticket_itself"),

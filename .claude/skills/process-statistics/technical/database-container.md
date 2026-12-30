@@ -147,22 +147,27 @@ then is gone.
 ## 6. Going back to an older release
 
 **An older release makes no backup of a MySQL database that holds a table or a field it doesn't know**, because the copy would lose it.
-Recording goes on, but the page gets no new numbers. So before the older release runs here:
+Recording goes on, but the page gets no new numbers. The order matters: every command of the newer release makes them again, also the
+one that measures the machines every few minutes. So they go only when the older release is installed.
 
 1. Take the keys out of `config.json` that only the newer one knows (`CHANGELOG.md` names them).
-2. Make a backup with the newer one, and copy the file it names to another place. What the next step deletes is only there, and
+2. Make a backup with the newer one, and copy the file it names to another place. What step 4 deletes is only there, and
    the next backup of the same hour takes that file's name.
 
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/process_statistics.py" backup
    ```
 
-3. Take away what the older one doesn't know. The first line prints the name of the database, for the second:
+3. Install the older release: `fleet upgrade <tag> --rollback`.
+4. Take away what it doesn't know. The first line prints the name of the database, for the second:
 
    ```bash
    incus exec fleet-statistics-db -- mysql -e "SHOW DATABASES LIKE 'process%'" </dev/null
    incus exec fleet-statistics-db -- mysql <the database> -e "DROP TABLE errands, ticket_waits, ticket_statuses; ALTER TABLE working_times DROP COLUMN agent" </dev/null
    ```
+
+5. Make a backup with the older one, by the command of step 2. It has to name a file. When it refuses, a command of the newer one was still
+   running and made them again: do step 4 once more.
 
 | Going back to a release before | Unknown there |
 |---|---|
