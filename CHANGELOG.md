@@ -8,8 +8,8 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - An agent records a wait for another ticket with `record waits-for <ticket>`, and it ends by itself when one of the two is finished; `record wait-over <ticket>` ends it before that. The new table `ticket_waits` holds it, and the hourly copy keeps every change of a ticket's status in the new table `ticket_statuses`. Both are added to the database that is there, and no other row changes.
   - To act, only where there is a page: do what the end of section 5 of the skill's `technical/dashboard.md` says after every upgrade. "Waiting for a tester" comes only with `page.waiting_for_a_tester` in the skill's `config.json`, the tracker's statuses for it. Add it once every agent runs this release: an older one refuses its nightly run over a key it doesn't know.
   - To act: tell the agents the new command. No template says it, because the skill does (section 1).
-  - Going back to v6.5.0: with the numbers in MySQL, follow section 6 of `technical/database-container.md` first, or no backup is made any more and the page stands still. Take `page.waiting_for_a_tester` out in any case.
-- `process-statistics`: a tab of the page that was open during an upgrade loads itself again with the same days and filters.
+  - Going back to v6.5.0: take `page.waiting_for_a_tester` out first. With the numbers in MySQL, follow section 6 of `technical/database-container.md`, some of which comes after the older release is installed, or no backup is made any more and the page stands still.
+- `process-statistics`: from this release on, a tab of the page that is open during an upgrade loads itself again with the same days and filters. One from before this release can't: load it again once by hand.
 
 ## v6.5.0
 
