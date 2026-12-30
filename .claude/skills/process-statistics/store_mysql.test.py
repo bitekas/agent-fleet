@@ -537,8 +537,9 @@ class TheProgram(OnMySql, the_program.Case):
                 db.close()
         for release, (tables, fields) in newer.items():
             older = {t: [f for f in own if f.split()[0] not in fields.get(t, ())] for t, own in store.TABLES.items() if t not in tables}
+            indexed = {name: (t, f) for name, (t, f) in store.INDEXED.items() if t in older and f not in fields.get(t, ())}
             unknown = [*tables, *(f"{t}.{f}" for t, some in fields.items() for f in some)]
-            with self.subTest(release), unittest.mock.patch.object(store, "TABLES", older):
+            with self.subTest(release), unittest.mock.patch.multiple(store, TABLES=older, INDEXED=indexed):
                 self.assertIn(f"does not know {', '.join(unknown)}", self.do("backup", code=3), "the control: before the document's step it makes none")
                 server = store_mysql.Database(store_mysql.open_server(SERVER.where()), None, 5)
                 self.addCleanup(server.close)
