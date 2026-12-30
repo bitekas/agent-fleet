@@ -217,7 +217,12 @@ answered by a path rather than by scrolling a conversation.
   skills`), record each question to a person about a ticket's work, and each one
   to another agent for which that work stands still, when you ask it, and the
   answer in the turn you read it: `/process-statistics` section 4.
-  Its section 1 says who records the steps of a plan and of code.
+  Its section 1 says who records the steps of a plan and of code. **Work without a
+  ticket gets one short line for the page**, when you take it: `errand: <what it is
+  about>` in the `workspace.md` of its folder, or `record errand "<what it is
+  about>"` when it has none, and then `record errand-done <number>` when it is done.
+  The people of the install read that line: no names of people, and nothing on how
+  something can be broken (its section 2).
 - **When a task is finished, compact.** The working context of a task you have
   reported is the largest thing you carry into the next one and the least useful.
   Run `/self-compact`: its preflight first - no subagent in flight, no background

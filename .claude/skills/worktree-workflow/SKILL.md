@@ -388,6 +388,7 @@ by: <agent type> (agent <agent id>), in <your workspaces dir>/<name>
 chain: <the human at the top> -> root -> orchestrator-<engagement> -> me
 task: <one line - what this workspace exists to do>
 tickets: <the codes it is for, such as 7F3, 7B12, or none>
+errand: <only with "tickets: none": what it is about, in 8 to 80 characters>
 
 plan:
   1. <the steps, written BEFORE starting>
@@ -426,6 +427,9 @@ who may: <the owning agent, or anyone who has verified the conditions>
   somebody else's, and a folder name that other work had is refused, whichever agent
   used it (`/process-statistics` section 2). An install without that skill
   leaves the line out.
+- **`errand`**: under the same condition, and only where `tickets` says `none`. It is
+  shown on the statistics page, so it names no person and nothing on how something can be
+  broken (the same section 2).
 - **`review`**: name the person or role **and what they must actually see**. A
   bare name is not a review; "<that person>, before/after screenshots at every
   fixed viewport" is. A workspace that lands without its named review has
