@@ -542,7 +542,7 @@ class Numbers:
         del self.first_step, self.first_work, self.tested, self.without_a_folder        # like those of _working_times()
 
     def _in_flight(self, keys, row, history, over):
-        """Its row is kept as bytes, a quarter of what it takes as a dict: a year has 30,000 of them, and most answers need only some."""
+        """Its row is kept as bytes, a quarter of what it takes as a dict: a year has tens of thousands of them, and most answers need only some."""
         pieces = array("i", [n for what, _, a, b in history["pieces"] if what <= IDLE for n in (what, a, b)]) if history else ()
         if pieces or not over and row["code"]:
             self.in_flight.append((tuple(keys), row["code"], marshal.dumps(row), pieces, over))

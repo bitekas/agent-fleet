@@ -300,9 +300,16 @@ class OneTicket(Case):
     def test_its_lines_are_those_that_name_it_and_those_of_its_work(self):
         """The commits of the example that count: 7F3: 1. 7B12 and 7B31: 2, which names no ticket and was made in their work, and 3, which names both. 7F20: 6.
         5 names 7F31, which only begins like 7F3 and is no ticket of the tracker."""
-        of = self.with_rows(landed_lines=example.lines("7", "2027-03-11 15:00:00", "ada", "ada/two-bugs", "7B12", documents_and_plans=(9, 1), implementation=(3, 2)))
+        of = self.with_rows(landed_lines=[*example.lines("7", "2027-03-11 15:00:00", "ada", "ada/two-bugs", "7B12", documents_and_plans=(9, 1), implementation=(3, 2)),
+                                          *example.lines("8", "2027-03-11 16:00:00", "ada", "ada/two-bugs", "7B12", documents_and_plans=(5, 0))])
         lines = {code: [self.ticket(code, of)["size"][k] for k in ("lines", "documents", "deleted")] for code in ("7F3", "7B12", "7B31", "7F20", "7F9")}
-        self.assertEqual(lines, {"7F3": [180, 0, 25], "7B12": [38, 9, 32], "7B31": [35, 0, 30], "7F20": [30, 0, 4], "7F9": [None] * 3}, "and nothing was landed for 7F9")
+        self.assertEqual(lines, {"7F3": [180, 0, 25], "7B12": [38, 9 + 5, 32], "7B31": [35, 0, 30], "7F20": [30, 0, 4], "7F9": [None] * 3}, "and nothing was landed for 7F9")
+
+    def test_a_folder_with_hours_alone_worked_on_it_too(self):
+        """Cy's helper worked on 8F1 and on 8B2 in one folder, and no step was recorded there. Nothing at all is recorded in ada/empty."""
+        of = self.with_rows(assignment_tickets=[{"assignment": w, "ticket_code": c} for w, c in (("cy/helps", "8F1"), ("cy/helps", "8B2"), ("ada/empty", "8F1"), ("ada/empty", "7F9"))],
+                            working_times=[example.work("cy/helps", "c5", None, "2027-03-16 12:00:00", "2027-03-16 12:30:00")])
+        self.assertEqual([[self.ticket(code, of)[k] for k in ("leads", "together_with")] for code in ("8F1", "8B2")], [[["Ben", "Cy"], ["8B2"]], [["Cy"], ["8F1"]]])
 
     def test_every_mistake_that_a_test_found_counts_for_each_ticket_of_its_work(self):
         def run(n, hour, code, mark):
@@ -451,6 +458,33 @@ class WhatNobodyKnows(Case):
             for agent, planning, unknown in (("ben", 0, H), ("cy", H, 0)):
                 parts = {p["name"]: p["total"] for p in self.numbers(day(13), of, agents=[agent])["time"]["parts"]}
                 self.assertEqual((parts["planning"], parts["not recorded"]), (planning, unknown), (agent, order[0]["assignment"]))
+
+    def test_the_steps_of_both_tickets_of_a_folder(self):
+        """cy/both works on 7F20 and 7F9 and has no step of its own: from 9:00 on the plan of the one is written, and from 10:00 on the tests of the other."""
+        of = self.with_rows(steps=[example.step(40, "ada/b", "plan started", "2027-03-13 09:00:00", "ada"), example.step(41, "ben/a", "tests started", "2027-03-13 10:00:00", "ben")],
+                            assignment_tickets=[{"assignment": w, "ticket_code": c} for w, c in (("ada/b", "7F20"), ("ben/a", "7F9"), ("cy/both", "7F20"), ("cy/both", "7F9"))],
+                            working_times=[example.work("cy/both", "x1", "software-engineer", "2027-03-13 09:00:00", "2027-03-13 10:30:00")])
+        parts = {p["name"]: p["total"] for p in self.numbers(day(13), of, agents=["cy"])["time"]["parts"] if p["total"]}
+        self.assertEqual(parts, {"planning": H, "writing tests": H // 2})
+
+    def test_the_first_day_of_a_version_and_of_a_task(self):
+        """Each version has one task, on which two folders worked. The earliest of its steps, its hours and its commits is on the 9th, and each version has another one of
+        the three then. The three are on the days (from, and a day later in the other folder) that stand here."""
+        when, rows = {"2.1": (9, 11, 13), "2.2": (11, 9, 13), "2.3": (11, 13, 9)}, {t: [] for t in ("tickets", "assignment_tickets", "steps", "working_times", "landed_lines")}
+        for n, (version, days) in enumerate(when.items()):
+            code = f"9V{n}"
+            rows["tickets"].append(example.ticket(50 + n, code, "One of a version", "Merged", version, "Ada", "2027-03-01 15:00:00", merged_at="2027-03-15 15:00:00"))
+            for later, work in enumerate((f"ada/v{n}", f"ben/v{n}")):
+                step, hours, commit = (f"2027-03-{d + later:02} 15:00:00" for d in days)
+                rows["assignment_tickets"].append({"assignment": work, "ticket_code": code})
+                rows["steps"].append(example.step(50 + 2 * n + later, work, "code started", step, "ada"))
+                rows["working_times"].append(example.work(work, f"v{n}", "software-engineer", hours, hours.replace("15:00:00", "15:30:00")))
+                rows["landed_lines"] += example.lines("789abc"[2 * n + later], commit, "ada", work, None, implementation=(1, 0))
+        # and all tokens of a task count from the day of its first step on: those of 9V1 are known, though hours of it are from the day before anybody counted tokens
+        rows["working_times"].append(example.work("ada/v1", "v1", "software-engineer", "2027-03-08 15:00:00", "2027-03-08 15:30:00"))
+        x = self.numbers(of=self.with_rows(step_tokens=[example.tokens(52, "v1", "engineer", "example-model-5", 1, 20, 300, 4000)], **rows))
+        self.assertEqual({v["name"]: v["first"] for v in x["versions"] if v["name"] in when}, {"2.1": "2027-03-09", "2.2": "2027-03-08", "2.3": "2027-03-09"})
+        self.assertEqual((x["for_a_task"]["first"], x["for_a_task"]["codes"]), ("2027-03-09", [["9V1", 4021, 300]]))
 
     def test_a_zone_whose_midnight_is_at_half_past(self):
         """In Kolkata a day begins at 18:30 UTC, so two runs of the same hour in UTC can belong to two days."""
@@ -858,6 +892,20 @@ class InFlight(Case):
         self.assertEqual(helpers(agents=["ben"]), [["ben"], ["ben"]])
         self.assertEqual((helpers(agents=["ada"]), helpers(versions=["1.3"]), helpers(tickets=["8F1"])), ([], [], []), "no errand has a version or a ticket")
 
+    def test_what_only_touches_the_chosen_day(self):
+        """March 11 goes from 5:00 to 5:00 in UTC. One errand ends in its first minute and one begins in its last. The two others end and begin right outside of it."""
+        of = self.with_rows(working_times=[example.work(work, "e1", None, *times) for work, times in {
+            "ada/in-the-first": ("2027-03-11 04:00:00", "2027-03-11 05:01:00"), "ada/before": ("2027-03-11 04:01:00", "2027-03-11 05:00:00"),
+            "ada/in-the-last": ("2027-03-12 04:59:00", "2027-03-12 05:30:00"), "ada/after": ("2027-03-12 05:00:00", "2027-03-12 05:31:00")}.items()])
+        found = self.numbers(day(11), of)["in_flight"]
+        self.assertEqual(found["every"], 1)
+        self.assertEqual({t["began_at"]: (t["begins"], t["pieces"]) for t in found["tasks"] if t["errand"]}, {"2027-03-11 04:00:00": (0, [3, 1]), "2027-03-12 04:59:00": (found["moments"] - 1, [3, 1])})
+
+    def test_an_errand_between_the_last_two_moments(self):
+        """The month has a moment every five minutes, the last ones at 17:04 and 17:09. A ticket is in the list of the last one because it is in progress. An errand never is."""
+        of = self.with_rows(working_times=[example.work("ada/short", "e1", None, "2027-03-16 17:05:00", "2027-03-16 17:07:00")])
+        self.assertEqual([[t["began_at"] for t in self.errands(of, span) if t["began_at"] > "2027-03-16"] for span in (MONTH, day(16))], [[], ["2027-03-16 17:05:00"]])
+
     def test_two_errands_in_one_minute(self):
         of = self.with_rows(working_times=[example.work(w, who, None, f"2027-03-11 15:00:{n:02}", f"2027-03-11 15:{n + 10}:00") for n, (w, who) in enumerate((("ada/x", "e1"), ("cy/y", "e2"), (None, "e3"), (None, "e4")))])
         found = [t for t in self.errands(of) if t["began_at"].startswith("2027-03-11")]
@@ -1043,6 +1091,18 @@ PLANTED = [
     ('self.page_of.setdefault(r["code"].upper(), ', 'self.page_of.setdefault(r["code"], ', "OneTicket.test_a_code_that_is_words"),
     ('if codes else self.tickets_of.get(work)\n            for c in', 'if codes else ()\n            for c in', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
     ('own["deleted"] += removed or 0', 'own["deleted"] = removed or 0', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
+    ('own["documents"] += added or 0', 'own["documents"] = added or 0', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
+    ('for code in codes for other in', 'for code in codes[:1] for other in', "WhatNobodyKnows.test_the_steps_of_both_tickets_of_a_folder"),
+    ('or pieces[1] >= end)', 'or pieces[1] >= end - 1)', "InFlight.test_what_only_touches_the_chosen_day"),
+    ('pieces[-1] <= first or', 'pieces[-1] <= first + 1 or', "InFlight.test_what_only_touches_the_chosen_day"),
+    ('if end == now and code:', 'if end == now:', "InFlight.test_an_errand_between_the_last_two_moments"),
+    ('first_of[code] = min(at, first_of.get(code, "~"))', 'first_of[code] = max(at, first_of.get(code, ""))', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('self.first_commit[c] = min(at, self.first_commit.get(c, "~"))', 'self.first_commit[c] = max(at, self.first_commit.get(c, ""))', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('for first in (self.first_step_of_ticket, self.first_work_of_ticket, self.first_commit)', 'for first in (self.first_work_of_ticket, self.first_commit)', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('for first in (self.first_step_of_ticket, self.first_work_of_ticket, self.first_commit)', 'for first in (self.first_step_of_ticket, self.first_commit)', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('for first in (self.first_step_of_ticket, self.first_work_of_ticket, self.first_commit)', 'for first in (self.first_step_of_ticket, self.first_work_of_ticket)', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('begun, used = self.first_step_of_ticket, self.used', 'begun, used = self.first_work_of_ticket, self.used', "WhatNobodyKnows.test_the_first_day_of_a_version_and_of_a_task"),
+    ('[w for w in works if steps[w] or w in with_hours]', '[w for w in works if steps[w]]', "OneTicket.test_a_folder_with_hours_alone_worked_on_it_too"),
     ('elif kind == DOCUMENTS:', 'else:', "OneTicket.test_its_lines_are_those_that_name_it_and_those_of_its_work"),
     ('works = self.tickets.get(code) or {}, self.settings, self.work_of_ticket.get(code, [])', 'works = self.tickets.get(code) or {}, self.settings, [w for w, codes in self.tickets_of.items() if code in codes]',
      "OneTicket.test_one_ticket_never_goes_over_what_belongs_to_the_others"),
