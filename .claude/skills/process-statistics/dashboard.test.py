@@ -482,6 +482,18 @@ class ThePage(Case):
         for kind in ("mouseMoved", *(("mousePressed", "mouseReleased") if click else ())):
             self.b.say("Input.dispatchMouseEvent", type=kind, x=x + wide * across, y=y + high * (1 - up), button="none" if kind == "mouseMoved" else "left", clickCount=1)
 
+    def finger(self, selector, across, up, to=None):
+        """A finger touches this place and lifts there, or `to` pixels to the right of it. Then half a second, for what comes after a touch."""
+        self.b.run(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}});for(const _ of [1,2])await new Promise(requestAnimationFrame)")
+        x, y, wide, high = self.b.run(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();return [r.left,r.top,r.width,r.height]")
+        x, y = x + wide * across, y + high * (1 - up)
+        y -= self.b.run(f"const y=scrollY;scrollBy(0,{y}-innerHeight/2);for(const _ of [1,2])await new Promise(requestAnimationFrame);return scrollY-y")       # the chart can be higher than the screen
+        self.b.say("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        for step in range(1, 6) if to else ():
+            self.b.say("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x + to * step / 5, "y": y}])
+        self.b.say("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        time.sleep(0.5)
+
     def in_flight(self, **browser):
         """The example, where 8F1 begins on March 12 and soon waits for a person, thirty errands of Cy on March 15, all of them there from 15:29 to
         16:00, and one of Ada that goes on to the end."""
@@ -535,6 +547,48 @@ class ThePage(Case):
         self.assertEqual(b.text("#pv"), "2")
         self.assertNotRegex(b.text("#sec-flight") + b.text("#panel"), WRONG)
         self.assertEqual(b.errors, [])
+
+    def test_a_finger_opens_what_it_touched(self):
+        """The click of a touch comes after the finger has lifted. By then the pane covers the screen, and nothing in it may be pressed. Input.synthesizeTapGesture sends no such click."""
+        shown = "return document.querySelector('#panel').hidden?'nothing':OPEN_TICKET?'ticket '+OPEN_TICKET.code:document.querySelector('#pt').textContent"
+        for width, height in ((393, 852), (1280, 900)):
+            b = self.in_flight(width=width, height=height, phone=True)
+            for across in (0.1, 0.45, 0.8, 0.97):
+                for up in (0.1, 0.4, 0.75):
+                    with self.subTest(f"{width}: {across} {up}"):
+                        self.finger("#fa", across, up)
+                        self.assertEqual(b.run(shown), "In flight")
+                        b.key("Escape")
+                        b.until("document.querySelector('#panel').hidden")
+            rows = b.run("return flightRows().map(t=>t.key)")
+            for row in (0, 7, 19):
+                with self.subTest(f"{width}: row {row}"):
+                    self.finger("#fs", 0.6, 1 - (row + 0.5) / len(rows))
+                    self.assertEqual(b.run(shown), "ticket " + rows[row])
+                    b.key("Escape")
+                    b.until("document.querySelector('#panel').hidden")
+            self.assertEqual(b.errors, [])
+
+    def test_a_drag_opens_nothing(self):
+        for phone in (False, True):
+            b = self.in_flight(phone=phone)
+            b.click('[data-zg="flight"][data-do="in"]')
+            for chart in ("#fa", "#fs"):
+                with self.subTest(f"{chart} phone {phone}"):
+                    before = b.run("return ZOOMS.flight.a")
+                    if phone:
+                        self.finger(chart, 0.5, 0.5, to=90)
+                    else:
+                        self.point(chart, 0.5, 0.5, click=False)
+                        x, y = b.run(f"const r=document.querySelector('{chart}').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]")
+                        for kind, moved in (("mousePressed", 0), ("mouseMoved", 40), ("mouseMoved", 90), ("mouseReleased", 90)):
+                            b.say("Input.dispatchMouseEvent", type=kind, x=x + moved, y=y, button="left", buttons=1, clickCount=1)
+                        time.sleep(0.3)
+                    self.assertNotEqual(b.run("return ZOOMS.flight.a"), before, "it was moved")
+                    self.assertTrue(b.run("return document.querySelector('#panel').hidden"))
+            self.point("#fa", 0.5, 0.2)
+            self.assertEqual(b.text("#pt"), "In flight", "a click after a drag is one again")
+            self.assertEqual(b.errors, [])
 
     def test_an_errand_opens(self):
         b = self.in_flight()
@@ -1087,6 +1141,8 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "=== (only === 'errands') : true) && pieceAt(task, moment));", "=== (only === 'errands') : true));", "test_what_was_in_flight"),
     ("dashboard/page.js", "(b[0] === status) - (a[0] === status) || a[0] - b[0]", "a[0] - b[0]", "test_what_was_in_flight"),
     ("dashboard/page.js", "((box.bottom - POINTER_Y) / box.height) * FLIGHT.top", "((POINTER_Y - box.top) / box.height) * FLIGHT.top", "test_what_was_in_flight"),
+    ("dashboard/page.js", "  DRAGGED = drag.moved;\n", "  DRAGGED = true;\n  if (!drag.moved) ZOOMS[drag.g].open?.(drag.el, timeUnder(drag.el, event.clientX));\n", "test_a_finger_opens_what_it_touched"),
+    ("dashboard/page.js", "if (!zoom?.open || DRAGGED) return;", "if (!zoom?.open) return;", "test_a_drag_opens_nothing"),
     ("dashboard/page.js", "(piece[1] && piece[2] < FLIGHT.moments ? '' : 'at least ')", "''", "test_what_was_in_flight"),
     ("dashboard/page.js", "(begun ? 'since ' : 'since before ')", "'since '", "test_what_was_in_flight"),
     ("dashboard/page.js", "closePanel(false); // not in the days or filters", "undefined; // not in the days or filters", "test_an_errand_opens"),

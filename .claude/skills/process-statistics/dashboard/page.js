@@ -1363,7 +1363,8 @@ document.addEventListener(
 );
 /* drag with the mouse; on a touch screen one finger sideways moves, two fingers zoom. Up and down stays with the page (touch-action) */
 const POINTERS = new Map();
-let DRAG = null;
+let DRAG = null,
+  DRAGGED = false; /* the last press moved the chart, so the click that a mouse sends after it is none */
 const middleX = pointers => pointers.reduce((s, q) => s + q.x, 0) / pointers.length,
   distance = pointers => Math.max(20, Math.abs(pointers[0].x - pointers[1].x), Math.hypot(pointers[0].x - pointers[1].x, pointers[0].y - pointers[1].y));
 const grip = () => {
@@ -1381,6 +1382,7 @@ document.addEventListener('pointerdown', event => {
     return;
   }
   if (event.button) return;
+  DRAGGED = false;
   POINTERS.set(event.pointerId, {x: event.clientX, y: event.clientY});
   if (!DRAG) DRAG = {el: element, g: element.dataset.z, x0: event.clientX, moved: false};
   if (event.pointerType !== 'touch') element.setPointerCapture?.(event.pointerId);
@@ -1425,12 +1427,20 @@ const onRelease = event => {
   const drag = DRAG;
   DRAG = null;
   drag.el.classList.remove('dg');
-  if (event.type !== 'pointerup' || drag.moved) return;
-  const time = timeUnder(drag.el, event.clientX),
-    zoom = ZOOMS[drag.g];
-  if (zoom?.open) zoom.open(drag.el, time);
-  else showZoomTip(drag.el, time, {say: 1});
+  DRAGGED = drag.moved;
+  if (event.type === 'pointerup' && !drag.moved && !ZOOMS[drag.g]?.open) showZoomTip(drag.el, timeUnder(drag.el, event.clientX), {say: 1});
 };
+/* A chart that opens something does it with the click, never when the finger lifts: the click of a touch comes after that, and would press what
+   lies under the finger by then. */
+function chartClicked(event) {
+  const element = event.target.closest('.zc'),
+    zoom = element && ZOOMS[element.dataset.z];
+  if (!zoom?.open || DRAGGED) return;
+  /* a click has whole pixels only, and the pointer knew better: so the list is of the very moment that the tip shows */
+  const near = (own, pointer) => (Math.abs(own - pointer) < 1 ? pointer : own);
+  POINTER_Y = near(event.clientY, POINTER_Y);
+  zoom.open(element, timeUnder(element, near(event.clientX, POINTER_X)));
+}
 document.addEventListener('pointerup', onRelease);
 document.addEventListener('pointercancel', onRelease);
 /* keys: + and - zoom, the arrows move the mark and, zoomed in, the time under it */
@@ -2124,8 +2134,9 @@ const FLIGHT_ROWS = 25,
 let FLIGHT = null, /* {first, every, moments, tasks: [{key, pieces: [status, its first moment, the first one after it]}], counts: [how many, by status and moment], totals, top} */
   FLIGHT_LIST = null, /* {moment, status}: what was clicked, as long as its list may be open */
   FLIGHT_ALL = false, /* every task has its row */
+  POINTER_X = 0,
   POINTER_Y = 0;
-for (const type of ['pointermove', 'pointerdown', 'pointerup']) document.addEventListener(type, event => (POINTER_Y = event.clientY), {capture: true, passive: true});
+for (const type of ['pointermove', 'pointerdown', 'pointerup']) document.addEventListener(type, event => ([POINTER_X, POINTER_Y] = [event.clientX, event.clientY]), {capture: true, passive: true});
 const isErrand = key => key[0] === '~',
   minuteOf = moment => FLIGHT.first + moment * FLIGHT.every,
   momentAt = time => Math.max(0, Math.min(FLIGHT.moments - 1, Math.floor((time * 60 - FLIGHT.first) / FLIGHT.every + 1e-6))),
@@ -4792,6 +4803,7 @@ document.addEventListener('click', event => {
   const clickedIn = s => event.target.closest(s);
   if ((CONTROLS.panel || OPEN_TICKET) && !clickedIn('#panel') && !clickedIn('[data-n],[data-tk],[data-t],.zc,[data-zg]')) closePanel(false);
   if (!clickedIn('.pick')) closeMenus();
+  chartClicked(event);
   for (const [selector, action] of CLICKS) {
     const button = clickedIn(selector);
     if (button) {
