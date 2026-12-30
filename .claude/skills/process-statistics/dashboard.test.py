@@ -651,8 +651,44 @@ class ThePage(Case):
                 for words in not_there:
                     self.assertNotIn(words, text)
                 self.assertNotRegex(text, WRONG)
+                own = "Clean" not in name
+                for key, words, others in (("hist", "From the moment the agent took it until it said that it was done. That isn't work in every minute.", "Real time, from the first to the last thing that is recorded. Nobody records when such an errand is over."),
+                                           ("time", "so no other number of this page has it.", "The minutes of the history, added up over all its days.")):
+                    b.click(f'[data-i="tv-{key}"]')
+                    explained = flat(f"#i-tv-{key}")
+                    self.assertIn(words if own else others, explained)
+                    self.assertNotIn(others if own else words, explained)
+                    b.click(f'[data-i="tv-{key}"]')
                 b.key("Escape")
         self.assertEqual(b.errors, [])
+
+    def test_a_long_word_in_a_line_stays_in_its_place(self):
+        """Agents write names from the code. Such a word has no place to break, and it's broken all the same: in a list, behind an owner, as a title, and above its strip in a narrow window."""
+        word = "copy_working_times_of_all_agents_and_their_helpers_of_the_whole_week"
+        out = """return [...document.querySelectorAll(%s)].filter(x=>x.offsetHeight&&x.textContent.includes('""" + word + """')).map(x=>{
+            const words=document.createRange(),place=(x.closest('.nm,.why,#tip,h2')||x).getBoundingClientRect();words.selectNodeContents(x);
+            return Math.round(Math.max(...[...words.getClientRects()].map(r=>r.right))-Math.min(place.right,innerWidth))})"""
+        for width, height, phone in ((360, 740, True), (393, 852, True), (393, 852, False)):
+            with self.subTest(f"{width} phone {phone}"):
+                b = self.lying_still(more=[self.with_line(1, "cy", f"Why {word}", "2027-03-16 16:30:00")], phone=phone, width=width, height=height)
+                stays = lambda selector: (lambda found: self.assertTrue(found and max(found) <= 0, (selector, found)))(b.run(out % json.dumps(selector)))      # noqa: E731
+                b.click('[data-k="now"]')
+                b.click('[data-k="now-more"]')
+                stays("#sec-now .why button")
+                b.click('[data-k="flight"]')
+                if not phone:       # with the keyboard, because a finger or the mouse is on the name here
+                    b.run("POINTER_Y=-9999;document.querySelector('#fs').focus()")        # the first row
+                    b.key("End")
+                    b.until("!document.querySelector('#tip').hidden")
+                    stays("#tip p")
+                b.click('[data-n="fl-errands"]')
+                b.until("document.querySelectorAll('#pl .it').length")
+                stays("#pl .nm")
+                b.run(f"[...document.querySelectorAll('#pl [data-tk]')].find(x=>x.textContent.includes('{word}')).click()")
+                b.until("document.querySelector('#tvs')")
+                stays("#tt")
+                self.assertEqual(b.run("return ['#tv','#tvs','#tv .ph'].map(x=>document.querySelector(x)).filter(Boolean).map(x=>x.scrollWidth-x.clientWidth)"), [0, 0, 0])
+                self.assertEqual(b.errors, [])
 
     def test_an_agent_is_on_what_it_does_itself(self):
         b = self.lying_still(more=[self.with_line(1, "cy", "Ask for the missing picture", "2027-03-16 16:30:00"), self.with_line(2, "ada", "Clean up the old lists", assignment="ada/long")])
@@ -1473,6 +1509,16 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "(task.no_end_recorded ? ', ' + NO_END : '')", "''", "test_errands_with_a_line"),
     ("dashboard/page.js", "${task.no_end_recorded ? html`<span>No end</span> ` : NOTHING}", "", "test_errands_with_a_line"),
     ("dashboard/page.js", "(task.code || task.line) && task.agents.length", "task.code && task.agents.length", "test_errands_with_a_line"),
+    ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".why,.tkh h2,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".nm,.tkh h2,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".nm,.why,.tip p{", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.css", ".nm,.why,.tkh h2,.tip p{", ".nm,.why,.tkh h2{", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.css", "margin-bottom:3px;white-space:normal}", "margin-bottom:3px}", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.css", "width:max-content;max-width:calc(100vw - 12px)}", "width:max-content}", "test_a_long_word_in_a_line_stays_in_its_place"),
+    ("dashboard/page.js", "own ? taken + '.' : 'Real time", "false ? taken + '.' : 'Real time", "test_errands_with_a_line"),
+    ("dashboard/page.js", "own ? taken + '.' : 'Real time", "true ? taken + '.' : 'Real time", "test_errands_with_a_line"),
+    ("dashboard/page.js", "if (own) DRAWN_INFO['tv-time']", "if (false) DRAWN_INFO['tv-time']", "test_errands_with_a_line"),
+    ("dashboard/page.js", "if (own) DRAWN_INFO['tv-time']", "if (true) DRAWN_INFO['tv-time']", "test_errands_with_a_line"),
     ("dashboard/page.js", "own = errand.sums[TAKEN_KIND] > 0,\n    end", "own = false,\n    end", "test_errands_with_a_line"),
     ("dashboard/page.js", "own = errand.sums[TAKEN_KIND] > 0,\n    end", "own = true,\n    end", "test_an_errand_opens"),
     ("dashboard/page.js", "errand.no_end_recorded ? NO_END : errand.last_at", "errand.last_at", "test_errands_with_a_line"),

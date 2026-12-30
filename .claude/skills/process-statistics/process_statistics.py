@@ -1265,7 +1265,7 @@ def record_errand(args):
     with store.writing(db):
         if args.helper is not None and (folders := db.folders_of_helper(args.helper)):
             raise Refused(f"{args.helper} worked in {' and '.join(folders)}, so that folder is the errand: write `errand: ...` into the workspace.md there")
-        same = next((e for e in db.errands() if args.helper is not None and e["subagent_id"] == args.helper), None)
+        same = None if args.helper is None else db.errand_of("subagent_id", args.helper)
         number, helper, done = args.number, args.helper, False
         if number is not None:
             e = own_errand(db, number, agent)
