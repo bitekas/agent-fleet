@@ -667,9 +667,11 @@ class ThePage(Case):
         b = self.in_flight(more=[self.with_line(1, "ada", "Clean up the old lists", assignment="ada/long"), self.with_line(2, "ben", "Send the numbers of the week", "2027-03-16 15:01:00", "2027-03-16 15:47:00"),
                                  self.with_line(3, "cy", "Look at the night job", "2027-03-10 02:00:00", "2027-03-10 15:02:00"), self.with_line(4, "cy", "Ask for the missing picture", "2027-03-16 16:32:00"),
                                  self.with_line(5, "ben", "Answer a short question", "2027-03-16 14:54:00", "2027-03-16 14:54:20"),
-                                 self.with_line(6, "ben", "Answer another one", "2027-03-16 14:44:30", "2027-03-16 14:44:50")])
+                                 self.with_line(6, "ben", "Answer another one", "2027-03-16 14:44:30", "2027-03-16 14:44:50"),
+                                 self.with_line(7, "ben", "Look at a slow page", "2027-03-16 15:01:40", "2027-03-16 15:46:40")])
         last = {"Clean up the old lists": ("Mar 15, 8:00 am to Mar 16, 1:10 pm", False), "Send the numbers of the week": ("Mar 16, 11:01 am to 11:47 am", False), "Look at the night job": ("Mar 10, 12:00 am to 10:02 am", True),
-                "Ask for the missing picture": ("Mar 16, 12:32 pm to 1:10 pm", False), "Answer a short question": ("Mar 16, 10:54 am to 10:55 am", False), "Answer another one": ("Mar 16, 10:44 am to 10:45 am", False)}
+                "Ask for the missing picture": ("Mar 16, 12:32 pm to 1:10 pm", False), "Answer a short question": ("Mar 16, 10:54 am to 10:55 am", False), "Answer another one": ("Mar 16, 10:44 am to 10:45 am", False),
+                "Look at a slow page": ("Mar 16, 11:02 am to 11:47 am", False)}
         before = {"Clean up the old lists": ("Mar 15, 8:00 am to midnight", False), "Look at the night job": ("Mar 10, 12:00 am to 10:02 am", True)}
         for until, said in ((16, last), (15, before)):
             b.run(f"CONTROLS.a={example_day(2027, 3, 10)};CONTROLS.b={example_day(2027, 3, until)};await load()")
@@ -701,7 +703,7 @@ class ThePage(Case):
                 b.click('[data-k="now"]')
                 b.click('[data-k="now-more"]')
                 b.run("document.querySelectorAll('#sec-now [data-more]').forEach(x=>x.click())")
-                self.assertEqual(b.run(out), [[0, 0]] * 8)
+                self.assertEqual(b.run(out), [[0, 0]] * 9)
                 self.assertTrue(b.run("return !!document.querySelector('#sec-now .why [data-tk=\"8F1\"] .cm')"), "that one fits into every line, so only its place shows it")
 
     def test_a_long_word_in_a_line_stays_in_its_place(self):
@@ -843,18 +845,18 @@ class ThePage(Case):
         b.until("document.querySelector('#tt')?.textContent==='Offline lists'")
         self.assertEqual(b.errors, [])
 
-    WAITS_FOR_NO_TICKET = ("INSERT INTO ticket_waits (waiting_ticket_code, awaited_ticket_code, began_at) VALUES ('9G8', '9Z9', '2027-03-16 13:00:00')",)
+    WAITS_FOR_NO_TICKET = ("INSERT INTO ticket_waits (wait_id, waiting_ticket_code, awaited_ticket_code, began_at) VALUES (0, '9G8', '9Z9', '2027-03-15 13:00:00'), (9, '9G8', '9Z7', '2027-03-15 13:00:00')",)      # the first and the last of four
 
     def test_a_wait_for_what_is_no_ticket_any_more(self):
         """Its code is still the reason, but nothing opens there."""
         b = self.lying_still(more=[self.WAITS_FOR_NO_TICKET])
         self.ticket("9G8")
-        self.assertEqual(b.run("return [document.querySelector('.tkh .why').innerText,[...document.querySelectorAll('.tkh .why [data-tk]')].map(x=>x.dataset.tk).join()]"), ["Waiting for 8F1, 8B2 and 9Z9", "8F1,8B2"])
+        self.assertEqual(b.run("return [document.querySelector('.tkh .why').innerText,[...document.querySelectorAll('.tkh .why [data-tk]')].map(x=>x.dataset.tk).join()]"), ["Waiting for 9Z9, 8F1, 8B2 and 9Z7", "8F1,8B2"])
         self.assertEqual(b.errors, [])
 
     def test_whose_turn_it_was(self):
         """In the list of an earlier moment, and with a filter that hides what the owner was on."""
-        b = self.lying_still(phone=True, width=393, height=852)
+        b = self.lying_still(phone=True, width=393, height=852, more=[self.with_line(n, "ada", f"Look at list {n}", "2027-03-16 16:30:00") for n in (1, 2)])
         whose = "return Object.fromEntries([...document.querySelectorAll('#pl .it')].filter(li=>li.querySelector('.why')).map(li=>[li.querySelector('button').dataset.tk,li.querySelector('.why').innerText]))"
         b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 15)};await load()")
         b.until(READY)
@@ -868,7 +870,7 @@ class ThePage(Case):
         b.click('[data-n="fl-tickets"]')
         b.until("document.querySelectorAll('#pl .it').length")
         found = b.run(whose)
-        self.assertEqual((found["9G1"], found["9G7"]), ("Ada, now on an errand", "Ben, now on 9H0, 9H1, 9H2 and 2 more"), "no filter makes an agent look free")
+        self.assertEqual((found["9G1"], found["9G7"]), ("Ada, now on an errand, an errand and an errand", "Ben, now on 9H0, 9H1, 9H2 and 2 more"), "no filter makes an agent look free")
         self.assertEqual(b.run("return document.querySelectorAll('#pl .why [data-tk^=\"~\"]').length"), 0, "an errand that isn't in the answer can't be opened")
         self.assertEqual(found["9G8"], "Waiting for 8F1 and 8B2")
         b.key("Escape")
@@ -1559,6 +1561,9 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", "pieces.at(-1)[3] = end;", "", "test_the_strip_of_an_errand_has_its_exact_times"),
     ("dashboard/page.js", "end = Math.min(chosenTo, ", "end = Math.min(1 / 0, ", "test_the_strip_of_an_errand_has_its_exact_times"),
     ("dashboard/page.js", "Math.max(last, pieces.at(-1)[3] - FLIGHT.every + 1)", "last", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "Math.round(realHourOf(time) * 60)", "Math.floor(realHourOf(time) * 60)", "test_the_strip_of_an_errand_has_its_exact_times"),
+    ("dashboard/page.js", "html`an errand${behind}`", "html`an errand`", "test_whose_turn_it_was"),
+    ("dashboard/page.js", "html`${other}${behind}`", "html`${other}`", "test_a_wait_for_what_is_no_ticket_any_more"),
     ("dashboard/page.js", "cut: began < chosenFrom", "cut: false", "test_the_strip_of_an_errand_has_its_exact_times"),
     ("dashboard/page.js", "cut: began < chosenFrom", "cut: true", "test_the_strip_of_an_errand_has_its_exact_times"),
     ("dashboard/page.js", "${errand.line || 'an errand'}${behind}</button>`", "${errand.line || 'an errand'}</button>${behind}`", "test_a_comma_stays_with_what_is_before_it"),
