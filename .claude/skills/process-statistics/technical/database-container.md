@@ -144,7 +144,34 @@ sqlite`), then `remove`. It is refused while a `<id>.database.json` in the claim
 points to this server, and it deletes only a container that this script made. What is in the server
 then is gone.
 
-## 6. Proving on a host that nobody else gets in
+## 6. Going back to an older release
+
+**An older release makes no backup of a MySQL database that holds a table it doesn't know**, because the copy would lose it.
+Recording goes on, but the page gets no new numbers. So before the older release runs here:
+
+1. Take the keys out of `config.json` that only the newer one knows (`CHANGELOG.md` names them).
+2. Make a backup with the newer one, and copy the file it names to another place. What the next step deletes is only there, and
+   the next backup of the same hour takes that file's name.
+
+   ```bash
+   python3 "${CLAUDE_SKILL_DIR}/process_statistics.py" backup
+   ```
+
+3. Take away what the older one doesn't know. The first line prints the name of the database, for the second:
+
+   ```bash
+   incus exec fleet-statistics-db -- mysql -e "SHOW DATABASES LIKE 'process%'" </dev/null
+   incus exec fleet-statistics-db -- mysql <the database> -e "DROP TABLE ticket_waits, ticket_statuses" </dev/null
+   ```
+
+| Going back to a release before | Unknown there |
+|---|---|
+| v6.6.0 | `ticket_waits`, `ticket_statuses` |
+
+The newer release makes the tables again by itself, empty. `create --from <that file>` brings the rows back, and with them everything else as it
+was then. Numbers in SQLite need none of this: there a backup is the whole file.
+
+## 7. Proving on a host that nobody else gets in
 
 `check` proves it from the inside: nothing listens, and every other account is refused. From the
 outside, once per host, with the address that `incus list fleet-statistics-db` shows and the folder

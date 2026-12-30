@@ -210,6 +210,8 @@ copy is a timer of systemd. The page needs the hourly backup of section 5 too, b
   `dropped_name_pattern` has to fit every beginning that a ticket's name gets here when it is dropped, replaced or
   moved away, because such a ticket keeps its status and would count as open for ever. Let it ask for the whole
   beginning, up to the colon: a bug can be called "Dropped frames while scrolling".
+  `waiting_for_a_tester` names the statuses in which finished work waits for the person who tests it. Leave it out when the
+  tracker has none: then the page never gives that reason. Add it only when every agent runs a release that knows it.
 
 **Folders from before, right after this release is installed.** Past work needs a list of its folders,
 saved before the first copy, and the nightly run of section 5 copies too. A copy counts hours only for a

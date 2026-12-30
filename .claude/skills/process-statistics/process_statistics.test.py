@@ -1458,7 +1458,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "folder_tickets", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "folder_tickets", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies", "ticket_waits", "ticket_statuses"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1497,11 +1497,11 @@ class Database(Case):
                           "VALUES ('1799679660-2', 'ada/dark-mode', 'probes', '2027-01-11 15:01:00', NULL, NULL, 'ada')")
         self.assertEqual(self.rows("SELECT count(*) FROM steps"), [(4,)])
 
-    def test_the_stored_fields_are_the_136_of_the_design(self):
+    def test_the_stored_fields_are_the_146_of_the_design(self):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
             "tickets": 25, "assignment_tickets": 2, "folder_tickets": 2, "ticket_statistics": 16, "steps": 18, "step_tokens": 9, "test_runs": 10, "questions": 12, "engagements": 5,
-            "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 5, "copies": 2})
+            "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 5, "copies": 2, "ticket_waits": 7, "ticket_statuses": 3})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 
@@ -2943,6 +2943,93 @@ class Fill(WithTracker):
         self.assertEqual(self.rows("SELECT implementation_hours FROM ticket_statistics"), [(3.0,)])
 
 
+class Waits(WithTracker):
+    """One ticket waits for another one."""
+    DROPPED = {"rich_text": [{"text": {"content": "Dropped: a menu"}}]}
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["page"] = {**Copies.PAGE}
+        self.save()
+        self.page = {code: self.ticket(code) for code in ("6F1", "6F2", "6F3", "6F4")}
+        self.page["6F8"] = self.ticket("6F8", **{"Merged at": {"date": {"start": "2027-01-10"}}})
+        self.page["6F9"] = self.ticket("6F9", **{"Short description": self.DROPPED})
+        self.fill()
+
+    def wait(self, awaited, folder, when="10:00", what="waits-for", code=0, flag="--in"):
+        self.time = at(when)
+        return self.do("record", what, awaited, flag, folder, code=code)
+
+    def kept(self):
+        return self.rows("SELECT wait_id, waiting_ticket_code, awaited_ticket_code, began_at, ended_at, agent FROM ticket_waits WHERE withdrawn_reason IS NULL ORDER BY 1")
+
+    def test_a_folder_waits_and_waits_no_longer(self):
+        both = self.folder("two", "6F1, 6F2")
+        said = self.wait("6f3", both)
+        self.assertIn("6F1 waits for 6F3: wait 1. 6F2 waits for 6F3: wait 2. It ends by itself when 6F3 is finished.", said)
+        self.assertEqual(self.kept(), [(1, "6F1", "6F3", "2027-01-11 10:00:00", None, "ada"), (2, "6F2", "6F3", "2027-01-11 10:00:00", None, "ada")])
+        self.assertIn("6F1 waited for 6F3 from 2027-01-11 10:00 to 2027-01-11 12:00 UTC.", self.wait("6F3", "6F1", "12:00", "wait-over", flag="--ticket"))
+        self.assertIn("6F1 waits for 6F3: wait 3.", self.wait("6F3", both, "13:00"), "the other one waits already, and this one again")
+        self.assertEqual([w[4] for w in self.kept()], ["2027-01-11 12:00:00", None, None])
+        self.do("record", "withdraw", "--wait", 2, "--reason", "it never did")
+        self.assertEqual([w[0] for w in self.kept()], [1, 3])
+        self.assertIn("wait 2 was withdrawn already", self.do("record", "withdraw", "--wait", 2, "--reason", "x", code=2))
+        self.assertIn("there is no wait 9", self.do("record", "withdraw", "--wait", 9, "--reason", "x", code=2))
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [], "a wait says nothing about a folder")
+
+    def test_what_cannot_be_is_refused(self):
+        one = self.folder("one", "6F1")
+        self.wait("6F2", one)
+        self.wait("6F3", self.folder("two", "6F2"))
+        for awaited, folder, why in (("6F1", one, "6F1 cannot wait for itself"), ("6F5", one, "the copy of the tracker has no 6F5"), ("6F8", one, "6F8 is finished"), ("6F9", one, "6F9 is dropped"),
+                                     ("6F4", self.folder("none", None), "ada/none is for no ticket"), ("6F4", self.folder("errand", "none"), "ada/errand is for no ticket"), ("6F2", one, "6F1 waits for 6F2 already"),
+                                     ("6F1", self.folder("two", "6F2"), "6F1 waits for 6F2 already, so both"), ("6F1", self.folder("three", "6F3"), "6F1 waits for 6F3 already, so both"),
+                                     ("6F4", self.folder("done", "6F8"), "6F8 is finished or dropped"), ("6F2, 6F3", one, "is no ticket code"), ("none", one, "is no ticket code")):
+            with self.subTest(why):
+                self.assertIn(why, self.wait(awaited, folder, code=2))
+        self.assertIn("give one --in", self.do("record", "waits-for", "6F4", "--in", one, "--in", self.folder("two", "6F2"), code=2))
+        self.assertIn("6F1: no wait for 6F4 is open", self.wait("6F4", one, what="wait-over", code=2))
+        self.assertEqual([w[1:3] for w in self.kept()], [("6F1", "6F2"), ("6F2", "6F3")])
+
+    def test_what_is_finished_ends_a_wait(self):
+        one, three = self.folder("one", "6F1"), self.folder("three", "6F3")
+        self.wait("6F2", one)
+        self.wait("6F4", three)
+        self.server.fill(self.server.rows[self.page["6F2"]], {"Status": {"select": {"name": "merged"}}})
+        self.server.fill(self.server.rows[self.page["6F3"]], {"Merged at": {"date": {"start": "2027-01-11"}}})
+        self.wait("6F2", one, "10:30", "waits-for", 2)       # until the next copy
+        self.time = at("11:00")
+        self.fill()
+        for awaited, folder in (("6F2", one), ("6F4", three)):
+            self.assertIn("is open", self.wait(awaited, folder, "12:00", "wait-over", 2))
+
+    def test_a_changed_code_and_every_status(self):
+        self.wait("6F2", self.folder("one", "6F1"))
+        self.server.fill(self.server.rows[self.page["6F2"]], {"Code": {"title": [{"text": {"content": "8F2"}}]}, "Status": {"select": {"name": "merged"}}})
+        self.time = at("11:00")
+        self.fill()
+        self.assertEqual([w[1:3] for w in self.kept()], [("6F1", "8F2")])
+        said = self.rows("SELECT status, first_seen_at FROM ticket_statuses WHERE notion_page_id = ? ORDER BY 2", self.page["6F2"])
+        self.assertEqual([x[0] for x in said][1:] + [said[1][1]], ["merged", "2027-01-11 11:00:00"])
+        self.time = at("12:00")
+        self.fill()
+        self.assertEqual(self.rows("SELECT count(*) FROM ticket_statuses"), [(7,)], "six pages, and one that changed")
+
+    def test_the_nightly_list_names_a_wait_for_a_dropped_ticket(self):
+        self.be("ben")
+        self.wait("6F2", self.folder("one", "6F1", "ben"))
+        self.wait("6F2", self.folder("three", "6F3", "ben"))
+        self.be("ada")
+        self.assertNotIn("waits for", self.fill())
+        for code in ("6F2", "6F3"):
+            self.server.fill(self.server.rows[self.page[code]], {"Short description": self.DROPPED})
+        said = self.fill()
+        self.assertIn("FORGOTTEN ben: 6F1 waits for 6F2, which was dropped: `record wait-over 6F2 --ticket 6F1`", said)
+        self.assertNotIn("6F3 waits for", said, "that one was dropped itself")
+        self.wait("6F2", "6F1", what="wait-over", flag="--ticket")
+        self.assertNotIn("waits for", self.fill())
+
+
 class Copies(WithTracker):
     """What `fill` copies for a page alone. What each reader takes from its source is in sources.test.py; here is what the program makes of it."""
 
@@ -3726,8 +3813,8 @@ class Copies(WithTracker):
 
     def test_what_the_page_cannot_see_for_itself(self):
         self.assertIn("config.json has no `page`", self.do("page-settings", code=2))
-        self.with_page(_comment="a note")
-        self.tracker["status_options"] = {"to do": ["Idea"], "merged": ["In main", "In test"], "released": ["Live"]}
+        self.with_page(_comment="a note", waiting_for_a_tester={"statuses": ["With the tester"]})
+        self.tracker["status_options"] = {"to do": ["Idea", "With the tester"], "merged": ["In main", "In test"], "released": ["Live"]}
         self.save()
         (self.agents / "agent7/.claude").mkdir(parents=True)
         self.log_of(None, {}, when=at("09:00", 5), session="later")
@@ -3735,7 +3822,7 @@ class Copies(WithTracker):
         self.log_of(ENGINEER, {}, when=at("09:00", 1))      # a subagent's says nothing about the agent
         settings = self.settings()
         self.assertEqual(settings, {
-            **self.PAGE, "time_zone": "UTC", "zone_name": "UTC", "agents": {"ada": "Ada", "ben": "Ben", "agent7": "agent7"}, "logs_begin": {"ada": "2027-01-03 09:00:00"},
+            **self.PAGE, "waiting_for_a_tester": {"statuses": ["With the tester"]}, "time_zone": "UTC", "zone_name": "UTC", "agents": {"ada": "Ada", "ben": "Ben", "agent7": "agent7"}, "logs_begin": {"ada": "2027-01-03 09:00:00"},
             "people": {PERSON: "Grace Example", "slack:UEXAMPLECLEO": "Cleo"}, "finished_statuses": ["In main", "In test", "Live"], "released_statuses": ["Live"],
             "may_open": {"grace@example.com": ["192.0.2.7", "2001:db8::7"]}})
         import statistics_example as example
@@ -3776,12 +3863,15 @@ class Copies(WithTracker):
         for key, value in (("bug_code_pattern", "("), ("dropped_name_pattern", "("), ("dropped_name_pattern", None), ("planted_mistakes", "probes"), ("planted_mistakes", ["probe"]), ("kinds_of_tests", {**self.PAGE["kinds_of_tests"], "unit": ["end-to-end"]}),
                            ("ticket_link", "http://tracker.example.com/{notion_page_id}"), ("ticket_link", "https://tracker.example.com/"), ("message_link", "https://x.example.com/{channel}/{who}"),
                            ("may_open", [{"name": "ada@example.com", "devices": []}]), ("may_open", [{"name": "ada@example.com", "devices": ["ada-phone"]}]), ("may_open", [{"name": "ada@example.com"}]), ("may_open", [{"name": "ada@example.com", "devices": [3221225991]}]),
-                           ("may_open", [{"name": n, "devices": ["192.0.2.7"]} for n in ("ada@example.com", "Ada@example.com")]), ("may_open", [{"name": "ada@example.com", "devices": "192.0.2.7"}])):
+                           ("may_open", [{"name": n, "devices": ["192.0.2.7"]} for n in ("ada@example.com", "Ada@example.com")]), ("may_open", [{"name": "ada@example.com", "devices": "192.0.2.7"}]),
+                           ("waiting_for_a_tester", {"statuses": "to do"}), ("waiting_for_a_tester", {"statuses": ["Testing"]}), ("waiting_for_a_tester", {"statuses": ["merged"]})):
             with self.subTest(key=key, value=value):
                 self.with_page(**{key: value})
                 self.assertIn("page", self.do("page-settings", code=2).partition("config.json: ")[2])
         self.with_page(may_open=[])
         self.assertEqual(self.settings()["may_open"], {}, "nobody named, nobody gets in")
+        self.with_page(waiting_for_a_tester={"statuses": ["to do"]})
+        self.assertEqual(self.settings()["waiting_for_a_tester"], {"statuses": ["to do"]})
 
     def test_when_the_hourly_copy_has_stopped_the_check_and_the_nightly_run_say_so(self):
         units = self.home / ".config/systemd/user"
@@ -3971,7 +4061,8 @@ class Install(Case):
 
     def test_the_example_config_is_whole(self):
         example = _testkit.read_json(HERE / "config.example.json")
-        self.assertEqual(ps.config_findings(example, self.tracker), [])
+        tracker = {**self.tracker, "status_options": {"to do": ["To do", "Testing"], "merged": ["Merged"], "released": ["Released"]}}
+        self.assertEqual(ps.config_findings(example, tracker), [])
 
 
 class Away(Case):

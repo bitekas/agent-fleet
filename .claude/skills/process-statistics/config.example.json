@@ -58,6 +58,11 @@
     "planted_mistakes": [],
     "reviewing_agent_kinds": ["technical-expert"],
     "attacking_agent_kinds": ["pentest-engineer"],
+    "waiting_for_a_tester": {
+      "_optional": true,
+      "_comment": "The tracker's statuses in which a finished piece of work waits for the person who tests it. Without this the page never says that a ticket waits for a tester.",
+      "statuses": ["Testing"]
+    },
     "ticket_link": "https://tracker.example.com/{notion_page_id}",
     "message_link": "https://chat.example.com/archives/{channel}/p{digits}",
     "may_open": [{ "name": "ada@example.com", "devices": ["192.0.2.7", "2001:db8::7"] }]

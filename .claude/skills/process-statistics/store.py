@@ -69,6 +69,9 @@ TABLES = {
     "questions": ["question_id INTEGER PRIMARY KEY", "assignment TEXT", "person_chat_id TEXT", "question_address TEXT",
                   "answer_address TEXT", "asked_at TEXT", "wait_ended_at TEXT", "working_time_during_wait TEXT",
                   "agent TEXT", "withdrawn_reason TEXT", "asked_agent TEXT", "last_seen_in_blockers_at TEXT"],
+    "ticket_waits": ["wait_id INTEGER PRIMARY KEY", "waiting_ticket_code TEXT", "awaited_ticket_code TEXT", "began_at TEXT", "ended_at TEXT",
+                     "agent TEXT", "withdrawn_reason TEXT"],        # one ticket waits for another one: no question, because nobody is asked
+    "ticket_statuses": ["notion_page_id TEXT", "status TEXT", "first_seen_at TEXT"],    # each time the hourly copy found another one than before
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
     "machine_measurements": ["machine TEXT", "measured_at TEXT", "not_measured_because TEXT", "seconds_since_start INTEGER",
                              "processor_core_count INTEGER", "processor_busy_seconds_counter REAL", "processor_total_seconds_counter REAL",
@@ -526,6 +529,34 @@ class Store:
         """Asked before then and not answered."""
         return self._read("questions", "WHERE wait_ended_at IS NULL AND withdrawn_reason IS NULL AND asked_at < ? ORDER BY question_id", before)
 
+    # ---------------------------------------------------------- tickets that wait for another one, and their status in the tracker
+
+    def waits(self):
+        """The ones that count, in their order."""
+        return self._read("ticket_waits", "WHERE withdrawn_reason IS NULL ORDER BY wait_id")
+
+    def wait(self, number):
+        """That one, also a withdrawn one, or None."""
+        return next(iter(self._read("ticket_waits", "WHERE wait_id = ?", number)), None)
+
+    def add_wait(self, **fields):
+        return self._add("ticket_waits", fields)
+
+    def change_wait(self, number, **fields):
+        self._change("ticket_waits", "wait_id", number, fields)
+
+    def statuses(self):
+        """{page: [(since when, status), ...]}, in their order."""
+        found = {}
+        for r in self._read("ticket_statuses", "ORDER BY first_seen_at"):
+            found.setdefault(r["notion_page_id"], []).append((r["first_seen_at"], r["status"]))
+        return found
+
+    def save_statuses(self, now, at):
+        """{page: its status}, as the copy of this time found them. A page gets a row only when it had another one before."""
+        before = {page: found[-1][1] for page, found in self.statuses().items()}
+        self.insert_rows("ticket_statuses", [{"notion_page_id": page, "status": status, "first_seen_at": at} for page, status in now.items() if page not in before or before[page] != status])
+
     # ---------------------------------------------------------- test runs
 
     def test_runs_of(self, assignment):
@@ -607,16 +638,18 @@ class Store:
                 self._change("tickets", "notion_page_id", page, fields)
 
     def ticket_has_new_page(self, page, new):
-        self._change("tickets", "notion_page_id", page, {"notion_page_id": new})
+        for table in ("tickets", "ticket_statuses"):
+            self._change(table, "notion_page_id", page, {"notion_page_id": new})
 
     def rename_codes(self, changed):
         """{old code: new code}, all at once: each has a name of its own in between, so two codes that were swapped stay two."""
-        for table in ("assignment_tickets", "folder_tickets", "ticket_statistics"):
+        plain = (("assignment_tickets", "ticket_code"), ("folder_tickets", "ticket_code"), ("ticket_waits", "waiting_ticket_code"), ("ticket_waits", "awaited_ticket_code"))
+        for table, field in (*plain, ("ticket_statistics", "ticket_code")):
             for old in changed:
-                self._change(table, "ticket_code", old, {"ticket_code": f"={old}"})
+                self._change(table, field, old, {field: f"={old}"})
         for old, new in changed.items():
-            for table in ("assignment_tickets", "folder_tickets"):
-                self._change(table, "ticket_code", f"={old}", {"ticket_code": new})
+            for table, field in plain:
+                self._change(table, field, f"={old}", {field: new})
             if self._names("SELECT count(*) FROM ticket_statistics WHERE ticket_code = ?", f"={old}")[0]:
                 self._drop_statistics([new])
                 self._change("ticket_statistics", "ticket_code", f"={old}", {"ticket_code": new})

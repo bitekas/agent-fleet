@@ -260,6 +260,9 @@ def config_findings(cfg, tracker):
     own = [n for block in OWN_FIELDS for f, n in (cfg.get(block) or {}).items() if not f.startswith("_") and n is not None]
     if not all(isinstance(n, str) and n.strip() for n in own):
         found.append(f"{' or '.join(OWN_FIELDS)} gives a name that is neither a text nor null")
+    if not found:
+        testing = ((cfg.get("page") or {}).get("waiting_for_a_tester") or {"statuses": []})["statuses"]
+        found += [f"page.waiting_for_a_tester names {t!r}, which the config.json of task-tracker does not have among the statuses of a ticket that isn't finished" for t in testing if t not in tt.steps(tracker)["to do"]]
     ours = tt.statistics_names(tracker).values()
     found += [f"{n!r} is a statistics field and also copied from the tracker: it would be written over"
               for n in ours if n in [*tt.mapped(tracker).values(), *own]]
@@ -311,6 +314,8 @@ def page_findings(cfg):
             re.compile(page[key])
         except (TypeError, re.error):
             found.append(f"page.{key} is not a regular expression")
+    if not texts((page.get("waiting_for_a_tester") or {"statuses": []})["statuses"]):
+        found.append("page.waiting_for_a_tester.statuses is not a list of names")
     found += [f"page.{k} is not a list of names" for k in ("planted_mistakes", "reviewing_agent_kinds", "attacking_agent_kinds") if not texts(page[k])]
     found += [f"page.kinds_of_tests.{k} is not a list of names" for k, some in page["kinds_of_tests"].items() if not texts(some)]
     if not found:
@@ -1092,6 +1097,8 @@ def record_withdraw(args):
     if not args.reason.strip():
         raise Refused("--reason is empty: say in a few words why the row does not count")
     db = open_database()
+    if args.wait is not None:
+        return withdraw_wait(db, args.wait, args.reason.strip())
     kind, n, look, change = ("step", args.step, db.step, db.change_step) if args.step is not None else (
         "question", args.question, db.question, db.change_question)
     with store.writing(db):
@@ -1116,6 +1123,85 @@ def record_withdraw(args):
         clocks = [*replay(left).values(), *(p for p in pieces(left).values() if p.goes_on())]
         name = label(db, r["assignment"])
     print(f"{name}: {kind} {n} no longer counts. " + "; ".join(where(c) for c in clocks) + ".")
+
+
+def waiting_and_awaited(args):
+    """(the codes of the tickets that wait, the code they wait for), from the command line. It only looks: a wait says nothing about a folder."""
+    targets, awaited = grouped(args.pairs), codes(args.awaited)
+    if len(targets) > 1:
+        raise Refused("a wait belongs to one assignment: give one --in")
+    if not awaited or len(awaited) > 1:
+        raise Refused(f"{args.awaited!r} is no ticket code")
+    work = seen(targets[0]["target"])
+    tickets = open_database().tickets_of_all_assignments().get(work["assignment"]) if work["tickets"] is None else work["tickets"]
+    if not tickets:
+        raise Refused(f"{work['assignment']} is for no ticket, so none can wait: `--ticket CODE` names one without a folder")
+    return tickets, awaited[0]
+
+
+def why_over(rows, words):
+    """Why nobody works on a ticket any more, by the tracker's copy, or None. `rows`: the pages with its code."""
+    dropped = (config().get("page") or {}).get("dropped_name_pattern")
+    if all(r["merged_at"] or r["status"] in (*words["merged"], *words["released"]) for r in rows):
+        return "finished"
+    return "dropped" if dropped and all(re.search(dropped, r["name"] or "") for r in rows) else None
+
+
+def open_waits(db, words):
+    """The waits that nothing has ended: no command, and neither of the two tickets is finished."""
+    return [w for w in db.waits() if w["ended_at"] is None and not any(
+        (rows := db.tickets_with_code(w[f"{which}_ticket_code"])) and why_over(rows, words) == "finished" for which in ("waiting", "awaited"))]
+
+
+def record_wait(args):
+    """The tickets of this folder wait for another one. Nobody else can say that, and its end comes by itself."""
+    waiting, awaited = waiting_and_awaited(args)
+    words, db = tt.steps(tracker_config()), open_database()
+    if awaited in waiting:
+        raise Refused(f"{awaited} cannot wait for itself")
+    with store.writing(db):
+        rows = db.tickets_with_code(awaited)
+        if not rows:
+            raise Refused(f"the copy of the tracker has no {awaited}. A new ticket is in it within the hour")
+        if over := why_over(rows, words):
+            raise Refused(f"{awaited} is {over}, so nothing has to wait for it")
+        left = [c for c in waiting if not why_over(db.tickets_with_code(c) or [dict.fromkeys(("merged_at", "status", "name"))], words)]
+        if not left:
+            raise Refused(f"{' and '.join(waiting)} {'is' if len(waiting) == 1 else 'are'} finished or dropped, so nothing waits any more")
+        there, behind, ahead = open_waits(db, words), set(), {awaited}
+        while ahead - behind:       # what the other one waits for, and what that waits for
+            behind |= ahead
+            ahead = {w["awaited_ticket_code"] for w in there if w["waiting_ticket_code"] in ahead}
+        if circle := behind.intersection(left):
+            raise Refused(f"{awaited} waits for {' and '.join(sorted(circle))} already, so both would wait for ever")
+        new = [c for c in left if not any((w["waiting_ticket_code"], w["awaited_ticket_code"]) == (c, awaited) for w in there)]
+        if not new:
+            raise Refused(f"{' and '.join(left)} {'waits' if len(left) == 1 else 'wait'} for {awaited} already")
+        at, agent = stamp(now()), agent_of(os.getcwd())
+        said = [f"{c} waits for {awaited}: wait {db.add_wait(waiting_ticket_code=c, awaited_ticket_code=awaited, began_at=at, agent=agent)}." for c in new]
+    print(" ".join(said) + f" It ends by itself when {awaited} is finished. If it ends before that: `record wait-over {awaited}` with the same folder.")
+
+
+def record_wait_over(args):
+    waiting, awaited = waiting_and_awaited(args)
+    words, db = tt.steps(tracker_config()), open_database()
+    with store.writing(db):
+        ended = [w for w in open_waits(db, words) if w["awaited_ticket_code"] == awaited and w["waiting_ticket_code"] in waiting]
+        if not ended:
+            raise Refused(f"{' and '.join(waiting)}: no wait for {awaited} is open")
+        at = stamp(now())
+        for w in ended:
+            db.change_wait(w["wait_id"], ended_at=at)
+    print(" ".join(f"{w['waiting_ticket_code']} waited for {awaited} from {short(moment(w['began_at']))} to {short(moment(at))} UTC." for w in ended))
+
+
+def withdraw_wait(db, number, reason):
+    with store.writing(db):
+        w = db.wait(number)
+        if w is None or w["withdrawn_reason"] is not None:
+            raise Refused(f"there is no wait {number}" if w is None else f"wait {number} was withdrawn already")
+        db.change_wait(number, withdrawn_reason=reason)
+    print(f"{w['waiting_ticket_code']} waits for {w['awaited_ticket_code']}: wait {number} no longer counts.")
 
 
 def record_release(args):
@@ -2488,6 +2574,7 @@ def copy_tickets(db, rows):
             changed[before] = after
         copies[page["id"]] = {**{c: float(v) if c == "rank" and v is not None else v for c, v in got.items()}, "copied_at": at}
     db.save_tickets(copies)
+    db.save_statuses({page["id"]: got.get("status") for page, got in rows}, at)     # the tracker knows only today's
     if changed:
         said += [f"{a} is now {b}: what was recorded for it moved along" for a, b in changed.items()]
         db.rename_codes(changed)
@@ -2850,6 +2937,12 @@ def forgotten(db, cfg):
         if q["last_seen_in_blockers_at"] or q["asked_agent"] and tickets.get(q["assignment"]) == []:
             continue            # the first: the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
+    words = tt.steps(tracker_config())
+    for w in open_waits(db, words):
+        awaited, waiting = (db.tickets_with_code(w[f"{which}_ticket_code"]) for which in ("awaited", "waiting"))
+        if awaited and why_over(awaited, words) and not (waiting and why_over(waiting, words)):
+            a, b = w["waiting_ticket_code"], w["awaited_ticket_code"]
+            out.append(f"{w['agent'] or '-'}: {a} waits for {b}, which was dropped: `record wait-over {b} --ticket {a}`")
     # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
     unsaid = collections.defaultdict(collections.Counter)
     for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
@@ -2860,7 +2953,7 @@ def forgotten(db, cfg):
             out.append(f"{agent}: {sum(folders.values()):.0f} hours of work since {short(limit)} UTC are in folders that name no ticket: "
                        + ", ".join(f"{folder} {hours:.1f}" for folder, hours in folders.most_common(NAMED_FOLDERS)) + ". Add `tickets:` to their workspace.md, also `tickets: none`")
     # Somebody has to say in the tracker that a ticket is released, and the page goes by it.
-    words, out_there = tt.steps(tracker_config()), {r["version"] for r in db.releases() if r["stores_live_at"]}
+    out_there = {r["version"] for r in db.releases() if r["stores_live_at"]}
     still = collections.defaultdict(list)
     for r in db.tickets():
         if r["code"] and r["status"] in words["merged"] and (r["live_at"] or not r["merged_at"] and r["version"] in out_there):
@@ -2934,8 +3027,15 @@ def parser():
     which = s.add_mutually_exclusive_group(required=True)
     which.add_argument("--step", type=int, metavar="N")
     which.add_argument("--question", type=int, metavar="N")
+    which.add_argument("--wait", type=int, metavar="N")
     s.add_argument("--reason", required=True)
     s.set_defaults(run=record_withdraw)
+    for name, run, what in (("waits-for", record_wait, "the tickets of a folder wait for another ticket, until that one is finished"), ("wait-over", record_wait_over, "they wait no longer, although it is not finished")):
+        s = rec.add_parser(name, help=what)
+        s.add_argument("awaited", metavar="CODE")
+        s.add_argument("--in", dest="in", action=Ordered, metavar="FOLDER")
+        s.add_argument("--ticket", action=Ordered, metavar="CODE")
+        s.set_defaults(run=run, pairs=[])
     s = rec.add_parser("release", help="the day on which a version was out in the stores")
     s.add_argument("version")
     s.add_argument("--live-at", required=True, metavar="DAY|TIME", help="2027-01-28, or 2027-01-28T16:20Z")

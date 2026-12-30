@@ -106,6 +106,8 @@ class Contract:
             self.db.add_measurements([self.look("10:00:00"), self.look("10:05:00", processor_busy_seconds_counter=None, not_measured_because="timed_out")])
             for table in ("releases", "landed_lines", "account_switches", "standstills", "working_times", "copies"):
                 self.db.insert_rows(table, example.ROWS[table])
+            self.db.add_wait(waiting_ticket_code="7F3", awaited_ticket_code="7B12", began_at=f"{DAY} 10:00:00", agent="ada")
+            self.db.save_statuses({"p1": "In work", "p2": None}, f"{DAY} 10:00:00")
         return first, second
 
     def look(self, when, machine="The server", **more):
@@ -284,6 +286,24 @@ class Contract:
             self.db.ticket_has_new_page("p2", "p9")
         self.assertEqual(sorted(r["notion_page_id"] for r in self.db.tickets()), ["p1", "p3", "p9"])
 
+    def test_a_ticket_waits_for_another_one(self):
+        with store.writing(self.db):
+            first, second = (self.db.add_wait(waiting_ticket_code=a, awaited_ticket_code=b, began_at=f"{DAY} 10:00:00", agent="ada") for a, b in (("7F1", "7F2"), ("7F2", "7F3")))
+            self.db.change_wait(first, ended_at=f"{DAY} 11:00:00")
+            self.db.change_wait(second, withdrawn_reason="another ticket was meant")
+        self.assertEqual([(w["wait_id"], w["waiting_ticket_code"], w["awaited_ticket_code"], w["ended_at"]) for w in self.db.waits()], [(first, "7F1", "7F2", f"{DAY} 11:00:00")])
+        self.assertEqual((self.db.wait(second)["withdrawn_reason"], self.db.wait(10_000)), ("another ticket was meant", None))
+
+    def test_a_status_gets_a_row_only_when_it_changed(self):
+        for at, now in (("t1", {"p1": "To do", "p2": None}), ("t2", {"p1": "To do", "p2": None}), ("t3", {"p1": "Testing", "p2": "To do"}), ("t4", {"p2": "To do"}), ("t5", {"p1": "To do", "p2": "to do"})):
+            with store.writing(self.db):
+                self.db.save_statuses(now, at)
+        said = {"p1": [("t1", "To do"), ("t3", "Testing"), ("t5", "To do")], "p2": [("t1", None), ("t3", "To do"), ("t5", "to do")]}
+        self.assertEqual(self.db.statuses(), said)
+        with store.writing(self.db):
+            self.db.ticket_has_new_page("p1", "p9")
+        self.assertEqual(self.db.statuses(), {"p2": said["p2"], "p9": said["p1"]}, "a page made anew goes on with them")
+
     def test_codes_that_change_place_stay_two(self):
         with store.writing(self.db):
             for n in "1234":
@@ -292,7 +312,10 @@ class Contract:
             self.db.add_landed_lines({"git_commit": n, "ticket_codes": some} for n, some in enumerate(("7F1", "7F2", "7F1, 7F2", "7F31", None)))
             self.db.set_folder_tickets({"ada/5": ["7F1", "7F3"], "ada/6": [], "ada/7": ["7F9"]})
             self.db.set_folder_tickets({"ada/7": ["7F2"]})
+            for a, b in (("7F1", "7F2"), ("7F3", "7F5")):
+                self.db.add_wait(waiting_ticket_code=a, awaited_ticket_code=b)
             self.db.rename_codes({"7F1": "7F2", "7F2": "7F1", "7F3": "7F4"})
+        self.assertEqual([(w["waiting_ticket_code"], w["awaited_ticket_code"]) for w in self.db.waits()], [("7F2", "7F1"), ("7F4", "7F5")])
         self.assertEqual(self.db.folder_tickets(), {"ada/5": ["7F2", "7F4"], "ada/6": [], "ada/7": ["7F1"]})
         self.assertEqual([r["ticket_codes"] for r in sorted(self.db.all_rows("landed_lines"), key=lambda r: r["git_commit"])], ["7F2", "7F1", "7F2, 7F1", "7F31", None])
         self.assertEqual({a: self.db.tickets_of(f"ada/{a}") for a in "1234"}, {"1": ["7F2"], "2": ["7F1"], "3": ["7F4"], "4": ["7F4"]})
