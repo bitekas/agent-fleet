@@ -13,10 +13,12 @@ off the network and the database. technical/dashboard.md says how both are tried
 
 Run: python3 .claude/skills/process-statistics/dashboard.test.py [-k <name>]
 """
+import concurrent.futures
 import contextlib
 import hashlib
 import io
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -1407,22 +1409,33 @@ PLANTED_IN_THE_PAGE = [
 ]
 
 
+def look_for(planted):
+    """What is wrong with one planted mistake of the page, or None when its test finds it. It runs in a process of its own, because a test changes what its whole process has."""
+    file, old, new, test = planted
+    source = (HERE / file).read_text(encoding="utf-8")
+    if source.count(old) != 1:
+        return "this line isn't there once any more, so this mistake proves nothing: write it anew"
+    with tempfile.TemporaryDirectory(prefix="planted-") as folder:
+        shutil.copytree(HERE / "dashboard", f"{folder}/dashboard")
+        shutil.copy(HERE / "dashboard.py", folder)
+        Path(folder, file).write_text(source.replace(old, new), encoding="utf-8")
+        program = types.ModuleType("dashboard")
+        program.__file__ = f"{folder}/dashboard.py"
+        exec(compile(Path(folder, "dashboard.py").read_text(encoding="utf-8"), "planted", "exec"), program.__dict__)
+        result = unittest.TestResult()
+        unittest.TestSuite([type("ThePage", (ThePage,), {"program": program})(test)]).run(result)
+    if result.testsRun != 1:
+        return "the test did not run, so it found nothing"
+    return None if result.failures and not result.errors else f"not found by {test}: {[e[1][-600:] for e in result.errors]}"
+
+
 class Planted(unittest.TestCase):
     def test_every_mistake_in_the_page_is_found(self):
-        for file, old, new, test in PLANTED_IN_THE_PAGE:
-            with self.subTest(f"{file} {old}"), tempfile.TemporaryDirectory(prefix="planted-") as folder:
-                source = (HERE / file).read_text(encoding="utf-8")
-                self.assertEqual(source.count(old), 1, "this line isn't there once any more, so this mistake proves nothing: write it anew")
-                shutil.copytree(HERE / "dashboard", f"{folder}/dashboard")
-                shutil.copy(HERE / "dashboard.py", folder)
-                Path(folder, file).write_text(source.replace(old, new), encoding="utf-8")
-                program = types.ModuleType("dashboard")
-                program.__file__ = f"{folder}/dashboard.py"
-                exec(compile(Path(folder, "dashboard.py").read_text(encoding="utf-8"), "planted", "exec"), program.__dict__)
-                result = unittest.TestResult()
-                unittest.TestSuite([type("ThePage", (ThePage,), {"program": program})(test)]).run(result)
-                self.assertEqual(result.testsRun, 1, "the test did not run, so it found nothing")
-                self.assertTrue(result.failures and not result.errors, f"not found by {test}: {[e[1][-600:] for e in result.errors]}")
+        """Three at a time: each starts a server and a browser, and one after the other they took longer than all other tests of this file."""
+        with concurrent.futures.ProcessPoolExecutor(3, multiprocessing.get_context("spawn")) as several:
+            for (file, old, *_), wrong in zip(PLANTED_IN_THE_PAGE, several.map(look_for, PLANTED_IN_THE_PAGE), strict=True):
+                with self.subTest(f"{file} {old}"):
+                    self.assertIsNone(wrong)
 
     def test_every_mistake_is_found(self):
         source = (HERE / "dashboard.py").read_text(encoding="utf-8")
