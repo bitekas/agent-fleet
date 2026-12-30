@@ -829,7 +829,7 @@ class ThePage(Case):
                 if change is without_reasons:
                     b.run("openTicket(FLIGHT.tasks.filter(task=>isErrand(task.key)).sort((a,b)=>b.sums[7]-a.sums[7])[0].key)")
                     b.until("document.querySelector('#tvs')")
-                    self.assertRegex(b.text("#tv"), r"\nIdle\n\d", "the minutes it had, and not none")
+                    self.assertRegex(b.text("#tv"), r"Blocked on a person\n.*\nIdle\n\d", "in its times, too, the minutes it had and not none")
                     self.assertNotRegex(b.text("#tv"), WRONG)
                 elif words:
                     self.assertIn(words, b.text("#sec-now"))
