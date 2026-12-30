@@ -72,6 +72,9 @@ TABLES = {
     "ticket_waits": ["wait_id INTEGER PRIMARY KEY", "waiting_ticket_code TEXT", "awaited_ticket_code TEXT", "began_at TEXT", "ended_at TEXT",
                      "agent TEXT", "withdrawn_reason TEXT"],        # one ticket waits for another one: no question, because nobody is asked
     "ticket_statuses": ["notion_page_id TEXT", "status TEXT", "first_seen_at TEXT"],    # each time the hourly copy found another one than before
+    # Work without a ticket that has a line for the page. It is one of three: its folder, its helper, or the agent itself, and only the last has an end here.
+    "errands": ["errand_id INTEGER PRIMARY KEY", "agent TEXT", "line TEXT", "assignment TEXT", "subagent_id TEXT", "began_at TEXT", "ended_at TEXT",
+                "withdrawn_reason TEXT"],
     "engagements": ["assignment TEXT", "agent TEXT", "subagent_id TEXT", "model TEXT", "reasoning_effort TEXT"],
     "machine_measurements": ["machine TEXT", "measured_at TEXT", "not_measured_because TEXT", "seconds_since_start INTEGER",
                              "processor_core_count INTEGER", "processor_busy_seconds_counter REAL", "processor_total_seconds_counter REAL",
@@ -81,13 +84,14 @@ TABLES = {
                      "lines_added INTEGER", "lines_removed INTEGER"],
     "account_switches": ["agent TEXT", "switched_at TEXT"],
     "standstills": ["agent TEXT", "account_used_up_at TEXT", "went_on_at TEXT"],
-    "working_times": ["assignment TEXT", "subagent_id TEXT", "agent_kind TEXT", "began_at TEXT", "ended_at TEXT"],
+    "working_times": ["assignment TEXT", "subagent_id TEXT", "agent_kind TEXT", "began_at TEXT", "ended_at TEXT", "agent TEXT"],     # the agent: in whose home the log lies
     "copies": ["copied_table TEXT", "complete_until TEXT"],
 }
 INDEXED = {f"{table}_by_{field}": (table, field) for table, field in (
     ("assignment_tickets", "assignment"), ("assignment_tickets", "ticket_code"), ("steps", "assignment"), ("test_runs", "assignment"),
     ("questions", "assignment"), ("engagements", "assignment"), ("step_tokens", "step_id"), ("step_tokens", "subagent_id"),
-    ("machine_measurements", "measured_at"), ("working_times", "assignment"), ("working_times", "subagent_id"))}
+    ("machine_measurements", "measured_at"), ("working_times", "assignment"), ("working_times", "subagent_id"),
+    ("errands", "assignment"), ("errands", "subagent_id"))}
 BEHIND = {"sqlite": store_sqlite, "mysql": store_mysql}
 
 
@@ -557,6 +561,32 @@ class Store:
         before = {page: found[-1][1] for page, found in self.statuses().items()}
         self.insert_rows("ticket_statuses", [{"notion_page_id": page, "status": status, "first_seen_at": at} for page, status in now.items() if page not in before or before[page] != status])
 
+    # ---------------------------------------------------------- errands
+
+    def errands(self):
+        """The ones that count, in their order."""
+        return self._read("errands", "WHERE withdrawn_reason IS NULL ORDER BY errand_id")
+
+    def errand(self, number):
+        """That one, also a withdrawn one, or None."""
+        return next(iter(self._read("errands", "WHERE errand_id = ?", number)), None)
+
+    def errand_of(self, field, name):
+        """The one that counts for this folder (`assignment`) or helper (`subagent_id`), or None. The page asks one by one, because a year has a hundred
+        thousand of them and it needs each only once."""
+        known("errands", [field])
+        return next(iter(self._read("errands", f"WHERE {field} = ? AND withdrawn_reason IS NULL ORDER BY errand_id DESC LIMIT 1", name)), None)
+
+    def own_errands(self):
+        """The numbers of those that count and that an agent did itself."""
+        return self._names("SELECT errand_id FROM errands WHERE withdrawn_reason IS NULL AND assignment IS NULL AND subagent_id IS NULL ORDER BY 1")
+
+    def add_errand(self, **fields):
+        return self._add("errands", fields)
+
+    def change_errand(self, number, **fields):
+        self._change("errands", "errand_id", number, fields)
+
     # ---------------------------------------------------------- test runs
 
     def test_runs_of(self, assignment):
@@ -771,6 +801,18 @@ class Store:
         """All of its rows, because its log was read as a whole."""
         self._execute("DELETE FROM working_times WHERE subagent_id = ?", (subagent,))
         self.insert_rows("working_times", rows)
+
+    def helpers_without_an_agent(self):
+        """Whose hours were saved before their agent was."""
+        return self._names("SELECT DISTINCT subagent_id FROM working_times WHERE agent IS NULL")
+
+    def save_whose_helpers(self, agents):
+        """{subagent: the agent in whose home its log lies}"""
+        for subagent, agent in agents.items():
+            self._change("working_times", "subagent_id", subagent, {"agent": agent})
+
+    def folders_of_helper(self, subagent):
+        return self._names("SELECT DISTINCT assignment FROM working_times WHERE subagent_id = ? AND assignment IS NOT NULL ORDER BY 1", subagent)
 
     def runs_without_an_end(self):
         """Those of which nobody saved an end, and nobody has seen that their process is gone."""

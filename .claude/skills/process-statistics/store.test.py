@@ -294,6 +294,30 @@ class Contract:
         self.assertEqual([(w["wait_id"], w["waiting_ticket_code"], w["awaited_ticket_code"], w["ended_at"]) for w in self.db.waits()], [(first, "7F1", "7F2", f"{DAY} 11:00:00")])
         self.assertEqual((self.db.wait(second)["withdrawn_reason"], self.db.wait(10_000)), ("another ticket was meant", None))
 
+    def test_an_errand_is_a_folder_a_helper_or_what_an_agent_did_itself(self):
+        with store.writing(self.db):
+            numbers = [self.db.add_errand(agent="ada", line=line, **more) for line, more in (
+                ("own", {"began_at": f"{DAY} 10:00:00"}), ("folder", {"assignment": "ada/a"}), ("helper", {"subagent_id": "a1"}), ("own and wrong", {}), ("folder and wrong", {"assignment": "ada/b"}), ("helper and wrong", {"subagent_id": "a2"}))]
+            for n in numbers[3:]:
+                self.db.change_errand(n, withdrawn_reason="a mistake")
+        self.assertEqual([e["line"] for e in self.db.errands()], ["own", "folder", "helper"])
+        self.assertEqual(self.db.own_errands(), numbers[:1])
+        said = [self.db.errand_of(*asked) for asked in (("errand_id", numbers[0]), ("assignment", "ada/a"), ("subagent_id", "a1"), ("assignment", "ada/b"), ("subagent_id", "a2"), ("assignment", "a1"))]
+        self.assertEqual([e and e["line"] for e in said], ["own", "folder", "helper", None, None, None])
+        self.assertRaises(KeyError, self.db.errand_of, "line = '' OR errand_id", 1)
+        self.assertEqual((self.db.errand(numbers[3])["withdrawn_reason"], self.db.errand(10_000)), ("a mistake", None))
+
+    def test_whose_helper_somebody_is(self):
+        """Hours saved before that was known get it later, and only those."""
+        hours = [{"subagent_id": who, "assignment": of, "agent": agent, "began_at": f"{DAY} 10:0{n}:00", "ended_at": f"{DAY} 10:0{n}:30"} for n, (who, of, agent) in enumerate((("a1", None, None), ("a1", "ben/b", None), ("a1", "ada/a", None), ("a2", None, "ben")))]
+        with store.writing(self.db):
+            self.db.insert_rows("working_times", hours)
+        self.assertEqual((self.db.helpers_without_an_agent(), self.db.folders_of_helper("a1"), self.db.folders_of_helper("a2")), (["a1"], ["ada/a", "ben/b"], []))
+        with store.writing(self.db):
+            self.db.save_whose_helpers({"a1": "ada"})
+        self.assertEqual(sorted((r["subagent_id"], r["agent"]) for r in self.db.all_rows("working_times")), [("a1", "ada")] * 3 + [("a2", "ben")])
+        self.assertEqual(self.db.helpers_without_an_agent(), [])
+
     def test_a_status_gets_a_row_only_when_it_changed(self):
         for at, now in (("t1", {"p1": "To do", "p2": None}), ("t2", {"p1": "To do", "p2": None}), ("t3", {"p1": "Testing", "p2": "To do"}), ("t4", {"p2": "To do"}), ("t5", {"p1": "To do", "p2": "to do"})):
             with store.writing(self.db):

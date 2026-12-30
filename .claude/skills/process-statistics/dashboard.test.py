@@ -496,12 +496,12 @@ class ThePage(Case):
         self.b.say("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         time.sleep(0.5)
 
-    def in_flight(self, **browser):
+    def in_flight(self, more=(), **browser):
         """The example, where 8F1 begins on March 12 and soon waits for a person, thirty errands of Cy on March 15, all of them there from 15:29 to
         16:00, and one of Ada that goes on to the end."""
         times = [(f"cy/more-{k:02}", f"2027-03-15 15:{k:02}:00", "2027-03-15 16:00:00") for k in range(30)] + [("ada/long", "2027-03-15 12:00:00", "2027-03-16 17:10:00")]
         b = self.open(change=[*(("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', ?, ?)", t) for t in times),
-                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (70, 'ben/offline-lists', 'plan started', '2027-03-12 15:00:00', 'ben')",)], **browser)
+                              ("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (70, 'ben/offline-lists', 'plan started', '2027-03-12 15:00:00', 'ben')",), *more], **browser)
         b.click('[data-k="flight"]')
         return b
 
@@ -612,6 +612,57 @@ class ThePage(Case):
         b.run(f"CONTROLS.a=CONTROLS.b={example_day(2027, 3, 9)};await load()")
         b.until(READY)
         self.assertTrue(b.run("return document.querySelector('#panel').hidden"))
+        self.assertEqual(b.errors, [])
+
+    @staticmethod
+    def with_line(number, agent, line, began_at=None, ended_at=None, assignment=None):
+        return "INSERT INTO errands (errand_id, agent, line, began_at, ended_at, assignment) VALUES (?, ?, ?, ?, ?, ?)", (number, agent, line, began_at, ended_at, assignment)
+
+    def test_errands_with_a_line(self):
+        """One is a folder. Three an agent did itself: one is done, one was never ended, and one goes on."""
+        b = self.in_flight(more=[self.with_line(1, "ada", "Clean up the old lists", assignment="ada/long"), self.with_line(2, "ben", "Send the numbers of the week", "2027-03-16 15:00:00", "2027-03-16 15:45:00"),
+                                 self.with_line(3, "cy", "Look at the <i>slow<i> night job", "2027-03-16 10:00:00"), self.with_line(4, "cy", "Ask for the missing picture", "2027-03-16 16:30:00")])
+        self.choose('[data-p="today"]')
+        flat = lambda selector: re.sub(r"\s+", " ", b.text(selector)).strip()      # noqa: E731
+        self.assertEqual(b.run("return [...document.querySelectorAll('#fn button')].map(x=>x.innerText)"), ["Ask for the missing picture", "8F1 Offline lists", "Clean up the old lists", "Send the numbers of the week", "No end Look at the <i>slow<i> night job"])
+        self.assertIn("Taken by the agent 1", flat("#sec-flight .lg"))
+        self.assertEqual(b.run("return [...document.querySelectorAll('#sec-flight .lg li')].map(x=>x.innerText.trim()).findIndex(x=>/^Taken/.test(x))"), 1, "between the work and what waits")
+        self.assertEqual(b.text("#sec-flight .un"), "1 errand has no recorded end, so it stands here for 3 hours.")
+        self.assertEqual(b.run("return [OWN_HOURS,MINUTE_KINDS.length]"), [dashboard.dashboard_numbers.ps.ERRAND_HOURS, len(dashboard.dashboard_numbers.MINUTES)], "the page and the program have the same")
+        self.point("#fs", 0.4, 0.1, click=False)
+        b.until("!document.querySelector('#tip').hidden")
+        self.assertEqual(flat("#tip")[:50], "Look at the <i>slow<i> night job, no end recorded ")
+        b.click('[data-n="fl-errands"]')
+        b.until("document.querySelectorAll('#pl .it').length")
+        self.assertEqual(flat("#pl"), "Building 1 Clean up the old lists since before 12:00 am Ada Taken by the agent 1 Ask for the missing picture since 12:30 pm Cy")
+        b.key("Escape")
+        said = {"Clean up the old lists": (["Work without a ticket. Who", "Worked on it Ada", "First recorded Mar 15, 8:00 am", "Together 29 h 10 min"], ["Taken", "isn't recorded"]),
+                "Send the numbers of the week": (["Worked on it Ben Its helpers none When Taken Mar 16, 11:00 am Done Mar 16, 11:45 am", "Whole errand Taken by the agent 45 min", "Time i Taken by the agent 45 min"], ["Together", "Building"]),
+                "Look at the <i>slow<i> night job": (["Taken Mar 16, 6:00 am Done no end recorded", "Whole errand Taken by the agent Time i Taken by the agent no end recorded"], ["3 h", "180 min"]),
+                "Ask for the missing picture": (["Taken Mar 16, 12:30 pm Done not yet", "Whole errand Taken by the agent 40 min"], ["no end"])}
+        for name, (there, not_there) in said.items():
+            with self.subTest(name):
+                b.run(f"[...document.querySelectorAll('#fn button')].find(x=>x.innerText.endsWith({json.dumps(name)})).click()")
+                b.until("document.querySelector('#tvs')")
+                self.assertEqual(b.text("#tt"), name)
+                text = flat("#tv")
+                for words in there:
+                    self.assertIn(words, text)
+                for words in not_there:
+                    self.assertNotIn(words, text)
+                self.assertNotRegex(text, WRONG)
+                b.key("Escape")
+        self.assertEqual(b.errors, [])
+
+    def test_an_agent_is_on_what_it_does_itself(self):
+        b = self.lying_still(more=[self.with_line(1, "cy", "Ask for the missing picture", "2027-03-16 16:30:00"), self.with_line(2, "ada", "Clean up the old lists", assignment="ada/long")])
+        b.click('[data-k="now"]')
+        b.click('[data-k="now-more"]')
+        whose = lambda code: b.run(f"return [...document.querySelectorAll('#fl-now li, #fl-now-more li')].find(li=>li.querySelector('button').dataset.tk==='{code}').querySelector('.why').innerText")      # noqa: E731
+        self.assertEqual((whose("9G6"), whose("9G1")), ("Cy, now on Ask for the missing picture", "Ada, now on Clean up the old lists"))
+        b.run("[...document.querySelectorAll('#sec-now .why button')].find(x=>/picture/.test(x.innerText)).click()")
+        b.until("document.querySelector('#tvs')")
+        self.assertEqual(b.text("#tt"), "Ask for the missing picture")
         self.assertEqual(b.errors, [])
 
     def test_in_flight_with_filters(self):
@@ -1394,8 +1445,25 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", '  if (!agent) return', '  if (false) return', "test_why_it_lies_still"),
     ("dashboard/page.js", "`nothing recorded ${isNow ? 'right now' : 'then'}`", "`nothing recorded ${isNow ? 'then' : 'right now'}`", "test_why_it_lies_still"),
     ("dashboard/page.js", 'isNow = moment === FLIGHT.moments - 1 && FLIGHT.ends_now', 'isNow = moment === FLIGHT.moments - 1', "test_whose_turn_it_was"),
-    ("dashboard/page.js", 'DATA.numbers.numbers.in_flight?.tasks.some(task => task.errand === key)', 'true', "test_whose_turn_it_was"),
-    ("dashboard/page.js", 'DATA.numbers.numbers.in_flight?.tasks.some(task => task.errand === key)', 'FLIGHT?.tasks.some(task => task.key === key)', "test_why_it_lies_still"),
+    ("dashboard/page.js", 'DATA.numbers.numbers.in_flight?.tasks.find(task => task.errand === key)', '{}', "test_whose_turn_it_was"),
+    ("dashboard/page.js", 'DATA.numbers.numbers.in_flight?.tasks.find(task => task.errand === key)', 'FLIGHT?.tasks.find(task => task.key === key)', "test_why_it_lies_still"),
+    ("dashboard/page.js", "errand.line || 'an errand'", "'an errand'", "test_an_agent_is_on_what_it_does_itself"),
+    ("dashboard/page.js", "errandName = task => task.line ||", "errandName = task =>", "test_errands_with_a_line"),
+    ("dashboard/page.js", "(task.line ? '' : ', ' + dateAndTime(task.began_at))", "''", "test_what_was_in_flight"),
+    ("dashboard/page.js", "(task.line ? '' : ', ' + dateAndTime(task.began_at))", "', ' + dateAndTime(task.began_at)", "test_errands_with_a_line"),
+    ("dashboard/page.js", "(task.no_end_recorded ? ', ' + NO_END : '')", "''", "test_errands_with_a_line"),
+    ("dashboard/page.js", "${task.no_end_recorded ? html`<span>No end</span> ` : NOTHING}", "", "test_errands_with_a_line"),
+    ("dashboard/page.js", "(task.code || task.line) && task.agents.length", "task.code && task.agents.length", "test_errands_with_a_line"),
+    ("dashboard/page.js", "own = errand.sums[TAKEN_KIND] > 0,\n    end", "own = false,\n    end", "test_errands_with_a_line"),
+    ("dashboard/page.js", "own = errand.sums[TAKEN_KIND] > 0,\n    end", "own = true,\n    end", "test_an_errand_opens"),
+    ("dashboard/page.js", "errand.no_end_recorded ? NO_END : errand.last_at", "errand.last_at", "test_errands_with_a_line"),
+    ("dashboard/page.js", "errand.last_at < DATA.start.until ? dateAndTime(errand.last_at) : 'not yet'", "dateAndTime(errand.last_at)", "test_errands_with_a_line"),
+    ("dashboard/page.js", "errand.last_at < DATA.start.until ? dateAndTime(errand.last_at) : 'not yet'", "'not yet'", "test_errands_with_a_line"),
+    ("dashboard/page.js", "errand.line ? '' : \" What it was about isn't recorded.\"", "\" What it was about isn't recorded.\"", "test_errands_with_a_line"),
+    ("dashboard/page.js", "errand.no_end_recorded ? NO_END : minutesText(errand.sums[TAKEN_KIND])", "minutesText(errand.sums[TAKEN_KIND])", "test_errands_with_a_line"),
+    ("dashboard/page.js", "outsideOfWork(i) || ticket.no_end_recorded ?", "outsideOfWork(i) ?", "test_errands_with_a_line"),
+    ("dashboard/page.js", "FLIGHT.tasks.filter(task => task.no_end_recorded).length", "0", "test_errands_with_a_line"),
+    ("dashboard/page.js", "...kindsOf('w'), ...kindsOf('y'), ...IDLE_REASONS, IDLE_KIND]", "...kindsOf('y'), ...IDLE_REASONS, IDLE_KIND, ...kindsOf('w')]", "test_errands_with_a_line"),
     ("dashboard/page.js", 'tasks.slice(SHOWN_TASKS)', 'tasks.slice(SHOWN_TASKS + 1)', "test_why_it_lies_still"),
     ("dashboard/page.js", '[...FLIGHT_KINDS, ...MINUTE_KINDS.keys()]', '[...MINUTE_KINDS.keys()]', "test_idle_is_the_sum_of_its_reasons"),
     ("dashboard/page.js", 'IDLE_REASONS.reduce((x, kind) => x + (sums[kind] || 0), sums[IDLE_KIND])', 'sums[IDLE_KIND]', "test_idle_is_the_sum_of_its_reasons"),

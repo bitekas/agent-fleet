@@ -513,16 +513,18 @@ class TheProgram(OnMySql, the_program.Case):
         self.assertEqual(ps.database()["kind"], "mysql")
 
     def test_going_back_to_an_older_release(self):
-        """By the document, whose own statement runs here. The older release is this one without the tables that came after it."""
+        """By the document, whose own statement runs here. The older release is this one without the tables and fields that came after it."""
         document = (HERE / "technical" / "database-container.md").read_text(encoding="utf-8")
         [statement] = re.findall(r'mysql <the database> -e "([^"]+)"', document)
-        newer = {"v6.5.0": ["ticket_statuses", "ticket_waits"]}
+        newer = {"v6.5.0": (["errands", "ticket_statuses", "ticket_waits"], {"working_times": ["agent"]})}
         self.do("record", "code-started", "--in", self.folder("a"))
         self.do("move", "--to", "mysql", "--connection", self.connection)
         db = store.open_store(ps.database())
         with store.writing(db):
             db.add_wait(waiting_ticket_code="7F3", awaited_ticket_code="7F4", began_at="2027-01-11 10:00:00", agent="ada")
             db.save_statuses({"page-7F3": "In work"}, "2027-01-11 10:50:00")
+            db.add_errand(agent="ada", line="Send the list of open bugs", began_at="2027-01-11 10:00:00")
+            db.insert_rows("working_times", [{"subagent_id": "a1", "began_at": "2027-01-11 10:00:00", "ended_at": "2027-01-11 10:10:00", "agent": "ada"}])
         db.close()
         [file] = [w for w in self.do("backup").split() if w.endswith(".sqlite3")]
         kept = shutil.copy(file, self.tmp / "kept.sqlite3")
@@ -530,25 +532,27 @@ class TheProgram(OnMySql, the_program.Case):
         def there():
             db = store.open_store(ps.database())
             try:
-                return [len(db.all_rows(t)) for t in newer["v6.5.0"]]
+                return [len(db.all_rows(t)) for t in newer["v6.5.0"][0]] + [r["agent"] for r in db.all_rows("working_times")]
             finally:
                 db.close()
-        for release, tables in newer.items():
-            older = {t: fields for t, fields in store.TABLES.items() if t not in tables}
+        for release, (tables, fields) in newer.items():
+            older = {t: [f for f in own if f.split()[0] not in fields.get(t, ())] for t, own in store.TABLES.items() if t not in tables}
+            unknown = [*tables, *(f"{t}.{f}" for t, some in fields.items() for f in some)]
             with self.subTest(release), unittest.mock.patch.object(store, "TABLES", older):
-                self.assertIn(f"does not know {', '.join(tables)}", self.do("backup", code=3), "the control: before the document's step it makes none")
+                self.assertIn(f"does not know {', '.join(unknown)}", self.do("backup", code=3), "the control: before the document's step it makes none")
                 server = store_mysql.Database(store_mysql.open_server(SERVER.where()), None, 5)
                 self.addCleanup(server.close)
                 server.execute(f"USE {ps.database()['database']}")
-                server.execute(statement)
+                for one in statement.split(";"):
+                    server.execute(one)
                 self.do("backup")
                 self.do("record", "code-ready", "--in", self.folder("a"))
         with contextlib.closing(sqlite3.connect(file)) as old:
             self.assertEqual((old.execute("SELECT assignment FROM steps").fetchall(), sorted({*store.TABLES} - {t for t, in old.execute("SELECT name FROM sqlite_master")})),
-                             ([("ada/a",)], newer["v6.5.0"]), "it took the place of the one of this hour, so the document keeps that one elsewhere")
-        self.assertEqual(there(), [0, 0], "the newer one makes them again")
+                             ([("ada/a",)], newer["v6.5.0"][0]), "it took the place of the one of this hour, so the document keeps that one elsewhere")
+        self.assertEqual(there(), [0, 0, 0, None], "the newer one makes them again")
         self.do("create", "--from", kept)
-        self.assertEqual(there(), [1, 1])
+        self.assertEqual(there(), [1, 1, 1, "ada"])
 
     def test_a_server_that_hangs_is_given_up_soon_by_a_recorder(self):
         self.do("move", "--to", "mysql", "--connection", self.connection)

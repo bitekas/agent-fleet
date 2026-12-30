@@ -26,7 +26,7 @@ hourly backup  ->  <the id>.page/statistics.sqlite3  ->  dashboard.py in the con
 - **Nothing is added up beforehand.** The server reads all rows once into its memory, day by day, and answers every span and
   every filter from there. A new file is read beside the old numbers, which go on answering until it is done.
 - **One year of a busy install** (5,000 test runs a day, 110,000 folders, a file of 750 MB) is read in about two minutes, and a month
-  in ten seconds. A year takes 220 MB of the page's 400, and 360 MB while a new file is read beside it. An install that records much
+  in ten seconds. A year takes 220 MB of the page's 400, and 340 MB while a new file is read beside it. An install that records much
   more needs a higher `MemoryMax`, which stands in `database_container.py`. Up to thirty days are answered in a quarter of a second, the
   year in a second and a half.
 
@@ -111,16 +111,19 @@ an upgrade: it loads itself again, once for each new mark, with the days and fil
   test runs of the kind `other` by the install's own names for them.
 - `in_flight`: what each ticket and each errand was doing at up to 2,880 moments of the chosen days, `every` so many minutes. A task has `begins`, the first moment
   at which it is there, `pieces`, pairs of a status and a count of moments, which go on from there, and `waits_for`, `[code, from, to ...]` in moments for each ticket it waited for. The statuses are those of a ticket's `history`. The last
-  moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket. The answer
-  holds its agent, its times and a key made of the minute it began in: folders, commands and questions are words somebody wrote, so none of them is there.
+  moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket: everything
+  in one folder, everything a helper did who worked in none, or what an agent did itself and recorded with two commands, whose minutes are `TAKEN`. The answer
+  holds its agent, its times, a key made of the minute it began in, and `line`, which its agent wrote for this page and which `checked_line()` has let through, here once more.
+  Folders, commands and questions are words somebody wrote for something else, so none of them is there. `no_end_recorded` marks an errand
+  that its agent never ended: it is there for `ERRAND_HOURS` and counts none.
 
 **A ticket on which nothing happens says why**, by the first of these that is true: an agent recorded that it waits for another ticket, and neither of the two is
 finished (`ANOTHER`); its status in the tracker is one of `page.waiting_for_a_tester` (`TESTER`; the copy keeps every change it finds, so this can begin up to an hour late, and
 before a ticket's first row nobody knows it); its code is accepted, it isn't merged, and nothing else of it is open in any of its folders
 (`UPDATE`); no step of it is recorded yet (`NO_STEP`); everything else waits for an agent (`AGENT`). The six sums of these minutes and of `IDLE`, which is left for
 errands, are what "idle" was. `working` in `in_progress` and in `in_flight` says on which tickets and errands each agent of the settings was: whose folder a helper worked in
-or a test ran in, at that minute. It is made before anything is filtered, so that no choice of days, versions or tickets makes an agent look free. It says nothing about what an
-agent does itself, without a helper: nobody records that.
+or a test ran in, whose helper worked in no folder, and who had taken an errand itself, at that minute. It is made before anything is filtered, so that no choice of days, versions or tickets makes an agent look free. It says nothing about what
+else an agent does itself: nobody records that.
 
 `dashboard_numbers.py` says at each number what counts. From 60 days on, a bar stands for a week. A day counts for a number only when
 it was recorded whole, and what nobody recorded is `null` and never 0.

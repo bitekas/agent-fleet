@@ -146,7 +146,7 @@ then is gone.
 
 ## 6. Going back to an older release
 
-**An older release makes no backup of a MySQL database that holds a table it doesn't know**, because the copy would lose it.
+**An older release makes no backup of a MySQL database that holds a table or a field it doesn't know**, because the copy would lose it.
 Recording goes on, but the page gets no new numbers. So before the older release runs here:
 
 1. Take the keys out of `config.json` that only the newer one knows (`CHANGELOG.md` names them).
@@ -161,14 +161,14 @@ Recording goes on, but the page gets no new numbers. So before the older release
 
    ```bash
    incus exec fleet-statistics-db -- mysql -e "SHOW DATABASES LIKE 'process%'" </dev/null
-   incus exec fleet-statistics-db -- mysql <the database> -e "DROP TABLE ticket_waits, ticket_statuses" </dev/null
+   incus exec fleet-statistics-db -- mysql <the database> -e "DROP TABLE errands, ticket_waits, ticket_statuses; ALTER TABLE working_times DROP COLUMN agent" </dev/null
    ```
 
 | Going back to a release before | Unknown there |
 |---|---|
-| v6.6.0 | `ticket_waits`, `ticket_statuses` |
+| v6.6.0 | the tables `errands`, `ticket_waits` and `ticket_statuses`, and `agent` in `working_times` |
 
-The newer release makes the tables again by itself, empty. `create --from <that file>` brings the rows back, and with them everything else as it
+The newer release makes them again by itself, empty. `create --from <that file>` brings the rows back, and with them everything else as it
 was then. Numbers in SQLite need none of this: there a backup is the whole file.
 
 ## 7. Proving on a host that nobody else gets in

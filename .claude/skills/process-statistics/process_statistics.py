@@ -7,7 +7,11 @@ where the numbers are in MySQL.
     process_statistics.py record STEP (--in FOLDER [--engineer ID ...] [--findings N] ... | --ticket CODE ...) [--received]
     process_statistics.py record question --in FOLDER (--person CHAT-ID --message ADDRESS | --agent NAME [--message ADDRESS])
     process_statistics.py record answer --question N [--message ADDRESS | --dropped]
-    process_statistics.py record withdraw (--step N | --question N) --reason TEXT
+    process_statistics.py record waits-for CODE (--in FOLDER | --ticket CODE)
+    process_statistics.py record wait-over CODE (--in FOLDER | --ticket CODE)
+    process_statistics.py record errand LINE [--number N] [--helper ID]
+    process_statistics.py record errand-done N [--at TIME]
+    process_statistics.py record withdraw (--step N | --question N | --wait N | --errand N) --reason TEXT
     process_statistics.py record release VERSION --live-at (DAY | TIME) --commit COMMIT [--link ADDRESS]
     process_statistics.py record folder-tickets --from FILE [--dry-run]
     process_statistics.py show TICKET
@@ -88,6 +92,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1097,8 +1102,8 @@ def record_withdraw(args):
     if not args.reason.strip():
         raise Refused("--reason is empty: say in a few words why the row does not count")
     db = open_database()
-    if args.wait is not None:
-        return withdraw_wait(db, args.wait, args.reason.strip())
+    if args.wait is not None or args.errand is not None:
+        return withdraw_wait(db, args.wait, args.reason.strip()) if args.wait is not None else withdraw_errand(db, args.errand, args.reason.strip())
     kind, n, look, change = ("step", args.step, db.step, db.change_step) if args.step is not None else (
         "question", args.question, db.question, db.change_question)
     with store.writing(db):
@@ -1202,6 +1207,117 @@ def withdraw_wait(db, number, reason):
             raise Refused(f"there is no wait {number}" if w is None else f"wait {number} was withdrawn already")
         db.change_wait(number, withdrawn_reason=reason)
     print(f"{w['waiting_ticket_code']} waits for {w['awaited_ticket_code']}: wait {number} no longer counts.")
+
+
+# ------------------------------------------------------------------ errands: work without a ticket, with a line for the page
+
+ERRAND = re.compile(r"^errand:[ \t]*(.*?)[ \t]*$", re.M | re.I)
+SHORTEST_LINE, LONGEST_LINE = 8, 80
+NEVER_IN_A_LINE = (("an address or a path", r"[/\\]|\bwww\."), ("an address or the name of a file", r"[^\W\d_][\w-]*\.[^\W\d_]{2,}"), ("an `@`", "@"), ("a number of 6 digits or more", r"\d(?:[ .,-]?\d){5}"),
+                   ("only the words of the form that nobody filled in", r"^<.*>$"))
+ON_THE_PAGE = "The line is on the page: no names of people, nothing on how something can be broken, nothing from a report about a person."
+ERRAND_HOURS = 3        # what an agent does itself and never ends counts for so long: nine of ten errands from a chat are over by then
+
+
+def checked_line(text, people):
+    """The line that says on the page what an errand is about, or Refused with the rule it breaks. `people`: their names. Whoever shows such a
+    line asks here first, because it is the only text of an agent that an errand brings to the page."""
+    line, words = text.strip(), {w for name in people for w in re.findall(r"[^\W\d_]{2,}", unicodedata.normalize("NFKC", name))}
+    plain = unicodedata.normalize("NFKC", line)
+    if not SHORTEST_LINE <= len(line) <= LONGEST_LINE:
+        raise Refused(f"the line has {len(line)} characters, and it can have {SHORTEST_LINE} to {LONGEST_LINE}")
+    if not line.isprintable():
+        raise Refused("the line holds a character that nobody can see")
+    for what, pattern in NEVER_IN_A_LINE:
+        if re.search(pattern, plain):
+            raise Refused(f"the line holds {what}")
+    if named := {w.lower() for w in re.findall(r"[^\W\d_]+", plain)} & {w.lower() for w in words}:
+        raise Refused(f"the line holds the name of a person: {', '.join(sorted(named))}")
+    return line
+
+
+def names_of_people():
+    return {person.person for person in people()}
+
+
+def own_errand(db, number, agent):
+    """This errand, of this agent and still counted, or Refused."""
+    e = db.errand(number)
+    if e is None or e["withdrawn_reason"] is not None:
+        raise Refused(f"there is no errand {number}" if e is None else f"errand {number} was withdrawn")
+    if e["agent"] != agent:
+        raise Refused(f"errand {number} is {e['agent']}'s")
+    if e["assignment"]:
+        raise Refused(f"errand {number} is the folder {e['assignment']}: its line stands in the workspace.md there")
+    return e
+
+
+def record_errand(args):
+    """What an agent does without a ticket and without a folder: it does it itself, or a helper of it. Nobody else can say that."""
+    agent, line = agent_of(os.getcwd()), None if args.line is None else checked_line(args.line, names_of_people())
+    if not agent:
+        raise Refused("nobody knows whose errand this is: record it from the agent's own home")
+    if line is None and (args.number is None or args.helper is None):
+        raise Refused("an errand needs its line: `record errand \"what it is about\"`")
+    if args.helper is not None and not (re.fullmatch(r"[\w-]{1,80}", args.helper) and any((agents_root() / agent).glob(f".claude/projects/*/*/subagents/agent-{args.helper}.jsonl"))):
+        raise Refused(f"{agent} has no helper {args.helper!r}: the id is the one that starting it gave back")
+    db = open_database()
+    with store.writing(db):
+        if args.helper is not None and (folders := db.folders_of_helper(args.helper)):
+            raise Refused(f"{args.helper} worked in {' and '.join(folders)}, so that folder is the errand: write `errand: ...` into the workspace.md there")
+        same = next((e for e in db.errands() if args.helper is not None and e["subagent_id"] == args.helper), None)
+        number, helper, done = args.number, args.helper, False
+        if number is not None:
+            e = own_errand(db, number, agent)
+            if args.helper is not None and e["ended_at"]:
+                raise Refused(f"errand {number} is done, so no helper goes on with it")
+            if same and same["errand_id"] != number:
+                db.change_errand(same["errand_id"], withdrawn_reason=f"errand {number} took its place")
+            db.change_errand(number, line=line or e["line"], subagent_id=helper or e["subagent_id"])
+            helper, done = helper or e["subagent_id"], e["ended_at"]
+        elif same:
+            number = same["errand_id"]
+            db.change_errand(number, line=line)
+        else:
+            number = db.add_errand(agent=agent, line=line, subagent_id=helper, began_at=stamp(now()))
+    print(f"Errand {number} is recorded. " + ("It is over when its helper is. " if helper else "" if done else f"When it is done: `record errand-done {number}`. If it gets a folder: `record withdraw --errand {number} "
+                                              "--reason \"it has a folder\"`, and a line `errand: ...` in the workspace.md there. ") + ON_THE_PAGE)
+
+
+def record_errand_done(args):
+    agent, at = agent_of(os.getcwd()), None
+    if args.at is not None:
+        try:
+            at = datetime.fromisoformat(args.at)
+        except ValueError:
+            at = None
+        if at is None or at.tzinfo is None:
+            raise Refused(f"--at {args.at!r} is no time with its zone like 2027-01-28T16:20Z")
+        at = stamp(at.astimezone(UTC))
+    db = open_database()
+    with store.writing(db):
+        e, last = own_errand(db, args.number, agent), stamp(now())
+        if e["subagent_id"]:
+            raise Refused(f"errand {args.number} is over when its helper is, and nobody has to say that")
+        if e["ended_at"] and at is None:
+            raise Refused(f"errand {args.number} was done at {e['ended_at']} UTC. `--at` with another time corrects that")
+        at = at or last
+        if not e["began_at"] <= at <= last:
+            raise Refused(f"--at {args.at} is {'still to come' if at > last else 'before it began, at ' + e['began_at'] + ' UTC'}")
+        db.change_errand(args.number, ended_at=at)
+    took = moment(at) - moment(e["began_at"])
+    print(f"Errand {args.number} was done at {at} UTC, after {int(took.total_seconds()) // 60} minutes."
+          + (f" If it was over before that: `record errand-done {args.number} --at TIME`." if args.at is None and took > timedelta(hours=ERRAND_HOURS) else ""))
+
+
+def withdraw_errand(db, number, reason):
+    """Anybody may, because a line that must not be on the page has to go from there."""
+    with store.writing(db):
+        e = db.errand(number)
+        if e is None or e["withdrawn_reason"] is not None:
+            raise Refused(f"there is no errand {number}" if e is None else f"errand {number} was withdrawn already")
+        db.change_errand(number, withdrawn_reason=reason)
+    print(f"Errand {number} no longer counts, and the page is without its line within the hour." + (f" While `errand:` stands in the workspace.md of {e['assignment']}, the next copy saves it again." if e["assignment"] else ""))
 
 
 def record_release(args):
@@ -2157,6 +2273,7 @@ def copy_sources(db, cfg, tracker, rows, begun):
         elif some is not NOT_ASKED:
             complete.setdefault(table, at)
             said += some
+    tried("the lines of the folders without a ticket are not known", lambda db: said.extend(copy_errand_lines(db)))
     tried("the working hours of the waits are not known", add_working_hours)
     tried("nobody could say which tickets went live", save_live, cfg, tracker)
     tried("nobody could say which test runs are gone", note_gone)
@@ -2293,7 +2410,13 @@ def copy_working_times(db, cfg, before, tracker, rows):
     @functools.lru_cache(None)
     def is_folder(name):
         return name in known or (root / name.replace("/", "/workspaces/")).is_dir()
-    for subagent, log in sources.subagent_logs(root).items():
+    logs = sources.subagent_logs(root)
+    whose = {subagent: log.relative_to(root).parts[0] for subagent, log in logs.items()}
+    unsaid = [subagent for subagent in db.helpers_without_an_agent() if subagent in whose]
+    for n in range(0, len(unsaid), SAVED_AT_ONCE):      # hours from before that was saved: the place of the log says it, and none is read again
+        with store.writing(db):
+            db.save_whose_helpers({subagent: whose[subagent] for subagent in unsaid[n:n + SAVED_AT_ONCE]})
+    for subagent, log in logs.items():
         try:
             if before and log.stat().st_mtime < (moment(before) - timedelta(minutes=5)).timestamp() and os.access(log, os.R_OK):
                 continue
@@ -2301,11 +2424,11 @@ def copy_working_times(db, cfg, before, tracker, rows):
         except FileNotFoundError:
             continue            # it was packed away
         except OSError:
-            unread[log.relative_to(root).parts[0]].append(subagent)
+            unread[whose[subagent]].append(subagent)
             continue
         kind = sources.kind_of_agent(log)
         with store.writing(db):
-            db.replace_working_times(subagent, [{"assignment": folder, "subagent_id": subagent, "agent_kind": kind, "began_at": stamp(a), "ended_at": stamp(b)}
+            db.replace_working_times(subagent, [{"assignment": folder, "subagent_id": subagent, "agent_kind": kind, "began_at": stamp(a), "ended_at": stamp(b), "agent": whose[subagent]}
                                                 for folder, a, b in found])
     return [f"{agent}: {len(some)} logs of its subagents cannot be read, so their hours are missing: {', '.join(sorted(some)[:3])}{' and others' if len(some) > 3 else ''}. "
             "`touch` each of them when it can be read again" for agent, some in sorted(unread.items())] + copy_folder_tickets(db)
@@ -2329,6 +2452,34 @@ def copy_folder_tickets(db):
             wanted[folder] = there      # a code that the tracker does not know never replaces one: it may have been changed there
     with store.writing(db):
         db.set_folder_tickets(wanted)
+    return said
+
+
+def copy_errand_lines(db):
+    """The line `errand:` in the workspace.md of each folder that is there and has no ticket. A new one replaces the old one, a line that was
+    taken out goes, and one that is refused changes nothing. Returns those, with the rule and never with their text."""
+    said, tickets, have, names = [], db.tickets_of_all_assignments(), {e["assignment"]: e for e in db.errands() if e["assignment"]}, None
+    for folder in sorted(f for f in db.folders() if not tickets.get(f)):
+        root = folder_of(folder)
+        text = workspace(root)[1] if root else None
+        if text is None:
+            continue
+        found, old = ERRAND.search(text), have.get(folder)
+        line = found[1] if found and found[1].lower() != "none" else ""
+        if line and not (old and old["line"] == line):
+            names = names_of_people() if names is None else names
+            try:
+                line = checked_line(line, names)
+            except Refused as e:
+                said.append(f"{folder.partition('/')[0]}: the line `errand:` in the workspace.md of {folder} is not saved: {e}")
+                continue
+        if line == (old["line"] if old else ""):
+            continue
+        with store.writing(db):
+            if not old:
+                db.add_errand(agent=folder.partition("/")[0], line=line, assignment=folder)
+            else:
+                db.change_errand(old["errand_id"], **({"line": line} if line else {"withdrawn_reason": "its line was taken out"}))
     return said
 
 
@@ -2943,6 +3094,16 @@ def forgotten(db, cfg):
         if awaited and why_over(awaited, words) and not (waiting and why_over(waiting, words)):
             a, b = w["waiting_ticket_code"], w["awaited_ticket_code"]
             out.append(f"{w['agent'] or '-'}: {a} waits for {b}, which was dropped: `record wait-over {b} --ticket {a}`")
+    # An errand that its agent did itself and never ended is asked for once, on the day it was forgotten.
+    for e in db.errands():
+        over = e["began_at"] and moment(e["began_at"]) + timedelta(hours=ERRAND_HOURS)
+        if e["subagent_id"]:
+            there = [f for f in db.folders_of_helper(e["subagent_id"]) if folder_of(f)]
+            if there:
+                out.append(f"{e['agent'] or '-'}: the helper of errand {e['errand_id']} worked in {' and '.join(there)}, so that folder is the errand: write `errand: ...` into the workspace.md there, unless "
+                           f"it has a ticket, and `record withdraw --errand {e['errand_id']} --reason \"it has a folder\"`")
+        elif not e["assignment"] and not e["ended_at"] and timedelta() <= now() - over < timedelta(days=1):
+            out.append(f"{e['agent'] or '-'}: errand {e['errand_id']} has no end: `record errand-done {e['errand_id']} --at TIME`")
     # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
     unsaid = collections.defaultdict(collections.Counter)
     for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
@@ -3028,6 +3189,7 @@ def parser():
     which.add_argument("--step", type=int, metavar="N")
     which.add_argument("--question", type=int, metavar="N")
     which.add_argument("--wait", type=int, metavar="N")
+    which.add_argument("--errand", type=int, metavar="N")
     s.add_argument("--reason", required=True)
     s.set_defaults(run=record_withdraw)
     for name, run, what in (("waits-for", record_wait, "the tickets of a folder wait for another ticket, until that one is finished"), ("wait-over", record_wait_over, "they wait no longer, although it is not finished")):
@@ -3036,6 +3198,15 @@ def parser():
         s.add_argument("--in", dest="in", action=Ordered, metavar="FOLDER")
         s.add_argument("--ticket", action=Ordered, metavar="CODE")
         s.set_defaults(run=run, pairs=[])
+    s = rec.add_parser("errand", help="work without a ticket and without a folder, with a line for the page")
+    s.add_argument("line", nargs="?", metavar="LINE", help=f"what it is about, {SHORTEST_LINE} to {LONGEST_LINE} characters")
+    s.add_argument("--number", type=int, metavar="N", help="of an errand that is recorded: another line, or a helper who goes on with it")
+    s.add_argument("--helper", metavar="ID", help="the subagent that does it and works in no folder")
+    s.set_defaults(run=record_errand)
+    s = rec.add_parser("errand-done", help="the agent itself is done with it")
+    s.add_argument("number", type=int, metavar="N")
+    s.add_argument("--at", metavar="TIME", help="2027-01-28T16:20Z, when it was over before now")
+    s.set_defaults(run=record_errand_done)
     s = rec.add_parser("release", help="the day on which a version was out in the stores")
     s.add_argument("version")
     s.add_argument("--live-at", required=True, metavar="DAY|TIME", help="2027-01-28, or 2027-01-28T16:20Z")

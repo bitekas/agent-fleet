@@ -2092,6 +2092,7 @@ function tasksSection() {
   );
 }
 
+const OWN_HOURS = 3; /* an errand that an agent does itself and never ends is in the graph for so long (ERRAND_HOURS in process_statistics.py) */
 /* why nothing happens with a ticket, and who could go on with it: for the explanations of a ticket, of the graph and of the tickets in progress */
 const WHY_IDLE = [
     'When it is idle',
@@ -2099,7 +2100,7 @@ const WHY_IDLE = [
   ],
   WHOSE_TURN = [
     'Whose turn it is',
-    "The ticket's owner in the tracker as it is today, for earlier moments too. Behind the name stand the tickets and errands on which a helper or a test run from one of the owner's folders was at work in that minute, whatever is chosen above. What an agent does itself, without a helper, isn't recorded, so \"nothing recorded\" doesn't mean that it was free."
+    `The ticket's owner in the tracker as it is today, for earlier moments too. Behind the name stand the tickets and errands on which a helper or a test run of the owner was at work in that minute, and the errands that it did itself and that were open then, for ${OWN_HOURS} hours at most. All of that whatever is chosen above. What else an agent does itself isn't recorded, so "nothing recorded" doesn't mean that it was free.`
   ];
 
 /* ---- in progress: tickets that agents have begun and nobody has finished, whatever days are chosen ---- */
@@ -2127,13 +2128,11 @@ function whoseTurn(code, working, isNow = true) {
   const agent = TICKET_BY_CODE[code]?.agent;
   if (!agent) return html`<p class="why">No agent as owner in the tracker</p>`;
   // data-of says in which row it stands: the same task can have a row of its own and be named in others
-  const tasks = (working[agent] || []).map(key =>
-      isErrand(key)
-        ? DATA.numbers.numbers.in_flight?.tasks.some(task => task.errand === key)
-          ? html`<button type="button" data-tk="${key}">an errand</button>`
-          : 'an errand' // of other days, or hidden by a filter: its details aren't here
-        : html`<button type="button" data-tk="${key}" title="${TICKET_BY_CODE[key]?.name || ''}">${key}</button>`
-    ),
+  const tasks = (working[agent] || []).map(key => {
+      if (!isErrand(key)) return html`<button type="button" data-tk="${key}" title="${TICKET_BY_CODE[key]?.name || ''}">${key}</button>`;
+      const errand = DATA.numbers.numbers.in_flight?.tasks.find(task => task.errand === key);
+      return errand ? html`<button type="button" data-tk="${key}">${errand.line || 'an errand'}</button>` : 'an errand'; // of other days, or hidden by a filter: its details aren't here
+    }),
     more = tasks.length - SHOWN_TASKS,
     shown = more > 0 ? html`${tasks.slice(0, SHOWN_TASKS).map((task, i) => html`${i ? ', ' : ''}${task}`)}<span> and <button type="button" data-more>${more} more</button></span><span hidden>, ${joinedParts(tasks.slice(SHOWN_TASKS))}</span>` : joinedParts(tasks);
   return html`<p class="why" data-of="${code}">${agentName(agent)}, ${tasks.length ? html`${isNow ? 'now on ' : 'on '}${shown}` : `nothing recorded ${isNow ? 'right now' : 'then'}`}</p>`;
@@ -2219,10 +2218,13 @@ const isErrand = key => key[0] === '~',
   /* of [a task, from, to, from, to ...] those tasks that have this moment in it */
   keysAt = (tasks, moment) => (tasks || []).filter(([, ...at]) => at.some((from, i) => i % 2 === 0 && moment >= from && moment < at[i + 1])).map(([key]) => key),
   workingAt = moment => Object.fromEntries(Object.entries(FLIGHT.working || {}).map(([agent, tasks]) => [agent, keysAt(tasks, moment)])),
-  errandName = task => `Errand${task.agents.length ? ' of ' + agentName(task.agents[0]) : ', agent not known'}`,
+  /* an errand is called what its agent wrote for this page, and without such a line it has its agent and its time */
+  errandName = task => task.line || `Errand${task.agents.length ? ' of ' + agentName(task.agents[0]) : ', agent not known'}`,
+  errandText = task => errandName(task) + (task.line ? '' : ', ' + dateAndTime(task.began_at)),
+  NO_END = 'no end recorded',
   flightName = task =>
-    task.code ? html`<span>${task.code}</span> ${TICKET_BY_CODE[task.code]?.name}` : html`${errandName(task)}, ${dateAndTime(task.began_at)}`,
-  flightNameText = task => (task.code ? `${task.code} ${TICKET_BY_CODE[task.code]?.name || ''}` : `${errandName(task)}, ${dateAndTime(task.began_at)}`);
+    task.code ? html`<span>${task.code}</span> ${TICKET_BY_CODE[task.code]?.name}` : html`${task.no_end_recorded ? html`<span>No end</span> ` : NOTHING}${errandText(task)}`, // before the name, which is cut off where it is too long
+  flightNameText = task => (task.code ? `${task.code} ${TICKET_BY_CODE[task.code]?.name || ''}` : errandText(task) + (task.no_end_recorded ? ', ' + NO_END : ''));
 function takeFlight(answer) {
   const tasks = answer.tasks.map(task => {
       const pieces = [];
@@ -2392,7 +2394,7 @@ function flightListBody({there, moment, status}) {
       ([kind, tasks]) =>
         html`<li class="fg">${colorMark(kind)}${MINUTE_KINDS[kind][0]} <b>${tasks.length}</b></li>${tasks.map(
           task =>
-            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${task.code && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button>${whatNext(task.code, kind, keysAt(task.waits_for, moment), working, isNow)}</li>`
+            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${(task.code || task.line) && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button>${whatNext(task.code, kind, keysAt(task.waits_for, moment), working, isNow)}</li>`
         )}`
     )}`
   ];
@@ -2431,17 +2433,23 @@ function errandOf(key) {
 }
 function errandMarkup(errand) {
   const helpers = [errand.worked && `${errand.worked} worked`, errand.reviewed && `${errand.reviewed} reviewed`].filter(Boolean).join(', '),
+    own = errand.sums[TAKEN_KIND] > 0,
+    end = errand.no_end_recorded ? NO_END : errand.last_at < DATA.start.until ? dateAndTime(errand.last_at) : 'not yet',
     [historyPart, timePart] = historyAndTime(errand, true, true);
   return html`<div class="ph tkh"><div class="l1">${OPEN_TICKET.list ? html`<button type="button" class="close bk" id="bk">${BACK_ICON}Back to the list</button>` : html`<span></span>`}<button type="button" class="close" data-close>${CLOSE_ICON}Close</button></div>
-<h2 id="tt" tabindex="-1">${errand.name}</h2><p class="cd">Work without a ticket. What it was about isn't recorded.</p></div>
+<h2 id="tt" tabindex="-1">${errand.name}</h2><p class="cd">Work without a ticket.${errand.line ? '' : " What it was about isn't recorded."}</p></div>
 <div class="pl" id="tvs">${ticketSection('', 'Who', pairList([['Worked on it', errand.agents.length ? agentName(errand.agents[0]) : NOT_RECORDED], ['Its helpers', helpers || 'none']]))}${ticketSection(
     '',
     'When',
     pairList([
-      ['First recorded', dateAndTime(errand.began_at)],
-      ['Last recorded', dateAndTime(errand.last_at)]
+      [own ? 'Taken' : 'First recorded', dateAndTime(errand.began_at)],
+      [own ? 'Done' : 'Last recorded', own ? end : dateAndTime(errand.last_at)]
     ])
-  )}${ticketSection('hist', 'History', html`${errand.cut ? html`<p class="note5">The strip begins with the chosen days. The numbers are those of the whole errand.</p>` : NOTHING}${historyPart}`)}${ticketSection('time', 'Time', timePart)}</div>`;
+  )}${ticketSection('hist', 'History', html`${errand.cut ? html`<p class="note5">The strip begins with the chosen days. The numbers are those of the whole errand.</p>` : NOTHING}${historyPart}`)}${ticketSection(
+    'time',
+    'Time',
+    own ? pairList([[MINUTE_KINDS[TAKEN_KIND][0], errand.no_end_recorded ? NO_END : minutesText(errand.sums[TAKEN_KIND])]]) : timePart
+  )}</div>`;
 }
 function flightSection() {
   const answer = DATA.numbers.numbers.in_flight;
@@ -2452,11 +2460,11 @@ function flightSection() {
     ['What it shows', 'Every ticket that somebody works on and every errand, from its first recorded work to its end. A ticket ends when it is finished, and until then it is in flight also while nobody works on it.'],
     [
       'What an errand is',
-      'Work without a ticket: everything in one folder that has no ticket, or everything one helper did outside of any folder. So several errands in one folder are one here, and in the main folder of a project that is always so. It can also be work whose ticket nobody wrote down. It goes from the first to the last thing that is recorded, because nobody records when it is over. What it was about isn\'t recorded either.'
+      `Work without a ticket: everything in one folder that has no ticket, everything one helper did outside of any folder, or what an agent did itself and recorded. So several errands in one folder are one here, and in the main folder of a project that is always so. It can also be work whose ticket nobody wrote down. The first two go from the first to the last thing that is recorded, because nobody records when they are over. The third goes from the moment the agent took it until it said that it was done. Without that it is here for ${OWN_HOURS} hours, says "${NO_END}" and counts no hours. An errand's name is the line that its agent wrote for this page.`
     ],
     [
       "What isn't in it",
-      'What an agent does itself, without a helper, a test run or a folder. That holds for many quick errands from Slack. Test runs in no folder. And tickets that were dropped.'
+      'What an agent does itself and doesn\'t record. Test runs in no folder. And tickets that were dropped.'
     ],
     ['Work on several tickets', 'It counts for each of them.'],
     ['For which days', 'The chosen days. An agent, a version or a ticket chosen above holds here too. An errand has an agent at most, so with a version or a ticket chosen there are none.'],
@@ -2478,7 +2486,7 @@ function flightSection() {
     ['What the height shows', 'How many tickets and errands were in flight at that moment.'],
     [
       'What the colors are',
-      `What each of them was doing, the same as in the history of a ticket. It has one status at a time, the first of these that is true: ${ORDER.map(p => lowerFirst(p[0])).join(', ')}, and then the reason why it was idle. Building holds the writing of a plan and of tests too.`
+      `What each of them was doing, the same as in the history of a ticket. It has one status at a time, the first of these that is true: ${ORDER.map(p => lowerFirst(p[0])).join(', ')}, and then the reason why it was idle. Building holds the writing of a plan and of tests too. ${MINUTE_KINDS[TAKEN_KIND][0]}: an errand that an agent does itself. It says that the agent has it, not that it works on it in every minute.`
     ],
     WHY_IDLE,
     WHOSE_TURN,
@@ -2497,6 +2505,7 @@ function flightSection() {
     },
     heads = [headOf('fl-tickets', 'tickets', 'tickets'), headOf('fl-errands', 'errands', 'errands')],
     rows = flightRows(),
+    endless = FLIGHT.tasks.filter(task => task.no_end_recorded).length,
     zoomHead = html`<div class="zh"><span class="zt" data-zt="flight"></span>${zoomButtons('flight')}</div>`,
     grid = html`<i class="gl" style="bottom:100%"></i><i class="gl" style="bottom:50%"></i>`,
     keys = 'Plus and minus keys zoom, left and right arrow keys move, Enter opens.';
@@ -2507,7 +2516,7 @@ function flightSection() {
     heads,
     html`<figure class="fig flight"><figcaption><span class="ft"><h3>How many, by status</h3>${infoButton('fl-count', 'How many, by status')}</span><span>A click opens the list of that moment</span></figcaption>${explanation('fl-count')}${zoomHead}
 <div class="fw"><div class="my" aria-hidden="true"><span>${FLIGHT.top}</span><span>${FLIGHT.top / 2}</span><span>0</span></div><div class="zc" id="fa" data-z="flight" tabindex="0" role="group" aria-label="How many tickets and errands were in flight, by status. ${keys}">${grid}<svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i></div></div><div class="zx" id="fax" aria-hidden="true"></div>
-<p class="lgh">On ${minuteText(minuteOf(last))}</p><ul class="lg">${FLIGHT_KINDS.map(status => (FLIGHT.counts[status].some(Boolean) ? html`<li>${colorMark(status)}${MINUTE_KINDS[status][0]} <b>${FLIGHT.counts[status][last]}</b></li>` : NOTHING))}</ul></figure>
+<p class="lgh">On ${minuteText(minuteOf(last))}</p><ul class="lg">${FLIGHT_KINDS.map(status => (FLIGHT.counts[status].some(Boolean) ? html`<li>${colorMark(status)}${MINUTE_KINDS[status][0]} <b>${FLIGHT.counts[status][last]}</b></li>` : NOTHING))}</ul>${endless ? html`<p class="note un">${endless} ${plural(endless, 'errand has', 'errands have')} no recorded end, so ${plural(endless, 'it stands', 'they stand')} here for ${OWN_HOURS} hours.</p>` : NOTHING}</figure>
 <figure class="fig flight"><figcaption><span class="ft"><h3>Each ticket and errand</h3>${infoButton('fl-tasks', 'Each ticket and errand')}</span><span>A click opens the details</span></figcaption>${explanation('fl-tasks')}
 <div class="fw fr"><ol id="fn">${rows.map(task => html`<li><button type="button" data-tk="${task.key}">${flightName(task)}</button></li>`)}</ol><div class="zc" id="fs" data-z="flight" tabindex="0" role="group" aria-label="The history of each of them, one row each. ${keys}"><svg preserveAspectRatio="none" aria-hidden="true"></svg><i class="zcu" hidden></i><i class="zmk" hidden></i></div></div><div class="zx" id="fsx" aria-hidden="true"></div>
 ${FLIGHT.tasks.length > FLIGHT_ROWS ? html`<button type="button" class="txt" id="fall">${FLIGHT_ALL ? `Show only the newest ${FLIGHT_ROWS}` : `Show all ${withCommas(FLIGHT.tasks.length)}`}</button>` : NOTHING}</figure>`,
@@ -3767,7 +3776,7 @@ async function fillPanel() {
 /* ---- one ticket ---- */
 let OPEN_TICKET = null; /* {code, list: opened from a list in the pane, y: where that list was, ret: where the focus goes back to, right: its number there} */
 let TICKETS_FETCHED = {}; /* the tickets that were fetched since the last loading */
-/* THE ORDER in which a minute of a ticket counts, as the server has it (MINUTES in dashboard_numbers.py): name, color, group: t = a test runs, w = somebody works, y = the reason why nothing happens, i = why it is idle */
+/* THE ORDER in which a minute of a ticket counts, as the server has it (MINUTES in dashboard_numbers.py): name, color, group: t = a test runs, w = somebody works or has taken it, y = the reason why nothing happens, i = why it is idle */
 const MINUTE_KINDS = [
   ['e2e tests running', '--c4', 't'],
   ['Unit tests running', '--c5', 't'],
@@ -3785,17 +3794,20 @@ const MINUTE_KINDS = [
   ['Waiting for its update', '--i2', 'i'],
   ['No step recorded', 'hs', 'i'],
   ['Waiting for an agent', '--c7', 'i'],
-  ['Waiting for another ticket', '--i3', 'i']
+  ['Waiting for another ticket', '--i3', 'i'],
+  ['Taken by the agent', '--i4', 'w']
 ];
 const ORDER = MINUTE_KINDS.slice(0, 7),
-  IDLE_REASONS = MINUTE_KINDS.map((_, kind) => kind).filter(kind => MINUTE_KINDS[kind][2] === 'i'),
+  kindsOf = group => [...MINUTE_KINDS.keys()].filter(kind => MINUTE_KINDS[kind][2] === group),
+  IDLE_REASONS = kindsOf('i'),
   BLOCKED_KIND = 6,
   IDLE_KIND = 7,
   NOT_RECORDED_KIND = 8,
   FINISHED_KIND = 11,
   FOR_AN_AGENT = 15,
   FOR_ANOTHER_TICKET = 16,
-  FLIGHT_KINDS = [...ORDER.keys(), ...IDLE_REASONS, IDLE_KIND], // from the bottom of the graph to its top
+  TAKEN_KIND = 17,
+  FLIGHT_KINDS = [...kindsOf('t'), ...kindsOf('w'), ...kindsOf('y'), ...IDLE_REASONS, IDLE_KIND], // from the bottom of the graph to its top
   outsideOfWork = kind => kind > NOT_RECORDED_KIND && kind <= FINISHED_KIND,
   STACKED_KINDS = [...FLIGHT_KINDS, ...MINUTE_KINDS.keys()].filter((kind, i, all) => all.indexOf(kind) === i), // a day's bar has these on top of them
   lowerFirst = text => (/^e2e/.test(text) ? text : text[0].toLowerCase() + text.slice(1));
@@ -4065,7 +4077,7 @@ function historyAndTime(ticket, over, recordedInPart) {
       blockedDetails = [...waitingFor, history.questions_since ? 'recorded since ' + dateAndTime(history.questions_since) : ''].filter(Boolean).join(', '),
       blocked = history.questions_recorded && blockedDetails ? withSmall(blockedTime(ticket), blockedDetails) : blockedTime(ticket);
     historyPart = html`<div class="zh"><span class="zt" data-zt="hist"></span>${zoomButtons('hist')}</div><div class="hw"><div id="hy" aria-hidden="true"></div><div class="zc hb" id="hc" data-z="hist" tabindex="0" role="group" aria-label="History of ${ticket.isErrand ? 'the errand' : ticket.code + ', one bar for each day'}. Plus and minus keys zoom, left and right arrow keys move."><div class="hin"></div><i class="zmk" hidden></i></div></div><div class="zx" id="hx" aria-hidden="true"></div>
-<p class="lgh">Whole ${ticket.isErrand ? 'errand' : 'ticket'}</p><ul class="lg">${STACKED_KINDS.map(i => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
+<p class="lgh">Whole ${ticket.isErrand ? 'errand' : 'ticket'}</p><ul class="lg">${STACKED_KINDS.map(i => (minutes[i] ? html`<li>${colorMark(i)}${kindName(history, i)}${outsideOfWork(i) || ticket.no_end_recorded ? NOTHING : html` <b>${minutesText(minutes[i])}</b>`}</li>` : NOTHING))}</ul>${ticket.gone ? html`<p class="note5">${ticket.gone} test ${plural(ticket.gone, 'run has', 'runs have')} no recorded end, so ${plural(ticket.gone, "it isn't", "they aren't")} in this chart.</p>` : NOTHING}`;
     timePart = pairList([
       [timeNames[0], minutesOrNone(workMinutes)],
       ...ORDER.flatMap((q, i) => (q[2] === 'y' ? [[q[0], i === BLOCKED_KIND ? blocked : minutesOrNone(minutes[i])]] : [])),
@@ -4291,7 +4303,12 @@ async function fillTicket(focus) {
     same = pane.dataset.c === code,
     zoomKept = same && ZOOMS.hist ? [ZOOMS.hist.a, ZOOMS.hist.b] : null;
   makeTicketInfo(ticket);
-  if (ticket.isErrand) DRAWN_INFO['tv-hist'][1] = ['What it shows', 'Real time, from the first to the last thing that is recorded. Nobody records when an errand is over.'];
+  if (ticket.isErrand) {
+    const own = ticket.sums[TAKEN_KIND] > 0,
+      taken = 'From the moment the agent took it until it said that it was done. That isn\'t work in every minute';
+    DRAWN_INFO['tv-hist'][1] = ['What it shows', own ? taken + '.' : 'Real time, from the first to the last thing that is recorded. Nobody records when such an errand is over.'];
+    if (own) DRAWN_INFO['tv-time'] = [['What it counts', taken + ', so no other number of this page has it.']];
+  }
   pane.dataset.c = code;
   document.body.classList.toggle('pw', !!history && history.days.length >= 20);
   put(pane, ticket.isErrand ? errandMarkup(ticket) : ticketMarkup(ticket));

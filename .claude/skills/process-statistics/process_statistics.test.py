@@ -1458,7 +1458,7 @@ class Database(Case):
         old = sqlite3.connect(first)
         old.executescript("PRAGMA journal_mode=WAL;" + self.FIRST)
         tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")]
-        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "folder_tickets", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies", "ticket_waits", "ticket_statuses"})
+        self.assertEqual({*store.TABLES} - {*tables}, {"step_tokens", "machine_measurements", "folder_tickets", "releases", "landed_lines", "account_switches", "standstills", "working_times", "copies", "ticket_waits", "ticket_statuses", "errands"})
         fields = {t: [r[1] for r in old.execute(f"PRAGMA table_info({t})")] for t in tables}
         everything = lambda db: {t: [tuple(r) for r in db.execute(f"SELECT {', '.join(fields[t])} FROM {t} ORDER BY 1")] for t in tables}  # noqa: E731
         before = everything(old)
@@ -1501,7 +1501,7 @@ class Database(Case):
         have = {t: [r[1] for r in self.db().execute(f"PRAGMA table_info({t})")] for t in store.TABLES}
         self.assertEqual({t: len(f) for t, f in have.items()}, {
             "tickets": 25, "assignment_tickets": 2, "folder_tickets": 2, "ticket_statistics": 16, "steps": 18, "step_tokens": 9, "test_runs": 10, "questions": 12, "engagements": 5,
-            "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 5, "copies": 2, "ticket_waits": 7, "ticket_statuses": 3})
+            "machine_measurements": 11, "releases": 6, "landed_lines": 8, "account_switches": 2, "standstills": 3, "working_times": 6, "copies": 2, "ticket_waits": 7, "ticket_statuses": 3, "errands": 8})
         self.assertEqual([r[0] for r in self.db().execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")],
                          sorted(store.TABLES))
 
@@ -3922,6 +3922,167 @@ class Copies(WithTracker):
         self.assertEqual(said, ["FORGOTTEN ada: 2 hours of work since 2027-01-08 16:00 UTC are in folders that name no ticket: ada/unsaid 2.0, ada/short 0.1. "
                                 "Add `tickets:` to their workspace.md, also `tickets: none`",
                                 "FORGOTTEN ada: live, and the status does not say so, 2 in all: 7F1, 7F2"])
+
+    # -------------------------------------------------------------- errands, and the line that each has for the page
+
+    LINE = "Send the list of open bugs"
+
+    def errand(self, *argv, when="10:00", what="errand", code=0):
+        self.time = at(when)
+        return self.do("record", what, *argv, code=code)
+
+    def kept(self, *fields):
+        return self.table_of("errand_id", *(fields or ("agent", "line", "assignment", "subagent_id", "began_at", "ended_at")), table="errands WHERE withdrawn_reason IS NULL")
+
+    def test_an_errand_that_the_agent_does_itself(self):
+        said = self.errand(f"  {self.LINE} ")
+        self.assertIn("Errand 1 is recorded. When it is done: `record errand-done 1`.", said)
+        self.assertIn(ps.ON_THE_PAGE, said)
+        self.errand("Look why a test is slow", when="10:05")
+        self.assertEqual(self.kept(), [(1, "ada", self.LINE, None, None, "2027-01-11 10:00:00", None), (2, "ada", "Look why a test is slow", None, None, "2027-01-11 10:05:00", None)])
+        self.assertIn("Errand 1 was done at 2027-01-11 10:30:00 UTC, after 30 minutes.\n", self.errand(1, what="errand-done", when="10:30"))
+        self.assertIn("errand 1 was done at 2027-01-11 10:30:00 UTC", self.errand(1, what="errand-done", when="11:00", code=2))
+        self.errand(1, "--at", "2027-01-11T11:20+01:00", what="errand-done", when="11:00")
+        self.assertIn("Errand 1 is recorded. " + ps.ON_THE_PAGE, self.errand("Send the list of all bugs", "--number", 1, when="11:00"), "it is done, so nothing is asked for")
+        self.assertEqual(self.kept()[0], (1, "ada", "Send the list of all bugs", None, None, "2027-01-11 10:00:00", "2027-01-11 10:20:00"))
+        for given, why in ((("--at", "2027-01-11T09:59Z"), "is before it began, at 2027-01-11 10:05:00 UTC"), (("--at", "2027-01-11T12:01Z"), "is still to come"), (("--at", "2027-01-11T11:00"), "is no time with its zone"), (("--at", "soon"), "is no time")):
+            self.assertIn(why, self.errand(2, *given, what="errand-done", when="12:00", code=2))
+        self.assertIn("after 186 minutes. If it was over before that: `record errand-done 2 --at TIME`", self.errand(2, what="errand-done", when="13:11"))
+        self.assertIn("there is no errand 9", self.errand(9, what="errand-done", code=2))
+        self.assertIn("the line has 5 characters", self.errand("a bug", code=2))
+        self.assertIn("an errand needs its line", self.errand(code=2))
+        self.assertIn("an errand needs its line", self.errand("--number", 1, code=2))
+        self.be("ben")
+        for argv, what in ((("Another line for it", "--number", 1), "errand"), ((1, "--at", "2027-01-11T10:10Z"), "errand-done")):
+            self.assertIn("errand 1 is ada's", self.errand(*argv, what=what, when="14:00", code=2))
+        self.assertIn("Errand 1 no longer counts", self.do("record", "withdraw", "--errand", 1, "--reason", "a person's name"), "that anybody may")
+        self.be("ada")
+        self.assertIn("errand 1 was withdrawn already", self.do("record", "withdraw", "--errand", 1, "--reason", "x", code=2))
+        self.assertIn("errand 1 was withdrawn", self.errand(1, what="errand-done", code=2))
+        self.assertIn("there is no errand 9", self.do("record", "withdraw", "--errand", 9, "--reason", "x", code=2))
+        self.assertEqual([e[0] for e in self.kept()], [2])
+        with mock.patch.object(ps, "agent_of", return_value=None):
+            self.assertIn("nobody knows whose errand this is", self.errand(self.LINE, code=2))
+
+    def test_what_a_line_may_not_hold(self):
+        people = {"Grace Example", "Zoe\u0308 Lee", "Al"}
+        for line in ("Send the list of open bugs", "  Answer about v6.5.0 and 12,000 rows  ", "x" * 80, "12345678"[:5] + " things", "A graceful exit, e.g. of a job", "Ask who is next: iOS or Android?", "Café menu, 80 % done"):
+            with self.subTest(line):
+                self.assertEqual(ps.checked_line(line, people), line.strip())
+        for line, why in (("seven c", "has 7 characters"), ("x" * 81, "has 81 characters"), ("  short  ", "has 5 characters"), ("Read https://example.com now", "an address or a path"), ("Look into /etc for it", "an address or a path"),
+                          ("Look at C:\\temp for it", "an address or a path"), ("Is www-example up on www. too", "an address or a path"), ("Look at example.com again", "an address or the name of a file"), ("Shorten notes.md a bit", "an address or the name of a file"),
+                          ("<what it is about>", "only the words of the form"), ("Tell @channel about it", "an `@`"), ("Tell \uff20channel about it", "an `@`"), ("Look for order 123456", "a number of 6 digits"), ("Call 555-123-4567 back", "a number of 6 digits"), ("All 1,000,000 of them", "a number of 6 digits"),
+                          ("What grace asked for", "the name of a person: grace"), ("GRACE's list of bugs", "the name of a person: grace"), ("The example of a list", "the name of a person: example"), ("For Zoe\u0308 and all", "the name of a person: zoë"), ("For Zo\u00eb and all", "the name of a person: zoë"), ("One for al2 and more", "the name of a person: al"),
+                          ("Turned \u202e around it", "that nobody can see"), ("Two lines\nof a text", "that nobody can see"), ("A tab\tin a line", "that nobody can see"), ("No\u200bspace in it", "that nobody can see")):
+            with self.subTest(line), self.assertRaisesRegex(ps.Refused, re.escape(why)):
+                ps.checked_line(line, people)
+        self.assertIn("the line holds the name of a person: cleo", self.errand("What Cleo asked for", code=2), "the people of the table of working hours")
+        (self.install / ".claude/skills/availability/config.json").unlink()
+        self.assertIn("copy config.example.json there", self.errand("What nobody can compare", code=3), "without that table no line is checked, so none is saved")
+        self.assertEqual(self.kept(), [])
+
+    def test_an_errand_that_a_helper_does(self):
+        self.folder("other", None)
+        self.steps(self.folder("a"), "09:00 code started")
+        self.worked("h1", "", "10:00", "10:04"), self.worked("h2", "ada/other", "10:00", "10:03"), self.worked("h3", "", "10:00", "10:03"), self.worked("h4", "", "10:00", "10:03", agent="ben")
+        self.time = at("10:30")
+        self.copied()
+        self.assertIn("Errand 1 is recorded. It is over when its helper is. " + ps.ON_THE_PAGE, self.errand(self.LINE, "--helper", "h1", when="10:31"))
+        self.errand("Another line for the same helper", "--helper", "h1", when="10:32")
+        self.assertEqual(self.kept(), [(1, "ada", "Another line for the same helper", None, "h1", "2027-01-11 10:31:00", None)], "one helper is one errand")
+        self.assertIn("over when its helper is", self.errand(1, what="errand-done", code=2))
+        for helper in ("h4", "nobody", "../h1", "h*"):
+            self.assertIn(f"ada has no helper {helper!r}", self.errand(self.LINE, "--helper", helper, code=2))
+        self.assertIn("h2 worked in ada/other, so that folder is the errand", self.errand(self.LINE, "--helper", "h2", code=2))
+        # the agent took it, and then a helper goes on
+        self.errand("What was taken first", when="11:00")
+        self.errand("--number", 2, "--helper", "h3", when="11:05")
+        self.assertEqual(self.kept()[1], (2, "ada", "What was taken first", None, "h3", "2027-01-11 11:00:00", None), "it keeps the time at which it was taken")
+        self.errand("What takes the place of the first", when="11:10")
+        self.errand("--number", 3, "--helper", "h1", when="11:11")
+        self.assertEqual([(e[0], e[4]) for e in self.kept()], [(2, "h3"), (3, "h1")])
+        self.errand("A better line for a helper's", "--number", 3)
+        self.assertEqual(self.kept("line", "subagent_id")[1], (3, "A better line for a helper's", "h1"))
+        self.errand("Done by the agent itself", when="12:00")
+        self.errand(4, what="errand-done", when="12:10")
+        self.assertIn("errand 4 is done, so no helper goes on with it", self.errand("--number", 4, "--helper", "h3", when="12:11", code=2))
+
+    def test_the_line_of_a_folder(self):
+        self.ticket("7F3")
+        self.steps(self.folder("a", "7F3"), "10:00 code started")
+        for n, name in enumerate(("notes", "tools", "gone")):
+            self.folder(name, "none" if n else None)
+            self.worked(f"w{n}", f"ada/{name}", "10:00", "10:03")
+        writes = lambda name, text: (self.agents / "ada/workspaces" / name / "workspace.md").write_text(text)      # noqa: E731
+        writes("a", f"tickets: 7F3\nerrand: {self.LINE}\n"), writes("notes", "errand: What the notes are about\n"), writes("tools", "tickets: none\n  errand: not at the start of the line\n"), writes("gone", "Errand:\tA folder that goes away \n")
+        def copied(when):
+            self.time = at(when)
+            return self.copied("--apply")
+        self.assertNotIn("errand", copied("11:00"))
+        first = [(1, "ada", "A folder that goes away", "ada/gone", None, None, None), (2, "ada", "What the notes are about", "ada/notes", None, None, None)]
+        self.assertEqual(self.kept(), first, "nothing for the one with a ticket")
+        shutil.rmtree(self.agents / "ada/workspaces/gone")
+        writes("notes", "errand: What Cleo said about the notes\n"), writes("tools", "errand: none\n")
+        self.assertIn("LIST ada: the line `errand:` in the workspace.md of ada/notes is not saved: the line holds the name of a person: cleo", copied("12:00"))
+        self.assertEqual(self.kept(), first, "the old one stays, and so does that of a folder that is gone")
+        writes("notes", "errand: What stands in the notes\n")
+        self.assertNotIn("errand", copied("13:00"))
+        self.assertEqual(self.kept("line"), [(1, "A folder that goes away"), (2, "What stands in the notes")])
+        self.assertIn("errand 2 is the folder ada/notes: its line stands in the workspace.md there", self.errand("Another line for it", "--number", 2, code=2))
+        self.assertIn("While `errand:` stands in the workspace.md of ada/notes, the next copy saves it again", self.do("record", "withdraw", "--errand", 2, "--reason", "wrong"))
+        copied("14:00")
+        self.assertEqual(self.kept("line"), [(1, "A folder that goes away"), (3, "What stands in the notes")])
+        writes("notes", "tickets: none\n")
+        copied("15:00")
+        self.assertEqual(self.kept("line"), [(1, "A folder that goes away")], "a line that was taken out is gone")
+        writes("notes", "errand: And one more line\n")
+        with mock.patch.object(ps, "people", side_effect=ps.FleetError("nobody knows them")):
+            self.time = at("15:10")
+            self.assertIn("the lines of the folders without a ticket are not known: nobody knows them", self.fill("--apply"))
+        self.assertNotIn("And one more line", repr(self.kept("line")), "nobody could check it")
+        self.assertEqual(self.complete()["working_times"], "2027-01-11 15:10:00", "and the hours are there all the same")
+
+    def test_hours_say_in_whose_home_their_log_lies(self):
+        """Also those that were saved before that was: no log is read for it."""
+        self.folder("other", None)
+        self.steps(self.folder("a"), "10:00 code started")
+        self.worked("a1", "ada/a", "10:01", "10:04"), self.worked("a2", "ada/other", "10:00", "10:03", agent="ben")
+        self.worked("a3", "", "10:00", "10:03")
+        self.time = at("10:30")
+        self.copied()
+        whose = lambda: self.table_of("subagent_id", "agent", table="working_times")      # noqa: E731
+        self.assertEqual(whose(), [("a1", "ada"), ("a2", "ben"), ("a3", "ada")])
+        with contextlib.closing(sqlite3.connect(ps.data_file())) as c:
+            c.execute("UPDATE working_times SET agent = NULL")
+            c.commit()
+        (self.agents / "ada/.claude/projects/p/s/subagents/agent-a3.jsonl").unlink()
+        self.time = at("11:00")
+        with mock.patch.object(ps.sources, "working_times", side_effect=AssertionError("a log was read")):
+            self.copied()
+        self.assertEqual(whose(), [("a1", "ada"), ("a2", "ben"), ("a3", None)])
+
+    def test_the_nightly_list_asks_once_for_the_end_of_an_errand(self):
+        self.steps(self.folder("a"), "09:00 code started")
+        self.worked("h1", "", "10:00", "10:04"), self.worked("h2", "", "10:00", "10:03")
+        self.errand("Said that it was done", when="10:00")
+        self.errand(1, what="errand-done", when="10:10")
+        self.errand("Never said that it was done", when="10:00")
+        self.errand("One for a helper", "--helper", "h1", when="10:00")
+        self.errand("And one for another", "--helper", "h2", when="10:00")
+        def asked(when, day=11):
+            self.time = at(when, day)
+            return [line for line in self.fill().splitlines() if line.startswith("FORGOTTEN") and "errand" in line]
+        self.assertEqual(asked("12:59"), [])
+        self.assertEqual(asked("13:00"), ["FORGOTTEN ada: errand 2 has no end: `record errand-done 2 --at TIME`"])
+        self.assertEqual(len(asked("12:59", 12)), 1)
+        self.assertEqual(asked("13:00", 12), [], "once, and then never again")
+        self.folder("later", None)
+        self.worked("h2", "ada/later", "11:00", "11:03", "11:06", "11:09", "11:12", "11:15")
+        os.utime(self.agents / "ada/.claude/projects/p/s/subagents/agent-h2.jsonl", (at("13:30", 12).timestamp(),) * 2)
+        self.assertEqual(asked("14:00", 12), ["FORGOTTEN ada: the helper of errand 4 worked in ada/later, so that folder is the errand: write `errand: ...` into the workspace.md there, unless it has a ticket, "
+                                              "and `record withdraw --errand 4 --reason \"it has a folder\"`"])
+        shutil.rmtree(self.agents / "ada/workspaces/later")
+        self.assertEqual(asked("15:00", 12), [], "nobody can write a line there any more")
 
     # -------------------------------------------------------------- the tickets that somebody fills in later
 

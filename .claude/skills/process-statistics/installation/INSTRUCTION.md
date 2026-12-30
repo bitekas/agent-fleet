@@ -16,7 +16,8 @@ test -e "$CTX/config.json" || install -m 644 "$CLAUDE_SKILL_DIR/config.example.j
 
 **Dependencies:** `task-tracker`, installed and with a Notion tracker (any other kind
 has no database id to name this database by, and `create` says so and stops), and
-`availability`, without which the working hours of a wait stay empty.
+`availability`, without which the working hours of a wait stay empty, and nobody can record the line
+of an errand, because it is compared with the names in that skill's table first.
 
 ## 1. config.json
 

@@ -15,7 +15,8 @@ description: >
   for a page that shows all of it. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before a security review of one or writing its
   tests, before asking a person or another agent something about a ticket's work, when a ticket
-  has to wait until another ticket is finished, and before changing a script in which tests queue.
+  has to wait until another ticket is finished, when you take on work that has no ticket, and before
+  changing a script in which tests queue.
 requires_install: true
 ---
 
@@ -45,6 +46,7 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 | whoever asks a person, whoever reads the answer | in the same turn | `record question`, `record answer` (section 4) |
 | whoever's work stands still until another agent answers | in the same two turns | `record question --agent <name>`, `record answer` (section 4) |
 | whoever sees that a ticket cannot go on until another ticket is finished | then | `record waits-for <that ticket>` (section 4) |
+| whoever takes on an errand, which is work without a ticket | when it takes it, and when it is done | with a folder, the line `errand: <what it is about>` in its `workspace.md`; without one, `record errand "<what it is about>"` and `record errand-done <number>` (section 2) |
 
 ```bash
 python3 "$STATISTICS" record plan-started  --in ~/agents/ada/workspaces/dark-mode
@@ -76,7 +78,7 @@ python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mod
   that work is running changes nothing. The first one after a declined verdict is
   not a second one: it parts the time for reading the verdict from the changes.
 - **A step recorded by mistake** is taken back: `record withdraw --step 118
-  --reason "wrong folder"`, or `--question 17`, or `--wait 7`. The number is in the answer of
+  --reason "wrong folder"`, or `--question 17`, `--wait 7` or `--errand 12`. The number is in the answer of
   the command.
 - **A step nobody recorded stays missing.** There is no way to type a time
   afterwards: the number would no longer be a measurement.
@@ -110,6 +112,34 @@ tickets: 7F3, 7B12
   to an open question.
 - **An errand that becomes a ticket needs a new folder**, once a test ran in its own before the
   first step: the ticket would begin with a test and not with its start, so it would get no numbers. The command says so.
+- **An errand has one line for the page**, which says what it is about. In a folder it stands in `workspace.md`, and
+  another line takes its place with the next hourly copy:
+
+  ```
+  tickets: none
+  errand: Find out why the nightly copy is slow
+  ```
+
+  Without a folder it is a command when you take it and one when it is done, the same for a channel and a private chat:
+
+  ```bash
+  python3 "$STATISTICS" record errand "Send the list of open bugs"       # its answer says the number
+  python3 "$STATISTICS" record errand-done 12
+  python3 "$STATISTICS" record errand-done 12 --at 2027-01-28T16:20Z     # said later than it was done
+  python3 "$STATISTICS" record errand "A better line" --number 12        # it takes the place of the old one
+  python3 "$STATISTICS" record errand "Check the old links" --helper a0000000000000001       # a helper does it and works in no folder
+  python3 "$STATISTICS" record errand --number 12 --helper a0000000000000001     # you took it, and now a helper does it
+  ```
+
+  - **Everybody who may open the page reads the line.** No names of people, nothing on how something can be broken, nothing
+    from a report about a person. The program refuses what it can see by itself: the names in the table of `/availability`, an
+    address, a path or the name of a file, an `@`, a number of 6 digits or more, and anything but 8 to 80 characters. A refused line of
+    a folder is in the nightly list. A line that must go from the page: `record withdraw --errand 12 --reason "..."`,
+    and it is gone within the hour.
+  - **A helper's errand and a folder's need no end**: their logs say it. One that you did yourself and never ended is on the page for 3
+    hours with "no end recorded" and counts no hours, and the nightly list asks you once.
+  - **One errand is one row.** When it moves into a folder, withdraw it and write the line there.
+  - **It is in no field of a ticket and in no sum of hours.** Only the page (section 8) shows it, and what you are on meanwhile.
 - **Several engineers on one ticket each have a folder of their own**, and their
   hours add up on the ticket. Two engineers in ONE folder have one clock: a second
   "started" looks the same for one who helps and one who takes over.
@@ -455,7 +485,8 @@ every hour. No agent has a part in that run, so it costs no tokens, and nothing 
 | `tickets` | when it was asked for, the first paragraph of its page, who found a bug, when it was live | the tracker, and for the last one the rule below |
 | `landed_lines` | the lines each commit on the main branch added and removed, by kind of file, with its agent, its tickets and the work it was made in | Git |
 | `releases` | every green deploy of the server; every version in the stores | GitHub Actions; `record release` |
-| `working_times` | when each subagent worked, and for which folder | the subagents' logs |
+| `working_times` | when each subagent worked, for which folder, and in which agent's home its log lies | the subagents' logs |
+| `errands` | the lines of folders without a ticket, beside the errands that agents recorded themselves | the line `errand:` of their `workspace.md` |
 | `account_switches`, `standstills` | when an agent got another account, and when one was used up until the agent went on | the ledger `/agent-revive` names; the agents' own logs |
 | `questions` | the ones nobody recorded: a row of an agent's `blockers.md` that names one ticket and one person or agent | those files |
 | `folder_tickets` | the tickets of folders in which no step was recorded for one | the line `tickets:` of their `workspace.md`, or a list somebody fills in |

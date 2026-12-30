@@ -71,8 +71,12 @@ def lines(commit, committed_at, agent, assignment, ticket_codes, **kinds):
              "kind": kind.replace("_", " "), "lines_added": added, "lines_removed": removed} for kind, (added, removed) in kinds.items()]
 
 
-def work(assignment, subagent, kind, began_at, ended_at):
-    return {"assignment": assignment, "subagent_id": subagent, "agent_kind": kind, "began_at": began_at, "ended_at": ended_at}
+def work(assignment, subagent, kind, began_at, ended_at, agent=None):
+    return {"assignment": assignment, "subagent_id": subagent, "agent_kind": kind, "began_at": began_at, "ended_at": ended_at, "agent": agent}
+
+
+def errand(number, agent, line, began_at=None, ended_at=None, **more):
+    return {"errand_id": number, "agent": agent, "line": line, "began_at": began_at, "ended_at": ended_at, **more}
 
 
 def look(machine, measured_at, busy, total, memory=None, storage=None, why=None):

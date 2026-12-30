@@ -9,6 +9,9 @@ What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading pe
   - To act, only where there is a page: do what the end of section 5 of the skill's `technical/dashboard.md` says after every upgrade. "Waiting for a tester" comes only with `page.waiting_for_a_tester` in the skill's `config.json`, the tracker's statuses for it. Add it once every agent runs this release: an older one refuses its nightly run over a key it doesn't know.
   - To act: tell the agents the new command. No template says it, because the skill does (section 1).
   - Going back to v6.5.0: with the numbers in MySQL, follow section 6 of `technical/database-container.md` first, or no backup is made any more and the page stands still. Take `page.waiting_for_a_tester` out in any case.
+- `process-statistics`: an errand, which is work without a ticket, says on the page what it is about, and those that an agent does itself are there too. Its agent writes one short line for it, made for the page: `errand: ...` in the `workspace.md` of its folder, or `record errand "..."` when it takes it and `record errand-done <number>` when it is done. The program refuses a line with a person's name from the table of `/availability`, an address, a path, a file's name, an `@` or a long number. One without an end is there for 3 hours. An errand of a helper outside of any folder names its agent now, also from before this release.
+  - The new table `errands` holds them, and `working_times` has a new field `agent`. Both are added to the database that is there.
+  - To act: tell the agents. The `agent` skill has the rule in its section on work without a ticket, and section 2 of this skill has the commands.
 - `process-statistics`: a tab of the page that was open during an upgrade loads itself again with the same days and filters.
 
 ## v6.5.0

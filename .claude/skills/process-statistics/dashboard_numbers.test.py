@@ -278,7 +278,7 @@ class OneTicket(Case):
         h = t["history"]
         # March 8, from midnight in Toronto (05:00 UTC): 9 h before the first step; a1 50 min; an expert 25 min; a person 3 h; a1 again for the
         # last hour, with a unit test of 80 s and 20 min of an end-to-end test in it
-        self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 0, 0, 540, 0, 0, 0, 0, 0, 15 + 120 + 150, 0], "the rest waits for an agent")
+        self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 0, 0, 540, 0, 0, 0, 0, 0, 15 + 120 + 150, 0, 0], "the rest waits for an agent")
         self.assertEqual(sum(h["days"][1]["sums"]), 24 * 60)
         self.assertEqual(h["days"][1]["sums"][11], 13 * 60)         # merged at 16:00 UTC, 11 in the morning
         self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana", "Eli"], [180, 0], True, False))
@@ -917,21 +917,78 @@ class InFlight(Case):
         self.assertEqual((len(found), len({t["errand"] for t in found})), (4, 4))
         self.assertEqual([t["last_at"] for t in found], [f"2027-03-11 15:{n}:00" for n in (10, 11, 12, 13)], "each with its own work")
 
+    def test_a_line_is_the_name_of_an_errand(self):
+        """One for a folder, one for a helper who worked in none. One for a folder of a ticket and one for a helper who went into a folder have nothing to draw."""
+        lines = [example.errand(1, "ben", "What the notes are about", assignment="ben/notes"), example.errand(2, "cy", "The list of open bugs", "2027-03-10 17:58:00", subagent_id="e9"),
+                 example.errand(3, "ada", "A folder with a ticket", assignment="ada/dark-mode"), example.errand(4, "ada", "A helper in a folder", "2027-03-08 15:00:00", subagent_id="a2"),
+                 example.errand(5, "ben", "What nobody may see now", assignment="ben/tools", withdrawn_reason="wrong")]
+        of = self.with_rows(sql=["UPDATE working_times SET subagent_id = 'e9' WHERE assignment IS NULL"], errands=lines)
+        self.assertEqual([(t["line"], t["agents"], t["began_at"], t["no_end_recorded"]) for t in self.errands(of)], [
+            ("What the notes are about", ["ben"], "2027-02-28 15:00:00", False), (None, ["ben"], "2027-03-10 17:00:00", False),
+            ("The list of open bugs", ["cy"], "2027-03-10 18:00:00", False)], "a helper's log says when it began")
+        self.assertEqual({k: v for k, v in self.numbers(of=of).items() if k not in ("in_flight", "in_progress")}, {k: v for k, v in self.numbers().items() if k not in ("in_flight", "in_progress")}, "no other number moves")
+
+    def test_a_helper_without_a_folder_has_an_agent(self):
+        """The one in whose home his log lies. He is at work for that agent, also in the list of who was on what."""
+        of = self.with_rows(sql=["UPDATE working_times SET agent = 'cy' WHERE assignment IS NULL", "UPDATE working_times SET agent = 'cy' WHERE assignment = 'ben/notes'"])
+        self.assertEqual([t["agents"] for t in self.errands(of)], [["ben"], ["ben"], ["cy"]], "in a folder it is the folder's")
+        self.assertEqual([t["agents"] for t in self.errands(of, agents=["cy"])], [["cy"]])
+        found = self.flight(day(10), of)[0]
+        self.assertEqual([at[1] - at[0] for _, *at in found["working"].get("cy", ())], [30])
+        self.assertNotIn("cy", self.flight(day(10))[0]["working"], "and nobody's where that isn't known")
+
+    def own(self, *errands, span=MONTH):
+        """[(its row, its strip without the moments in which it isn't there)] of what agents did themselves, and the numbers."""
+        of = self.with_rows(errands=errands)
+        found, strips = self.flight(span, of)
+        rows = [t for t in found["tasks"] if t["errand"] and self.program.TAKEN in t["pieces"][::2]]
+        return [(t, [what for what in strips[t["errand"]] if what is not None]) for t in sorted(rows, key=lambda t: t["began_at"])], of, found
+
+    def test_what_an_agent_does_itself(self):
+        rows, of, found = self.own(example.errand(1, "ada", "Send the list of open bugs", "2027-03-11 15:00:20", "2027-03-11 15:45:00"), example.errand(2, "ada", "A short answer to Dana's team", "2027-03-11 16:00:00", "2027-03-11 16:00:10"),
+                                   example.errand(3, "zoe", "Who is that", "2027-03-11 17:00:00", "2027-03-11 17:05:00"), span=day(11))
+        self.assertEqual([(t["line"], t["agents"], t["began_at"], t["last_at"], t["worked"], t["hours_of_agents"], t["no_end_recorded"], strip) for t, strip in rows], [
+            ("Send the list of open bugs", ["ada"], "2027-03-11 15:00:20", "2027-03-11 15:45:00", 0, None, False, [17] * 45),
+            (None, ["ada"], "2027-03-11 16:00:00", "2027-03-11 16:00:10", 0, None, False, [17]),        # Dana is one of the people in the settings
+            ("Who is that", [], "2027-03-11 17:00:00", "2027-03-11 17:05:00", 0, None, False, [17] * 5)])
+        self.assertEqual([t["sums"][17] for t, _ in rows], [45, 1, 5])
+        self.assertEqual(sum(t["sums"][i] for t, _ in rows for i in self.program.UNDER_WAY - {17}), 0, "and nothing else")
+        first, second = rows[0][0], rows[1][0]
+        on = {key: at for key, *at in found["working"].get("ada", ())}
+        self.assertEqual((on.get(first["errand"]), on.get(second["errand"])), ([first["begins"], first["begins"] + 45], [second["begins"], second["begins"] + 1]), "that is what it was on then")
+        self.assertNotIn("zoe", found["working"], "she isn't one of our agents")
+        self.assertEqual(self.numbers(of=of)["time"], self.numbers()["time"], "it is in no hours")
+
+    def test_an_errand_without_an_end(self):
+        """It is there for three hours. The numbers end at 17:10."""
+        rows, of, found = self.own(example.errand(1, "ada", "Begun three hours ago", "2027-03-16 14:10:00"), example.errand(2, "cy", "Begun a minute later", "2027-03-16 14:11:00"),
+                                   example.errand(3, "cy", "Said later, with its end", "2027-03-16 09:00:00", "2027-03-16 13:30:00"), example.errand(4, "ada", "Forgotten long ago", "2027-03-16 10:00:00"),
+                                   example.errand(5, "ada", "After the numbers", "2027-03-17 11:10:00"), span=day(16))
+        self.assertEqual([(t["line"], t["last_at"], t["no_end_recorded"], len(strip)) for t, strip in rows], [
+            ("Said later, with its end", "2027-03-16 13:30:00", False, 270), ("Forgotten long ago", "2027-03-16 13:00:00", True, 180), ("Begun three hours ago", "2027-03-16 17:10:00", True, 180), ("Begun a minute later", "2027-03-16 17:10:00", False, 179)])
+        now = self.numbers(of=of)["in_progress"]["working"]
+        self.assertIn(rows[3][0]["errand"], now["cy"])
+        self.assertEqual((of.not_drawn, found["not_worked_out"]), ([], 0))
+        self.assertEqual(self.own(example.errand(1, "ada", "Before all of this", "2027-02-01 10:00:00", "2027-02-01 11:00:00"))[0], [], "what was before the first recorded work isn't drawn")
+
     def test_nothing_that_somebody_wrote(self):
-        """The mark stands in every field of an errand that holds a text of somebody. Nothing of it is in the answer, and no folder's name is in any number."""
+        """The mark stands in every field of an errand that holds a text of somebody. Its line was made for the page, and in nothing else of the answer is the mark. No folder's name is in any number."""
         mark = self.MARK
         sql = [f"UPDATE {table} SET assignment = '{'ben/' + mark}' WHERE assignment = 'ben/notes'" for table in ("test_runs", "working_times")]
         sql += [f"UPDATE working_times SET agent_kind = '{mark}', subagent_id = '{mark}' WHERE assignment = 'ben/{mark}'", f"UPDATE working_times SET agent_kind = '{mark} too', subagent_id = '{mark} too' WHERE assignment IS NULL",
                 f"UPDATE test_runs SET phase = '{mark}', agent = '{mark}', command_fingerprint = '{mark}', test_run_id = '{mark}' || test_run_id WHERE assignment = 'ben/{mark}'"]
         of = self.with_rows(sql=sql, steps=[example.step(60, f"ben/{mark}", "code started", "2027-03-10 15:00:00", mark, recorded_by_subagent_id=mark, git_commit=mark)],
                             working_times=[example.work(f"{mark}/x", mark, mark, "2027-03-11 15:00:00", "2027-03-11 15:30:00")], engagements=[{"assignment": f"ben/{mark}", "agent": mark, "subagent_id": mark, "model": mark, "reasoning_effort": mark}],
-                            questions=[example.question(60, f"ben/{mark}", "2027-03-10 15:10:00", "2027-03-10 15:20:00", mark, person_chat_id=mark, answer_address=mark)])
+                            questions=[example.question(60, f"ben/{mark}", "2027-03-10 15:10:00", "2027-03-10 15:20:00", mark, person_chat_id=mark, answer_address=mark)],
+                            errands=[example.errand(1, mark, mark, assignment=f"ben/{mark}"), example.errand(2, mark, mark, "2027-03-10 15:00:00", subagent_id=f"{mark} too"), example.errand(3, mark, mark, "2027-03-10 15:00:00", "2027-03-10 15:10:00"),
+                                     example.errand(4, "ada", mark + " of Dana", "2027-03-10 15:00:00", "2027-03-10 15:10:00")])
         found = self.numbers(ALL, of)
-        self.assertEqual(len([t for t in found["in_flight"]["tasks"] if t["errand"]]), 4, "they are there, also the one of an agent that nobody knows")
+        self.assertEqual(len([t for t in found["in_flight"]["tasks"] if t["errand"]]), 6, "they are there, also the one of an agent that nobody knows")
+        self.assertEqual(sorted(str(t.pop("line")) for t in found["in_flight"]["tasks"] if t["errand"]), ["None", "None", "None", mark, mark, mark])
         self.assertNotIn(mark, repr(found["in_flight"]))
         self.assertNotIn("ben/", repr(found))
         self.assertEqual({*found["in_flight"]["working"]} | {*found["in_progress"]["working"]}, {"ada", "ben"}, "agents of the settings alone")
-        self.assertEqual({k for t in found["in_flight"]["tasks"] for k in t}, {"code", "errand", "now", "agents", "begins", "pieces", "began_at", "last_at", "worked", "reviewed", "hours_of_agents", "gone", "sums", "questions_recorded"},
+        self.assertEqual({k for t in found["in_flight"]["tasks"] for k in t}, {"code", "errand", "now", "agents", "begins", "pieces", "began_at", "last_at", "worked", "reviewed", "hours_of_agents", "gone", "sums", "questions_recorded", "no_end_recorded"},
                          "a new field needs a look at what it may say")
 
     def test_one_that_cannot_be_worked_out(self):
@@ -1296,7 +1353,7 @@ PLANTED = [
     ('self.saved_of_ticket.get(one, 0) + 1', '1', "OneTicket.test_every_mistake_that_a_test_found_counts_for_each_ticket_of_its_work"),
     ('used = [x for w in works for x in db.tokens_of(w)]', 'used = [x for w in works for x in db.tokens_of(w)] + [x for x in db.all_rows("landed_lines") if None]',
      "OneTicket.test_one_ticket_never_goes_over_what_belongs_to_the_others"),
-    ('min(kinds, default=why)', 'max(kinds, default=why)', "OneTicket.test_whose_minutes"),
+    ('min(kinds, default=reason)', 'max(kinds, default=reason)', "OneTicket.test_whose_minutes"),
     ('and m["seen"][2] > old[2]:', 'and m["seen"][2] != old[2]:', "Machines.test_what_a_look_says"),
     ('if r["not_measured_because"]:', 'if False:', "Machines.test_what_a_look_says"),
     ('if v is not None and (here[i] is None or v > here[i]):', 'if v is not None:', "Machines.test_fewer_points_keep_the_highest"),
@@ -1306,7 +1363,7 @@ PLANTED = [
     ('or edges[0] >> STATUS_BITS >= end)', 'or edges[-1] >> STATUS_BITS >= end)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('if what in UNDER_WAY]) if history', 'if what in {*UNDER_WAY, 11}]) if history', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('min(count, -((first - minute) // every))', 'min(count, (minute - first) // every)', "InFlight.test_every_moment_against_the_ticket_itself"),
-    ('whys = [(0, IDLE)] if over else self._why_idle(steps, merged)', 'whys = [(0, IDLE)]', "WhyItLiesStill.test_one_reason_after_the_other"),
+    ('whys = [(0, why)] if over else self._why_idle(steps, merged)', 'whys = [(0, why)]', "WhyItLiesStill.test_one_reason_after_the_other"),
     ('if what == "accepted" or what == "ready" and subject in ps.PIECES:', 'if what in ("accepted", "ready"):', "WhyItLiesStill.test_the_clocks_of_the_steps_say_the_same"),
     ('elif (subject, what) == ("plan", "accepted") and accepted:', 'elif False:', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
     ('UPDATE if accepted and not going_on and', 'UPDATE if accepted and', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
@@ -1323,7 +1380,7 @@ PLANTED = [
     ('if status in testing and a < b]', 'if status in testing][-1:]', "WhyItLiesStill.test_waiting_for_a_tester"),
     ('min(b, minute(merged)) if merged else b)', 'b)', "WhyItLiesStill.test_waiting_for_a_tester"),
     ('(self.settings.get("waiting_for_a_tester") or {}).get("statuses", ())', '("Testing",)', "WhyItLiesStill.test_waiting_for_a_tester"),
-    ('min(kinds, default=why)', 'why if why == TESTER else min(kinds, default=why)', "WhyItLiesStill.test_waiting_for_a_tester"),
+    ('min(kinds, default=reason)', 'reason if reason == TESTER else min(kinds, default=reason)', "WhyItLiesStill.test_waiting_for_a_tester"),
     ('+ timedelta(days=1))\n            return min(filter', ')\n            return min(filter', "WhyItLiesStill.test_waiting_for_another_ticket"),
     ('if at >= since and status in', 'if status in', "WhyItLiesStill.test_waiting_for_another_ticket"),
     ('finished_at(other, begun), finished_at(code, begun))', 'finished_at(other, begun))', "WhyItLiesStill.test_waiting_for_another_ticket"),
@@ -1340,8 +1397,23 @@ PLANTED = [
     ('            try:\n                t = self._ticket(db, code)', '            if over:\n                continue\n            try:\n                t = self._ticket(db, code)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('*self.first_work, *self.tested}', '*self.first_work}', "InFlight.test_an_errand_of_tests_alone"),
     ('steps, runs, times, asked, None, over)', 'steps, runs, times, asked, None)', "InFlight.test_an_errand_of_tests_alone"),
-    ('*((None, t) for _, t in sorted(self.without_a_folder.items()))', '', "InFlight.test_the_errands"),
-    ('self._in_flight([self.key(work and work.split("/", 1)[0], ())]', 'self._in_flight([self.key(None, ())]', "InFlight.test_the_filters_of_the_errands"),
+    ('(("subagent_id", who, t) for who, t in sorted(self.without_a_folder.items()))', '()', "InFlight.test_the_errands"),
+    ('self._in_flight([self.key(next(iter(row["agents"]), None), ())]', 'self._in_flight([self.key(None, ())]', "InFlight.test_the_filters_of_the_errands"),
+    ('(("errand_id", n, None) for n in db.own_errands())', '()', "InFlight.test_what_an_agent_does_itself"),
+    ('(("errand_id", n, None) for n in db.own_errands())', '(("errand_id", e["errand_id"], None) for e in db.errands())', "InFlight.test_a_line_is_the_name_of_an_errand"),
+    ('said = db.errand_of(field, of)', 'said = db.errand_of(field, of) if field != "subagent_id" else None', "InFlight.test_a_line_is_the_name_of_an_errand"),
+    ('said = db.errand_of(field, of)', 'said = db.errand_of(field, of) if field != "assignment" else None', "InFlight.test_a_line_is_the_name_of_an_errand"),
+    ('else times[0]["agent"] or said and said["agent"]', 'else said and said["agent"]', "InFlight.test_a_helper_without_a_folder_has_an_agent"),
+    ('else times[0]["agent"] or said and said["agent"]', 'else times[0]["agent"]', "InFlight.test_a_line_is_the_name_of_an_errand"),
+    ('0, x.get("assignment") or x["agent"]))', '0, x.get("assignment")))', "InFlight.test_a_helper_without_a_folder_has_an_agent"),
+    ('0, x.get("assignment") or x["agent"]))', '0, x["agent"] or x.get("assignment")))', "InFlight.test_a_helper_without_a_folder_has_an_agent"),
+    ('forgotten = not said["ended_at"] and most <= self.until', 'forgotten = not said["ended_at"]', "InFlight.test_an_errand_without_an_end"),
+    ('forgotten = not said["ended_at"] and most <= self.until', 'forgotten = most <= self.until', "InFlight.test_an_errand_without_an_end"),
+    ('over = min(said["ended_at"] or most, self.until)', 'over = min(said["ended_at"] or "~", self.until)', "InFlight.test_an_errand_without_an_end"),
+    ('over = min(said["ended_at"] or most, self.until)', 'over = min(said["ended_at"] or "~", most, self.until)', "InFlight.test_an_errand_without_an_end"),
+    ('{agent: minutes} if minutes and agent in self.settings["agents"] else {}', '{}', "InFlight.test_what_an_agent_does_itself"),
+    ('{agent: minutes} if minutes and agent in self.settings["agents"] else {}', '{agent: minutes}', "InFlight.test_what_an_agent_does_itself"),
+    ('return ps.checked_line(text, {*self.settings["people"].values()})', 'return text', "InFlight.test_nothing_that_somebody_wrote"),
     ('f"~{begun}.{in_minute[begun]}"', 'f"~{begun}"', "InFlight.test_two_errands_in_one_minute"),
     ('[agent] if agent in s["agents"] else []', '[work] if agent in s["agents"] else []', "InFlight.test_nothing_that_somebody_wrote"),
     ('"errand": f"~{begun}.{in_minute[begun]}"', '"errand": f"~{begun}.{in_minute[begun]}{times and times[0][\'subagent_id\']}"', "InFlight.test_nothing_that_somebody_wrote"),
