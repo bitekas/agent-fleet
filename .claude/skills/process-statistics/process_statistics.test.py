@@ -1475,7 +1475,7 @@ class Database(Case):
         self.assertEqual(indexes(self.db()), {"assignment_tickets_by_assignment", "assignment_tickets_by_ticket_code", "steps_by_assignment",
                                               "test_runs_by_assignment", "questions_by_assignment", "engagements_by_assignment",
                                               "step_tokens_by_step_id", "step_tokens_by_subagent_id", "machine_measurements_by_measured_at",
-                                              "working_times_by_assignment", "working_times_by_subagent_id"})
+                                              "working_times_by_assignment", "working_times_by_subagent_id", "errands_by_assignment", "errands_by_subagent_id"})
         self.db().execute("DROP INDEX steps_by_assignment")
         self.do("show", "7F3")
         self.assertIn("steps_by_assignment", indexes(self.db()), "it comes back by itself, with every field in place")
