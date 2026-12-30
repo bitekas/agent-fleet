@@ -64,6 +64,7 @@ HOURS = {"building": ("time", [k for k in KINDS_OF_WORK if k not in ("review", "
 FILLED_IN = {"tickets", "landed_lines", "releases", "store_releases", "account_switches", "logs"}
 # Minutes between two moments at which the tasks in flight are counted: the first with which the chosen days have no more than so many moments
 EVERY, MOST_MOMENTS = (1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 1440), 2880
+STATUS_BITS = 5         # of a number that holds a status and a minute: 27 are left for the minutes since 1970, which is until the year 2225
 RUN = 12                # numbers in one entry of a day's test runs; their places:
 KEY, PHASE, RUNS, WAITED, RAN, FIRST, GREEN, REPEATS, SAVED, GONE, STOPPED, UNKNOWN = range(RUN)
 
@@ -116,6 +117,16 @@ def minute_of_time(text):
 def moment_of(minute, first, every, count):
     """The first of these moments that isn't before this minute."""
     return max(0, min(count, -((first - minute) // every)))
+
+
+def packed(pieces):
+    """[(status, from which minute, up to before which one), ...] in a third of the room, because a year has millions of them. Each begins where the one
+    before it ends, so the minute at which it begins and its status are enough, in one number, and at last the end."""
+    return array("I", [*(a << STATUS_BITS | what for what, a, _ in pieces), *(b << STATUS_BITS for _, _, b in pieces[-1:])])
+
+
+def unpacked(found):
+    return ((x & (1 << STATUS_BITS) - 1, x >> STATUS_BITS, y >> STATUS_BITS) for x, y in zip(found, found[1:]))
 
 
 def only_https(link):
@@ -548,7 +559,8 @@ class Numbers:
                     first_of[code] = min(at, first_of.get(code, "~"))
                     at_work.setdefault(code, set()).add(work.split("/", 1)[0])
         self.in_progress, self.not_worked_out = [], []      # (its keys, its row); what kind of mistake
-        self.in_flight, self.not_drawn = [], []     # (its keys, its code, its row, status and first and last minute of each piece, whether it is a finished ticket)
+        self.in_flight, self.not_drawn = [], []     # (its keys, its code, the names and the values of its row, its pieces as packed() keeps them, whether it is a finished ticket)
+        self.names_in_a_row = {}    # each once: a ticket's and an errand's
         self.at_work_on = {}        # {agent: (the place in self.in_flight, from which minute, to which) ...}, all in one flat list
         for code in sorted(at_work.keys() & self.counted.keys()):
             over, keys = self.is_finished(self.tickets[code]["status"], self.tickets[code]["merged_at"]), [self.key(agent, (code,)) for agent in at_work[code]]
@@ -575,12 +587,12 @@ class Numbers:
         del self.first_step, self.first_work, self.tested, self.without_a_folder        # like those of _working_times()
 
     def _in_flight(self, keys, row, history, over, worked):
-        """Its row is kept as bytes, a quarter of what it takes as a dict: a year has tens of thousands of them, and most answers need only some."""
-        pieces = array("i", [n for what, _, a, b in history["pieces"] if what in UNDER_WAY for n in (what, a, b)]) if history else ()
+        """The values of its row are kept as bytes, an eighth of what it takes as a dict: a year has tens of thousands of them, and most answers need only some."""
+        pieces = packed([(what, a, b) for what, _, a, b in history["pieces"] if what in UNDER_WAY]) if history else ()
         if pieces or worked or not over and row["code"]:
             for agent, minutes in worked.items():
                 self.at_work_on.setdefault(agent, array("i")).extend(n for a, b in zip(minutes[::2], minutes[1::2]) for n in (len(self.in_flight), a, b))
-            self.in_flight.append((tuple(keys), row["code"], marshal.dumps(row), pieces, over))
+            self.in_flight.append((tuple(keys), row["code"], self.names_in_a_row.setdefault(tuple(row), tuple(row)), marshal.dumps([*row.values()]), pieces, over))
 
     def _errand(self, db, work, times):
         """(row, history, who worked) of what was worked on without a ticket: all of it in one folder, or by one helper who worked in none. Nobody records
@@ -873,8 +885,12 @@ class Numbers:
                     if a < b:
                         tasks.setdefault(n, []).extend((a, b))
             if tasks:
-                found[agent] = [[self.in_flight[n][1] or marshal.loads(self.in_flight[n][2])["errand"], *at] for n, at in tasks.items()]
+                found[agent] = [[self.in_flight[n][1] or self._row(self.in_flight[n])["errand"], *at] for n, at in tasks.items()]
         return found
+
+    @staticmethod
+    def _row(kept):
+        return dict(zip(kept[2], marshal.loads(kept[3])))
 
     def was_in_flight(self, lo, hi, chosen):
         """Every ticket and errand with the status it had at each of some moments, the last of which is the last minute of these days that is
@@ -886,11 +902,12 @@ class Numbers:
         count = max(0, (end - 1 - begin) // every + 1)
         first = end - 1 - (count - 1) * every
         fits, rows = self.fits(chosen), []
-        for keys, code, row, pieces, over in self.in_flight if count else ():
-            if pieces and (pieces[-1] <= first or pieces[1] >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
+        for kept in self.in_flight if count else ():
+            keys, code, _, _, pieces, over = kept
+            if pieces and (pieces[-1] >> STATUS_BITS <= first or pieces[0] >> STATUS_BITS >= end) or not any(fits[k] for k in keys):      # over before the first moment, or begun after the last
                 continue
             begins, found, busy = None, [], -1
-            for what, a, b in zip(pieces[::3], pieces[1::3], pieces[2::3]):
+            for what, a, b in unpacked(pieces):
                 a, b = moment_of(a, first, every, count), moment_of(b, first, every, count)
                 if a == b:
                     continue
@@ -900,7 +917,7 @@ class Numbers:
                     found[-1] += b - a
                 else:
                     found += [what, b - a]
-            row = marshal.loads(row)
+            row = self._row(kept)
             waits = {}
             for other, a, b in row.pop("waits_for", ()):
                 a, b = moment_of(a, first, every, count), moment_of(b, first, every, count)
