@@ -870,6 +870,7 @@ class InFlight(Case):
         self.assertEqual([(t["agents"], t["began_at"], t["last_at"], t["worked"], t["reviewed"], t["hours_of_agents"], t["gone"]) for t in (notes, tools, none)], [
             (["ben"], "2027-02-28 15:00:00", "2027-03-10 15:40:00", 1, 0, 50 * 60, 0),      # from its first test run to the end of the work
             (["ben"], "2027-03-10 17:00:00", "2027-03-10 17:20:00", 1, 0, 20 * 60, 0), ([], "2027-03-10 18:00:00", "2027-03-10 18:30:00", 1, 0, 30 * 60, 0)])
+        self.assertEqual(none["sums"], [{"not started": 13 * 60, "building": 30, "finished": 10 * 60 + 30}.get(name, 0) for name in self.program.MINUTES], "one number for each status, in their order")
         found, strips = self.flight(day(10))
         since = lambda text: self.program.minute_of_time(f"2027-03-10 {text}:00") - found["first"]      # noqa: E731
         strip = strips[notes["errand"]]
