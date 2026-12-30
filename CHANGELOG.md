@@ -2,6 +2,15 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.6.0
+
+- `process-statistics`: "Idle" on the page is split by its reason, in both graphs, in the lists and in each ticket: waiting for another ticket, for a tester, for its update, for an agent, or no step recorded. A ticket that waits for an agent names its owner in the tracker and what that agent is on at that moment, each task clickable, or "nothing recorded right now". One that waits for another ticket names that one.
+  - An agent records a wait for another ticket with `record waits-for <ticket>`, and it ends by itself when one of the two is finished; `record wait-over <ticket>` ends it before that. The new table `ticket_waits` holds it, and the hourly copy keeps every change of a ticket's status in the new table `ticket_statuses`. Both are added to the database that is there, and no other row changes.
+  - To act, only where there is a page: do what the end of section 5 of the skill's `technical/dashboard.md` says after every upgrade. "Waiting for a tester" comes only with `page.waiting_for_a_tester` in the skill's `config.json`, the tracker's statuses for it. Add it once every agent runs this release: an older one refuses its nightly run over a key it doesn't know.
+  - To act: tell the agents the new command. No template says it, because the skill does (section 1).
+  - Going back to v6.5.0: with the numbers in MySQL, follow section 6 of `technical/database-container.md` first, or no backup is made any more and the page stands still. Take `page.waiting_for_a_tester` out in any case.
+- `process-statistics`: a tab of the page that was open during an upgrade loads itself again with the same days and filters.
+
 ## v6.5.0
 
 - `process-statistics`: the page shows what is being worked on and where the time goes. "In progress" lists every ticket that has recorded work and isn't merged, finished or dropped, the last one worked on first, with its version, its last step, its hours, tests, waiting and tokens. "Time" adds up what the hours of all tickets went into: building, reviewing, each kind of tests, and waiting for a free place, for a person or for another agent. The pane of a ticket in progress also gives the new lines on its branch at the last step and names the tickets that share its folder.

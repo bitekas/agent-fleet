@@ -162,10 +162,47 @@ const FILTERS = ['agents', 'versions', 'tickets'],
     tickets: new Set(CONTROLS.tickets)
   });
 const askedPairs = v => [['from', isoDate(v.a)], ['to', isoDate(v.b)], ...FILTERS.flatMap(k => [...v[k]].map(x => [k.slice(0, -1), x]))];
+/* A TAB THAT IS OLDER THAN THE SERVER'S PAGE can get answers that it cannot draw. Every answer says which page it is for. When that is another one, the tab loads itself again with the same
+   days and filters, once for each new page: when it is still the old one then, it says so and stays. Its memory for that is sessionStorage, which ends with the tab. */
+const MARK = document.documentElement.dataset.mark,
+  NEWER_PAGE = 'This page has a newer version. Reload it.',
+  RELOADED = 'loaded again for',
+  remembered = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(RELOADED)) || {};
+    } catch {
+      return {};
+    }
+  };
+function loadAgain(mark) {
+  if (remembered().mark === mark) return;
+  const shown = VIEW && {...controlsNow(), last: LAST};
+  try {
+    sessionStorage.setItem(RELOADED, JSON.stringify({mark, shown: shown && {...shown, ...Object.fromEntries(FILTERS.map(k => [k, [...shown[k]]]))}}));
+  } catch {
+    return; // without a memory it would go on for ever
+  }
+  location.reload();
+}
+/* what the tab showed before it loaded itself again, or nothing. Asked for once: a person who reloads the page begins anew */
+function takeShown() {
+  const {mark, shown} = remembered();
+  if (!shown) return;
+  sessionStorage.setItem(RELOADED, JSON.stringify({mark}));
+  const length = shown.b - shown.a;
+  CONTROLS.b = Math.max(FIRST, Math.min(LAST, shown.b === shown.last ? LAST : shown.b));
+  CONTROLS.a = Math.max(FIRST, CONTROLS.b - length);
+  for (const k of FILTERS) CONTROLS[k] = new Set(shown[k]);
+}
 async function ask(path, pairs = []) {
   const answer = await fetch(path + (pairs.length ? '?' + new URLSearchParams(pairs) : ''), {cache: 'no-store', credentials: 'omit'});
   if (!answer.ok) throw Object.assign(new Error('answer ' + answer.status), {status: answer.status, said: await answer.json().catch(() => ({}))});
-  return answer.json();
+  const found = await answer.json();
+  if (MARK && found.page_mark && found.page_mark !== MARK) {
+    loadAgain(found.page_mark);
+    throw Object.assign(new Error(NEWER_PAGE), {status: 0, newer: true});
+  }
+  return found;
 }
 /* "Version 1.2", or the name alone when it is no number */
 const versionLabel = v => (v === '' ? 'No version' : /^\d/.test(v) ? 'Version ' + v : v),
@@ -2058,7 +2095,7 @@ function tasksSection() {
 /* why nothing happens with a ticket, and who could go on with it: for the explanations of a ticket, of the graph and of the tickets in progress */
 const WHY_IDLE = [
     'When it is idle',
-    'Nobody worked in its folder, no test of it ran, and no question about it was open. It says why, the first of these that is true. Waiting for a tester: its status in the tracker is "Testing". Nobody records since when, so this is only known for right now. Waiting for its update: its code is accepted, nothing else of it is open, and it isn\'t merged. No step recorded: somebody worked on it, and no step says where it stands. Waiting for an agent: everything else. An errand has no reason, so it is only idle.'
+    'Nobody worked in its folder, no test of it ran, and no question about it was open. It says why, the first of these that is true. Waiting for another ticket: an agent recorded that, and it ends when one of the two is finished. Waiting for a tester: the tracker says so with its status. That is read once an hour, so it can begin up to an hour late, and for days before that was recorded nobody knows. Waiting for its update: its code is accepted, nothing else of it is open, and it isn\'t merged. No step recorded: somebody worked on it, and no step says where it stands. Waiting for an agent: everything else. An errand has no reason, so it is only idle.'
   ],
   WHOSE_TURN = [
     'Whose turn it is',
@@ -2101,6 +2138,11 @@ function whoseTurn(code, working, isNow = true) {
     shown = more > 0 ? html`${tasks.slice(0, SHOWN_TASKS).map((task, i) => html`${i ? ', ' : ''}${task}`)}<span> and <button type="button" data-more>${more} more</button></span><span hidden>, ${joinedParts(tasks.slice(SHOWN_TASKS))}</span>` : joinedParts(tasks);
   return html`<p class="why" data-of="${code}">${agentName(agent)}, ${tasks.length ? html`${isNow ? 'now on ' : 'on '}${shown}` : `nothing recorded ${isNow ? 'right now' : 'then'}`}</p>`;
 }
+/* the other tickets that it waits for, below the reason */
+const waitsFor = (code, others) =>
+    html`<p class="why" data-of="${code}">Waiting for ${joinedParts(others.map(other => (TICKET_BY_CODE[other] ? html`<button type="button" data-tk="${other}" title="${TICKET_BY_CODE[other].name || ''}">${other}</button>` : other)))}</p>`,
+  /* who or what could make it go on, for the two reasons that have an answer to that */
+  whatNext = (code, kind, others, working, isNow) => (kind === FOR_AN_AGENT ? whoseTurn(code, working, isNow) : kind === FOR_ANOTHER_TICKET && others?.length ? waitsFor(code, others) : NOTHING);
 const SHOWN_AT_ONCE = 10;
 const NUMBERS_OF_A_TICKET = [
   ['Agentic time', ticket => agentHours(ticket)],
@@ -2123,7 +2165,7 @@ function progressRow(ticket) {
       quietDays >= 1 ? `nothing for ${quietDays} ${plural(quietDays, 'day')}` : '',
       others.length ? `together with ${others.length > 2 ? others.length + ' others' : joinedWords(others)}` : ''
     ].filter(Boolean);
-  return html`<li class="fl run"><button type="button" data-tk="${ticket.code}"><span class="nm"><span>${ticket.code}</span> ${TICKET_BY_CODE[ticket.code]?.name}</span><span class="mt">${facts.map(fact => html`<span>${fact}</span> `)}</span>${NUMBERS_OF_A_TICKET.map(([name, value]) => html`<span class="nu"><span class="lb">${name} </span>${value(ticket)}</span> `)}${CHEVRON}</button>${ticket.now === FOR_AN_AGENT ? whoseTurn(ticket.code, DATA.numbers.numbers.in_progress.working) : NOTHING}</li>`;
+  return html`<li class="fl run"><button type="button" data-tk="${ticket.code}"><span class="nm"><span>${ticket.code}</span> ${TICKET_BY_CODE[ticket.code]?.name}</span><span class="mt">${facts.map(fact => html`<span>${fact}</span> `)}</span>${NUMBERS_OF_A_TICKET.map(([name, value]) => html`<span class="nu"><span class="lb">${name} </span>${value(ticket)}</span> `)}${CHEVRON}</button>${whatNext(ticket.code, ticket.now, ticket.waits_for, DATA.numbers.numbers.in_progress.working)}</li>`;
 }
 function progressSection() {
   const now = DATA.numbers.numbers.in_progress;
@@ -2174,10 +2216,9 @@ const isErrand = key => key[0] === '~',
   momentAt = time => Math.max(0, Math.min(FLIGHT.moments - 1, Math.floor((time * 60 - FLIGHT.first) / FLIGHT.every + 1e-6))),
   minuteText = minute => `${shortDate(dayOfHour(wallHour(minute / 60) + 1e-6))}, ${clockTime(wallHour(minute / 60))}`,
   pieceAt = (task, moment) => task.pieces.find(([, a, b]) => moment >= a && moment < b),
-  workingAt = moment =>
-    Object.fromEntries(
-      Object.entries(FLIGHT.working || {}).map(([agent, tasks]) => [agent, tasks.filter(([, ...at]) => at.some((from, i) => i % 2 === 0 && moment >= from && moment < at[i + 1])).map(([key]) => key)])
-    ),
+  /* of [a task, from, to, from, to ...] those tasks that have this moment in it */
+  keysAt = (tasks, moment) => (tasks || []).filter(([, ...at]) => at.some((from, i) => i % 2 === 0 && moment >= from && moment < at[i + 1])).map(([key]) => key),
+  workingAt = moment => Object.fromEntries(Object.entries(FLIGHT.working || {}).map(([agent, tasks]) => [agent, keysAt(tasks, moment)])),
   errandName = task => `Errand${task.agents.length ? ' of ' + agentName(task.agents[0]) : ', agent not known'}`,
   flightName = task =>
     task.code ? html`<span>${task.code}</span> ${TICKET_BY_CODE[task.code]?.name}` : html`${errandName(task)}, ${dateAndTime(task.began_at)}`,
@@ -2351,7 +2392,7 @@ function flightListBody({there, moment, status}) {
       ([kind, tasks]) =>
         html`<li class="fg">${colorMark(kind)}${MINUTE_KINDS[kind][0]} <b>${tasks.length}</b></li>${tasks.map(
           task =>
-            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${task.code && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button>${kind === FOR_AN_AGENT ? whoseTurn(task.code, working, isNow) : NOTHING}</li>`
+            html`<li class="it"><button type="button" class="g" data-tk="${task.key}" data-r=""><span class="nm">${flightName(task)}</span><span class="v">${since(pieceAt(task, moment)[1])}</span>${task.code && task.agents.length ? html`<span class="m"><span>${joinedWords(task.agents.map(agentName))}</span></span>` : NOTHING}${CHEVRON}</button>${whatNext(task.code, kind, keysAt(task.waits_for, moment), working, isNow)}</li>`
         )}`
     )}`
   ];
@@ -3743,7 +3784,8 @@ const MINUTE_KINDS = [
   ['Waiting for a tester', '--i1', 'i'],
   ['Waiting for its update', '--i2', 'i'],
   ['No step recorded', 'hs', 'i'],
-  ['Waiting for an agent', '--c7', 'i']
+  ['Waiting for an agent', '--c7', 'i'],
+  ['Waiting for another ticket', '--i3', 'i']
 ];
 const ORDER = MINUTE_KINDS.slice(0, 7),
   IDLE_REASONS = MINUTE_KINDS.map((_, kind) => kind).filter(kind => MINUTE_KINDS[kind][2] === 'i'),
@@ -3752,6 +3794,7 @@ const ORDER = MINUTE_KINDS.slice(0, 7),
   NOT_RECORDED_KIND = 8,
   FINISHED_KIND = 11,
   FOR_AN_AGENT = 15,
+  FOR_ANOTHER_TICKET = 16,
   FLIGHT_KINDS = [...ORDER.keys(), ...IDLE_REASONS, IDLE_KIND], // from the bottom of the graph to its top
   outsideOfWork = kind => kind > NOT_RECORDED_KIND && kind <= FINISHED_KIND,
   STACKED_KINDS = [...FLIGHT_KINDS, ...MINUTE_KINDS.keys()].filter((kind, i, all) => all.indexOf(kind) === i), // a day's bar has these on top of them
@@ -4156,7 +4199,7 @@ function ticketMarkup(ticket) {
     ]),
     onlyThisTicket = VIEW.tickets.size === 1 && VIEW.tickets.has(ticket.code);
   return html`<div class="ph tkh"><div class="l1">${OPEN_TICKET.list ? html`<button type="button" class="close bk" id="bk">${BACK_ICON}Back to the list</button>` : html`<span></span>`}<button type="button" class="close" data-close>${CLOSE_ICON}Close</button></div>
-<h2 id="tt" tabindex="-1">${ticket.name || ticket.code}</h2><p class="cd">${ticket.code}, ${bug ? 'bug' : 'task'}, ${versionLabel(ticket.version || '')}</p><p class="st5 ${status[1]}"><i></i>${status[0]}</p>${ticket.now == null ? NOTHING : html`<p class="now5">Now: ${colorMark(ticket.now)}${MINUTE_KINDS[ticket.now][0]}</p>${ticket.now === FOR_AN_AGENT ? whoseTurn(ticket.code, DATA.numbers.numbers.in_progress?.working || {}) : NOTHING}`}</div>
+<h2 id="tt" tabindex="-1">${ticket.name || ticket.code}</h2><p class="cd">${ticket.code}, ${bug ? 'bug' : 'task'}, ${versionLabel(ticket.version || '')}</p><p class="st5 ${status[1]}"><i></i>${status[0]}</p>${ticket.now == null ? NOTHING : html`<p class="now5">Now: ${colorMark(ticket.now)}${MINUTE_KINDS[ticket.now][0]}</p>${whatNext(ticket.code, ticket.now, ticket.waits_for, DATA.numbers.numbers.in_progress?.working || {})}`}</div>
 <div class="pl" id="tvs">${OPEN_TICKET.right && OPEN_TICKET.right !== '1' ? html`<p class="ctx">In the list: <b>${OPEN_TICKET.right}</b>. Below are the numbers of the whole ticket, all days together.</p>` : NOTHING}
 ${ticketSection('', bug ? 'Reported' : 'Asked for', request)}${ticketSection('', 'Who', people)}${ticketSection('when', 'When', html`<ol class="tl5">${timeline}</ol>${durations.length ? pairList(durations) : NOTHING}`)}${ticketSection('hist', 'History', historyPart)}${ticketSection('time', 'Time', timePart)}${ticketSection('rev', 'Reviews', reviewsPart)}${ticketSection('size', 'Size', sizePart)}
 <div class="end5">${ticket.page ? html`<a class="lk" href="${ticket.page}" target="_blank" rel="noopener noreferrer">Full text in Notion</a>` : html`<span></span>`}<button type="button" class="txt" id="ton">${onlyThisTicket ? 'Show all tickets on the page again' : 'Show only this ticket on the page'}</button></div></div>`;
@@ -4371,6 +4414,7 @@ async function load(fresh) {
       if (!VIEW) {
         CONTROLS.b = LAST;
         CONTROLS.a = Math.max(FIRST, LAST - 29);
+        takeShown();
       } else if (lastBefore !== LAST && CONTROLS.b === lastBefore) {
         const length = CONTROLS.b - CONTROLS.a;
         CONTROLS.b = LAST;
@@ -4426,13 +4470,13 @@ async function load(fresh) {
     }
     if (!VIEW) {
       drawWaiting(false);
-      tell("Couldn't load the numbers.", 1);
+      tell(error.newer ? NEWER_PAGE : "Couldn't load the numbers.", !error.newer);
       return;
     }
     Object.assign(CONTROLS, {a: VIEW.a, b: VIEW.b}, Object.fromEntries(FILTERS.map(k => [k, new Set(VIEW[k])])));
     drawHead();
     drawMenus();
-    tell(`Couldn't load new numbers. These are from ${numbersTime()}.`, 1);
+    tell(error.newer ? NEWER_PAGE : `Couldn't load new numbers. These are from ${numbersTime()}.`, !error.newer);
   }
 }
 /* the controls, from CONTROLS */

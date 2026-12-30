@@ -97,23 +97,27 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
 | `machines?from=&to=&points=` | the looks at each machine |
 | `health` | for the host alone; refused as soon as a request comes through Tailscale |
 
+**Every answer but the last has `page_mark`**, a mark made of the page's three files. The page knows its own. When another one comes, the tab is from before
+an upgrade: it loads itself again, once for each new mark, with the days and filters it had. Where that didn't help it says so.
+
 **Three parts of `numbers` go beyond a single number:**
 
 - `in_progress`: every ticket with recorded work that isn't merged, finished or dropped, at the moment of the copy and whatever days are chosen. Each row
   has the fields of the same name in `ticket`: the last step (`step`), when anything of it was last recorded (`last_at`), whether the first
   thing recorded is its start (`start_recorded`), the other tickets that share a folder with it (`together_with`) and the lines on its branch at the last step
-  (`size.branch_lines`), and `now`, its status at this moment. `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are
+  (`size.branch_lines`), `now`, its status at this moment, and `waits_for`, the tickets it waits for. `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are
   missing because of a broken row.
 - `hours`: what the hours of all tickets went into. It only adds up other numbers of the same answer. `waiting_others` and `running_others` are the
   test runs of the kind `other` by the install's own names for them.
 - `in_flight`: what each ticket and each errand was doing at up to 2,880 moments of the chosen days, `every` so many minutes. A task has `begins`, the first moment
-  at which it is there, and `pieces`, pairs of a status and a count of moments, which go on from there. The statuses are those of a ticket's `history`. The last
+  at which it is there, `pieces`, pairs of a status and a count of moments, which go on from there, and `waits_for`, `[code, from, to ...]` in moments for each ticket it waited for. The statuses are those of a ticket's `history`. The last
   moment is that of the copy where the days reach it, and then the tickets are those of `in_progress`. An errand is recorded work without a ticket. The answer
   holds its agent, its times and a key made of the minute it began in: folders, commands and questions are words somebody wrote, so none of them is there.
 
-**A ticket on which nothing happens says why**, by the first of these that is true: its status in the tracker is "Testing" (`TESTER`; nobody records since when, so it
-is only known for this moment, has no minutes and stands in `now` alone); its code is accepted, it isn't merged, and nothing else of it is open in any of its folders
-(`UPDATE`); no step of it is recorded yet (`NO_STEP`); everything else waits for an agent (`AGENT`). The five sums of these minutes and of `IDLE`, which is left for
+**A ticket on which nothing happens says why**, by the first of these that is true: an agent recorded that it waits for another ticket, and neither of the two is
+finished (`ANOTHER`); its status in the tracker is one of `page.waiting_for_a_tester` (`TESTER`; the copy keeps every change it finds, so this can begin up to an hour late, and
+before a ticket's first row nobody knows it); its code is accepted, it isn't merged, and nothing else of it is open in any of its folders
+(`UPDATE`); no step of it is recorded yet (`NO_STEP`); everything else waits for an agent (`AGENT`). The six sums of these minutes and of `IDLE`, which is left for
 errands, are what "idle" was. `working` in `in_progress` and in `in_flight` says on which tickets and errands each agent of the settings was: whose folder a helper worked in
 or a test ran in, at that minute. It is made before anything is filtered, so that no choice of days, versions or tickets makes an agent look free. It says nothing about what an
 agent does itself, without a helper: nobody records that.

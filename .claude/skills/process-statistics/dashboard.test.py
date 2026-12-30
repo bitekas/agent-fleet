@@ -629,13 +629,15 @@ class ThePage(Case):
     def lying_still(self, more=(), **browser):
         """One ticket for each reason. Ada's errand goes on until the end, and then Ben is on five tickets. Cy and Dee are on nothing."""
         why = {"9G1": ("Ada", "In work", "code started"), "9G2": (None, "In work", "code started"), "9G3": ("Cy", "In work", "code accepted"), "9G4": ("Cy", "In work", None), "9G5": ("Cy", "Testing", "code accepted"),
-               "9G6": ("Cy", "In work", "code started"), "9G7": ("Ben", "In work", "code started")}
+               "9G6": ("Cy", "In work", "code started"), "9G7": ("Ben", "In work", "code started"), "9G8": ("Cy", "In work", "code started")}
         change = []
         for n, (code, (agent, status, step)) in enumerate(why.items()):
             change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, owner, asked_at) VALUES (?, ?, ?, ?, '1.3', ?, '2027-03-01 15:00:00')", (code, code, f"Lies {code}", status, agent)),
                        ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"dee/{code}", code)),
                        ("INSERT INTO working_times (assignment, subagent_id, agent_kind, began_at, ended_at) VALUES (?, 'x', 'software-engineer', '2027-03-15 15:00:00', '2027-03-15 16:00:00')", (f"dee/{code}",))]
             change += [("INSERT INTO steps (step_id, assignment, step, happened_at, agent) VALUES (?, ?, ?, '2027-03-15 16:00:00', 'dee')", (100 + n, f"dee/{code}", step))] if step else []
+        change += [("INSERT INTO ticket_statuses (notion_page_id, status, first_seen_at) VALUES ('9G5', 'Testing', '2027-03-16 12:00:00')",),
+                   *(("INSERT INTO ticket_waits (waiting_ticket_code, awaited_ticket_code, began_at) VALUES ('9G8', ?, ?)", (code, at)) for code, at in (("8F1", "2027-03-15 17:00:00"), ("8B2", "2027-03-16 12:00:00")))]
         for n in range(5):
             change += [("INSERT INTO tickets (notion_page_id, code, name, status, version, asked_at) VALUES (?, ?, 'Busy', 'In work', '1.4', '2027-03-01 15:00:00')", (f"9H{n}", f"9H{n}")),
                        ("INSERT INTO assignment_tickets (assignment, ticket_code) VALUES (?, ?)", (f"ben/{n}", f"9H{n}")),
@@ -644,7 +646,8 @@ class ThePage(Case):
         return self.open(change=change, **browser)
 
     REASONS = {"9G1": ("Waiting for an agent", "Ada, now on an errand"), "9G2": ("Waiting for an agent", "No agent as owner in the tracker"), "9G3": ("Waiting for its update", None), "9G4": ("No step recorded", None),
-               "9G5": ("Waiting for a tester", None), "9G6": ("Waiting for an agent", "Cy, nothing recorded right now"), "9G7": ("Waiting for an agent", "Ben, now on 9H0, 9H1, 9H2 and 2 more")}
+               "9G5": ("Waiting for a tester", None), "9G6": ("Waiting for an agent", "Cy, nothing recorded right now"), "9G7": ("Waiting for an agent", "Ben, now on 9H0, 9H1, 9H2 and 2 more"),
+               "9G8": ("Waiting for another ticket", "Waiting for 8F1 and 8B2")}
 
     def test_why_it_lies_still(self):
         """The row of a ticket, the list of the last moment and the ticket itself say the same."""
@@ -681,7 +684,7 @@ class ThePage(Case):
             self.assertEqual(b.run(where), expected)
         # where the waiting ones were clicked they stand first in the list, so 9H0 is named above its own row
         b.click('[data-k="flight"]')
-        self.point("#fa", 0.999, b.run("return (FLIGHT.totals.at(-1)-.5)/FLIGHT.top"))
+        self.point("#fa", 0.999, b.run("return (FLIGHT.totals.at(-1)-1.5)/FLIGHT.top"))
         b.until("/^Waiting for an agent/.test(document.querySelector('#pl .fg')?.innerText)")
         self.assertTrue(b.run("return !!document.querySelector('#pl [data-tk=\"9H0\"]').closest('.why')"))
         b.click('#pl .it > [data-tk="9H0"]')
@@ -703,6 +706,9 @@ class ThePage(Case):
                 self.ticket(code)
                 self.assertEqual(b.run("return [document.querySelector('.tkh .now5').innerText.trim(),document.querySelector('.tkh .why')?.innerText??null]"), [f"Now: {why}", whose])
                 b.key("Escape")
+        self.ticket("9G8")
+        b.click('.tkh .why [data-tk="8F1"]')
+        b.until("document.querySelector('#tt')?.textContent==='Offline lists'")
         self.assertEqual(b.errors, [])
 
     def test_whose_turn_it_was(self):
@@ -713,7 +719,7 @@ class ThePage(Case):
         b.until(READY)
         b.click('[data-n="fl-tickets"]')
         b.until("document.querySelectorAll('#pl .it').length")
-        self.assertEqual(b.run(whose), {"9G1": "Ada, nothing recorded then", "9G2": "No agent as owner in the tracker", "9G6": "Cy, nothing recorded then", "9G7": "Ben, nothing recorded then"})
+        self.assertEqual(b.run(whose), {"9G1": "Ada, nothing recorded then", "9G2": "No agent as owner in the tracker", "9G6": "Cy, nothing recorded then", "9G7": "Ben, nothing recorded then", "9G8": "Waiting for 8F1"})
         b.key("Escape")
         self.choose('[data-p="today"]')
         b.run("CONTROLS.versions=new Set(['1.3']);await load()")
@@ -723,6 +729,13 @@ class ThePage(Case):
         found = b.run(whose)
         self.assertEqual((found["9G1"], found["9G7"]), ("Ada, now on an errand", "Ben, now on 9H0, 9H1, 9H2 and 2 more"), "no filter makes an agent look free")
         self.assertEqual(b.run("return document.querySelectorAll('#pl .why [data-tk^=\"~\"]').length"), 0, "an errand that isn't in the answer can't be opened")
+        self.assertEqual(found["9G8"], "Waiting for 8F1 and 8B2")
+        b.key("Escape")
+        b.until("document.querySelector('#panel').hidden")
+        b.click('[data-k="flight"]')
+        self.finger("#fa", 0.1, 0.05)
+        b.until("!document.querySelector('#panel').hidden")
+        self.assertEqual(b.run(whose)["9G8"], "Waiting for 8F1", "the second wait began later on this day")
         self.assertEqual(b.errors, [])
 
     def test_idle_is_the_sum_of_its_reasons(self):
@@ -809,6 +822,7 @@ class ThePage(Case):
                 now[part].pop("working")
                 for row in now[part][rows]:
                     row.pop("now", None)
+                    row.pop("waits_for", None)
                     for history in filter(None, (row, (row.get("history") or {}).get("all"))):
                         if "sums" in history:
                             history["sums"] = [*history["sums"][:7], sum(history["sums"][7:8] + history["sums"][12:]), *history["sums"][8:12]]
@@ -833,6 +847,44 @@ class ThePage(Case):
                     self.assertNotRegex(b.text("#tv"), WRONG)
                 elif words:
                     self.assertIn(words, b.text("#sec-now"))
+
+    def test_a_tab_from_before_an_upgrade(self):
+        """Its own page and the server's are two then. It loads itself again with what was chosen, once, and says so where that didn't help."""
+        shown = "return [CONTROLS.a,CONTROLS.b,...FILTERS.map(k=>[...CONTROLS[k]].join()),document.querySelector('#state').hidden]"
+
+        def loaded_again(ready):
+            """While it loads, the browser has nothing in which a script could run."""
+            for _ in range(200):
+                with contextlib.suppress(RuntimeError, AssertionError):
+                    if b.run(f"return !window.before&&!!({ready})"):
+                        return
+                time.sleep(0.05)
+            self.fail(f"it didn't load itself again: {b.text()[:300]}")
+        chosen = [example_day(2027, 3, 9), example_day(2027, 3, 12), "ada", "1.2,1.3", "", True]
+        b = self.open()
+        b.run(f"window.before=1;Object.assign(CONTROLS,{{a:{chosen[0]},b:{chosen[1]},agents:new Set(['ada'])}});await load()")
+        with mock.patch.object(self.program, "MARK", None):
+            b.run("await load(true)")
+            self.assertEqual(b.run("return [window.before,document.querySelector('#state').hidden]"), [1, True], "an older server says nothing about it")
+        with mock.patch.object(self.program, "MARK", "the next one"):
+            b.run("CONTROLS.versions=new Set(['1.2','1.3']);load()")
+            loaded_again(READY)
+            self.assertEqual(b.run(shown), chosen, "also what was chosen just now")
+            b.run("window.before=1;setTimeout(()=>location.reload())")
+            loaded_again(READY)
+            self.assertEqual(b.run(shown), [example_day(2027, 2, 15), example_day(2027, 3, 16), "", "", "", True], "somebody who reloads it begins anew")
+        # the last day stays the last one, although it is another one now
+        b.run("window.before=1;sessionStorage.setItem(RELOADED,JSON.stringify({mark:'x',shown:{a:LAST-9,b:LAST-2,last:LAST-2,agents:[],versions:[],tickets:[]}}));setTimeout(()=>location.reload())")
+        loaded_again(READY)
+        self.assertEqual(b.run("return [CONTROLS.b-CONTROLS.a,LAST-CONTROLS.b]"), [7, 0])
+        page = self.program.Handler.page
+        with mock.patch.object(self.program.Handler, "page", lambda *asked: (lambda kind, body: (kind, body.replace(b'data-mark="another"', b'data-mark="old"')))(*page(*asked))), mock.patch.object(self.program, "MARK", "another"):
+            self.front.seen.clear()
+            b.run("window.before=1;setTimeout(()=>location.reload())")
+            loaded_again("document.querySelector('#state').innerText")
+            time.sleep(1)
+            self.assertEqual((b.text("#state"), self.front.seen.count("/")), ("This page has a newer version. Reload it.", 2), "once, and not for ever")
+        self.assertEqual(b.errors, [])
 
     def test_what_somebody_wrote_is_only_text(self):
         """Every text of the database and the settings as a piece of a web page. None of it may run, and all of it has to be readable. Not
@@ -1344,6 +1396,13 @@ PLANTED_IN_THE_PAGE = [
     ("dashboard/page.js", '[...FLIGHT_KINDS, ...MINUTE_KINDS.keys()]', '[...MINUTE_KINDS.keys()]', "test_idle_is_the_sum_of_its_reasons"),
     ("dashboard/page.js", 'IDLE_REASONS.reduce((x, kind) => x + (sums[kind] || 0), sums[IDLE_KIND])', 'sums[IDLE_KIND]', "test_idle_is_the_sum_of_its_reasons"),
     ("dashboard/page.js", '(sums[kind] || 0), sums[IDLE_KIND]', 'sums[kind], sums[IDLE_KIND]', "test_an_older_server_than_the_page"),
+    ("dashboard/page.js", "FOR_ANOTHER_TICKET && others?.length ?", "FOR_ANOTHER_TICKET && false ?", "test_why_it_lies_still"),
+    ("dashboard/page.js", "keysAt(task.waits_for, moment)", "task.waits_for?.map(([key]) => key)", "test_whose_turn_it_was"),
+    ("dashboard/page.js", "  if (remembered().mark === mark) return;\n", "", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "MARK && found.page_mark && found", "MARK && found", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "  sessionStorage.setItem(RELOADED, JSON.stringify({mark}));\n", "", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "shown.b === shown.last ? LAST : shown.b", "shown.b", "test_a_tab_from_before_an_upgrade"),
+    ("dashboard/page.js", "  location.reload();\n", "", "test_a_tab_from_before_an_upgrade"),
     ("dashboard/page.js", "    k.n = steps[i];\n", "", "test_the_parts_make_the_sum_beside_them"),
 ]
 

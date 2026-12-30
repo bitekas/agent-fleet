@@ -26,6 +26,7 @@ A NEW FILE IS READ BESIDE THE OLD NUMBERS, which go on answering until the new o
 import argparse
 import contextlib
 import gzip
+import hashlib
 import html
 import http.server
 import ipaddress
@@ -55,6 +56,8 @@ MOST_POINTS = 9000      # of one machine: 30 days with a look every 5 minutes, a
 NAME, ADDRESS = "Tailscale-User-Login", "X-Forwarded-For"
 PAGES = {"/": ("page.html", "text/html; charset=utf-8"), "/page.css": ("page.css", "text/css; charset=utf-8"),
          "/page.js": ("page.js", "text/javascript; charset=utf-8")}
+# Which page this is. The page knows it from its own first line, and every answer says it: a tab from before an upgrade sees that the answers aren't for it any more.
+MARK = hashlib.sha256(b"".join((HERE / "dashboard" / name).read_bytes() for name, _ in PAGES.values())).hexdigest()[:12]
 KINDS_OF_LOOK = {".svg": "image/svg+xml", ".woff2": "font/woff2", ".css": "text/css; charset=utf-8"}
 RULES = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types page")
@@ -245,7 +248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         numbers = folder.numbers
         if numbers is None:
             raise Refused(503, "no numbers yet", {"state": folder.state})
-        return "application/json", json.dumps(self.numbers(parts.path, asked, numbers, folder), separators=(",", ":")).encode()
+        return "application/json", json.dumps({**self.numbers(parts.path, asked, numbers, folder), "page_mark": MARK}, separators=(",", ":")).encode()
 
     def let_in(self, settings, path):
         name, address = self.one(NAME), self.one(ADDRESS)
@@ -272,7 +275,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if kind is None or file.is_symlink():
                 raise FileNotFoundError
-            return kind, file.read_bytes()
+            body = file.read_bytes()
+            return kind, body.replace(b'<html lang="en">', f'<html lang="en" data-mark="{MARK}">'.encode(), 1) if path == "/" else body
         except OSError:
             if path == "/look/look.css":        # an install without a look of its own
                 return kind, b""

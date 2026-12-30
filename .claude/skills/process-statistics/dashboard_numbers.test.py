@@ -22,7 +22,7 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -278,7 +278,7 @@ class OneTicket(Case):
         h = t["history"]
         # March 8, from midnight in Toronto (05:00 UTC): 9 h before the first step; a1 50 min; an expert 25 min; a person 3 h; a1 again for the
         # last hour, with a unit test of 80 s and 20 min of an end-to-end test in it
-        self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 0, 0, 540, 0, 0, 0, 0, 0, 15 + 120 + 150], "the rest waits for an agent")
+        self.assertEqual(h["days"][0]["sums"], [20, 1, 0, 50 + 339, 25, 0, 180, 0, 0, 540, 0, 0, 0, 0, 0, 15 + 120 + 150, 0], "the rest waits for an agent")
         self.assertEqual(sum(h["days"][1]["sums"]), 24 * 60)
         self.assertEqual(h["days"][1]["sums"][11], 13 * 60)         # merged at 16:00 UTC, 11 in the morning
         self.assertEqual((h["people"], h["days"][0]["people"], h["finished"], h["since_before"]), (["Dana", "Eli"], [180, 0], True, False))
@@ -972,10 +972,11 @@ class WhyItLiesStill(Case):
     """The reasons of a ticket's idle minutes, and what its agent was on meanwhile. 9G1 is Ada's, and work on it began on March 14."""
     W, A = "ada/first", "ben/second"
 
-    def waiting(self, *said, status="In work", work=(), folders=(W, A), sql=(), runs=(), **more):
+    def waiting(self, *said, status="In work", work=(), folders=(W, A), sql=(), runs=(), waits=(), statuses=(), others=(), settings=None, **more):
         """9G1 with these steps: (folder, step, day in March, hour in UTC)."""
         steps = [example.step(70 + n, folder, step, f"2027-03-{day} {hour}:00:00", folder.split("/")[0]) for n, (folder, step, day, hour) in enumerate(said)]
-        return self.with_rows(sql=sql, tickets=[example.ticket(40, "9G1", "Why it waits", status, "1.4", "Ada", "2027-03-01 15:00:00", **more)], steps=steps,
+        return self.with_rows(settings, sql=sql, tickets=[example.ticket(40, "9G1", "Why it waits", status, "1.4", "Ada", "2027-03-01 15:00:00", **more), *others], steps=steps, ticket_waits=waits,
+                              ticket_statuses=[{"notion_page_id": page, "status": said, "first_seen_at": f"2027-03-{at}:00"} for page, said, at in statuses],
                               assignment_tickets=[{"assignment": w, "ticket_code": "9G1"} for w in folders],
                               working_times=[example.work(self.W, "e1", None, "2027-03-14 10:00:00", "2027-03-14 11:00:00"), *work], test_runs=runs)
 
@@ -1028,24 +1029,89 @@ class WhyItLiesStill(Case):
             tried[waits] += 1
         self.assertGreater(min(tried.values()), 50)
 
-    def test_a_tester_is_known_for_this_moment_alone(self):
-        n = self.program
-        said = ((self.W, "code accepted", 14, 12),)
-        of = self.waiting(*said, status="Testing")
+    def test_waiting_for_a_tester(self):
+        """From the first copy that saw the status until the one that saw another. Before the first copy that kept it, nobody knows."""
+        n, yes, seen = self.program, (self.W, "code accepted", 14, 12), [("page-40", said, at) for said, at in (("To do", "14 14:00"), ("Testing", "15 12:00"), ("In work", "15 14:00"), ("Testing", "16 12:00"))]
+        of = self.waiting(yes, status="Testing", statuses=[*seen, ("page-9", "Testing", "14 14:00")])
+        self.assertEqual(self.at(of, (14, "12:30"), (15, "11:59"), (15, "12:00"), (15, "13:59"), (15, "14:00"), (16, "11:59"), (16, "12:00"), (16, "17:09")), [n.UPDATE, n.UPDATE, n.TESTER, n.TESTER, n.UPDATE, n.UPDATE, n.TESTER, n.TESTER])
         t = self.ticket("9G1", of)
-        self.assertEqual((t["now"], t["history"]["all"]["sums"][n.TESTER], self.at(of, (16, "17:09"))), (n.TESTER, 0, [n.UPDATE]), "it has no minutes, and the last one stays what it is")
-        for span in (MONTH, day(16)):
-            found, strips = self.flight(span, of)
-            self.assertEqual(strips["9G1"][-2:], [n.UPDATE, n.TESTER])
-            self.assertEqual(found["moments"], next(t["begins"] + sum(t["pieces"][1::2]) for t in found["tasks"] if t["code"] == "9G1"))
-        yesterday, strips = self.flight(day(15), of)
-        self.assertEqual((strips["9G1"][-1], yesterday["ends_now"], found["ends_now"]), (n.UPDATE, False, True), "the last moment of other days is not now")
+        self.assertEqual((t["now"], t["history"]["all"]["sums"][n.TESTER]), (n.TESTER, 2 * 60 + 5 * 60 + 10))
         [row] = [r for r in self.numbers(of=of)["in_progress"]["list"] if r["code"] == "9G1"]
-        self.assertEqual(row["now"], n.TESTER)
-        busy = self.waiting(*said, status="Testing", work=[example.work(self.A, "e2", None, "2027-03-16 16:00:00", "2027-03-16 17:10:00")])
+        self.assertEqual((row["now"], [self.flight(span, of)[1]["9G1"][-1] for span in (MONTH, day(16), day(15))]), (n.TESTER, [n.TESTER, n.TESTER, n.UPDATE]))
+        busy = self.waiting(yes, status="Testing", statuses=seen, work=[example.work(self.A, "e2", None, "2027-03-16 16:00:00", "2027-03-16 17:10:00")])
         self.assertEqual((self.ticket("9G1", busy)["now"], self.flight(MONTH, busy)[1]["9G1"][-1]), (3, 3), "somebody builds")
-        queued = self.waiting(*said, status="Testing", runs=[example.run(80, self.A, "unit tests", "2027-03-16 17:00:00", None, None, "ada")])
+        queued = self.waiting(yes, status="Testing", statuses=seen, runs=[example.run(80, self.A, "unit tests", "2027-03-16 17:00:00", None, None, "ada")])
         self.assertEqual((self.ticket("9G1", queued)["now"], self.flight(MONTH, queued)[1]["9G1"][-1]), (5, 5), "a test waits for a place, and no tester for anything")
+        merged = self.waiting(yes, (self.W, "code started", 16, 15), (self.W, "code accepted", 16, 16), status="Merged", statuses=seen, merged_at="2027-03-16 14:00:00")
+        self.assertEqual(self.at(merged, (16, "13:59"), (16, "14:00"), (16, "15:30")), [n.TESTER, n.AGENT, n.AGENT], "what is merged has been tested")
+        for settings in ({**example.SETTINGS, "waiting_for_a_tester": {"statuses": []}}, {k: v for k, v in example.SETTINGS.items() if k != "waiting_for_a_tester"}):
+            without = self.waiting(yes, status="Testing", statuses=seen, settings=settings)
+            self.assertEqual((self.ticket("9G1", without)["now"], self.ticket("9G1", without)["history"]["all"]["sums"][n.TESTER]), (n.UPDATE, 0), "an install that names no such status has no such reason")
+
+    def wait(self, number, other, began, ended=None, code="9G1", **more):
+        return {"wait_id": number, "waiting_ticket_code": code, "awaited_ticket_code": other, "began_at": f"2027-03-{began}:00", "ended_at": ended and f"2027-03-{ended}:00", "agent": "ada", **more}
+
+    def test_waiting_for_another_ticket(self):
+        """From the command until the first of these that is known: the other command, the merge of one of the two, the end of its day, a copy that saw it finished."""
+        n = self.program
+
+        def spans(waits, statuses=(), status="In work", merged=None, own=None):
+            of = self.waiting((self.W, "code started", 14, 12), waits=waits, statuses=[("page-41", said, at) for said, at in statuses], others=[example.ticket(41, "9G2", "The other one", status, "1.4", "Ada", "2027-03-01 15:00:00", merged_at=merged)],
+                              **({"merged_at": own, "status": "Merged"} if own else {}))
+            stamp = lambda m: datetime.fromtimestamp(m * 60, timezone.utc).strftime("%d %H:%M")      # noqa: E731
+            t = self.ticket("9G1", of)
+            return [f"{stamp(a)} to {stamp(b)}" for what, _, a, b in t["history"]["pieces"] if what == n.ANOTHER], t["waits_for"], t["now"]
+        one, open_now, over = [self.wait(1, "9G2", "15 12:00")], (["9G2"], n.ANOTHER), ([], n.AGENT)
+        for why, given, until, now in (
+                ("it goes on", {}, "16 17:10", open_now), ("the command", {"waits": [self.wait(1, "9G2", "15 12:00", "15 13:00")]}, "15 13:00", over),
+                ("the time of the merge", {"status": "Merged", "merged": "2027-03-15 14:00:00", "statuses": [("In work", "14 10:00"), ("Merged", "15 15:00")]}, "15 14:00", over),
+                ("the day of the merge, and a copy that saw it", {"status": "Merged", "merged": "2027-03-15", "statuses": [("In work", "14 10:00"), ("Merged", "15 15:00")]}, "15 15:00", over),
+                ("the day of the merge, and a copy a day later", {"status": "Merged", "merged": "2027-03-15", "statuses": [("In work", "14 10:00"), ("Merged", "16 15:00")]}, "16 04:00", over),
+                ("the day of the merge alone", {"status": "Merged", "merged": "2027-03-15"}, "16 04:00", over),
+                ("a status and no merge", {"status": "Merged", "statuses": [("In work", "14 10:00"), ("Merged", "15 16:00")]}, "15 16:00", over),
+                ("it was finished once before", {"statuses": [("Merged", "14 10:00"), ("In work", "15 11:00")]}, "16 17:10", open_now),
+                ("a day that has not come yet", {"merged": "2027-03-20"}, "16 17:10", open_now),
+                ("the merge of the ticket that waits", {"own": "2027-03-16 12:00:00"}, "16 12:00", ([], None))):
+            with self.subTest(why):
+                self.assertEqual(spans(**{"waits": one, **given}), ([f"15 12:00 to {until}"], *now))
+        self.assertEqual(spans(one, status="Merged", merged="2027-03-14"), ([], *over), "it was finished before that, so nothing waited")
+        self.assertEqual(spans([self.wait(1, "9G2", "15 12:00", withdrawn_reason="wrong")]), ([], *over))
+        self.assertEqual(spans([self.wait(1, "9X9", "15 12:00")]), (["15 12:00 to 16 17:10"], ["9X9"], n.ANOTHER), "a code that is gone from the tracker")
+        self.assertEqual(spans([self.wait(1, "9G2", "16 17:30")]), ([], *over), "nothing is known after the newest copy")
+        goes_on = self.waiting((self.W, "code accepted", 14, 12), (self.W, "code started", 16, 15), (self.W, "code accepted", 16, 16), waits=one, status="Merged", merged_at="2027-03-16 12:00:00",
+                               others=[example.ticket(41, "9G2", "The other one", "In work", "1.4", "Ada", "2027-03-01 15:00:00")])
+        self.assertEqual(self.at(goes_on, (16, "11:59"), (16, "12:00"), (16, "15:30")), [n.ANOTHER, n.AGENT, n.AGENT], "what comes after its merge waits for nothing")
+        dropped = self.waiting((self.W, "code started", 14, 12), waits=one, others=[example.ticket(41, "9G2", "Dropped: the other one", "To do", "1.4", "Ada", "2027-03-01 15:00:00")])
+        self.assertEqual(self.ticket("9G1", dropped)["waits_for"], ["9G2"], "nobody has said that it needn't wait")
+
+    def test_which_reason_comes_first(self):
+        """All of them hold at once, and then one after the other falls away."""
+        n = self.program
+        of = self.waiting((self.W, "code accepted", 14, 12), status="Testing", statuses=[("page-40", "Testing", "14 14:00"), ("page-40", "In work", "15 16:00")], waits=[self.wait(1, "8F1", "14 14:00", "15 14:00")],
+                          work=[example.work(self.A, "e2", None, "2027-03-15 10:00:00", "2027-03-15 11:00:00")])
+        self.assertEqual(self.at(of, (14, "13:00"), (14, "14:00"), (15, "10:30"), (15, "13:59"), (15, "14:00"), (15, "16:00")), [n.UPDATE, n.ANOTHER, 3, n.ANOTHER, n.TESTER, n.UPDATE])
+
+    def test_two_waits_at_once_on_the_graph(self):
+        of = self.waiting((self.W, "code started", 14, 12), waits=[self.wait(1, "8F1", "15 12:00", "15 13:00"), self.wait(2, "7B31", "15 12:30"), self.wait(3, "8F1", "16 12:00"), self.wait(4, "9G1", "15 12:00", code="8B2")])
+        found = self.numbers(day(15), of)["in_flight"]
+        minute = lambda hour: self.program.minute_of_time(f"2027-03-15 {hour}:00") - found["first"]      # noqa: E731
+        by_code = {t["code"]: t.get("waits_for") for t in found["tasks"]}
+        self.assertEqual(by_code.pop("9G1"), [["8F1", minute("12:00"), minute("13:00")]], "7B31 was merged before that, so nothing waited for it")
+        self.assertEqual({t["code"] for t in self.numbers(MONTH, of)["in_flight"]["tasks"] if "waits_for" in t}, {"9G1"}, "only where there is one")
+        today = self.numbers(day(16), of)
+        [task] = [t for t in today["in_flight"]["tasks"] if t["code"] == "9G1"]
+        noon = self.program.minute_of_time("2027-03-16 12:00:00") - today["in_flight"]["first"]
+        self.assertEqual((task["waits_for"], [r["waits_for"] for r in today["in_progress"]["list"] if r["code"] == "9G1"]), ([["8F1", noon, today["in_flight"]["moments"]]], [["8F1"]]))
+
+    def test_who_goes_on_with_a_finished_ticket_is_not_free(self):
+        """9G1 was finished on March 14, and a helper of Ada's works on it on March 16 until now. The ticket's own minutes end where they did."""
+        yes = (self.W, "code accepted", 14, 12)
+        plain, of = (self.waiting(yes, status="Merged", merged_at="2027-03-14 13:00:00", work=[example.work(self.A, "e2", None, "2027-03-16 16:00:00", "2027-03-16 17:10:00")][:n]) for n in (0, 1))
+        self.assertEqual(self.numbers(of=of)["in_progress"]["working"].get("ben"), ["9G1"])
+        self.assertNotIn("9G1", (self.numbers(of=plain)["in_progress"]["working"].get("ben") or ()), "the control")
+        self.assertEqual(self.ticket("9G1", of)["history"]["pieces"], self.ticket("9G1", plain)["history"]["pieces"])
+        old = self.waiting(yes, status="Merged", merged_at="2027-02-10 13:00:00", sql=["DELETE FROM steps"], work=[example.work(self.A, "e2", None, "2027-03-16 16:00:00", "2027-03-16 17:10:00")])
+        self.assertEqual(self.numbers(of=old)["in_progress"]["working"].get("ben"), ["9G1"], "also where the ticket has no minute of its own")
 
     def test_who_was_on_what(self):
         """By whose folder it was: Ada's helper on March 15 from 10 to 11, a test of Ben's folder from 11 to 12, and at the end only Ben's helper."""
@@ -1238,25 +1304,36 @@ PLANTED = [
     ('if what in UNDER_WAY for n in', 'if what in {*UNDER_WAY, 11} for n in', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('min(count, -((first - minute) // every))', 'min(count, (minute - first) // every)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('whys = [(0, IDLE)] if over else self._why_idle(steps, merged)', 'whys = [(0, IDLE)]', "WhyItLiesStill.test_one_reason_after_the_other"),
-    ('*(m for m, _ in whys)) if edges', '*()) if edges', "WhyItLiesStill.test_one_reason_after_the_other"),
     ('if what == "accepted" or what == "ready" and subject in ps.PIECES:', 'if what in ("accepted", "ready"):', "WhyItLiesStill.test_the_clocks_of_the_steps_say_the_same"),
     ('elif (subject, what) == ("plan", "accepted") and accepted:', 'elif False:', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
     ('UPDATE if accepted and not going_on and', 'UPDATE if accepted and', "WhyItLiesStill.test_its_update_only_when_nothing_else_of_it_is_open"),
-    ('TESTER if now in LIES_STILL and r', 'TESTER if now > 4 and r', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
     ('going_on.discard((folder, subject))', 'going_on -= {x for x in going_on if x[1] == subject}', "WhyItLiesStill.test_a_step_that_is_over_in_one_folder_goes_on_in_the_other"),
     ('own[-1] = max(b, own[-1])', 'own[-1] = b', "WhyItLiesStill.test_two_helpers_at_once"),
     ('busy = b if what not in LIES_STILL else busy', 'busy = b if what != IDLE else busy', "WhyItLiesStill.test_a_ticket_that_waits_is_not_worked_on"),
-    ('(begins, busy) if there else (count - 1, count)', '(begins if there else count - 1, count)', "WhyItLiesStill.test_a_ticket_that_waits_is_not_worked_on"),
     ('if k != "worked_by"}', '}', "WhyItLiesStill.test_two_helpers_at_once"),
     ('and not landed else AGENT', 'else AGENT', "WhyItLiesStill.test_after_the_merge_nothing_waits_for_an_update"),
-    ('TESTER if now in LIES_STILL and r', 'TESTER if r', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
-    ('if found and found[-2] == row["now"] else [*found, row["now"], 1]', 'if found else [row["now"], 1]', "WhyItLiesStill.test_a_tester_is_known_for_this_moment_alone"),
     ('own = worked.setdefault(agent, []) if agent in s["agents"] else []', 'own = worked.setdefault(agent, [])', "WhyItLiesStill.test_who_was_on_what"),
     ('minute(x["started_at"] or stop), 0, None))', 'minute(x["started_at"] or stop), 0, x["assignment"]))', "WhyItLiesStill.test_who_was_on_what"),
-    ('minutes[0] > first + (count - 1) * every:', 'minutes[0] >= first + (count - 1) * every:', "WhyItLiesStill.test_who_was_on_what"),
     ('last = minute_of_time(self.worked_until()) - 1', 'last = minute_of_time(self.worked_until()) - 6', "WhyItLiesStill.test_who_was_on_what"),
-    ('if there:', 'if there and not over:', "InFlight.test_the_last_moment_is_what_is_in_progress"),
-    ('if not over:        # and', 'if not over and there:        # and', "InFlight.test_the_last_moment_is_what_is_in_progress"),
+    ('*(m for m, _ in whys), *(m for h', '*(m for h', "WhyItLiesStill.test_one_reason_after_the_other"),
+    ('*(m for h in held for m in h[1:])) if edges', '*()) if edges', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('if status in testing and a < b]', 'if status in testing][-1:]', "WhyItLiesStill.test_waiting_for_a_tester"),
+    ('min(b, minute(merged)) if merged else b)', 'b)', "WhyItLiesStill.test_waiting_for_a_tester"),
+    ('(self.settings.get("waiting_for_a_tester") or {}).get("statuses", ())', '("Testing",)', "WhyItLiesStill.test_waiting_for_a_tester"),
+    ('min(kinds, default=why)', 'why if why == TESTER else min(kinds, default=why)', "WhyItLiesStill.test_waiting_for_a_tester"),
+    ('+ timedelta(days=1))\n            return min(filter', ')\n            return min(filter', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('if at >= since and status in', 'if status in', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('finished_at(other, begun), finished_at(code, begun))', 'finished_at(other, begun))', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('if begun < min(end, self.until):', 'if True:', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('in self.waits_of_ticket.get(code.upper(), ()) if goes_on]', 'in self.waits_of_ticket.get(code.upper(), ())]', "WhyItLiesStill.test_waiting_for_another_ticket"),
+    ('next((what for what, c, d in held if c <= a < d), None) or', 'next((what for what, c, d in reversed(held) if c <= a < d), None) or', "WhyItLiesStill.test_which_reason_comes_first"),
+    ('"waits_for": [w[:3] for w in self.waits_of_ticket.get(code, ())], ', '"waits_for": (), ', "WhyItLiesStill.test_two_waits_at_once_on_the_graph"),
+    ('min(b, now, read), who, work) for k', 'min(b, end, read), who, work) for k', "WhyItLiesStill.test_who_goes_on_with_a_finished_ticket_is_not_free"),
+    ('if pieces or worked or not over', 'if pieces or not over', "WhyItLiesStill.test_who_goes_on_with_a_finished_ticket_is_not_free"),
+    ('            return None, worked\n', '            return None, {}\n', "WhyItLiesStill.test_who_goes_on_with_a_finished_ticket_is_not_free"),
+    ('a <= first + (count - 1) * every:', 'a < first + (count - 1) * every:', "WhyItLiesStill.test_who_was_on_what"),
+    ('if over and there:', 'if there and not over:', "InFlight.test_the_last_moment_is_what_is_in_progress"),
+    ('elif not over and not there:', 'elif False:', "InFlight.test_the_last_moment_is_what_is_in_progress"),
     ('            try:\n                t = self._ticket(db, code)', '            if over:\n                continue\n            try:\n                t = self._ticket(db, code)', "InFlight.test_every_moment_against_the_ticket_itself"),
     ('*self.first_work, *self.tested}', '*self.first_work}', "InFlight.test_an_errand_of_tests_alone"),
     ('steps, runs, times, asked, None, over)', 'steps, runs, times, asked, None)', "InFlight.test_an_errand_of_tests_alone"),

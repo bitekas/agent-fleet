@@ -14,8 +14,8 @@ description: >
   install's machines are measured every 5 minutes, and what an hourly copy adds
   for a page that shows all of it. Load before starting or handing over a plan or code on
   a ticket, before giving a verdict on one, before a security review of one or writing its
-  tests, before asking a person or another agent something about a ticket's work,
-  and before changing a script in which tests queue.
+  tests, before asking a person or another agent something about a ticket's work, when a ticket
+  has to wait until another ticket is finished, and before changing a script in which tests queue.
 requires_install: true
 ---
 
@@ -44,6 +44,7 @@ STATISTICS="${CLAUDE_SKILL_DIR}/process_statistics.py"
 | whoever writes tests as work of its own | it begins, and they are written | `record tests-started`, `record tests-ready` |
 | whoever asks a person, whoever reads the answer | in the same turn | `record question`, `record answer` (section 4) |
 | whoever's work stands still until another agent answers | in the same two turns | `record question --agent <name>`, `record answer` (section 4) |
+| whoever sees that a ticket cannot go on until another ticket is finished | then | `record waits-for <that ticket>` (section 4) |
 
 ```bash
 python3 "$STATISTICS" record plan-started  --in ~/agents/ada/workspaces/dark-mode
@@ -75,7 +76,7 @@ python3 "$STATISTICS" record tests-ready   --in ~/agents/ada/workspaces/dark-mod
   that work is running changes nothing. The first one after a declined verdict is
   not a second one: it parts the time for reading the verdict from the changes.
 - **A step recorded by mistake** is taken back: `record withdraw --step 118
-  --reason "wrong folder"`, or `--question 17`. The number is in the answer of
+  --reason "wrong folder"`, or `--question 17`, or `--wait 7`. The number is in the answer of
   the command.
 - **A step nobody recorded stays missing.** There is no way to type a time
   afterwards: the number would no longer be a measurement.
@@ -267,6 +268,21 @@ recorded by the queue. The name is that of the agent with a home on this host, a
 counts under the agent it works for. `--message` may be left out, for the answer too, when
 they stand in no chat. An agent has no working hours, so the whole wait counts.
 
+**A ticket that waits for another ticket** says so once, and nobody has to think of its end:
+
+```bash
+python3 "$STATISTICS" record waits-for 7B12 --in <folder>      # the tickets of this folder wait for 7B12
+python3 "$STATISTICS" record wait-over 7B12 --in <folder>      # only where they can go on before 7B12 is finished
+```
+
+- **It ends when either of the two tickets is finished**, by the merge or by the status in the tracker, whichever is
+  known first.
+- **When the other ticket is dropped**, the nightly list names the wait to the agent that recorded it, with the
+  command to run.
+- **It is in no field of the ticket.** Only the page (section 8) shows it, as the reason why nothing happens there.
+- **Refused**, with the reason: a ticket that waits for itself, two that would wait for each other, one that isn't in the
+  tracker or came there within the last hour, one that is finished or dropped, and the same wait twice.
+
 ## 5. Tests
 
 A script in which tests wait for a place reports each run by itself. It loads
@@ -443,6 +459,7 @@ every hour. No agent has a part in that run, so it costs no tokens, and nothing 
 | `account_switches`, `standstills` | when an agent got another account, and when one was used up until the agent went on | the ledger `/agent-revive` names; the agents' own logs |
 | `questions` | the ones nobody recorded: a row of an agent's `blockers.md` that names one ticket and one person or agent | those files |
 | `folder_tickets` | the tickets of folders in which no step was recorded for one | the line `tickets:` of their `workspace.md`, or a list somebody fills in |
+| `ticket_statuses` | since when a ticket has its status: a row each time the copy finds another one than before | the tracker |
 | `copies` | up to when each of these tables is complete | the copy itself, last of all |
 
 - **A source that does not answer is named and keeps its last values**, and the others go on. Its time in

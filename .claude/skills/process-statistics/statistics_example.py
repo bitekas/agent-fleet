@@ -32,6 +32,7 @@ SETTINGS = {
     "planted_mistakes": ["planted mistakes"],
     "reviewing_agent_kinds": ["technical-expert"],
     "attacking_agent_kinds": ["pentest-engineer"],
+    "waiting_for_a_tester": {"statuses": ["Testing"]},
     "ticket_link": "https://tracker.example.com/{notion_page_id}",
     "message_link": "https://chat.example.com/archives/{channel}/p{digits}",
     "may_open": {"dana@example.com": ["192.0.2.7", "2001:db8::7"]},
