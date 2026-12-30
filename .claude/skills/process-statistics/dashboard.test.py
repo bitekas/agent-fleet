@@ -989,7 +989,7 @@ class ThePage(Case):
                 words = b.run("return DRAWN_INFO['tv-size'].map(x=>x[1]).join(' ')")
                 self.assertEqual(["New lines on its branch" in text, "only in the line about its branch" in words, "The lines on its branch are counted" in words, "Lines that haven't reached \"main\" yet, and" in words],
                                  [there, there, there, not there])
-                self.assertIn("Lines: the days before March 9, 2027 were filled in from Git.", words, "names keep their capital letters inside a sentence")
+                self.assertIn("Lines: the days before March 9, 2027 were filled in from git.", words, "a month keeps its capital letter inside a sentence")
 
     def test_the_parts_make_the_sum_beside_them(self):
         """As the page shows them, each in the step of its sum."""
