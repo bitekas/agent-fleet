@@ -457,11 +457,16 @@ def used(db, name, other):
                    "Please make a new folder.")
 
 
-def begun_before(db, assignment):
-    """Whether the first record of this assignment is something else than a start: its work was under way already."""
+def first_record(db, assignment):
+    """The step an assignment begins with, "" for a test run, and None for nothing."""
     records = [(r["happened_at"], r["step"]) for r in known_steps(db.steps_of(assignment))] + [(r["joined_queue_at"], "") for r in db.test_runs_of(assignment)]
     began = min((at for at, _ in records), default=None)
-    return began is not None and max(step for at, step in records if at == began) not in STARTS
+    return max((step for at, step in records if at == began), default=None)
+
+
+def begun_before(db, assignment):
+    """Whether the first record of this assignment is something else than a start: its work was under way already."""
+    return first_record(db, assignment) not in (None, *STARTS)
 
 
 def attach(db, assignment, wanted):
@@ -470,8 +475,8 @@ def attach(db, assignment, wanted):
     if sorted(wanted) == have:
         return None
     if not have and begun_before(db, assignment):
-        return ("The work in this folder began before it was recorded, so it counts for no ticket. If something new begins, "
-                "make a new folder for it")
+        return ("A test ran in this folder before its first step" if first_record(db, assignment) == "" else "The work in this folder began before it was recorded"
+                ) + ", so it counts for no ticket. If something new begins, make a new folder for it"
     rows = db.count_records(assignment)
     db.set_tickets(assignment, wanted)
     if have and rows:
@@ -499,18 +504,17 @@ def seen(target):
 
 NO_TICKET = ("It is for no ticket. If its work is new, add a line like `tickets: 7F3` to the workspace.md of its folder. "
              "Work that had begun before it was recorded counts for none: `tickets: none`.")
+ON_PURPOSE = "It is for no ticket, as the workspace.md of its folder says, so it is saved and counts for none."
 
 
 def named(db, work, starting=False):
-    """(assignment or None for `tickets: none`, sentences to say) for what seen() found."""
+    """(assignment, sentences to say) for what seen() found."""
     name, wanted, line, said = work["assignment"], work["tickets"], work["tickets_line"], []
+    on_purpose = line is not None and wanted == []      # `tickets: none`, and not only no line
     if work["flag"] == "in":
         if not work["root"] and not db.count_records(name) and not db.tickets_of(name):
             raise Refused(f"no assignment: {work['folder']} is not a worktree, and none was recorded under that name. Without a "
                           "worktree, use --ticket CODE")
-        if wanted == [] and line is not None:
-            moved = None if finished(db, name) else attach(db, name, [])
-            return None, [f"{name}: its workspace.md says `tickets: none`, so nothing was recorded.", *([moved + "."] if moved else [])]
         if starting:
             refuse_used(db, name, wanted)
         if wanted is not None and sorted(wanted) != db.tickets_of(name) != [] and finished(db, name):
@@ -519,14 +523,16 @@ def named(db, work, starting=False):
     if wanted is not None:
         moved = attach(db, name, wanted)
         said += [moved + "."] if moved else []
+    if on_purpose and name not in db.folder_tickets():
+        db.set_folder_tickets({name: []})       # so that nobody is asked about it, also when the folder is gone: forgotten()
     if not wanted and not db.tickets_of(name):
-        said.append(NO_TICKET)
+        said.append(ON_PURPOSE if on_purpose else NO_TICKET)
     return name, said
 
 
 def where_a_security_review_belongs(said, number):
     """The same sentences for a step of a security review. A reviewer who names his own folder needs another one, and no line in this."""
-    return [s if s != NO_TICKET else "It is for no ticket. A security review names the folder it reviews: where that is another one, take this back (`record withdraw "
+    return [s if s not in (NO_TICKET, ON_PURPOSE) else "It is for no ticket. A security review names the folder it reviews: where that is another one, take this back (`record withdraw "
             f"--step {number} --reason \"wrong folder\"`) and record it there." for s in said]
 
 
@@ -870,9 +876,6 @@ def save_step(db, facts, clock=None):
                 saved.append(work)
                 continue
             assignment, extra = named(db, work, facts["step"] in STARTS)
-            if assignment is None:
-                said.append(" ".join(extra))
-                continue
             if assignment in [w["assignment"] for w in done]:
                 continue            # the same folder named twice
             done.append(work)
@@ -1008,17 +1011,16 @@ def record_question(args):
     db = open_database()
     with store.writing(db):
         assignment, said = named(db, work)
-        if assignment is not None:
-            asked = sent_at(address, now()) if address else now()
-            # Without a message nothing tells two questions apart, and while one is open the work stands still for it already.
-            old = [q for q in db.questions_of(assignment) if (q["person_chat_id"], q["asked_agent"], q["question_address"]) == (
-                args.person, args.agent, args.message) and (address or q["wait_ended_at"] is None)]
-            asked = moment(old[0]["asked_at"]) if old else asked
-            number = old[0]["question_id"] if old else db.add_question(
-                assignment=assignment, person_chat_id=args.person, asked_agent=args.agent, question_address=args.message, asked_at=stamp(asked),
-                agent=agent_of(os.getcwd()))
-            said.insert(0, f"{label(db, assignment)}: question {number}, asked {short(asked)} UTC"
-                        + (", is there already." if old else ".") + f" The answer: `record answer --question {number}`.")
+        asked = sent_at(address, now()) if address else now()
+        # Without a message nothing tells two questions apart, and while one is open the work stands still for it already.
+        old = [q for q in db.questions_of(assignment) if (q["person_chat_id"], q["asked_agent"], q["question_address"]) == (
+            args.person, args.agent, args.message) and (address or q["wait_ended_at"] is None)]
+        asked = moment(old[0]["asked_at"]) if old else asked
+        number = old[0]["question_id"] if old else db.add_question(
+            assignment=assignment, person_chat_id=args.person, asked_agent=args.agent, question_address=args.message, asked_at=stamp(asked),
+            agent=agent_of(os.getcwd()))
+        said.insert(0, f"{label(db, assignment)}: question {number}, asked {short(asked)} UTC"
+                    + (", is there already." if old else ".") + f" The answer: `record answer --question {number}`.")
     print(" ".join(said))
 
 
@@ -1218,11 +1220,7 @@ def record_test(args):
     at = stamp(datetime.fromtimestamp(args.at, UTC))
     root, text = workspace(args.folder)
     line = TICKETS.search(text or "")
-    wanted = codes(line.group(1)) if line else None
-    if wanted == []:
-        return
-    if text is not None and not line:
-        wanted = []
+    wanted = codes(line.group(1)) if line else None if text is None else []
     phase = None
     if args.command:
         phase = next((p["phase"] for p in config()["test_phases"] if re.search(p["pattern"], args.command)), OTHER_PHASE)
@@ -2827,13 +2825,14 @@ def write_back(db, apply, names, rows, recorded, accepted):
 
 
 def forgotten(db, cfg):
-    """What looks like a step nobody recorded, one line each, the agent first."""
+    """What looks like a step nobody recorded, one line each, the agent first. Of a folder that is for no ticket on purpose only an open
+    question to a person is named: nobody promised a verdict there."""
     limit = now() - timedelta(days=cfg["report_after_days"])
-    out = []
+    out, tickets = [], db.tickets_of_all_assignments()
     done = set()
     for a in db.assignments():
         rows = known_steps(db.steps_of(a))
-        if not rows:
+        if not rows or tickets.get(a) == []:
             continue
         clocks, agent = replay(rows), rows[-1]["agent"] or "-"
         if any(s["step"] == "code accepted" for s in rows):
@@ -2848,11 +2847,11 @@ def forgotten(db, cfg):
         if not db.tickets_of(a) and not begun_before(db, a) and moment(rows[-1]["happened_at"]) >= limit:
             out.append(f"{agent}: {a} has steps and no ticket: if its work is new, add `tickets:` to its workspace.md")
     for q in db.open_questions(stamp(limit)):
-        if q["last_seen_in_blockers_at"]:
-            continue            # the agent has it on its list, and the copy ends it when the row is gone
+        if q["last_seen_in_blockers_at"] or q["asked_agent"] and tickets.get(q["assignment"]) == []:
+            continue            # the first: the agent has it on its list, and the copy ends it when the row is gone
         out.append(f"{q['agent'] or '-'}: question {q['question_id']} ({label(db, q['assignment'])}) open since {q['asked_at']} UTC")
     # Hours in folders of which nobody has said the ticket. For a new folder the line in workspace.md is all it takes.
-    tickets, unsaid = db.tickets_of_all_assignments(), collections.defaultdict(collections.Counter)
+    unsaid = collections.defaultdict(collections.Counter)
     for folder, began, ended in db.every("working_times", "assignment", "began_at", "ended_at"):
         if folder and folder not in tickets and began >= stamp(limit):
             unsaid[folder.partition("/")[0]][folder] += (moment(ended) - moment(began)).total_seconds() / 3600

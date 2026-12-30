@@ -572,7 +572,7 @@ function fixedTexts() {
     ],
     'at-writing tests': ['Writing the tests that check the new part from now on.', onWorkDay, 'Running the tests. That is under Tests.', sinceWorkingTimes],
     'at-not recorded': [
-      'Hours of work where nobody wrote down which step it was: the agent saved none, the work belongs to no ticket, or it was already going on when the recording began.',
+      'Hours of work where nobody wrote down which step it was: the agent saved none, or it was already going on when the recording began.',
       onWorkDay,
       'Hours whose step is known. They are in the lines above.',
       sinceWorkingTimes
@@ -591,9 +591,9 @@ function fixedTexts() {
     ],
     'ag-max': ['The most agents that worked in the same minute.', 'Every minute of the chosen days.', 'Agents that only waited then.', sinceWorkingTimes],
     s5: [
-      'Test runs of the agents: how long they waited in the queue, and how long they ran.',
+      'Test runs of the agents, also those of work without a ticket: how long they waited in the queue, and how long they ran.',
       onTestDay,
-      'Writing the tests. That is under Agentic time. And the runs of work that belongs to no ticket on purpose: they are never saved.',
+      'Writing the tests. That is under Agentic time. And some earlier runs of work that belongs to no ticket on purpose, because they were not saved.',
       sinceTestRuns
     ],
     'ts-w': [

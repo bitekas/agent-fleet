@@ -464,7 +464,7 @@ class Assignments(Case):
         self.folder("before")
         said = self.steps(d, "10:00 code started")
         self.assertIn("before (no ticket)", said)
-        self.assertIn("began before it was recorded, so it counts for no ticket", said)
+        self.assertIn("A test ran in this folder before its first step, so it counts for no ticket", said)
         self.assertNotIn("add a line", said)
         self.run_of_test(d, "10:10", "10:10", "10:20", n=2)
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [])
@@ -512,8 +512,9 @@ class Assignments(Case):
         self.steps(d, "10:00 plan started", "11:00 plan ready", "11:10 plan declined")
         self.folder("a", "7B12")                                # in the middle of the work
         self.refused("11:20", "plan-started", d, "7F3")
-        self.folder("a", "7F3, 7B12")
-        self.refused("11:20", "plan-started", d, "7F3")
+        for other in ("7F3, 7B12", "none"):
+            self.folder("a", other)
+            self.refused("11:20", "plan-started", d, "7F3")
         self.folder("a")                                        # the same work goes on after a "no"
         self.assertIn("plan started", self.steps(d, "11:20 plan started"))
         self.steps(d, "12:00 plan ready", "12:10 plan accepted", "12:20 code started", "13:00 code ready", "13:30 code accepted")
@@ -529,8 +530,11 @@ class Assignments(Case):
         self.run_of_test(d, "16:00", "16:00", "16:30")          # its time is not the finished ticket's
         self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [(None,)])
         self.assertEqual(self.hours("implementation_hours", "test_running_hours"), (1.17, None))
-        self.folder("a", "none")
-        self.assertNotIn("moved", self.do("record", "code-ready", "--in", d))
+        self.folder("a", "none")                                # an errand in it neither: its hours would be the finished ticket's
+        self.refused("16:40", "code-started", d, "7F3")
+        self.refused("16:40", "code-ready", d, "7F3")
+        self.run_of_test(d, "16:41", "16:41", "16:42")
+        self.assertEqual(self.rows("SELECT assignment FROM test_runs"), [(None,)] * 2)
         self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F3")])
 
     def test_a_folder_with_test_runs_and_no_ticket_is_not_used(self):
@@ -581,11 +585,43 @@ class Assignments(Case):
         shutil.rmtree(ben)
         self.assertIn("ben/tests (7F2): code accepted", self.steps(ben, "13:00 code accepted"), "a folder that is gone is still its agent's")
 
-    def test_none_records_nothing_and_an_unread_line_loses_nothing(self):
+    def test_an_errand_is_saved_and_counts_for_no_ticket(self):
+        self.steps(self.folder("b", "7F3"), "09:00 code started", "10:00 code ready", "10:10 code accepted")
+        before = self.of()
         d = self.folder("a", "none")
-        self.assertIn("nothing was recorded", self.steps(d, "10:00 code started"))
+        for step in ("10:00 code started", "11:10 code ready", "11:20 security review started"):
+            said = self.steps(d, step)
+            self.assertRegex(said, r"^ada/a \(no ticket\): (code|security)")
+            self.assertEqual(("counts for none" in said, "names the folder it reviews" in said, "add a line" in said), ("code" in step, "review" in step, False), said)
+        self.assertIn("ada/a (no ticket): question 1, asked", self.do("record", "question", "--in", d, "--agent", "ada"))
         self.run_of_test(d, "10:00", "10:30", "11:00")
-        self.assertEqual(self.rows("SELECT count(*) FROM steps") + self.rows("SELECT count(*) FROM test_runs"), [(0,), (0,)])
+        self.assertEqual(self.rows("SELECT assignment, step FROM steps WHERE assignment = 'ada/a'"), [("ada/a", s) for s in ("code started", "code ready", "security review started")])
+        self.assertEqual(self.rows("SELECT assignment, ended_at FROM test_runs") + self.rows("SELECT assignment FROM questions"), [("ada/a", "2027-01-11 11:00:00"), ("ada/a",)])
+        self.assertEqual((self.rows("SELECT * FROM assignment_tickets"), self.rows("SELECT * FROM folder_tickets")), ([("ada/b", "7F3")], [("ada/a", "")]))
+        self.assertEqual(self.of(), before)
+
+    def test_an_errand_that_becomes_a_ticket(self):
+        """With its start it takes everything along. Where a test ran before the start, the ticket would begin with that."""
+        for name, first, answer in (("a", (), "ada/a (7F4): code ready, round 1"), ("b", ("08:00", "08:00", "08:10"), "A test ran in this folder before its first step, so it counts for no ticket.")):
+            d = self.folder(name, "none")
+            if first:
+                self.run_of_test(d, *first)
+            self.steps(d, "10:00 code started")
+            self.run_of_test(d, "10:10", "10:10", "10:40", n=2)
+            self.folder(name, "7F4")
+            said = self.steps(d, "11:00 code ready")
+            self.assertIn(answer, said)
+            self.assertNotIn("began before it was recorded", said)
+        self.assertEqual(self.rows("SELECT * FROM assignment_tickets"), [("ada/a", "7F4")])
+        self.assertEqual(self.hours("implementation_hours", "test_running_hours", code="7F4"), (1.0, 0.5))
+        self.assertTrue(ps.from_the_start(self.db(), "7F4"))
+
+    def test_what_was_said_of_a_folder_by_hand_stays(self):
+        self.db().execute("INSERT INTO folder_tickets VALUES ('ada/a', '7F9')")
+        self.steps(self.folder("a", "none"), "10:00 code started")
+        self.assertEqual(self.rows("SELECT * FROM folder_tickets"), [("ada/a", "7F9")])
+
+    def test_an_unread_line_loses_nothing(self):
         d = self.folder("b", "7F3 and the other one")
         said = self.steps(d, "10:00 code started")
         self.assertIn("cannot be read", said)
@@ -593,7 +629,7 @@ class Assignments(Case):
         self.assertEqual(self.rows("SELECT assignment, step FROM steps"), [("ada/b", "code started")])
 
     def test_a_wrong_line_can_be_taken_back(self):
-        for n, (now, answer) in enumerate((("none", "nothing was recorded. 2 steps, runs and questions moved from 7F3 to no ticket"),
+        for n, (now, answer) in enumerate((("none", "2 steps, runs and questions moved from 7F3 to no ticket. It is for no ticket, as the workspace.md of its folder says"),
                                            (None, "2 steps, runs and questions moved from 7F3 to no ticket. It is for no ticket."))):
             with self.subTest(now):
                 d = self.folder(f"a{n}")
@@ -2870,6 +2906,10 @@ class Fill(WithTracker):
         self.time = at("12:00", 12)
         self.run_of_test(str(self.tmp), "20:00", "20:10", "20:20")
         self.run_of_test(self.folder("other", None), "20:00", "20:10", "20:20", n=2)
+        # An errand. Nobody promised a verdict there, but a person may still owe an answer.
+        self.steps(self.folder("errand", "none"), "10:00 code started", "10:10 security review started")
+        self.do("record", "question", "--in", self.folder("errand", "none"), "--agent", "ada")
+        self.do("record", "question", "--in", self.folder("errand", "none"), "--person", PERSON, "--message", message(at("10:01")))
         self.be("ben")
         self.steps(self.folder("a"), "10:30 security review started", "10:35 tests started", "10:40 tests ready")
         self.do("record", "question", "--in", self.folder("a"), "--agent", "ada")
@@ -2882,10 +2922,11 @@ class Fill(WithTracker):
         self.time = at("12:00", 15)
         out = self.fill()
         for line in ("ada: ada/a (7F3): implementation open since 2027-01-11 10:55 UTC", "ben: ada/a (7F3): security review open since 2027-01-11 10:30 UTC",
-                     "ben: question 2 (ada/a (7F3)) open since", "ada: ada/b (no ticket): plan writing open since",
+                     "ben: question 4 (ada/a (7F3)) open since", "ada: question 3 (ada/errand (no ticket)) open since", "ada: ada/b (no ticket): plan writing open since",
                      "ada: question 1 (ada/a (7F3)) open since", "Ada: 7F3 was merged on 2027-01-12 with no accepted code recorded"):
             self.assertIn(f"FORGOTTEN {line}", out)
         self.assertNotIn("b has steps and no ticket", out, "nobody is asked about it for ever")
+        self.assertEqual((early.count("errand"), out.count("errand")), (0, 1))
         self.assertNotIn("writing tests", out, "they are written")
         for said in (early, out):       # nothing asks anybody to put work from before on a ticket
             for quiet in ("7F4", "before", "other", "test runs", "7F6 was merged", "accepted code recorded for"):

@@ -53,7 +53,7 @@ TABLES = {
                 "request_link TEXT", "product_roadmap TEXT", "merged_at TEXT", "merged_to TEXT", "copied_at TEXT",
                 "asked_at TEXT", "found_by TEXT", "live_at TEXT", "summary TEXT"],
     "assignment_tickets": ["assignment TEXT", "ticket_code TEXT"],
-    "folder_tickets": ["assignment TEXT", "ticket_code TEXT"],      # said later, for the page alone; an empty code: for no ticket
+    "folder_tickets": ["assignment TEXT", "ticket_code TEXT"],      # said later or by `tickets: none`, never for the tracker's numbers; an empty code: for no ticket
     "ticket_statistics": ["ticket_code TEXT PRIMARY KEY", "plan_writing_hours REAL", "plan_review_hours REAL",
                           "plan_review_rounds INTEGER", "implementation_hours REAL", "code_review_hours REAL",
                           "code_review_rounds INTEGER", "test_queue_hours REAL", "test_running_hours REAL",
@@ -766,7 +766,7 @@ class Store:
     def tickets_of_all_assignments(self):
         """{assignment: [its tickets]}, [] for one that is for no ticket. One that is not in it: nobody has said so yet. What a
         step or a test saved comes first, and what was said later about the folder only where that has nothing. For the page
-        alone: the numbers in the tracker go by tickets_of() and assignments_of_ticket(), and only by what was recorded."""
+        and for whom the nightly list asks: the numbers in the tracker go by tickets_of() and assignments_of_ticket(), and only by what was recorded."""
         return self.folder_tickets() | self._tickets_in("assignment_tickets")
 
     def _tickets_in(self, table):

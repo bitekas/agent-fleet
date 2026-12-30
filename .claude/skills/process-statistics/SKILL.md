@@ -104,7 +104,11 @@ which tickets it is for, on a line of its own:
 tickets: 7F3, 7B12
 ```
 
-- **`tickets: none`** means: record nothing here.
+- **`tickets: none`** means: for no ticket, on purpose. What is recorded there is saved and counts
+  for none. The nightly list asks nobody about such a folder, only for the answer of a person
+  to an open question.
+- **An errand that becomes a ticket needs a new folder**, once a test ran in its own before the
+  first step: the ticket would begin with a test and not with its start, so it would get no numbers. The command says so.
 - **Several engineers on one ticket each have a folder of their own**, and their
   hours add up on the ticket. Two engineers in ONE folder have one clock: a second
   "started" looks the same for one who helps and one who takes over.
@@ -354,7 +358,7 @@ else would notice that they have stopped (`technical/database-container.md`, sec
    --accept-smaller 7F3 7B12` lets those tickets through.
 6. **It prints what looks forgotten**, one `FORGOTTEN <agent>: ...` line each: steps,
    security reviews, the writing of tests and questions open longer than `report_after_days`, new
-   work without a ticket, tickets recorded from their start that were merged with no
+   work whose folder doesn't say its ticket or `none`, tickets recorded from their start that were merged with no
    accepted code, each agent's hours of these days in folders whose ticket nobody has said, and tickets
    that are live though their status does not say so. Work from before is not on it. The agent sends each line to the agent it names.
 
