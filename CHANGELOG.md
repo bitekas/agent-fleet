@@ -2,6 +2,18 @@
 
 What each release changes for an install: one `## vMAJOR.MINOR.PATCH` heading per release, newest first, and under it what an install gains from that release and what it must do. `fleet check-update` prints the entries between the release a host is on and the newest one origin publishes, read from this file at the newer release.
 
+## v6.5.0
+
+- `process-statistics`: the page shows what is being worked on and where the time goes. "In progress" lists every ticket that has recorded work and isn't merged, finished or dropped, the last one worked on first, with its version, its last step, its hours, tests, waiting and tokens. "Time" adds up what the hours of all tickets went into: building, reviewing, each kind of tests, and waiting for a free place, for a person or for another agent. The pane of a ticket in progress also gives the new lines on its branch at the last step and names the tickets that share its folder.
+  - To act, only where there is a page: do what the end of section 5 of the skill's `technical/dashboard.md` says after every upgrade (`backup`, `page-settings --give`, `page`). Until then the old page goes on.
+- `process-statistics`: a security review takes the place of the attack, on the page, in the tracker's line of steps and in the commands: `record security-review-started`, and `record security-review-ready --findings <n>`. What was saved as an attack counts as a security review, and its row stays as it is. `record attack-started` and `attack-ready` go on working and save the new name. The tracker's texts of such tickets get the new words with the next nightly run.
+  - To act: tell the agents that do these reviews the new commands. On the page the hours of the subagent types in `page.attacking_agent_kinds` of the skill's `config.json` count as "Security review". The key keeps its name. Change it on the day other subagent types take these reviews over, or their hours count as building.
+  - Going back to v6.4.0 loses nothing, but it doesn't know the new name: its page shows neither the security reviews recorded since nor their tokens, and one that waits in a file is put aside and named.
+- `process-statistics`: what is recorded in a folder with `tickets: none` is saved, and counts for no ticket. It was thrown away, so the tests of such work and its waiting for a place were in no number of the page. No field of the tracker changes, and the nightly list asks nobody about such a folder, only for a person's answer to an open question.
+  - A folder that was used for a ticket takes no errand, and an errand in which a test ran before its first step can't become a ticket. Both need a new folder, and the command says so.
+- `process-statistics`: `database_container.py check` knows a container with a Tailscale of its own, which gives the page a name of its own in the network (`technical/dashboard.md`, section 2). Everything that Tailscale brings out beside the page is a finding.
+- `process-statistics`: the page is never wider than the screen, and work that began before its ticket was written says "13 min earlier" where it said "0 min later".
+
 ## v6.4.0
 
 - `process-statistics`: how busy an install's machines are. Where `config.json` names `machines`, `process_statistics.py measure` looks at each of them every 5 minutes, this host directly and the others through ssh, and saves what it read: the processor's running counters, memory and storage in use and in total. A machine that does not answer has a row with the reason and no numbers. The new table `machine_measurements` is added to the database that is there, SQLite or MySQL, and no other row changes. `installation/check` and the nightly run say when measuring has stopped.

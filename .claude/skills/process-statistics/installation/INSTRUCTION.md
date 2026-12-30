@@ -260,6 +260,9 @@ python3 "$CLAUDE_SKILL_DIR/process_statistics.py" page-settings --give     # nee
 "$CLAUDE_SKILL_DIR/installation/check"                                      # exits 0
 ```
 
+It reads the `config.json` of the project's own checkout, wherever it is run. A change that hasn't landed there yet goes to the page with
+`FLEET_CONTEXT_ROOT=<the worktree with the change>` before the command, and the next `--give` without it takes the change back until it has landed.
+
 **The page itself** runs in the container of the MySQL server: `technical/dashboard.md`, section 2. It makes that folder
 too, so begin there and give the settings after it.
 

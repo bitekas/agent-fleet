@@ -96,6 +96,15 @@ uses them (`/look/<file>`). They are readable for everybody who may open the pag
 | `machines?from=&to=&points=` | the looks at each machine |
 | `health` | for the host alone; refused as soon as a request comes through Tailscale |
 
+**Two parts of `numbers` go beyond a single number:**
+
+- `in_progress`: every ticket with recorded work that isn't merged, finished or dropped, at the moment of the copy and whatever days are chosen. Each row
+  has the fields of the same name in `ticket`: the last step (`step`), when anything of it was last recorded (`last_at`), whether the first
+  thing recorded is its start (`start_recorded`), the other tickets that share a folder with it (`together_with`) and the lines on its branch at the last step
+  (`size.branch_lines`). `questions_since` says since when questions are recorded, and `not_worked_out` how many tickets are missing because of a broken row.
+- `hours`: what the hours of all tickets went into. It only adds up other numbers of the same answer. `waiting_others` and `running_others` are the
+  test runs of the kind `other` by the install's own names for them.
+
 `dashboard_numbers.py` says at each number what counts. From 60 days on, a bar stands for a week. A day counts for a number only when
 it was recorded whole, and what nobody recorded is `null` and never 0.
 
