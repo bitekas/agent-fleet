@@ -739,15 +739,16 @@ def findings_of(box):
 
 
 def findings_of_tailscale(box):
-    """What it brings out has to be the page alone, and to its own network alone. The commands stand in technical/dashboard.md."""
+    """What it brings out has to be the page alone, and to its own network alone. So the page's way in is taken away from what it says, and
+    whatever is left is a finding, also a field that only a later Tailscale has. The commands stand in technical/dashboard.md."""
     said = json.loads(box.do("tailscale", "serve", "status", "--json") or "{}")
-    out = []
-    if any((said.get("AllowFunnel") or {}).values()):
-        out.append(f"Tailscale in it lets the internet in: `incus exec {box.name} -- tailscale funnel reset </dev/null`, then the page's way in once more")
-    for web in (said.get("Web") or {}).values():
-        out += [f"Tailscale in it brings out something else than the page: {json.dumps(way)}" for way in web["Handlers"].values() if way != {"Proxy": f"unix:{PAGE_SOCKET}"}]
-    out += [f"Tailscale in it brings out something else than the page, at its port {port}" for port, how in (said.get("TCP") or {}).items() if "TCPForward" in how]
-    return out
+    page = {"Handlers": {"/": {"Proxy": f"unix:{PAGE_SOCKET}"}}}
+    rest = {**said, "Web": {k: v for k, v in (said.get("Web") or {}).items() if v != page},
+            "TCP": {k: v for k, v in (said.get("TCP") or {}).items() if v != {"HTTPS": True}},
+            "AllowFunnel": any((said.get("AllowFunnel") or {}).values())}
+    undo = f": `incus exec {box.name} -- tailscale serve reset </dev/null` closes all of it, then make the page's way in once more"
+    out = ["Tailscale in it lets the internet in" + undo] if rest.pop("AllowFunnel") else []
+    return out + [f"Tailscale in it brings out something else than the page, {name} {json.dumps(what)}{undo}" for name, what in rest.items() if what]
 
 
 def from_the_host(box, others):

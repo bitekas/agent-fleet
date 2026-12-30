@@ -419,8 +419,15 @@ WRONG = {
     "another program in the network of its Tailscale": (lambda t: own_tailscale(t, '192.0.2.9%tailscale0:3306 users:(("tailscaled",pid=5,fd=9))'), "listens on 192.0.2.9%tailscale0:3306"),
     "its Tailscale in another network": (lambda t: own_tailscale(t, f"192.0.2.7%eth0:443 {OF_TAILSCALE}"), "listens on 192.0.2.7%eth0:443"),
     "its Tailscale lets the internet in": (lambda t: own_tailscale(t, AllowFunnel={"page.example:443": True}), "lets the internet in"),
-    "its Tailscale brings out more": (lambda t: own_tailscale(t, Web={"page.example:443": {"Handlers": {"/": {"Path": "/srv"}}}}), 'something else than the page: {"Path": "/srv"}'),
-    "its Tailscale brings out a port": (lambda t: own_tailscale(t, TCP={"3306": {"TCPForward": "127.0.0.1:3306"}}), "something else than the page, at its port 3306"),
+    **{f"its Tailscale brings out {name}": (lambda t, more=more: own_tailscale(t, **more), f"something else than the page, {[*more][-1]} ") for name, more in {
+        "a folder": {"Web": {"page.example:443": {"Handlers": {"/": {"Path": "/srv"}}}}},
+        "a folder beside the page": {"Web": {"page.example:443": {"Handlers": {**WAY_IN["Web"]["page.example:443"]["Handlers"], "/more": {"Path": "/srv"}}}}},
+        "nobody knows what": {"Web": {"page.example:443": {}}},
+        "a port": {"TCP": {"3306": {"TCPForward": "127.0.0.1:3306"}}},
+        "a port without TLS": {"TCP": {"80": {"HTTP": True}}},
+        "something as long as a command runs": {"Foreground": {"a1": WAY_IN | {"AllowFunnel": {"page.example:443": True}}}},
+        "a service": {"Services": {"svc:db": {"TCP": {"3306": {"TCPForward": "127.0.0.1:3306"}}}}},
+        "what only a later one can": {"Later": {"a": 1}}}.items()},
     "server file": (lambda t: t.box()["files"].update({MYSQL_FILE: "[mysqld]\n"}), f"{MYSQL_FILE} in it"),
     "journal file": (lambda t: t.box()["files"].pop(JOURNAL_FILE), f"{JOURNAL_FILE} in it"),
     "apt file": (lambda t: t.box()["files"].pop(APT_FILE), f"{APT_FILE} in it"),
@@ -547,7 +554,8 @@ class Check(Case):
     def test_a_tailscale_of_its_own_for_the_page_alone_is_right(self):
         self.do("setup")
         self.assertIn("nothing in it listens on a network", self.do("check"))
-        for given in ({}, {"Web": None, "TCP": None}):      # the way in, and before anybody made it
+        nothing = {"Web": None, "TCP": None}
+        for given in ({}, {"AllowFunnel": {"page.example:443": False}, "Foreground": {}}, nothing):      # the way in, and before anybody made it
             own_tailscale(self, **given)
             self.assertIn("nothing in it but its Tailscale, for the page alone, listens on a network", self.do("check"))
         self.do("setup")

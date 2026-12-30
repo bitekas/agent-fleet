@@ -65,9 +65,10 @@ incus exec <the container> -- tailscale serve --bg unix:/run/statistics-page/pag
 incus exec <the container> -- tailscale serve --https=443 off </dev/null                # closes it at once
 ```
 
-- `check` knows such a Tailscale: it may listen in its own network. It is a finding when it lets the internet in or
-  brings out anything but the page. Give it no `--ssh` and no routes, because `check` can't see those.
-- Its updates come with the nightly ones.
+- `check` knows such a Tailscale: it may listen in its own network. Everything it brings out
+  beside the page is a finding, and so is a way in from the internet. Give it no `--ssh` and no routes, because `check` can't see those.
+- Its updates come with the nightly ones. In a night in which its package source doesn't answer, nothing is updated at
+  all, the database's server included, and `check` says so after 14 days.
 - `setup` doesn't make it. A container that was made anew has none, so do these steps again, and take the old one out of the network by hand.
 
 **Who may open it** stands in `page.may_open` of `config.json`: each person by the name Tailscale knows him by, with the
