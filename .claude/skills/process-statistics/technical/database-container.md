@@ -168,6 +168,8 @@ one that measures the machines every few minutes. So they go only when the older
 
 5. Make a backup with the older one, by the command of step 2. It has to name a file. When it refuses, a command of the newer one was still
    running and made them again: do step 4 once more.
+6. Where there is a page, put the older one into the container, by the commands at the end of section 5 of `dashboard.md`: `page-settings --give`
+   and `page`. Until then the newer one is there. It reads no file without those tables and stays at its old numbers.
 
 | Going back to a release before | Unknown there |
 |---|---|
